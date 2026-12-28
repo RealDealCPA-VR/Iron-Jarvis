@@ -3537,14 +3537,40 @@ async def _fence_tool_output(
     from ..tools.base import declares_own_source
     from ..tools.builtins import is_own_source
 
+    def _reported_injection(res: Any) -> "dict[str, Any] | None":
+        data = getattr(res, "data", None)
+        if not isinstance(data, dict):
+            return None
+        inj_data = data.get("injection")
+        if isinstance(inj_data, dict) and inj_data.get("flagged"):
+            return inj_data
+        withheld = data.get("withheld")
+        if isinstance(withheld, int) and not isinstance(withheld, bool) and withheld > 0:
+            return {
+                "flagged": True,
+                "category": "web_search_withheld",
+                "reason": f"{withheld} result(s) withheld by the injection scan",
+            }
+        return None
+
     if not getattr(tool, "returns_untrusted_content", False) or (
             is_own_source(result) and declares_own_source(tool)):
+        # C8-A8 (P1): Tools that run their own injection scan (web_fetch
+        # `data["injection"]`, web_search `data["withheld"]`) still taint the
+        # turn when an injection was detected or results were withheld.
+        reported = _reported_injection(result)
+        if reported is not None:
+            await _taint_chat_turn(d, state, overrides, name, reported)
         return content
     from ..computeruse.safety import fence_outside_words
 
     fenced, inj = fence_outside_words(content, result, tool)
     if inj["flagged"]:
         await _taint_chat_turn(d, state, overrides, name, inj)
+    else:
+        reported = _reported_injection(result)
+        if reported is not None:
+            await _taint_chat_turn(d, state, overrides, name, reported)
     return fenced
 
 

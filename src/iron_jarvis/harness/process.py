@@ -822,6 +822,7 @@ async def _sealed_program(args: dict[str, Any], ctx: ToolContext, spec: dict[str
 
 class ProcessStartTool(Tool):
     name = "process_start"
+    returns_untrusted_content = True  # C8-A8: stdout/stderr from arbitrary programs is untrusted data
     description = (
         "Start a long-running program (a dev server, a watcher, a REPL) in the "
         "workspace, or in `cwd` inside it, and keep it running. Returns an id "
@@ -1190,6 +1191,7 @@ def _lookup(args: dict[str, Any], ctx: ToolContext) -> tuple[ManagedProcess | No
 
 class ProcessReadTool(Tool):
     name = "process_read"
+    returns_untrusted_content = True  # C8-A8: stdout/stderr from arbitrary programs is untrusted data
     description = (
         "Read what a program started with process_start printed since the last "
         "read, and whether it is still running. `wait_ms` (default 0, max "
@@ -1226,6 +1228,7 @@ class ProcessReadTool(Tool):
 
 class ProcessWriteTool(Tool):
     name = "process_write"
+    returns_untrusted_content = True  # C8-A8: stdout/stderr from arbitrary programs is untrusted data
     description = (
         "Type `input` into a program started with process_start (include \\n "
         "to press Enter); `close_stdin: true` ends its input afterwards. "

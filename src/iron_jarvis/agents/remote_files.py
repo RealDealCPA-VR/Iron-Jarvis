@@ -85,19 +85,36 @@ def safe_filename(raw: Any, *, fallback: str = "remote-file") -> str:
 
 
 def same_host(url: str, base_url: str) -> bool:
-    """True when *url* points at the SAME host as the registered agent.
+    """True when *url* points at the SAME scheme, host, and effective port as
+    the registered agent, with no embedded userinfo (C8-A11).
 
-    A reply naming ``http://192.168.1.1/admin`` would otherwise make the daemon
-    fetch it from inside the user's network. The agent the user registered is
-    the only host its own reply may hand files from.
+    A reply naming ``http://192.168.1.1/admin`` or downgrading ``https://`` to
+    ``http://`` would otherwise make the daemon fetch it insecurely or from
+    inside the user's network. The agent the user registered is the only origin
+    its own reply may hand files from.
     """
     try:
         a, b = urlparse(url), urlparse(base_url)
+        a_scheme = (a.scheme or "").lower()
+        b_scheme = (b.scheme or "").lower()
+        if a_scheme not in ("http", "https") or a_scheme != b_scheme:
+            return False
+        if (
+            a.username is not None
+            or a.password is not None
+            or b.username is not None
+            or b.password is not None
+        ):
+            return False
+        a_host = (a.hostname or "").strip().lower().rstrip(".")
+        b_host = (b.hostname or "").strip().lower().rstrip(".")
+        if not a_host or a_host != b_host:
+            return False
+        a_port = a.port if a.port is not None else (443 if a_scheme == "https" else 80)
+        b_port = b.port if b.port is not None else (443 if b_scheme == "https" else 80)
+        return a_port == b_port
     except ValueError:
         return False
-    if a.scheme not in ("http", "https"):
-        return False
-    return bool(a.hostname) and a.hostname == b.hostname and (a.port or 0) == (b.port or 0)
 
 
 def parse_files(data: Any) -> list[dict[str, Any]]:

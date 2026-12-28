@@ -39,6 +39,15 @@ class LTMWriteRefused(ValueError):
     """
 
 
+def _mask_ltm_text(text: str) -> str:
+    """C8-A9 (P1): Mask secret-shaped values before writing durable LTM notes."""
+    if not text:
+        return text
+    from ..detections.redact import mask as _redact_mask
+
+    return str(_redact_mask(text))
+
+
 def slugify(title: str) -> str:
     """Filesystem-safe slug for a note title (``My Note!`` -> ``my-note``)."""
     slug = re.sub(r"[^\w\s-]", "", title.strip().lower())
@@ -428,6 +437,10 @@ class MarkdownDirConnector(LTMConnector):
             self.dir.mkdir(parents=True, exist_ok=True)
         elif self.missing:
             raise LTMWriteRefused(f"cannot append: {self.health()['detail']}")
+        # C8-A9 (P1): Mask secret-shaped tokens in both title and content
+        # before persisting to durable markdown notes.
+        title = _mask_ltm_text(str(title or ""))
+        content = _mask_ltm_text(str(content or ""))
         path = self.dir / f"{slugify(title)}.md"
         if path.exists():
             # AN APPEND-ONLY TOOL MUST NEVER DELETE. This rewrites the WHOLE
@@ -529,6 +542,7 @@ class MarkdownDirConnector(LTMConnector):
         # v1.406.0 review: the note keeps its OWN line endings. A text-mode
         # write turned every LF note in an Obsidian vault into CRLF on the
         # first save that added to it.
+        content = _mask_ltm_text(str(content or ""))
         nl = "\r\n" if "\r\n" in raw else "\n"
         add = content.rstrip().replace("\r\n", "\n").replace("\n", nl)
         _atomic_write(path, f"{raw.rstrip()}{nl}{nl}{add}{nl}", newline="")

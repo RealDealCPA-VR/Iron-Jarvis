@@ -49,26 +49,37 @@ def _wall_may_tell_chunked(
     return True
 
 
-def _skill_local_only_allowed(sk: Any) -> bool:
-    """C7-A9 (P1): A skill marked ``local_only: true`` may be searched or
-    loaded only on the owner's own screens or inside a turn allowed to recall
-    Local-only work. Fails closed if the egress scope cannot be read."""
+def _skill_local_only_allowed(sk: Any, ctx: Any = None, *, turn: Any = None) -> bool:
+    """C7-A9 + C8-A3 (P0): A skill marked ``local_only: true`` may be searched
+    or loaded only on the owner's own screens or inside an internal turn allowed
+    to recall Local-only work. External/outside turns (including ``ext:*`` MCP
+    tokens) are always denied regardless of ``egress.local_only_scope``. Fails
+    closed if the egress scope or client wall cannot be read."""
     if not bool(getattr(sk, "local_only", False)):
         return True
+    if ctx is not None and _is_ext_mcp_session(ctx):
+        return False
+    if turn is not None and (
+        bool(getattr(turn, "outside", False)) or not bool(getattr(turn, "ok", True))
+    ):
+        return False
     try:
         from ..providers import egress as _egress
         from ..workmap.clients import wall as _wall
 
         if _wall.on_owner_screen():
             return True
+        cur_turn = _wall.current()
+        if bool(getattr(cur_turn, "outside", False)) or not bool(getattr(cur_turn, "ok", True)):
+            return False
         return bool(_egress.may_recall_local_only_chats())
     except Exception:  # noqa: BLE001 — fail closed
         return False
 
 
 def _skill_dir_hidden_local_only(skill_dir: Any) -> bool:
-    """C7-A9 (P1): True when ``<skill_dir>/SKILL.md`` is marked
-    ``local_only: true`` and the active turn is cloud-bound."""
+    """C7-A9 + C8-A3 (P0): True when ``<skill_dir>/SKILL.md`` is marked
+    ``local_only: true`` and the active turn is cloud-bound or outside."""
     try:
         from pathlib import Path
 
@@ -85,6 +96,9 @@ def _skill_dir_hidden_local_only(skill_dir: Any) -> bool:
 
         if _wall.on_owner_screen():
             return False
+        turn = _wall.current()
+        if bool(getattr(turn, "outside", False)) or not bool(getattr(turn, "ok", True)):
+            return True
         return not bool(_egress.may_recall_local_only_chats())
     except Exception:  # noqa: BLE001 — fail closed
         return True
@@ -115,7 +129,7 @@ def skill_allowed_by_wall(
 
     if getattr(sk, "archived_at", None):
         return False
-    if not _skill_local_only_allowed(sk):
+    if not _skill_local_only_allowed(sk, turn=turn):
         return False
     if check_invocable and not getattr(sk, "model_invocable", True):
         return False
@@ -222,9 +236,15 @@ class SkillSearchTool(Tool):
             else:
                 all_count = k + 20
             pool = self._registry.search(query, max(k + 8, all_count))
-            hits = [s for s in pool if skill_allowed_by_wall(s, turn, cmap)][:k]
+            hits = [
+                s for s in pool
+                if _skill_local_only_allowed(s, ctx) and skill_allowed_by_wall(s, turn, cmap)
+            ][:k]
         else:
-            hits = [s for s in _offered(self._registry.search(query, k + 8)) if _skill_local_only_allowed(s)][:k]
+            hits = [
+                s for s in _offered(self._registry.search(query, k + 8))
+                if _skill_local_only_allowed(s, ctx)
+            ][:k]
 
         # C3-A2: Never expose workspace project-skill discovery to ext:* tokens
         # or outside-app walls.
@@ -322,7 +342,7 @@ class SkillLoadTool(Tool):
         )
         from .client_only import may_offer as _may_offer
 
-        if skill is None or not _may_offer(skill) or not _skill_local_only_allowed(skill):
+        if skill is None or not _may_offer(skill) or not _skill_local_only_allowed(skill, ctx):
             # Next leaps 19-c + C7-A9: a client's skill outside that client's
             # own folders (or a Local-only skill in a cloud chat) answers
             # exactly as a skill that does not exist.

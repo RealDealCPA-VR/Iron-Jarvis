@@ -18,12 +18,15 @@ chat is the explicit consent).
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
+import json
 import logging
 import shlex
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace as _dc_replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -40,6 +43,319 @@ CodeArtifactSink = Callable[[str, str, str, "str | None", int, str, str], None]
 
 _MAX_OUTPUT = 12_000
 _MAX_TIMEOUT = 300
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+#: Carries ``(local_only, origin_folder)`` from ``RunCodeTool._record`` through
+#: ``platform.py``'s sink into ``CodeArtifactStore.save`` without changing the
+#: sink signature (C8-A2).
+_RUNCODE_SAVE_CTX: ContextVar[tuple[bool, str] | None] = ContextVar(
+    "iron_jarvis_runcode_save_ctx", default=None
+)
+
+
+def mask_code_text(text: str) -> str:
+    """C8-A2 (P0): Mask secret-shaped values before persisting code/output."""
+    if not text:
+        return text
+    from ..detections.redact import mask as _redact_mask
+
+    return str(_redact_mask(text))
+
+
+def _session_row_local_only(engine: Any, session_id: str) -> tuple[bool, str]:
+    """Return ``(is_local_only, workspace_path)`` for a saved Session or chat
+    thread id. Fails closed on unreadable DB / corrupt JSON. BLOCKING."""
+    sid = str(session_id or "").strip()
+    if not sid or sid == "chat" or engine is None:
+        return False, ""
+    if sid.startswith("chat:"):
+        tid = sid[len("chat:") :].strip()
+        if not tid:
+            return False, ""
+        try:
+            from ..core.db import session_scope
+            from ..core.models import ChatThreadRecord
+            from ..providers import egress as _egress
+
+            lo = bool(_egress.thread_local_only_or_unread(engine, tid))
+            folder = ""
+            with session_scope(engine) as db:
+                row = db.get(ChatThreadRecord, tid)
+                if row is not None and (row.setup_json or "").strip():
+                    try:
+                        setup = json.loads(row.setup_json)
+                        if isinstance(setup, dict):
+                            folder = str(setup.get("workspace_dir") or "").strip()
+                    except ValueError:
+                        lo = True
+            return lo, folder
+        except Exception:  # noqa: BLE001 — fail closed
+            return True, ""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            sess = db.get(Session, sid)
+        if sess is None:
+            return False, ""
+        folder = str(getattr(sess, "workspace_path", "") or "").strip()
+        raw_opts = getattr(sess, "options_json", None)
+        if not raw_opts:
+            return False, folder
+        try:
+            parsed = json.loads(raw_opts) if isinstance(raw_opts, str) else raw_opts
+        except (TypeError, ValueError):
+            return True, folder
+        if not isinstance(parsed, dict) or parsed.get("local_only") is True:
+            return True, folder
+        return False, folder
+    except Exception:  # noqa: BLE001 — fail closed
+        return True, ""
+
+
+def current_code_provenance(
+    engine: Any = None, session_id: "str | None" = None
+) -> tuple[bool, str]:
+    """C8-A2 (P0): Resolve ``(local_only, origin_folder)`` for a code artifact
+    being saved from the active egress scope, RunCodeTool context, and session
+    row. Fails closed to ``local_only=True`` if egress scope cannot be read.
+    BLOCKING."""
+    saved_ctx = _RUNCODE_SAVE_CTX.get()
+    lo = False
+    folder = ""
+    if saved_ctx is not None:
+        lo = bool(saved_ctx[0])
+        folder = str(saved_ctx[1] or "").strip()
+    if not lo:
+        try:
+            from ..providers import egress as _egress
+
+            sc = _egress.current_scope()
+            lo = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            lo = True
+    if session_id and engine is not None:
+        s_lo, s_folder = _session_row_local_only(engine, str(session_id))
+        if s_lo:
+            lo = True
+        if not folder and s_folder:
+            folder = s_folder
+    return lo, folder
+
+
+def code_artifact_allowed(
+    engine: Any,
+    rec: Any,
+    *,
+    local_only: bool = False,
+    origin_folder: str = "",
+) -> bool:
+    """C8-A2 (P0): True iff *rec* may be returned/run under the active
+    Local-only scope and Client Wall. Fails closed on unreadable wall/egress.
+    BLOCKING."""
+    try:
+        from ..providers import egress as _egress
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients import wall
+
+        if wall.on_owner_screen():
+            return True
+        turn = wall.current()
+        is_outside = bool(getattr(turn, "outside", False))
+        try:
+            enforce_lo = is_outside or (not bool(_egress.may_recall_local_only_chats()))
+        except Exception:  # noqa: BLE001 — fail closed
+            enforce_lo = True
+
+        if enforce_lo:
+            if local_only:
+                return False
+            sid = str(getattr(rec, "session_id", "") or "").strip()
+            if sid and sid != "chat" and engine is not None:
+                s_lo, _ = _session_row_local_only(engine, sid)
+                if s_lo:
+                    return False
+
+        if not getattr(turn, "ok", False):
+            return False
+        strict = bool(
+            is_outside
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+        )
+        cmap: Any = None
+        try:
+            loaded = client_store.load_wall_map(engine)
+            if isinstance(loaded, client_store.ClientMap):
+                cmap = loaded
+            elif engine is not None or strict:
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            if engine is not None or strict:
+                return False
+
+        has_clients = bool(
+            cmap is not None
+            and (cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names)
+        )
+        if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+            return True
+        if cmap is None:
+            return False
+
+        folder = str(origin_folder or "").strip()
+        if not folder and getattr(rec, "session_id", None) and engine is not None:
+            _, folder = _session_row_local_only(engine, str(rec.session_id))
+        name = str(getattr(rec, "name", "") or "")
+        if folder and not wall.may_tell(turn, cmap, folder=folder, title=name):
+            return False
+
+        pid = str(getattr(rec, "project_id", "") or "").strip()
+        if pid and engine is not None:
+            from ..core.db import session_scope
+            from ..core.models import Project
+
+            with session_scope(engine) as db:
+                proj = db.get(Project, pid)
+            if proj is not None:
+                p_root = str(getattr(proj, "root", "") or "").strip()
+                p_name = str(getattr(proj, "name", "") or "").strip()
+                if (p_root or p_name) and not wall.may_tell(
+                    turn, cmap, folder=p_root, title=p_name
+                ):
+                    return False
+
+        parts = [
+            name,
+            str(getattr(rec, "description", "") or ""),
+            str(getattr(rec, "source", "") or ""),
+            str(getattr(rec, "last_output", "") or ""),
+        ]
+        full = "\n".join(p for p in parts if p)
+        if not wall.may_tell(turn, cmap, folder="", title=name, snippet=full[:_WALL_CHUNK_CHARS]):
+            return False
+        if len(full) > _WALL_CHUNK_CHARS:
+            pos = _WALL_CHUNK_STEP
+            while pos < len(full):
+                if not wall.may_tell(
+                    turn, cmap, folder="", title="", snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+                ):
+                    return False
+                pos += _WALL_CHUNK_STEP
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+async def check_host_tool_confinement(
+    tool_name: str,
+    ctx: ToolContext,
+    *,
+    isolate: bool = False,
+) -> "ToolResult | None":
+    """C8-A10 (P1): Refuse unconfined host execution for custom command / kit
+    script tools inside ``tryout-*``, build sealed rooms, Windows fences,
+    Docker runtime (``sandbox_runtime == 'docker'``), or low-trust ``_isolate``."""
+    rid = str(getattr(ctx, "rehearsal_id", "") or "")
+    sid = str(getattr(ctx, "session_id", "") or "")
+    if rid.startswith("tryout-") or sid.startswith("tryout-"):
+        from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+        return ToolResult(
+            ok=False,
+            output="",
+            data={"confinement": CONFINEMENT_ROOM_REFUSED},
+            error=(
+                f"Nothing was run: `{tool_name}` runs on this PC directly and "
+                "cannot run inside a skill tryout sealed room."
+            ),
+        )
+
+    from ..harness.command_env import is_build_call
+
+    if is_build_call(sid):
+        from ..sandbox import fence as _fence
+        from ..sandbox import room as R
+        from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+        spec = await asyncio.to_thread(R.sealed_spec, sid, getattr(ctx, "engine", None))
+        if spec is not None:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                error=(
+                    f"Nothing was run: this session runs in a sealed room, so "
+                    f"`{tool_name}` cannot run on this PC."
+                ),
+            )
+        try:
+            fence = await asyncio.to_thread(_fence.fenced_spec, sid, getattr(ctx, "engine", None))
+        except _fence.FenceRefused as exc:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": _fence.CONFINEMENT_REFUSED},
+                error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+            )
+        if fence is not None:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": _fence.CONFINEMENT_REFUSED},
+                error=(
+                    f"Nothing was run: this session runs behind a Windows fence, so "
+                    f"`{tool_name}` cannot run directly on this PC."
+                ),
+            )
+
+    config = getattr(ctx, "config", None)
+    prefer = getattr(config, "sandbox_runtime", "native") or "native"
+    if prefer == "docker" or isolate:
+        data: dict[str, Any] = {"confinement": "refused"}
+        if isolate:
+            data["low_trust"] = True
+        return ToolResult(
+            ok=False,
+            output="",
+            data=data,
+            error=(
+                f"Nothing was run: this session requires isolated sandbox execution, "
+                f"so `{tool_name}` cannot run directly on this PC."
+            ),
+        )
+    return None
+
+
+async def execute_confined_script(
+    language: str,
+    code: str,
+    cwd: "Path",
+    timeout_s: int,
+    ctx: ToolContext,
+    *,
+    isolate: bool = False,
+) -> ToolResult:
+    """C8-A2 (P0): Run a saved Code Lab script through ``RunCodeTool``'s full
+    confinement ladder (tryout sealed room, build sealed room, Windows fence,
+    Docker runtime, and low-trust ``_isolate``) inside ``cwd`` without saving a
+    duplicate artifact."""
+    cwd_path = Path(cwd)
+    await asyncio.to_thread(cwd_path.mkdir, parents=True, exist_ok=True)
+    run_ctx = _dc_replace(ctx, workspace=cwd_path)
+    runner = RunCodeTool(sink=None)
+    run_args: dict[str, Any] = {
+        "language": language,
+        "code": code,
+        "keep": False,
+        "timeout_s": timeout_s,
+        "filename": f"rerun_{int(time.time() * 1000)}",
+    }
+    if isolate:
+        run_args["_isolate"] = True
+    return await runner.execute(run_args, run_ctx)
 
 
 def _python_interpreter() -> "str | None":
@@ -243,6 +559,24 @@ class RunCodeTool(Tool):
     ) -> None:
         if self._sink is None:
             return
+        # C8-A2 (P0): Mask secrets before handing code/purpose/output to the
+        # durable Code Lab sink, and carry Local-only + workspace provenance
+        # via ContextVar so platform.py's sink stamps the row cleanly.
+        safe_code = mask_code_text(code)
+        safe_output = mask_code_text(output)
+        safe_purpose = mask_code_text(purpose)
+        lo_flag = bool(getattr(ctx, "local_only", False))
+        if not lo_flag:
+            try:
+                from ..providers import egress as _egress
+
+                sc = _egress.current_scope()
+                lo_flag = bool(sc.on or sc.unread)
+            except Exception:  # noqa: BLE001 — fail closed
+                lo_flag = True
+        ws_raw = getattr(ctx, "workspace", None)
+        origin_folder = str(ws_raw) if ws_raw else ""
+        tok = _RUNCODE_SAVE_CTX.set((lo_flag, origin_folder))
         try:
             # v1.200.0: chat runs as session_id="chat" (not a Session row), so
             # the sink's inheritance can't scope chat-made scripts — the ctx
@@ -254,11 +588,13 @@ class RunCodeTool(Tool):
             pid = getattr(ctx, "project_id", None)
             extra = {"project_id": pid} if pid else {}
             self._sink(
-                name, lang, code, getattr(ctx, "session_id", None), rc, output, purpose,
+                name, lang, safe_code, getattr(ctx, "session_id", None), rc, safe_output, safe_purpose,
                 **extra,
             )
         except Exception:  # noqa: BLE001 — bookkeeping never breaks the task
             pass
+        finally:
+            _RUNCODE_SAVE_CTX.reset(tok)
 
     @staticmethod
     def _write_script(ws: Path, lang: str, code: str, keep: bool, raw_name: str) -> Path:
@@ -500,11 +836,13 @@ class RunCodeTool(Tool):
 
         # 1. Skill tryouts run only inside the tryout's sealed room.
         rid = str(getattr(ctx, "rehearsal_id", "") or "")
-        if rid.startswith("tryout-"):
+        sid = str(getattr(ctx, "session_id", "") or "")
+        tryout_id = rid if rid.startswith("tryout-") else (sid if sid.startswith("tryout-") else "")
+        if tryout_id:
             from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED
             from ..skills import tryout as _tryout
 
-            image = _tryout.room_image(rid)
+            image = _tryout.room_image(tryout_id)
             if not image:
                 return ToolResult(
                     ok=False, output="",
@@ -522,7 +860,7 @@ class RunCodeTool(Tool):
                 )
             return await self._run_in_docker(
                 lang, code, ws, keep, raw_name, timeout, purpose, ctx,
-                image=image, confinement=CONFINEMENT_ROOM, tryout_rid=rid,
+                image=image, confinement=CONFINEMENT_ROOM, tryout_rid=tryout_id,
             )
 
         # 2. Sealed room / Windows fence (same checks as SandboxedShellTool).

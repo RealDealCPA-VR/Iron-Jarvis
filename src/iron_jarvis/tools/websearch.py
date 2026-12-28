@@ -315,12 +315,16 @@ class WebSearchTool(Tool):
 
         headers = {"User-Agent": _UA}
         timeout = httpx.Timeout(15.0, connect=5.0)
-        if "api.search.brave.com" in url:
-            headers["Accept"] = "application/json"
-            headers["X-Subscription-Token"] = self._brave_key() or ""
-            return httpx.get(url, params=params, headers=headers, timeout=timeout)
-        # Both DuckDuckGo endpoints expect a POST with a form-encoded ``q``.
-        return httpx.post(url, data=params, headers=headers, timeout=timeout)
+        # C8-A13 (P2): Use an explicit Client(follow_redirects=False, timeout=...)
+        # matching webfetch.py so Brave X-Subscription-Token is never forwarded
+        # across redirects or unpooled module-level calls.
+        with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+            if "api.search.brave.com" in url:
+                headers["Accept"] = "application/json"
+                headers["X-Subscription-Token"] = self._brave_key() or ""
+                return client.get(url, params=params, headers=headers)
+            # Both DuckDuckGo endpoints expect a POST with a form-encoded ``q``.
+            return client.post(url, data=params, headers=headers)
 
     # -- execution ----------------------------------------------------------
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:

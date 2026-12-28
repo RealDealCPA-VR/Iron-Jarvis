@@ -185,20 +185,41 @@ class LearningEngine:
             )
 
     # -- preferences --------------------------------------------------------
-    def note_preference(self, text: str) -> LessonRecord:
+    def note_preference(
+        self, text: str, *, evidence: "list[dict[str, Any]] | None" = None
+    ) -> LessonRecord:
         """Remember an explicit user preference as a top-priority (weight 5) lesson.
 
         v1.305.0: the user SAID it, so it is ``confirmed`` with origin
         ``said`` straight away (no question), and its signature is stored so
-        a later repeated correction of the same thing is never proposed."""
+        a later repeated correction of the same thing is never proposed.
+        C8-A5: stamps ``local_only: true`` evidence whenever recorded inside
+        a Local-only scope so it never leaks into cloud system prompts."""
+        from ..providers import egress as _egress
         from .corrections import signature
 
         # v1.499.3: a preference reaches EVERY later prompt, so a key or a
         # password typed into one is kept masked (``sk-***``), never verbatim.
         clean = without_secrets((text or "").strip())
+        ev: list[dict[str, Any]] = [dict(item) for item in (evidence or ()) if isinstance(item, dict)]
+        try:
+            sc = _egress.current_scope()
+            is_lo = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            is_lo = True
+        if is_lo:
+            if ev:
+                for item in ev:
+                    item["local_only"] = True
+            else:
+                ev.append({"where": "chat", "local_only": True, "at": utcnow().isoformat()})
+        extra_kw: dict[str, Any] = {}
+        if ev:
+            extra_kw["evidence_json"] = json.dumps(ev)
         row = self._add_lesson(
             clean, scope="user", source="preference", weight=5,
             status=STATUS_CONFIRMED, origin="said", signature=signature(clean) or None,
+            **extra_kw,
         )
         # v1.306.0: a switched-on "share with Build" re-renders (debounced).
         from ..profile.share import notify_changed
@@ -643,12 +664,21 @@ def _run_evidence(session_id: Any, text: str) -> dict[str, Any]:
     sid = str(session_id or "").strip()
     if not sid:
         return {}
-    return {"evidence_json": json.dumps([{
+    entry: dict[str, Any] = {
         "quote": _clip(without_secrets(text), QUOTE_CHARS),
         "at": utcnow().isoformat(),
         "where": WHERE_RUN,
         "link": f"{RUN_LINK}{sid}",
-    }])}
+    }
+    try:
+        from ..providers import egress as _egress
+
+        sc = _egress.current_scope()
+        if bool(sc.on or sc.unread):
+            entry["local_only"] = True
+    except Exception:  # noqa: BLE001 — fail closed when egress scope unreadable
+        entry["local_only"] = True
+    return {"evidence_json": json.dumps([entry])}
 
 
 def _note_evidence(row: LessonRecord) -> dict[str, Any]:
@@ -658,14 +688,16 @@ def _note_evidence(row: LessonRecord) -> dict[str, Any]:
     from .preferences import QUOTE_CHARS, WHERE_RUN
 
     link = ""
+    local_only = False
     try:
         first = (json.loads(row.evidence_json or "[]") or [{}])[0]
         if isinstance(first, dict):
             link = str(first.get("link") or "")
+            local_only = first.get("local_only") is True
     except (TypeError, ValueError, IndexError):
         link = ""
     created = getattr(row, "created_at", None)
-    out = {
+    out: dict[str, Any] = {
         "quote": _clip(row.text, QUOTE_CHARS),
         "at": created.isoformat() if created is not None else "",
         "where": WHERE_RUN,
@@ -673,6 +705,8 @@ def _note_evidence(row: LessonRecord) -> dict[str, Any]:
     }
     if link:
         out["link"] = link
+    if local_only:
+        out["local_only"] = True
     return out
 
 

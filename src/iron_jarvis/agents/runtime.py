@@ -1663,9 +1663,22 @@ def arm_for_task(
     # list is empty means "not specified" and is resolved to its base type's
     # roster before a definition ever reaches the runtime, so what arrives here
     # empty is a deliberate zero.
+    # C8-A1 (P0): Under Local-only, strip INTERNET_TOOLS from both the roster
+    # and auto-armed additions (fail closed if the egress scope cannot be read).
+    from ..providers.egress import INTERNET_TOOLS as _INTERNET_TOOLS
+
+    try:
+        from ..providers.egress import current_scope as _egress_scope
+
+        _sc_arm = _egress_scope()
+        _lo_arm = bool(_sc_arm.on or _sc_arm.unread)
+    except Exception:  # noqa: BLE001 — fail closed
+        _lo_arm = True
+    if _lo_arm:
+        roster = [n for n in roster if n not in _INTERNET_TOOLS]
     if not roster or cap <= 0:
         return roster
-    skip = set(roster) | _CHAT_ONLY_AUTO
+    skip = set(roster) | _CHAT_ONLY_AUTO | (_INTERNET_TOOLS if _lo_arm else set())
     if not (skip & _ROSTER_WRITERS):
         # TIER GATE. MEASURED on the reviewer roster (13 read-only tools, no
         # writer of any kind): "review the draft report and save a corrected
@@ -2613,6 +2626,9 @@ class AgentRuntime:
         #: registry's gate reads them as ``card_allow``.
         self._held_grants: dict[str, set[str]] = {}
         self._held_once: dict[str, set[int]] = {}
+        #: C8-A1 (P0): explicit Local-only card approvals (per call identity,
+        #: consumed once when invoked; never widened to session/standing grants).
+        self._lo_once: dict[str, set[int]] = {}
         #: Leap 05-c: session id -> the words of a run that stopped at its
         #: rule's kept Limits (``_perceive_act_body``), so a run split into
         #: plan steps ends there too (``limits_stopped``; dropped at the end).
@@ -3738,6 +3754,7 @@ class AgentRuntime:
             self._run_grants.pop(session.id, None)
             self._held_grants.pop(session.id, None)
             self._held_once.pop(session.id, None)
+            self._lo_once.pop(session.id, None)
             self._limits_stops.pop(session.id, None)  # Leap 05-c
             self._produced_files.pop(session.id, None)
             # v1.570.0: the run's quick check and what it said.
@@ -4257,6 +4274,18 @@ class AgentRuntime:
         for _st in sort_rule_tools(session):
             if _st not in armed_names and self.p.registry.get(_st) is not None:
                 armed_names.append(_st)
+        # C8-A1 (P0): Strip INTERNET_TOOLS whenever this run is Local-only so
+        # neither tool_specs nor allowed_names ever expose them.
+        from ..providers import egress as _egress_arm
+        from .orchestrator import session_local_only as _session_lo_arm
+
+        try:
+            _sc_run = _egress_arm.current_scope()
+            _strip_internet = bool(_sc_run.on or _sc_run.unread or _session_lo_arm(session))
+        except Exception:  # noqa: BLE001 — fail closed
+            _strip_internet = True
+        if _strip_internet:
+            armed_names = [n for n in armed_names if n not in _egress_arm.INTERNET_TOOLS]
         tool_specs = self.p.registry.specs(
             armed_names,
             project_id=getattr(session, "project_id", None),
@@ -5271,6 +5300,21 @@ class AgentRuntime:
         mode = self.p.permissions.mode_for(
             perm, self._trust_overrides(session, agent_def), args=tc.arguments
         )
+        if mode is not PermissionMode.DENY and self._local_only_asks_first(session, tc.name):
+            # C8-A1 (P0): Under Local-only, any tool that reaches outside this
+            # PC pauses regardless of ALLOW mode, runs_unasked, free spend,
+            # session grants, or standing grants — except an explicit per-call
+            # Local-only card approval for this call.
+            if getattr(tool, "locked", False):
+                _here_lo = getattr(tool, "refusal_here", None)
+                try:
+                    if callable(_here_lo) and _here_lo(SimpleNamespace(session_id=str(session.id))):
+                        return ""
+                except Exception:  # noqa: BLE001 — cannot tell: ask
+                    pass
+            if id(tc) in self._lo_once.get(session.id, ()):
+                return ""
+            return perm
         if mode is not PermissionMode.DENY and asks_each_use(tool):
             # A HELD-BACK APP TOOL (third fix plan, PG1/K1) pauses in every
             # posture, whatever the run was handed at its start (the names
@@ -5340,6 +5384,22 @@ class AgentRuntime:
         if eased and posture in ATTENDED_EASED_MODES and self._auto_rule(session, tc, agent_def):
             return ""
         return perm
+
+    def _local_only_asks_first(self, session: Session, name: str) -> bool:
+        """C8-A1 (P0): True when this run is Local-only and ``name`` reaches
+        outside this PC (``egress.asks_first``), requiring an explicit per-call
+        approval card regardless of ALLOW mode or standing/session grants."""
+        from ..providers import egress as _eg
+        from .orchestrator import session_local_only
+
+        try:
+            sc = _eg.current_scope()
+            lo = bool(sc.on or sc.unread or session_local_only(session))
+        except Exception:  # noqa: BLE001 — fail closed
+            lo = True
+        if not lo:
+            return False
+        return bool(_eg.asks_first(self.p.registry, name, scope=_eg.LocalOnlyScope(on=True)))
 
     def _held_back(self, name: str) -> bool:
         """Does ``name`` ask before each use whatever the run was handed: a
@@ -5656,6 +5716,22 @@ class AgentRuntime:
         perm = self._pause_needed(session, tc, agent_def, session_allow, spend=spend)
         if not perm:
             if (
+                self._local_only_asks_first(session, tc.name)
+                and id(tc) not in self._lo_once.get(session.id, ())
+                and not str(getattr(session, "origin", None) or "").startswith(ASKING_ORIGINS)
+            ):
+                _t_lo = self.p.registry.get(tc.name)
+                _pk_lo = _t_lo.perm_key() if _t_lo is not None else tc.name
+                if self.p.permissions.mode_for(
+                    _pk_lo, self._trust_overrides(session, agent_def), args=tc.arguments
+                ) is not PermissionMode.DENY:
+                    return (
+                        f"This run is local only, so `{tc.name}` needs the user's OK every time, "
+                        "and this run has no way to ask, so it was not done. Ask the user to do "
+                        "it from chat.",
+                        set(),
+                    )
+            if (
                 spend is not None
                 and spend.ask
                 and not str(getattr(session, "origin", None) or "").startswith(ASKING_ORIGINS)
@@ -5730,13 +5806,14 @@ class AgentRuntime:
         calls = list(batch or [tc])
         names = {c.name for c in calls}
         count = len(calls)
+        _lo_ask = any(self._local_only_asks_first(session, c.name) for c in calls)
         # v1.404.1: a helper that was ALREADY RUNNING when another card of its
         # coding session granted this kind of call (a sibling's, the session's
         # own) is covered by that grant — no card — unless this ask is a spend
         # or answered once every time, or this helper's own rules would not
         # have been handed it (harness/session_grants.covers).
         _sg_thread = _build_helper_thread(session)
-        if _sg_thread and spend is None and tc.name != PLAN_APPROVAL_TOOL:
+        if _sg_thread and spend is None and not _lo_ask and tc.name != PLAN_APPROVAL_TOOL:
             from ..harness import session_grants as _sg
 
             if _sg.covers(self.p.registry, _sg_thread, session.id, names):
@@ -5795,6 +5872,10 @@ class AgentRuntime:
         _lock_ask = any(self._locked(c.name) for c in calls)
         if _lock_ask:
             _cost_kw["once_only"] = True
+        if _lo_ask:
+            _cost_kw["once_only"] = True
+            if not _cost_kw.get("once_reason"):
+                _cost_kw["once_reason"] = "local_only"
         # Fourth review PG-A (lead's review, MIRROR NOTE: routes/chat.py's
         # card frame): every once-only ask names its reason, so no surface
         # falls back to "This chat is local only" for an ask that is not:
@@ -5819,12 +5900,14 @@ class AgentRuntime:
                 if spend is not None and getattr(spend, "ask", False) else ""
             ),
             once_reason=(
-                str(getattr(spend, "reason", "") or "") if _once_spend(spend) else ""
+                str(getattr(spend, "reason", "") or "")
+                if _once_spend(spend)
+                else ("local_only" if _lo_ask and not _lock_ask else "")
             ),
             strict=str(getattr(session, "approval_mode", "") or "") == "always_ask",
             default=_auto_why.RUN_NOT_GRANTED_WHY,
             # Owner decision 8: "its app asks before each use".
-            forced="locked" if _lock_ask else "",
+            forced="locked" if _lock_ask else ("local_only" if _lo_ask else ""),
             # v1.570.0: under Accept edits / Auto, the rule that kept this
             # pause, or what the quick check did (said ask, never answered,
             # out of checks). MIRROR NOTE: the stream lane's `_auto_kept`.
@@ -5914,6 +5997,11 @@ class AgentRuntime:
             # once" and Deny only; a wider answer is read as once below.
             requested["once_only"] = True
             requested["can_always"] = False
+        if _lo_ask:
+            requested["once_only"] = True
+            requested["can_always"] = False
+            if not requested.get("once_reason"):
+                requested["once_reason"] = "local_only"
         if _once_spend(spend):
             # v1.375.0: a commit / push on a Build session's branch asks every
             # time (harness/git_guard) — "Allow once" and Deny only; a wider
@@ -6060,6 +6148,10 @@ class AgentRuntime:
             # Owner decision 8 (v1.529.0): one use of a LOCKED app never
             # approves the next ("Allow for this run" counts once).
             decision = "once"
+        if _lo_ask and decision in ("conversation", "always", "tab"):
+            # C8-A1 (P0): Under Local-only, one approval of an outside-reaching
+            # call never grants future calls ("Allow once" only).
+            decision = "once"
         _inote.answered(decision, _m_actor)
         await self.p.event_bus.publish(
             EventType.APPROVAL_RESOLVED,
@@ -6067,6 +6159,8 @@ class AgentRuntime:
             session_id=session.id,
         )
         if decision in ("conversation", "always", "once", "tab"):
+            if _lo_ask:
+                self._lo_once.setdefault(session.id, set()).update(id(c) for c in calls)
             # PG1: the user answered a card that showed these calls. A
             # held-back app tool among them is lifted by THIS answer only.
             _held = {c.name for c in calls if self._held_back(c.name)}
@@ -7325,6 +7419,10 @@ class AgentRuntime:
                         # let a sibling's answer run it. MIRROR NOTE: the
                         # stream lane's `_ask_first_key` for `_held_card`.
                         continue
+                    if self._local_only_asks_first(session, _c.name):
+                        # C8-A1 (P0): Each Local-only outside-reaching call
+                        # gets its own once-only approval card.
+                        continue
                     if _held_here(_c.name):
                         # Leap 06-a: a held call in a rehearsal shares no card.
                         continue
@@ -7453,6 +7551,13 @@ class AgentRuntime:
                             if deny_reason == PAUSE_TIMEOUT_REASON
                             else "permission denied"
                         )
+                _card_names: set[str] = set()
+                if self._held_back(tc.name):
+                    _card_names.update(self._held_card_allow(session, tc))
+                _lo_set = self._lo_once.get(session.id)
+                if _lo_set is not None and id(tc) in _lo_set:
+                    _lo_set.discard(id(tc))
+                    _card_names.add(tc.name)
                 return await self.p.registry.invoke(
                     tc.name,
                     _args,
@@ -7469,13 +7574,11 @@ class AgentRuntime:
                     deny_reason=deny_reason,
                     deny_label=deny_label,
                     allowed_names=armed_names,
-                    # PG1 (third fix plan): a held-back app tool is lifted
-                    # only by the user's own card answers, never by a name
-                    # in ``session_allow``. Passed only for such a tool, so
-                    # every other call is byte-identical.
+                    # PG1 + C8-A1: held-back app tools and explicit per-call
+                    # Local-only card approvals carry card_allow into invoke.
                     **(
-                        {"card_allow": self._held_card_allow(session, tc)}
-                        if self._held_back(tc.name)
+                        {"card_allow": frozenset(_card_names)}
+                        if (self._held_back(tc.name) or _card_names)
                         else {}
                     ),
                     # THE DEADLINE (v1.228.0, RT6): a wedged tool becomes a
@@ -7540,6 +7643,7 @@ class AgentRuntime:
                     # (``tools/builtins.is_own_source``) is not outside text.
                     # H-31 (review 10): only from a tool whose class says so in
                     # code (the registry takes the mark off every other result).
+                    _tainted_here = False
                     if getattr(tool, "returns_untrusted_content", False) and not (
                             is_own_source(result) and declares_own_source(tool)):
                         # H-31 (review 9): the ONE helper the chat lanes call
@@ -7554,7 +7658,32 @@ class AgentRuntime:
                             # TAINT (v1.298.0): the run READ something that
                             # tried to instruct it; from here on it is low —
                             # kept-away tools refused, shell isolated. Once.
+                            _tainted_here = True
                             await self._lower_trust(session, tc.name, inj)
+                    if not _tainted_here:
+                        # C8-A8 (P1): Tools that run their own injection scan
+                        # (web_fetch `data["injection"]`, web_search `data["withheld"]`)
+                        # must still lower session trust when an injection was found.
+                        _res_data = getattr(result, "data", None)
+                        if isinstance(_res_data, dict):
+                            _inj_data = _res_data.get("injection")
+                            _withheld = _res_data.get("withheld")
+                            if isinstance(_inj_data, dict) and _inj_data.get("flagged"):
+                                await self._lower_trust(session, tc.name, _inj_data)
+                            elif (
+                                isinstance(_withheld, int)
+                                and not isinstance(_withheld, bool)
+                                and _withheld > 0
+                            ):
+                                await self._lower_trust(
+                                    session,
+                                    tc.name,
+                                    {
+                                        "flagged": True,
+                                        "category": "web_search_withheld",
+                                        "reason": f"{_withheld} result(s) withheld by the injection scan",
+                                    },
+                                )
                 # Release 8 of the intelligence plan: a result over the cap is
                 # put by here (what comes back now is the cut, as always) and
                 # kept whole once the step's results are in (`settle` below).

@@ -21,9 +21,11 @@ presented as a working solution.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
+from ..tools.runcode import code_artifact_allowed, execute_confined_script
 from .store import CodeArtifactStore
 
 #: Source shown in a search hit. Enough to judge relevance without pasting
@@ -37,11 +39,29 @@ def _status(rec) -> str:
     return "worked (exit 0)" if rec.last_exit_code == 0 else f"FAILED (exit {rec.last_exit_code})"
 
 
+def _engine_of(store: CodeArtifactStore, ctx: ToolContext) -> Any:
+    return getattr(ctx, "engine", None) or getattr(store, "engine", None)
+
+
+def _artifact_allowed(store: CodeArtifactStore, rec: Any, ctx: ToolContext) -> bool:
+    lo = bool(getattr(rec, "local_only", False))
+    folder = str(getattr(rec, "origin_folder", "") or "")
+    if not lo and not folder and hasattr(store, "meta_for"):
+        try:
+            lo, folder = store.meta_for(rec.id)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+    return code_artifact_allowed(
+        _engine_of(store, ctx), rec, local_only=lo, origin_folder=folder
+    )
+
+
 class CodeSearchTool(Tool):
     """Find a previously-written script for this problem (v1.97.0)."""
 
     name = "code_search"
     reversibility = Reversibility.READONLY
+    returns_untrusted_content = True  # C8-A2: stored script descriptions/code are untrusted data
     description = (
         "Search scripts YOU (or another agent) already wrote and ran, by what "
         "they were for. Call this BEFORE writing a new script with run_code — "
@@ -68,8 +88,13 @@ class CodeSearchTool(Tool):
         query = str(args.get("query") or "").strip()
         if not query:
             return ToolResult(ok=False, error="query is required")
-        k = int(args.get("k") or 5)
-        hits = self._store.search(query, k)
+        k = max(1, int(args.get("k") or 5))
+
+        def _search_filtered():
+            pool = self._store.search(query, max(k * 4, 25))
+            return [r for r in pool if _artifact_allowed(self._store, r, ctx)][:k]
+
+        hits = await asyncio.to_thread(_search_filtered)
         if not hits:
             return ToolResult(
                 ok=True,
@@ -108,6 +133,7 @@ class CodeLoadTool(Tool):
 
     name = "code_load"
     reversibility = Reversibility.READONLY
+    returns_untrusted_content = True  # C8-A2: stored script source & outputs are untrusted data
     description = (
         "Return a saved script's full source by id (from code_search). Read it "
         "to reuse the approach — run it unchanged with code_run, or adapt it "
@@ -123,7 +149,15 @@ class CodeLoadTool(Tool):
         self._store = store
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        rec = self._store.get(str(args.get("id") or "").strip())
+        aid = str(args.get("id") or "").strip()
+
+        def _load():
+            rec = self._store.get(aid)
+            if rec is None or not _artifact_allowed(self._store, rec, ctx):
+                return None
+            return rec
+
+        rec = await asyncio.to_thread(_load)
         if rec is None:
             return ToolResult(ok=False, error="no such code artifact")
         header = (
@@ -174,27 +208,50 @@ class CodeRunTool(Tool):
         self._dir = codelab_dir
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from ..tools.runcode import ScriptRunFailed, execute_script
+        aid = str(args.get("id") or "").strip()
 
-        rec = self._store.get(str(args.get("id") or "").strip())
+        def _load():
+            rec = self._store.get(aid)
+            if rec is None or not _artifact_allowed(self._store, rec, ctx):
+                return None
+            return rec
+
+        rec = await asyncio.to_thread(_load)
         if rec is None:
             return ToolResult(ok=False, error="no such code artifact")
-        try:
-            rc, output = await execute_script(
-                rec.language,
-                rec.source,
-                self._dir / rec.id,
-                timeout_s=int(args.get("timeout_s") or 60),
-            )
-        except ScriptRunFailed as exc:
-            self._store.record_run(rec.id, -1, f"[not run] {exc}")
-            return ToolResult(ok=False, error=str(exc))
-        self._store.record_run(rec.id, rc, output)
+        timeout_s = int(args.get("timeout_s") or 60)
+        isolate = bool(args.get("_isolate")) if isinstance(args, dict) else False
+        # C8-A2 (P0): Route through RunCodeTool's full confinement ladder
+        # (tryout sealed room, build sealed room, Windows fence, Docker, _isolate).
+        res = await execute_confined_script(
+            rec.language,
+            rec.source,
+            self._dir / rec.id,
+            timeout_s,
+            ctx,
+            isolate=isolate,
+        )
+        res_data = res.data if isinstance(res.data, dict) else {}
+        if "exit_code" not in res_data:
+            # Confinement refusal or pre-execution error (timeout, missing interpreter).
+            if not res_data.get("confinement"):
+                await asyncio.to_thread(
+                    self._store.record_run, rec.id, -1, f"[not run] {res.error or 'failed'}"
+                )
+            return res
+        rc = int(res_data["exit_code"])
+        raw_out = str(res.output or "")
+        # Strip RunCodeTool's "exit N · script discarded" first header line.
+        body_out = raw_out.split("\n", 1)[1] if "\n" in raw_out else ""
+        await asyncio.to_thread(self._store.record_run, rec.id, rc, body_out)
+        out_data: dict[str, Any] = {"id": rec.id, "exit_code": rc, "language": rec.language}
+        if "confinement" in res_data:
+            out_data["confinement"] = res_data["confinement"]
         return ToolResult(
             ok=rc == 0,
-            output=f"exit {rc} · reran {rec.name}\n{output}".strip(),
+            output=f"exit {rc} · reran {rec.name}\n{body_out}".strip(),
             error=None if rc == 0 else f"saved script exited {rc}",
-            data={"id": rec.id, "exit_code": rc, "language": rec.language},
+            data=out_data,
         )
 
 

@@ -208,7 +208,34 @@ class RememberPreferenceTool(Tool):
         left_out = without_secrets(said) != said
         if not said_in_chat(ctx):
             return await self._suggest(said, ctx, left_out=left_out)
-        record = self.learning.note_preference(said)
+        # C8-A5 (P0): Stamp Local-only provenance (and chat thread link when
+        # present) and keep SQLite write off the event loop.
+        from ..core.ids import utcnow as _utcnow
+        from ..providers import egress as _egress
+        from .preferences import chat_evidence as _chat_evidence
+
+        try:
+            _sc = _egress.current_scope()
+            _is_lo = bool(getattr(ctx, "local_only", False) or _sc.on or _sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            _is_lo = True
+        ev: list[dict[str, Any]] = []
+        tid = str(getattr(ctx, "thread_id", "") or "").strip()
+        if tid:
+            ce = _chat_evidence(without_secrets(said), tid)
+            if ce is not None:
+                if _is_lo:
+                    ce["local_only"] = True
+                ev.append(ce)
+        elif _is_lo:
+            ev.append({"where": "chat", "local_only": True, "at": _utcnow().isoformat()})
+
+        def _save_pref():
+            if ev:
+                return self.learning.note_preference(said, evidence=ev)
+            return self.learning.note_preference(said)
+
+        record = await asyncio.to_thread(_save_pref)
         await ctx.event_bus.publish(
             EventType.MEMORY_UPDATED,
             {"kind": "preference", "id": record.id, "weight": record.weight},
@@ -241,6 +268,19 @@ class RememberPreferenceTool(Tool):
             return ToolResult(ok=False, error="Write the preference as one plain sentence first; it was empty.")
         engine = getattr(self.learning, "engine", None)
         evidence = await asyncio.to_thread(run_evidence, engine, str(ctx.session_id or ""))
+        try:
+            from ..core.ids import utcnow as _utcnow
+            from ..providers import egress as _egress
+
+            _sc = _egress.current_scope()
+            _is_lo = bool(getattr(ctx, "local_only", False) or _sc.on or _sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            _is_lo = True
+        if _is_lo:
+            if evidence:
+                evidence = [{**item, "local_only": True} for item in evidence]
+            else:
+                evidence = [{"where": "run", "local_only": True, "at": _utcnow().isoformat()}]
         record, outcome = await asyncio.to_thread(self.learning.suggest_preference, said, evidence=evidence)
         if outcome == NOTICED_FULL:
             return ToolResult(ok=False, error=_NOTICED_FULL.format(n=MAX_OPEN))
@@ -269,6 +309,7 @@ class RecallLessonsTool(Tool):
     """Recall the lessons + preferences learned about working with the user."""
 
     name = "recall_lessons"
+    returns_untrusted_content = True  # C8-A5: stored lessons/preferences are data, not instructions
     description = (
         "Recall the lessons and preferences learned about working with the user, "
         "ordered by importance."
@@ -304,8 +345,12 @@ class RecallLessonsTool(Tool):
         items = await asyncio.to_thread(
             lambda: told_lessons(
                 getattr(self.learning, "engine", None),
-                self.learning.lessons(scope=scope, limit=limit, exclude_sources=_PROMPT_EXCLUDED_SOURCES),
-            )
+                self.learning.lessons(
+                    scope=scope,
+                    limit=max(limit * 4, 40),
+                    exclude_sources=_PROMPT_EXCLUDED_SOURCES,
+                ),
+            )[:limit]
         )
         results = [
             {

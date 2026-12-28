@@ -380,9 +380,13 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/ltm/append")
     def ltm_append(body: LTMAppend) -> dict[str, Any]:
+        from ...detections.redact import mask as _redact_mask
+
         try:
             src = body.source or d.platform.ltm.default_source()
-            ref = d.platform.ltm.append(body.title, body.content, source=src)
+            safe_title = str(_redact_mask(body.title))
+            safe_content = str(_redact_mask(body.content))
+            ref = d.platform.ltm.append(safe_title, safe_content, source=src)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That note could not be saved.", exc))
         return {"ref": ref, "source": src}
@@ -439,17 +443,20 @@ def register(app: FastAPI, d) -> None:
                 status_code=422,
                 detail="no extractable text in document (scanned image PDF?)",
             )
-        title = body.title.strip() or _Path(safe_name).stem
+        from ...detections.redact import mask as _redact_mask
+
+        title = str(_redact_mask(body.title.strip() or _Path(safe_name).stem))
+        safe_markdown = str(_redact_mask(markdown))
         try:
             src = body.source or d.platform.ltm.default_source()
-            ref = d.platform.ltm.append(title, markdown, source=src)
+            ref = d.platform.ltm.append(title, safe_markdown, source=src)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That document could not be added to memory.", exc))
         return {
             "ref": ref,
             "source": src,
             "title": title,
-            "chars": len(markdown),
+            "chars": len(safe_markdown),
         }
 
     @app.get("/ltm/browse")

@@ -1417,6 +1417,37 @@ class ToolRegistry:
             if _no_phone:
                 deny_reason, deny_label = _no_phone, "held for your PC"
 
+        # C8-A1 (P0): Local-only fail-closed gate for INTERNET_TOOLS (web_search,
+        # web_fetch, delegate_remote, pixio_*). Refused through the standard deny
+        # path so every blocked call is ledgered and never executes.
+        if not deny_reason:
+            from ..providers.egress import INTERNET_TOOLS as _INTERNET_TOOLS
+
+            if name in _INTERNET_TOOLS:
+                _lo_internet = bool(getattr(ctx, "local_only", False))
+                _lo_unread = False
+                if not _lo_internet:
+                    try:
+                        from ..providers.egress import current_scope as _egress_scope
+
+                        _sc = _egress_scope()
+                        _lo_internet = bool(_sc.on or _sc.unread)
+                        _lo_unread = bool(_sc.unread)
+                    except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
+                        _lo_internet = True
+                        _lo_unread = True
+                if _lo_internet:
+                    if _lo_unread:
+                        deny_reason = (
+                            f"Whether this conversation is local only could not be read, "
+                            f"so `{name}` was not run."
+                        )
+                    else:
+                        deny_reason = (
+                            f"This conversation is local only, so `{name}` was not run."
+                        )
+                    deny_label = "local only"
+
         # Plug-in plan P1b + P6: ONE authoritative gate for per-project switches
         # and reach / Local-only boundaries. Refusals go through the standard
         # deny path below so every blocked call is recorded in the ledger.
@@ -1455,7 +1486,8 @@ class ToolRegistry:
                             try:
                                 from ..providers.egress import current_scope as _egress_scope
 
-                                _is_local_only = bool(_egress_scope().on)
+                                _sc_reach = _egress_scope()
+                                _is_local_only = bool(_sc_reach.on or _sc_reach.unread)
                             except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
                                 _is_local_only = True
                         _reach_deny = await asyncio.to_thread(
@@ -1478,7 +1510,8 @@ class ToolRegistry:
                         try:
                             from ..providers.egress import current_scope as _egress_scope
 
-                            _is_local_only = bool(_egress_scope().on)
+                            _sc_script = _egress_scope()
+                            _is_local_only = bool(_sc_script.on or _sc_script.unread)
                         except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
                             _is_local_only = True
                     _script_deny, _script_label = await asyncio.to_thread(
