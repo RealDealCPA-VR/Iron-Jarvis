@@ -45,6 +45,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { get, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { ENDPOINT_CHIP, ENDPOINT_CHIP_BUTTON } from "@/components/connections/endpointChip";
 
@@ -282,11 +283,15 @@ function SourceDot({ mark }: { mark: SourceMark }) {
 
 /** GET the envelope; reload() refetches (probe completion calls it). */
 function useEnvelope(provider: string, model: string) {
+  const epoch = useDaemonEpoch();
   const [data, setData] = useState<EnvelopeData | null>(null);
   const [gen, setGen] = useState(0);
   const reload = useCallback(() => setGen((g) => g + 1), []);
   useEffect(() => {
-    if (!provider || !model) return;
+    if (!provider || !model) {
+      setData(null);
+      return;
+    }
     let cancelled = false;
     get<EnvelopeData>(envelopeUrl(provider, model))
       .then((d) => {
@@ -300,7 +305,7 @@ function useEnvelope(provider: string, model: string) {
     return () => {
       cancelled = true;
     };
-  }, [provider, model, gen]);
+  }, [provider, model, gen, epoch]);
   return { data, reload };
 }
 
@@ -455,6 +460,7 @@ function effectiveWindowWords(source: string): string {
  * on an endpoint row surfaces its result here.
  */
 export function MeasuredEndpoints({ entries }: { entries: MeasuredEntry[] }) {
+  const epoch = useDaemonEpoch();
   const [results, setResults] = useState<Record<string, EnvelopeData>>({});
   const [gen, setGen] = useState(0);
   const reload = useCallback(() => setGen((g) => g + 1), []);
@@ -499,7 +505,7 @@ export function MeasuredEndpoints({ entries }: { entries: MeasuredEntry[] }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entriesKey, gen]);
+  }, [entriesKey, gen, epoch]);
 
   const shown = entries.filter((e) =>
     isStoredProfile(results[`${e.provider}\u0000${e.model}`]),
@@ -786,7 +792,31 @@ export function EnvelopeRowControls({
   // The profile's provenance the moment Measure was pressed — the poll below
   // compares against it to notice a completed probe without the WS event.
   const baselineRef = useRef<{ source: string | null; probedAt: string | null } | null>(null);
+  const measuringRef = useRef(false);
+  const mountedRef = useRef(true);
+  const key = `${provider}\u0000${model}`;
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const prevKeyRef = useRef(key);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === key) return;
+    prevKeyRef.current = key;
+    measuringRef.current = false;
+    setMeasuring(false);
+    setError(null);
+    baselineRef.current = null;
+  }, [key]);
+
   const onCompleted = useCallback(() => {
+    measuringRef.current = false;
     setMeasuring(false);
     setError(null);
     reload();
@@ -801,13 +831,16 @@ export function EnvelopeRowControls({
   // wrote its result), and after 3 minutes give up loudly with an honest note
   // instead of spinning forever.
   useVisibleInterval(() => {
+    const startedKey = keyRef.current;
     void (async () => {
       try {
         const d = await get<EnvelopeData>(envelopeUrl(provider, model));
+        if (!mountedRef.current || keyRef.current !== startedKey) return;
         const p = d?.profile;
         if (!p) return;
         const base = baselineRef.current;
         if (p.source !== base?.source || (p.probed_at ?? null) !== base?.probedAt) {
+          measuringRef.current = false;
           setMeasuring(false);
           setError(null);
           reload();
@@ -820,6 +853,7 @@ export function EnvelopeRowControls({
   useEffect(() => {
     if (!measuring) return;
     const to = setTimeout(() => {
+      measuringRef.current = false;
       setMeasuring(false);
       setError("Measuring finished or timed out. Refresh to see the latest.");
       reload();
@@ -832,6 +866,9 @@ export function EnvelopeRowControls({
   if (!model) return null;
 
   async function measure() {
+    if (measuringRef.current || measuring) return;
+    measuringRef.current = true;
+    const startedKey = keyRef.current;
     setError(null);
     baselineRef.current = {
       source: data?.profile?.source ?? null,
@@ -842,11 +879,13 @@ export function EnvelopeRowControls({
       await post(`${envelopeUrl(provider, model)}/probe`);
       // Started — stay in the measuring state until the completion event.
     } catch (err) {
+      if (!mountedRef.current || keyRef.current !== startedKey) return;
       if (err instanceof ApiError && err.status === 409) {
         // A probe IS already running — say so, and keep the measuring state
         // honest (the completion event will clear it).
         setError(err.message);
       } else {
+        measuringRef.current = false;
         setMeasuring(false);
         setError(err instanceof ApiError ? err.message : String(err));
       }

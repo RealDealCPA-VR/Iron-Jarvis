@@ -120,6 +120,7 @@ function ChangeRow({
   onOpen,
   armed,
   busy,
+  disabled = false,
   onUndo,
   place,
 }: {
@@ -130,6 +131,7 @@ function ChangeRow({
   onOpen: () => void;
   armed: boolean;
   busy: boolean;
+  disabled?: boolean;
   onUndo: () => void;
   /** 40-c review: as it happened, the change's chat or run by name, linked
    *  (By place already names it in the section's head). */
@@ -191,7 +193,7 @@ function ChangeRow({
             <button
               type="button"
               data-testid="day-change-undo"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={onUndo}
               className={`inline-flex items-center gap-1 text-[12px] disabled:opacity-50 ${
                 armed ? "font-medium text-tone-warn" : "text-zinc-400 hover:text-zinc-100"
@@ -282,6 +284,10 @@ export function DayRewind({
   const [failed, setFailed] = useState<string | null>(null);
   const seq = useRef(0);
   const mountedRef = useRef(true);
+  const undoingRef = useRef(false);
+  const viewKey = `${date}|${order}`;
+  const viewKeyRef = useRef(viewKey);
+  viewKeyRef.current = viewKey;
   const errorRef = useRef<string | null>(error);
   errorRef.current = error;
   const dayRef = useRef<DayChanges | null>(day);
@@ -311,6 +317,9 @@ export function DayRewind({
     }
   }, [date, order]);
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   const lastSeen = useRef<string | null>(null);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -319,6 +328,8 @@ export function DayRewind({
     setError(null);
     setTicked(new Set());
     setOpened(new Set());
+    setArmed(null);
+    setConfirming(false);
     setResult(null);
     setFailed(null);
     // 40-c review: a new day or view is read here; only what arrives after
@@ -411,40 +422,51 @@ export function DayRewind({
     });
 
   async function putBack(ids: string[]) {
+    const startKey = viewKeyRef.current;
     setFailed(null);
     setResult(null);
     try {
       const out = await undoMany(ids);
+      if (!mountedRef.current || viewKeyRef.current !== startKey) return;
       setResult(out);
       setTicked(new Set());
     } catch (e: unknown) {
+      if (!mountedRef.current || viewKeyRef.current !== startKey) return;
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
-      await load();
+      if (mountedRef.current) await loadRef.current();
     }
   }
 
   async function undoOne(id: string) {
+    if (undoingRef.current) return;
     if (armed !== id) {
       setArmed(id);
       return;
     }
+    undoingRef.current = true;
     setArmed(null);
     setUndoing(id);
     try {
       await putBack([id]);
     } finally {
-      setUndoing(null);
+      undoingRef.current = false;
+      if (mountedRef.current) setUndoing(null);
     }
   }
 
   async function undoPicked() {
+    if (undoingRef.current) return;
+    undoingRef.current = true;
     setUndoing("many");
     try {
       await putBack(picked.map((c) => c.id));
     } finally {
-      setUndoing(null);
-      setConfirming(false);
+      undoingRef.current = false;
+      if (mountedRef.current) {
+        setUndoing(null);
+        setConfirming(false);
+      }
     }
   }
 
@@ -570,6 +592,7 @@ export function DayRewind({
                       onOpen={() => toggleOpen(c.id)}
                       armed={armed === c.id}
                       busy={undoing === c.id}
+                      disabled={undoing !== null}
                       onUndo={() => void undoOne(c.id)}
                       place={{ name: e.place, href: e.href }}
                     />
@@ -650,6 +673,7 @@ export function DayRewind({
                     onOpen={() => toggleOpen(c.id)}
                     armed={armed === c.id}
                     busy={undoing === c.id}
+                    disabled={undoing !== null}
                     onUndo={() => void undoOne(c.id)}
                   />
                 ))}

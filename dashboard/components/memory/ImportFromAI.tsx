@@ -104,6 +104,23 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
   const [distilled, setDistilled] = useState(false);
   const [prompt, setPrompt] = useState(FALLBACK_PROMPT);
   const [promptOpen, setPromptOpen] = useState(false);
+  const busyRef = useRef(false);
+  const importingRef = useRef(false);
+  const previewSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -131,15 +148,22 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
   async function copyPrompt() {
     try {
       await navigator.clipboard.writeText(prompt);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 2000);
     } catch {
       /* clipboard unavailable — the text is visible to select manually */
     }
   }
 
   async function previewPaste() {
-    if (!pasteText.trim() || busy) return;
+    if (!pasteText.trim() || busyRef.current || busy) return;
+    busyRef.current = true;
+    const seq = ++previewSeqRef.current;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -148,19 +172,26 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
         text: pasteText,
         provider,
       });
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       applyPreview(out);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current && seq === previewSeqRef.current) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function previewFile(f: File) {
     if (f.size > MAX_EXPORT_MB * 1024 * 1024) {
-      setError(`That file is over ${MAX_EXPORT_MB} MB — export archives should be far smaller.`);
+      setError(`That file is over ${MAX_EXPORT_MB} MB. Export archives should be far smaller.`);
       return;
     }
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const seq = ++previewSeqRef.current;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -179,21 +210,26 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
         path: up.path,
         provider,
       });
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       applyPreview(out);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current && seq === previewSeqRef.current) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   }
 
   async function importChecked() {
-    if (!candidates || importing) return;
+    if (importingRef.current || !candidates || importing) return;
     const entries = candidates
       .filter((_, i) => checked[i])
       .map((c) => ({ text: c.text, category: c.category ?? "", date: c.date ?? "" }));
     if (entries.length === 0) return;
+    importingRef.current = true;
     setImporting(true);
     setError(null);
     try {
@@ -201,18 +237,20 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
         "/memory/import/commit",
         { entries, provider },
       );
+      if (!mountedRef.current) return;
       setOk(
         `Imported ${out.added} memor${out.added === 1 ? "y" : "ies"} into ` +
-          `“${out.source}” — recall and the memory graph see them now.`,
+          `“${out.source}”. Recall and the memory graph see them now.`,
       );
       setCandidates(null);
       setChecked([]);
       setPasteText("");
       onImported?.();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setImporting(false);
+      importingRef.current = false;
+      if (mountedRef.current) setImporting(false);
     }
   }
 
@@ -244,9 +282,9 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
 
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
             <p className="text-[12px] text-zinc-400">
-              1 · Ask it to export what it remembers — paste this prompt there
+              1 · Ask it to export what it remembers: paste this prompt there
               (it returns memories by category: Instructions, Identity, Career,
-              Projects, Preferences — dated, your words preserved):
+              Projects, Preferences, dated with your words preserved):
             </p>
             <div className="mt-1.5 flex items-start gap-2">
               <div className="min-w-0 flex-1">
@@ -319,7 +357,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
                 onClick={() => fileRef.current?.click()}
                 disabled={busy}
                 className="btn-ghost px-2.5 py-1.5 text-[12px] disabled:opacity-50"
-                title="ChatGPT/Claude data-export zip or Google Takeout — distilled by a real model"
+                title="ChatGPT/Claude data-export zip or Google Takeout, distilled by a real model"
               >
                 <FileUp size={13} /> Upload a data export
               </button>
@@ -331,7 +369,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <p className="text-[12.5px] text-zinc-300">
                   {candidates.length} memor{candidates.length === 1 ? "y" : "ies"} found
-                  {distilled ? " (distilled from the export)" : ""} — untick anything
+                  {distilled ? " (distilled from the export)" : ""}. Untick anything
                   you don&apos;t want kept:
                 </p>
                 <div className="flex gap-2 text-[11.5px]">

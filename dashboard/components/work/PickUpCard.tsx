@@ -65,6 +65,7 @@ import { ArrowRight, ChevronDown, ChevronRight, MoreHorizontal, X } from "lucide
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { useComposerEmpty } from "@/components/chat/NextStepBox";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { ComposerStore } from "@/lib/composerStore";
 import { couldnt, failureOf, serverSentence, type FailureLike } from "@/lib/loadFailed";
 import {
@@ -293,6 +294,7 @@ export function PickUpCard({
    *  sent. */
   continueOnRead?: (folder: string) => ContinueAsk | null;
 }) {
+  const epoch = useDaemonEpoch();
   const place = (folder ?? "").trim();
   const [read, setRead] = useState<Read>({ state: "idle" });
   const [nonce, setNonce] = useState(0);
@@ -307,6 +309,19 @@ export function PickUpCard({
   const sendingRef = useRef(false);
   const itemBusyRef = useRef(false);
   const alive = useRef(true);
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  const readStateRef = useRef(read.state);
+  readStateRef.current = read.state;
+  const seenEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (placeRef.current && readStateRef.current === "failed") {
+      setNonce((n) => n + 1);
+    }
+  }, [epoch]);
   // 04-c: the folder whose first read was already offered to `continueOnRead`,
   // and, when that ask sent nothing, what the card says about it.
   const askedFor = useRef("");
@@ -470,6 +485,7 @@ export function PickUpCard({
   async function answer(id: string, what: Answer) {
     if (itemBusyRef.current) return;
     itemBusyRef.current = true;
+    const startedPlace = placeRef.current;
     setItemBusy(id);
     setItemProblem(null);
     setMenuFor(null);
@@ -479,17 +495,17 @@ export function PickUpCard({
         what === "reopen" ? undefined : { how: what },
       );
       const got = res?.item;
-      if (got && typeof got.status === "string" && alive.current) {
+      if (got && typeof got.status === "string" && alive.current && placeRef.current === startedPlace) {
         const next = {
           status: got.status,
           how: typeof got.how === "string" ? got.how : undefined,
           closed_at: typeof got.closed_at === "string" ? got.closed_at : null,
         };
-        setRead((r) => (r.state === "card" && r.folder === place ? { ...r, card: afterAnswer(r.card, id, next) } : r));
+        setRead((r) => (r.state === "card" && r.folder === startedPlace ? { ...r, card: afterAnswer(r.card, id, next) } : r));
       }
     } catch (e: unknown) {
       const error = failureOf(e);
-      if (alive.current)
+      if (alive.current && placeRef.current === startedPlace)
         setItemProblem(serverSentence(error) ? `${PICK_UP_CHANGE_FAILED}: ${error.message}` : couldnt("change that item", error));
     } finally {
       itemBusyRef.current = false;

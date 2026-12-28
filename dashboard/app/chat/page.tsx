@@ -13919,6 +13919,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             }}
             onFocus={(e) => e.currentTarget.select()}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void endTitleRename(true, true);
@@ -15350,6 +15351,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           value={renameDraft}
                           onChange={(e) => setRenameDraft(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             if (e.key === "Enter") {
                               e.preventDefault();
                               void renameThread(t.id, renameDraft);

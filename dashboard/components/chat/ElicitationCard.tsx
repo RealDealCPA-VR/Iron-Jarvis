@@ -30,7 +30,7 @@
 // has a pick offers a quiet "Clear choice", so it can be left unanswered
 // again, as the menu's "Choose…" row allowed.
 
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { Button, LoaderInline } from "@/components/ui";
 import { choiceLetter, letteredField } from "@/lib/letteredChoices";
@@ -231,6 +231,12 @@ function LetteredChoices({
   );
 }
 
+function initialValuesFor(fields: McpField[]): Record<string, Value> {
+  const v: Record<string, Value> = {};
+  for (const f of fields) v[f.name] = initialValue(f);
+  return v;
+}
+
 export function ElicitationCard({
   ask,
   onAnswer,
@@ -242,18 +248,38 @@ export function ElicitationCard({
    *  dock's own card — so no border or tint of its own. */
   docked?: boolean;
 }) {
-  const [values, setValues] = useState<Record<string, Value>>(() => {
-    const v: Record<string, Value> = {};
-    for (const f of ask.fields) v[f.name] = initialValue(f);
-    return v;
-  });
+  const [values, setValues] = useState<Record<string, Value>>(() => initialValuesFor(ask.fields));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Action | "">("");
   const [answered, setAnswered] = useState<McpOutcome | null>(null);
+  const busyRef = useRef<Action | "">("");
+  const reqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevAskIdRef = useRef(ask.id);
   const known = useMemo(() => new Set(ask.fields.map((f) => f.name)), [ask.fields]);
   // v1.348.0: the one choice field drawn as lettered rows (null = menus).
   const lettered = useMemo(() => letteredField(ask.fields), [ask.fields]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAskIdRef.current === ask.id) return;
+    prevAskIdRef.current = ask.id;
+    reqIdRef.current += 1;
+    busyRef.current = "";
+    setValues(initialValuesFor(ask.fields));
+    setErrors({});
+    setError(null);
+    setBusy("");
+    setAnswered(null);
+  }, [ask.id, ask.fields]);
 
   // The daemon's word (mcp_resolved, or the turn ending) wins over ours.
   const outcome: McpOutcome | null = ask.outcome ?? answered;
@@ -261,7 +287,7 @@ export function ElicitationCard({
   const who = ask.pack || "An app";
 
   async function answer(action: Action) {
-    if (busy || closed) return;
+    if (busyRef.current || busy || closed) return;
     setError(null);
     let content: Record<string, unknown> | undefined;
     if (action === "accept") {
@@ -272,6 +298,8 @@ export function ElicitationCard({
         return;
       }
     }
+    busyRef.current = action;
+    const reqId = ++reqIdRef.current;
     setErrors({});
     setBusy(action);
     let res: AnswerResult;
@@ -280,6 +308,8 @@ export function ElicitationCard({
     } catch (e) {
       res = { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    if (!mountedRef.current || reqId !== reqIdRef.current) return;
+    busyRef.current = "";
     setBusy("");
     if (res.ok) {
       setAnswered(action);

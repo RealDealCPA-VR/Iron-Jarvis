@@ -110,30 +110,56 @@ function ModelRow({
   const [size, setSize] = useState<DownloadSize | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const nodeRef = useRef(node);
+  nodeRef.current = node;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSize(null);
+    setErr("");
+  }, [node]);
 
   async function askSize() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const startedNode = nodeRef.current;
     setBusy(true);
     setErr("");
     try {
-      setSize(await readSize(node, m.model));
+      const next = await readSize(startedNode, m.model);
+      if (mountedRef.current && nodeRef.current === startedNode) setSize(next);
     } catch (e) {
-      setErr(errorWords(e));
+      if (mountedRef.current && nodeRef.current === startedNode) setErr(errorWords(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function start() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const startedNode = nodeRef.current;
     setBusy(true);
     setErr("");
     try {
-      const d = await startDownload(node, m.model);
-      setSize(null);
+      const d = await startDownload(startedNode, m.model);
+      if (!mountedRef.current) return;
+      if (nodeRef.current === startedNode) setSize(null);
       if (d) onStarted(d);
     } catch (e) {
-      setErr(errorWords(e));
+      if (mountedRef.current && nodeRef.current === startedNode) setErr(errorWords(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -254,58 +280,79 @@ function InstalledRow({
   const [chats, setChats] = useState<ChatChoice[] | null>(null);
   const [chat, setChat] = useState("");
   const [trying, setTrying] = useState<TryCardStart | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function openTry() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("chats");
     setErr("");
     setSaid("");
     try {
       const list = await readRecentChats();
+      if (!mountedRef.current) return;
       setChats(list);
       setChat(list[0]?.id ?? "");
     } catch (e) {
-      setErr(errorWords(e));
+      if (mountedRef.current) setErr(errorWords(e));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
   async function runTry() {
-    if (!chat) return;
+    if (busyRef.current || !chat) return;
+    busyRef.current = true;
     setBusy("try");
     setErr("");
     try {
       const t = await startTry(chat, { node, model: m.id });
+      if (!mountedRef.current) return;
       if (t) {
         setTrying({ id: t.id, thread_id: t.thread_id, name: t.name, server: t.server, choice: t.choice, total: t.total });
         setChats(null);
       }
     } catch (e) {
-      setErr(errorWords(e));
+      if (mountedRef.current) setErr(errorWords(e));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
   async function act(kind: "load" | "unload" | "card" | "remove") {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(kind);
     setErr("");
     setSaid("");
     try {
       if (kind === "card") {
-        setCard(await readRemoveCard(node, m.id));
+        const nextCard = await readRemoveCard(node, m.id);
+        if (mountedRef.current) setCard(nextCard);
         return;
       }
       const out =
         kind === "load" ? await loadModel(node, m.id) : kind === "unload" ? await unloadModel(node, m.id) : await removeModel(node, m.id);
+      if (!mountedRef.current) return;
       setCard(null);
       if (kind === "remove") onRemoved(out.words);
       else setSaid(out.words);
       onChanged();
     } catch (e) {
-      setErr(errorWords(e));
+      if (mountedRef.current) setErr(errorWords(e));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
@@ -470,6 +517,7 @@ export function ModelLibrary() {
   const asked = useRef(0);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const downloadsSeqRef = useRef(0);
   const nodeRef = useRef(node);
   nodeRef.current = node;
   const viewRef = useRef<LibraryView | null>(view);
@@ -482,6 +530,8 @@ export function ModelLibrary() {
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      downloadsSeqRef.current += 1;
+      asked.current += 1;
     };
   }, []);
 
@@ -498,11 +548,24 @@ export function ModelLibrary() {
     }
   }, []);
 
+  const loadDownloads = useCallback(() => {
+    const seq = ++downloadsSeqRef.current;
+    readDownloads()
+      .then((list) => {
+        if (mountedRef.current && seq === downloadsSeqRef.current) setDownloads(list);
+      })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     void load(node);
   }, [load, node]);
 
-  // C7-D6: auto-recover when the daemon comes back or token updates.
+  useEffect(() => {
+    loadDownloads();
+  }, [loadDownloads]);
+
+  // C7-D6 / C10-D8: auto-recover when the daemon comes back or token updates.
   const seenEpochRef = useRef(epoch);
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
@@ -510,7 +573,8 @@ export function ModelLibrary() {
     if (!viewRef.current || loadErrRef.current) {
       void load(nodeRef.current);
     }
-  }, [epoch, load]);
+    loadDownloads();
+  }, [epoch, load, loadDownloads]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -518,20 +582,11 @@ export function ModelLibrary() {
       if (!viewRef.current || loadErrRef.current) {
         void load(nodeRef.current);
       }
+      loadDownloads();
     };
     window.addEventListener("ij-token-changed", onTokenChanged);
     return () => window.removeEventListener("ij-token-changed", onTokenChanged);
-  }, [load]);
-
-  useEffect(() => {
-    let live = true;
-    readDownloads()
-      .then((list) => live && setDownloads(list))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, []);
+  }, [load, loadDownloads]);
 
   // Progress and the end, as the daemon says them (no polling).
   const { events } = useEvents(40, { types: LIBRARY_EVENT_TYPES });
@@ -573,6 +628,7 @@ export function ModelLibrary() {
   useEffect(() => {
     const q = words.trim();
     if (q.length < SEARCH_MIN_CHARS) {
+      asked.current += 1;
       setFound(null);
       setSearching(false);
       return;
@@ -581,9 +637,9 @@ export function ModelLibrary() {
     setSearching(true);
     const t = setTimeout(() => {
       readLibrary(shownId, q)
-        .then((v) => mine === asked.current && setFound(v.search))
-        .catch((e) => mine === asked.current && setFound({ words: q, models: [], why: errorWords(e) }))
-        .finally(() => mine === asked.current && setSearching(false));
+        .then((v) => mountedRef.current && mine === asked.current && setFound(v.search))
+        .catch((e) => mountedRef.current && mine === asked.current && setFound({ words: q, models: [], why: errorWords(e) }))
+        .finally(() => mountedRef.current && mine === asked.current && setSearching(false));
     }, SEARCH_WAIT_MS);
     return () => clearTimeout(t);
   }, [words, shownId]);
@@ -783,7 +839,7 @@ export function ModelLibrary() {
                   found.models.length ? (
                     <ul data-testid="library-found" className="divide-y divide-white/[0.05]">
                       {found.models.map((m) => (
-                        <ModelRow key={m.id} m={m} node={server?.id ?? ""} busyElsewhere={busyHere} onStarted={started} />
+                        <ModelRow key={`${server?.id ?? "none"}:${m.id}`} m={m} node={server?.id ?? ""} busyElsewhere={busyHere} onStarted={started} />
                       ))}
                     </ul>
                   ) : (
@@ -799,7 +855,7 @@ export function ModelLibrary() {
           <Card title="The list" icon={<DownloadIcon size={15} />}>
             <ul data-testid="library-list" className="divide-y divide-white/[0.05]">
               {view.models.map((m) => (
-                <ModelRow key={m.id} m={m} node={server?.id ?? ""} busyElsewhere={busyHere} onStarted={started} />
+                <ModelRow key={`${server?.id ?? "none"}:${m.id}`} m={m} node={server?.id ?? ""} busyElsewhere={busyHere} onStarted={started} />
               ))}
             </ul>
             {view.checked && (

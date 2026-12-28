@@ -426,6 +426,18 @@ export default function SessionDetailPage({
   const [acting, setActing] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [followup, setFollowup] = useState("");
+  const actingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const idRef = useRef(id);
+  idRef.current = id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+    };
+  }, []);
 
   /* ---- Files handover (v1.168.0, P2): preview target for SessionFiles rows
    * and TeamTree file chips. One state at the page level so both surfaces
@@ -436,6 +448,7 @@ export default function SessionDetailPage({
 
   // C7-D5: clear per-run local drafts & UI state whenever the route `id` changes.
   useEffect(() => {
+    actingRef.current = false;
     setActing(null);
     setActionError(null);
     setFollowup("");
@@ -446,32 +459,49 @@ export default function SessionDetailPage({
   }, [id]);
 
   async function stop() {
+    if (actingRef.current || acting !== null) return;
+    actingRef.current = true;
+    const startedId = idRef.current;
     setActing("stop");
     setActionError(null);
     try {
-      await post(`/sessions/${id}/cancel`);
-      detail.reload();
+      await post(`/sessions/${startedId}/cancel`);
+      if (mountedRef.current && idRef.current === startedId) detail.reload();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && idRef.current === startedId) {
+        setActionError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      setActing(null);
+      if (idRef.current === startedId) {
+        actingRef.current = false;
+        if (mountedRef.current) setActing(null);
+      }
     }
   }
 
   async function rerun() {
+    if (actingRef.current || acting !== null) return;
+    actingRef.current = true;
+    const startedId = idRef.current;
     setActing("rerun");
     setActionError(null);
     try {
-      const s = await post<SessionView>(`/sessions/${id}/rerun?wait=false`);
+      const s = await post<SessionView>(`/sessions/${startedId}/rerun?wait=false`);
+      if (!mountedRef.current || idRef.current !== startedId) return;
       if (s?.id) {
         router.push(`/sessions/${s.id}`);
       } else {
         setActionError("Could not open the new run. Try refreshing your runs list.");
       }
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && idRef.current === startedId) {
+        setActionError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      setActing(null);
+      if (idRef.current === startedId) {
+        actingRef.current = false;
+        if (mountedRef.current) setActing(null);
+      }
     }
   }
 
@@ -493,13 +523,16 @@ export default function SessionDetailPage({
   }
 
   async function continueSession(words?: string) {
+    if (actingRef.current || acting !== null) return;
     const message = (words ?? followup).trim();
     if (!message) return;
+    actingRef.current = true;
+    const startedId = idRef.current;
     setRedirectNote(null);
     setActing("continue");
     setActionError(null);
     try {
-      const s = await post<SessionView>(`/sessions/${id}/continue`, {
+      const s = await post<SessionView>(`/sessions/${startedId}/continue`, {
         message,
         wait: false,
         // v1.354.0 (G20): a follow-up to a run a restart cut off RESUMES its
@@ -507,15 +540,21 @@ export default function SessionDetailPage({
         // the run picks up where it was, with these words added.
         ...(restartOffer ? { resume: true } : {}),
       });
+      if (!mountedRef.current || idRef.current !== startedId) return;
       if (s?.id) {
         router.push(`/sessions/${s.id}`);
       } else {
         setActionError("Could not open the continued run. Try refreshing your runs list.");
       }
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && idRef.current === startedId) {
+        setActionError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      setActing(null);
+      if (idRef.current === startedId) {
+        actingRef.current = false;
+        if (mountedRef.current) setActing(null);
+      }
     }
   }
 
@@ -548,14 +587,23 @@ export default function SessionDetailPage({
   }
 
   async function remove() {
+    if (actingRef.current || acting !== null) return;
+    actingRef.current = true;
+    const startedId = idRef.current;
     setActing("delete");
     setActionError(null);
     try {
-      await del(`/sessions/${id}`);
+      await del(`/sessions/${startedId}`);
+      if (!mountedRef.current || idRef.current !== startedId) return;
       router.push("/sessions");
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : String(err));
-      setActing(null);
+      if (idRef.current === startedId) {
+        actingRef.current = false;
+        if (mountedRef.current) {
+          setActionError(err instanceof ApiError ? err.message : String(err));
+          setActing(null);
+        }
+      }
     }
   }
 
@@ -975,7 +1023,7 @@ export default function SessionDetailPage({
                   <button
                     type="button"
                     onClick={stop}
-                    disabled={acting === "stop"}
+                    disabled={acting !== null}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
                   >
                     {acting === "stop" ? (
@@ -991,7 +1039,7 @@ export default function SessionDetailPage({
                   <button
                     type="button"
                     onClick={rerun}
-                    disabled={acting === "rerun"}
+                    disabled={acting !== null}
                     title="Clone this session and run it again"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-accent/40 hover:text-accent-soft disabled:opacity-50"
                   >
@@ -1025,6 +1073,7 @@ export default function SessionDetailPage({
                   confirmLabel="Confirm delete?"
                   // v1.504.0 (north-star plan 4.2): a Delete MOVES the run.
                   title="Moves this run to the app's trash: the files it wrote, and its record (kept there 30 days). Your own folder is never moved."
+                  disabled={acting !== null}
                   onConfirm={remove}
                   className="!px-3 !py-1.5 !text-sm"
                 />
@@ -1038,20 +1087,22 @@ export default function SessionDetailPage({
                 <div className="mt-3 flex flex-wrap items-stretch gap-2">
                   <input
                     value={followup}
+                    disabled={acting !== null}
                     onChange={(e) => setFollowup(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
-                        continueSession();
+                        void continueSession();
                       }
                     }}
                     placeholder="Send a follow-up (reuses this workspace)…"
-                    className="min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-ink-900/80 px-3 py-1.5 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60"
+                    className="min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-ink-900/80 px-3 py-1.5 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60 disabled:opacity-50"
                   />
                   <button
                     type="button"
                     onClick={() => void continueSession()}
-                    disabled={acting === "continue" || !followup.trim()}
+                    disabled={acting !== null || !followup.trim()}
                     className="btn-accent !py-1.5"
                   >
                     {acting === "continue" ? (

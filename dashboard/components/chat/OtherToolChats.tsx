@@ -45,6 +45,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Blocks, ChevronDown, ChevronRight, ExternalLink, Plug, Terminal } from "lucide-react";
 
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { TASKS_SWITCH_FAILED, appTasksPath, tasksOnWords, tasksSwitchWords } from "@/lib/appTasks";
 import { DockPart } from "@/components/SidebarDock";
 import { failureOf } from "@/lib/loadFailed";
@@ -169,6 +171,8 @@ export default function OtherToolChats({
   /** The part's frame (Chat › Code gives it a border of its own). */
   className?: string;
 }) {
+  const daemonEpoch = useDaemonEpoch();
+  const visible = useDocumentVisible();
   const [tools, setTools] = useState<OtherTool[] | null>(null);
   const [apps, setApps] = useState<OtherApp[]>([]);
   const [seen, setSeen] = useState<Seen>({});
@@ -187,13 +191,33 @@ export default function OtherToolChats({
   const [tasksAsk, setTasksAsk] = useState<string | null>(null);
   const readAt = useRef(0);
   const alive = useRef(true);
+  const busyRef = useRef(false);
+  const readSeqRef = useRef(0);
+  const stepsSeqRef = useRef(0);
+  const initialReadDoneRef = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      readSeqRef.current += 1;
+      stepsSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!removeArmed) return;
+    const t = setTimeout(() => setRemoveArmed(null), 3500);
+    return () => clearTimeout(t);
+  }, [removeArmed]);
 
   const read = useCallback(async () => {
+    const seq = ++readSeqRef.current;
     try {
       const raw = await get<unknown>(OTHER_TOOLS_PATH);
       const wanted = MODE_TOOLS[mode];
       const got = decodeOtherTools(raw).filter((t) => wanted.includes(t.tool));
-      if (!alive.current) return;
+      if (!alive.current || seq !== readSeqRef.current) return;
       readAt.current = Date.now();
       setTools(got);
       setApps(decodeOtherApps(raw).filter((a) => MODE_APPS[mode].includes(a.app)));
@@ -209,46 +233,92 @@ export default function OtherToolChats({
   }, [mode]);
 
   useEffect(() => {
-    alive.current = true;
-    const timer = setTimeout(() => void read(), FIRST_READ_MS);
-    return () => {
-      alive.current = false;
-      clearTimeout(timer);
-    };
-  }, [read]);
+    initialReadDoneRef.current = false;
+  }, [mode]);
+
+  useEffect(() => {
+    if (!visible || initialReadDoneRef.current) return;
+    const timer = setTimeout(() => {
+      initialReadDoneRef.current = true;
+      void read();
+    }, FIRST_READ_MS);
+    return () => clearTimeout(timer);
+  }, [visible, read]);
+
+  const seenEpochRef = useRef(daemonEpoch);
+  useEffect(() => {
+    if (daemonEpoch === seenEpochRef.current) return;
+    seenEpochRef.current = daemonEpoch;
+    if (visible) {
+      initialReadDoneRef.current = true;
+      void read();
+    } else {
+      initialReadDoneRef.current = false;
+    }
+  }, [daemonEpoch, visible, read]);
 
   // Chat › Code: while a session works, read the list again (its dot and
   // its newest step move); while none does, nothing is read.
   const working = mode === "code" && tools !== null && anyWorking(tools);
+  const wasHiddenWorkingRef = useRef(false);
   useEffect(() => {
-    if (!working) return;
+    if (!working) {
+      wasHiddenWorkingRef.current = false;
+      return;
+    }
+    if (!visible) {
+      wasHiddenWorkingRef.current = true;
+      return;
+    }
+    if (wasHiddenWorkingRef.current) {
+      wasHiddenWorkingRef.current = false;
+      void read();
+      return;
+    }
     const timer = setTimeout(() => void read(), WORKING_REREAD_MS);
     return () => clearTimeout(timer);
-  }, [working, tools, read]);
+  }, [working, visible, tools, read]);
 
   const readSteps = useCallback(async (tool: string, id: string) => {
+    const seq = ++stepsSeqRef.current;
     try {
       const got = decodeWatch(await get<unknown>(stepsPath(tool, id)));
-      if (!alive.current) return;
+      if (!alive.current || seq !== stepsSeqRef.current) return;
       setWatch((prev) => (prev && prev.id === id ? { id, got, failed: got === null } : prev));
     } catch {
-      if (alive.current) setWatch((prev) => (prev && prev.id === id ? { ...prev, failed: true } : prev));
+      if (alive.current && seq === stepsSeqRef.current) {
+        setWatch((prev) => (prev && prev.id === id ? { ...prev, failed: true } : prev));
+      }
     }
   }, []);
 
   // The watch view reads its steps again while it is open and working.
   const watchedWorking = watch?.got?.working === true;
+  const wasHiddenWatchRef = useRef(false);
   useEffect(() => {
-    if (!watch || !watchedWorking || !openTool) return;
+    if (!watch || !watchedWorking || !openTool) {
+      wasHiddenWatchRef.current = false;
+      return;
+    }
+    if (!visible) {
+      wasHiddenWatchRef.current = true;
+      return;
+    }
     const id = watch.id;
+    if (wasHiddenWatchRef.current) {
+      wasHiddenWatchRef.current = false;
+      void readSteps(openTool, id);
+      return;
+    }
     const timer = setTimeout(() => void readSteps(openTool, id), WATCH_REREAD_MS);
     return () => clearTimeout(timer);
-  }, [watch, watchedWorking, openTool, readSteps]);
+  }, [watch, watchedWorking, openTool, visible, readSteps]);
 
   const toggle = useCallback(
     (tool: OtherTool) => {
       setNote(null);
       setShownChat(null);
+      stepsSeqRef.current += 1;
       setWatch(null);
       if (openTool === tool.tool) {
         setOpenTool(null);
@@ -271,6 +341,7 @@ export default function OtherToolChats({
     (tool: string, id: string) => {
       setNote(null);
       if (watch?.id === id) {
+        stepsSeqRef.current += 1;
         setWatch(null);
         return;
       }
@@ -282,7 +353,8 @@ export default function OtherToolChats({
 
   const open = useCallback(
     async (tool: string, folder: string, id: string, closedThere = false) => {
-      if (busy) return;
+      if (busyRef.current || busy) return;
+      busyRef.current = true;
       setBusy(id);
       setNote(null);
       try {
@@ -295,6 +367,7 @@ export default function OtherToolChats({
       } catch (e) {
         if (alive.current) setNote({ id, words: failureOf(e).message || OPEN_FAILED });
       } finally {
+        busyRef.current = false;
         if (alive.current) setBusy(null);
       }
     },
@@ -305,7 +378,8 @@ export default function OtherToolChats({
   // tries it). The daemon's own words say what happens next.
   const teach = useCallback(
     async (tool: string, id: string) => {
-      if (busy) return;
+      if (busyRef.current || busy) return;
+      busyRef.current = true;
       setBusy(`teach:${id}`);
       setNote(null);
       try {
@@ -314,6 +388,7 @@ export default function OtherToolChats({
       } catch (e) {
         if (alive.current) setNote({ id, words: failureOf(e).message || TEACH_FAILED });
       } finally {
+        busyRef.current = false;
         if (alive.current) setBusy(null);
       }
     },
@@ -322,7 +397,8 @@ export default function OtherToolChats({
 
   const change = useCallback(
     async (app: string, connect: boolean) => {
-      if (busy) return;
+      if (busyRef.current || busy) return;
+      busyRef.current = true;
       setBusy(`app:${app}`);
       setAppNote(null);
       try {
@@ -335,6 +411,7 @@ export default function OtherToolChats({
       } catch (e) {
         if (alive.current) setAppNote({ app, words: failureOf(e).message || CHANGE_FAILED });
       } finally {
+        busyRef.current = false;
         if (alive.current) setBusy(null);
       }
     },
@@ -345,7 +422,8 @@ export default function OtherToolChats({
   // owner turns it on. ON is said first (G10) and takes a second press; OFF
   // is one press. The daemon's own words come back as the row's note.
   const setTasks = async (app: string, on: boolean) => {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(`tasks:${app}`);
     setAppNote(null);
     try {
@@ -358,6 +436,7 @@ export default function OtherToolChats({
     } catch (e) {
       if (alive.current) setAppNote({ app, words: failureOf(e).message || TASKS_SWITCH_FAILED });
     } finally {
+      busyRef.current = false;
       if (alive.current) setBusy(null);
     }
   };

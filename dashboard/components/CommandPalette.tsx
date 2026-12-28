@@ -1599,6 +1599,7 @@ export function CommandPalette() {
                 aria-label="Search pages, skills, chats and projects"
                 aria-activedescendant={!doing && rows.length ? `ij-palette-row-${activeIdx}` : undefined}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (doing) {
                     // The press is in the box: no row to move to or run.
                     if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") e.preventDefault();

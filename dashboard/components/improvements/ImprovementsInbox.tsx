@@ -419,12 +419,25 @@ function ImprovementCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const rehearsingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function press(action: ImprovementAction, accepted: boolean, stopped = false) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const answer = await post<unknown>(action.path, action.body);
+      if (!mountedRef.current) return;
       // 03-d: a No may carry "Stop suggesting this kind?" (once).
       onDecided(item, accepted, answerNote(answer), stopped, accepted || stopped ? null : askStopOf(answer));
       // 03-a: a Yes that starts nothing opens a new chat in that folder.
@@ -435,6 +448,7 @@ function ImprovementCard({
       const page = accepted ? reportOpenUrl(answer) : "";
       if (page) window.open(page, "_blank", "noopener,noreferrer");
     } catch (e) {
+      if (!mountedRef.current) return;
       // The suggestion's own route refused: its sentence, as it said it.
       const words = e instanceof Error && e.message ? e.message : DID_NOT_WORK;
       setError(words);
@@ -442,7 +456,8 @@ function ImprovementCard({
       // Gone, or answered somewhere else: the list is out of date.
       if (status === 404 || status === 409) onChanged(words);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -455,21 +470,25 @@ function ImprovementCard({
   const [rehearsing, setRehearsing] = useState(false);
 
   async function startRehearsal() {
-    if (!rehearse) return;
+    if (!rehearse || rehearsingRef.current || busyRef.current) return;
+    rehearsingRef.current = true;
     setRehearsing(true);
     setError(null);
     try {
       const view = decodeRehearsal(await post<unknown>(rehearse.path, {}));
+      if (!mountedRef.current) return;
       if (view) {
         setRehearsal({ id: view.id, view });
         setSeen(view);
       }
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
       const status = failureOf(e).status;
       if (status === 404 || status === 409) onChanged(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
     } finally {
-      setRehearsing(false);
+      rehearsingRef.current = false;
+      if (mountedRef.current) setRehearsing(false);
     }
   }
 
@@ -649,17 +668,29 @@ function ImprovementCard({
 function NightOfferCard({ offer, onAnswered }: { offer: NightOffer; onAnswered: (on: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function answer(on: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await put("/settings", { values: { [NIGHT_REVIEW_SETTING]: on } });
-      onAnswered(on);
+      if (mountedRef.current) onAnswered(on);
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
+      if (mountedRef.current) setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -966,16 +997,29 @@ export function ImprovementsInbox() {
 function StoppedKindsPart({ kinds, onAnswered }: { kinds: StoppedKind[]; onAnswered: (words: string) => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function again(k: StoppedKind) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(k.kind);
     setError(null);
     try {
       const answer = await post<unknown>(k.again.path, k.again.body);
-      onAnswered(answerNote(answer) || k.again.note);
+      if (mountedRef.current) onAnswered(answerNote(answer) || k.again.note);
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
+      if (mountedRef.current) setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
   return (
@@ -1041,21 +1085,34 @@ const RESULT_HOME_CLASS =
 function ResultCard({ result: r, onAnswered }: { result: ChangeResult; onAnswered: (words: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function press(action: ImprovementAction) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const answer = await post<unknown>(action.path, action.body);
-      onAnswered(resultAnswerWords(answer));
+      if (mountedRef.current) onAnswered(resultAnswerWords(answer));
     } catch (e) {
+      if (!mountedRef.current) return;
       // The result's own route refused: its sentence, as it said it.
       const words = e instanceof Error && e.message ? e.message : DID_NOT_WORK;
       setError(words);
       const status = failureOf(e).status;
       if (status === 404 || status === 409) onAnswered(words);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

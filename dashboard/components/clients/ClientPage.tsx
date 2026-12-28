@@ -148,6 +148,9 @@ export function ClientPage({ id }: { id: string }) {
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
   const alive = useRef(true);
   const seq = useRef(0);
+  const busyRef = useRef(false);
+  const idRef = useRef(id);
+  idRef.current = id;
   // Next leaps 13-b (review 3): a chat reply's Decisions opens this page AT a
   // piece (`?work=<id>`): that piece is marked in Work and brought into view,
   // or, when Work does not list it, one quiet line opens it in Memory.
@@ -176,14 +179,23 @@ export function ClientPage({ id }: { id: string }) {
         setPage(f.status === 404 ? { state: "missing" } : { state: "failed", error: f });
       });
   }, [id]);
+  const readRef = useRef(read);
+  readRef.current = read;
 
   useEffect(() => {
     alive.current = true;
-    read();
     return () => {
       alive.current = false;
+      seq.current += 1;
     };
-  }, [read]);
+  }, []);
+
+  useEffect(() => {
+    seq.current += 1;
+    setNote(null);
+    setPage(isClientId(id) ? { state: "loading" } : { state: "missing" });
+    read();
+  }, [id, read]);
 
   // C7-D13: auto-recover when the daemon comes back or token updates.
   const seenEpochRef = useRef(epoch);
@@ -205,24 +217,27 @@ export function ClientPage({ id }: { id: string }) {
   /** One press: runs, says what it did (or the route's refusal), reads again. */
   const press = useCallback(
     async (run: () => Promise<string>, action: string): Promise<boolean> => {
-      if (busy) return false;
+      if (busyRef.current) return false;
+      busyRef.current = true;
+      const startedId = idRef.current;
       setBusy(true);
       setNote(null);
       try {
         const words = await run();
-        if (!alive.current) return true;
+        if (!alive.current || idRef.current !== startedId) return true;
         setNote({ words, failed: false });
-        read();
+        readRef.current();
         return true;
       } catch (e) {
-        if (!alive.current) return false;
+        if (!alive.current || idRef.current !== startedId) return false;
         setNote({ words: pressFailed(failureOf(e), action), failed: true });
         return false;
       } finally {
+        busyRef.current = false;
         if (alive.current) setBusy(false);
       }
     },
-    [busy, read],
+    [],
   );
 
   if (page.state === "missing") {
@@ -263,7 +278,7 @@ export function ClientPage({ id }: { id: string }) {
   return (
     <div data-testid="client-page" data-status={c.status}>
       <PageHeader title={c.name} />
-      <Header data={d} busy={busy} press={press} />
+      <Header key={`header:${c.id}`} data={d} busy={busy} press={press} />
       <p
         role="status"
         data-testid="client-note"
@@ -300,8 +315,8 @@ export function ClientPage({ id }: { id: string }) {
         </Section>
       ) : null}
 
-      <Folders data={d} busy={busy} press={press} />
-      <Preferences data={d} busy={busy} press={press} />
+      <Folders key={`folders:${c.id}`} data={d} busy={busy} press={press} />
+      <Preferences key={`prefs:${c.id}`} data={d} busy={busy} press={press} />
 
       <Section id="client-told" title={toldHeading(c.name)}>
         {d.told && d.toldFor && (

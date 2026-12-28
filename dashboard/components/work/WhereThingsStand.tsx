@@ -22,10 +22,11 @@
  */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { askContinueIn, dayWords, outcomeWords, plainPress, showMoreWords } from "@/lib/pickUp";
 import {
@@ -198,8 +199,19 @@ type ProjectRead =
  *  when nothing is open there, for a project with no folder, or for an Iron
  *  Jarvis without that read (a 404). */
 export function ProjectOpenItems({ projectId }: { projectId: string }) {
+  const epoch = useDaemonEpoch();
   const [read, setRead] = useState<ProjectRead>({ state: "reading" });
   const [nonce, setNonce] = useState(0);
+  const readStateRef = useRef(read.state);
+  readStateRef.current = read.state;
+  const seenEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (readStateRef.current === "failed") setNonce((n) => n + 1);
+  }, [epoch]);
+
   useEffect(() => {
     let live = true;
     setRead({ state: "reading" });

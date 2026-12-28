@@ -44,9 +44,10 @@
  * page decides by the chat that card was opened in, captured when it opened.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf } from "@/lib/loadFailed";
 import {
   askNamesPath,
@@ -210,15 +211,18 @@ export function SendToComputer({
   // moved since (another chat or computer shown, or the card closed) acts on
   // nothing here.
   const sendSeqRef = useRef(0);
+  const sendingRef = useRef(false);
+  const previewSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const daemonEpoch = useDaemonEpoch();
+  const lastEpochRef = useRef(daemonEpoch);
   const view = read && read.peer === peer && read.threadId === threadId ? read.view : null;
 
-  useEffect(() => {
-    let live = true;
-    sendSeqRef.current += 1;
-    setRead(null);
+  const loadPreview = useCallback(() => {
+    const seq = ++previewSeqRef.current;
     setError(null);
-    setSending(false);
     if (!threadId) {
+      setRead(null);
       setReading(false);
       setError(NOT_SAVED);
       return;
@@ -226,30 +230,51 @@ export function SendToComputer({
     setReading(true);
     get<unknown>(`${handOverPath(peer)}?thread_id=${encodeURIComponent(threadId)}`)
       .then((raw) => {
-        if (!live) return;
+        if (!mountedRef.current || seq !== previewSeqRef.current) return;
         const v = decodeView(raw, peer);
         if (v) setRead({ peer, threadId, view: v });
-        else setError(NOT_READ);
+        else {
+          setRead(null);
+          setError(NOT_READ);
+        }
       })
       .catch(() => {
-        if (live) setError(NOT_READ);
+        if (!mountedRef.current || seq !== previewSeqRef.current) return;
+        setError(NOT_READ);
       })
       .finally(() => {
-        if (live) setReading(false);
+        if (!mountedRef.current || seq !== previewSeqRef.current) return;
+        setReading(false);
       });
-    return () => {
-      live = false;
-    };
   }, [peer, threadId]);
 
-  // Closed (the user left the chat, or pressed outside): a send on its way
-  // no longer belongs to any card.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       sendSeqRef.current += 1;
-    },
-    [],
-  );
+      previewSeqRef.current += 1;
+      sendingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    sendSeqRef.current += 1;
+    sendingRef.current = false;
+    setRead(null);
+    setSending(false);
+    loadPreview();
+    return () => {
+      previewSeqRef.current += 1;
+    };
+  }, [peer, threadId, loadPreview]);
+
+  useEffect(() => {
+    if (lastEpochRef.current === daemonEpoch) return;
+    lastEpochRef.current = daemonEpoch;
+    if (sendingRef.current || !threadId) return;
+    loadPreview();
+  }, [daemonEpoch, threadId, loadPreview]);
 
   // H-11 review: a coding session's Send was refused (above all "changed
   // after the card was read"): read the session again, so the card shows
@@ -258,25 +283,27 @@ export function SendToComputer({
   // that is the reason shown, as Send is gone. Dropped when the card moved
   // to another chat or computer, or closed.
   async function readAgain(p: string, t: string, stillMine: () => boolean) {
+    const seq = ++previewSeqRef.current;
     setReading(true);
     try {
       const v = decodeView(await get<unknown>(`${handOverPath(p)}?thread_id=${encodeURIComponent(t)}`), p);
-      if (!stillMine()) return;
+      if (!mountedRef.current || !stillMine() || seq !== previewSeqRef.current) return;
       if (v) {
         setRead({ peer: p, threadId: t, view: v });
         if (v.refusal) setError(null);
       } else setError(NOT_READ);
     } catch {
-      if (stillMine()) setError(NOT_READ);
+      if (mountedRef.current && stillMine() && seq === previewSeqRef.current) setError(NOT_READ);
     } finally {
-      if (stillMine()) setReading(false);
+      if (mountedRef.current && stillMine() && seq === previewSeqRef.current) setReading(false);
     }
   }
 
   async function send() {
-    if (!read || !view || view.refusal || sending || reading) return;
+    if (sendingRef.current || !read || !view || view.refusal || sending || reading) return;
+    sendingRef.current = true;
     const mine = sendSeqRef.current;
-    const stillMine = () => mine === sendSeqRef.current;
+    const stillMine = () => mountedRef.current && mine === sendSeqRef.current;
     setSending(true);
     setError(null);
     try {
@@ -301,6 +328,7 @@ export function SendToComputer({
       setError(message && f.status >= 400 ? message : NOT_READ);
       if (read.view.code && f.status >= 400) void readAgain(read.peer, read.threadId, stillMine);
     } finally {
+      if (mine === sendSeqRef.current) sendingRef.current = false;
       if (stillMine()) setSending(false);
     }
   }
@@ -391,6 +419,16 @@ export function SendToComputer({
         >
           {CANCEL}
         </button>
+        {!view && error && threadId && !reading && (
+          <button
+            type="button"
+            data-testid="send-to-retry"
+            onClick={() => loadPreview()}
+            className="rounded-md border border-white/15 bg-white/[0.06] px-3 py-1 font-medium text-zinc-100 hover:bg-white/[0.12]"
+          >
+            Try again
+          </button>
+        )}
         {view && !refusal && (
           <button
             type="button"

@@ -13,8 +13,9 @@
  *  - A key is named, never shown; a copy that is gone says so.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderInline } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { readBeforeAfter, sizeWords, type BeforeAfterItem, type BeforeAfterView, type Side } from "@/lib/dayChanges";
 import { clockTime } from "@/lib/format";
 
@@ -80,23 +81,63 @@ function Sides({ item }: { item: BeforeAfterItem }) {
 }
 
 export function BeforeAfter({ id }: { id: string }) {
+  const epoch = useDaemonEpoch();
   const [view, setView] = useState<BeforeAfterView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+
   useEffect(() => {
-    let live = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
     setView(null);
     setError(null);
     readBeforeAfter(id)
-      .then((v) => live && setView(v))
-      .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      live = false;
-    };
+      .then((v) => {
+        if (mountedRef.current && seq === seqRef.current) setView(v);
+      })
+      .catch((e: unknown) => {
+        if (mountedRef.current && seq === seqRef.current) setError(e instanceof Error ? e.message : String(e));
+      });
   }, [id]);
+
+  useEffect(() => {
+    load();
+    return () => {
+      seqRef.current += 1;
+    };
+  }, [load]);
+
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (errorRef.current || !viewRef.current) load();
+  }, [epoch, load]);
+
   if (error) {
     return (
-      <p data-testid="before-after-error" className="text-[12px] text-tone-warn [overflow-wrap:anywhere]">
-        The before and after could not be read: {error}
+      <p data-testid="before-after-error" className="flex flex-wrap items-center gap-2 text-[12px] text-tone-warn [overflow-wrap:anywhere]">
+        <span>The before and after could not be read: {error}</span>
+        <button
+          type="button"
+          data-testid="before-after-retry"
+          onClick={load}
+          className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+        >
+          Try again
+        </button>
       </p>
     );
   }

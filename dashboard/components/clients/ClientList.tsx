@@ -63,6 +63,7 @@ export function ClientList() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const alive = useRef(true);
   const seq = useRef(0);
+  const busyRef = useRef(false);
 
   const read = useCallback(() => {
     const mine = ++seq.current;
@@ -110,7 +111,8 @@ export function ClientList() {
   }, [read]);
 
   async function press(run: () => Promise<string>, action: string) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setNote(null);
     try {
@@ -122,6 +124,7 @@ export function ClientList() {
       if (!alive.current) return;
       setNote({ words: pressFailed(failureOf(e), action), failed: true });
     } finally {
+      busyRef.current = false;
       if (alive.current) setBusy(false);
     }
   }
@@ -131,8 +134,10 @@ export function ClientList() {
       const body: Record<string, string> = { folder: folder.trim() };
       if (name.trim()) body.name = name.trim();
       const made = decodeAnswer(await post<unknown>(CLIENTS_PATH, body));
-      setName("");
-      setFolder("");
+      if (alive.current) {
+        setName("");
+        setFolder("");
+      }
       return [afterYes(made.client?.name ?? (name.trim() || folder.trim())), made.note].filter(Boolean).join(" ");
     }, "add the client");
 

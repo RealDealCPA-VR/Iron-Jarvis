@@ -147,7 +147,7 @@ export function parseMcpPaste(raw: string): ParsedMcp {
         entry = JSON.parse(frag.json) as Record<string, unknown>;
         name = frag.name;
       } catch {
-        return { error: "Couldn't read that setup block — paste the full { … } block for one memory app." };
+        return { error: "Couldn't read that setup block. Paste the full { … } block for one memory app." };
       }
     }
   }
@@ -706,7 +706,7 @@ export function LongTerm() {
           )}
           {!browseBusy && !browseNote && browseItems.length === 0 && (
             <p className="mt-2 text-[12px] text-zinc-600">
-              Nothing here yet — memories appear as they&apos;re appended.
+              Nothing here yet. Memories appear as they&apos;re appended.
             </p>
           )}
         </Card>
@@ -862,8 +862,8 @@ export function LongTerm() {
         <div className="space-y-3">
           <p className="px-1 text-sm text-zinc-400">
             Where long-term memory lives: the built-in base that works out of the box, plus
-            any bases you add — a folder of notes, Notion, a cloud drive, a
-            machine over SSH, or your own search endpoint.
+            any bases you add: a folder of notes, Notion, a cloud drive, a
+            machine over SSH, or your own search address.
           </p>
 
           {/* First-run walkthrough (v1.110.0). Shown only until the first base
@@ -882,7 +882,7 @@ export function LongTerm() {
                     </h3>
                     <p className="mt-1 text-[12px] leading-relaxed text-zinc-400">
                       Long-term memory is what Iron Jarvis can look things up in
-                      later — notes you already keep, wherever you keep them.
+                      later: notes you already keep, wherever you keep them.
                       Nothing is copied; each base is searched where it lives.
                     </p>
                   </div>
@@ -894,7 +894,7 @@ export function LongTerm() {
                       },
                       {
                         t: "Add a base you already keep notes in",
-                        d: "Pick one on the right — a folder on this PC is the ten-second version. Each option says exactly what it will ask for.",
+                        d: "Pick one on the right; a folder on this PC is the ten-second version. Each option says exactly what it will ask for.",
                       },
                       {
                         t: "Point a project at it (optional)",
@@ -1012,7 +1012,7 @@ export function LongTerm() {
                         rows={6}
                         spellCheck={false}
                         placeholder={
-                          'Paste the memory app\'s setup block (as Claude Desktop shows it), e.g.\n"my-notes": {\n  "command": "npx",\n  "args": ["-y", "mcp-remote", "http://host:8098/mcp", "--header", "Authorization: Bearer …"]\n}\n— or just its web address.'
+                          'Paste the memory app\'s setup block (as Claude Desktop shows it), e.g.\n"my-notes": {\n  "command": "npx",\n  "args": ["-y", "mcp-remote", "http://host:8098/mcp", "--header", "Authorization: Bearer …"]\n}\nor just its web address.'
                         }
                         className="field resize-y font-mono text-[11px]"
                       />
@@ -1066,7 +1066,7 @@ export function LongTerm() {
                         </button>
                       </div>
                       <div className="mt-1 text-[11px] text-zinc-600">
-                        Any folder of .md files — point it at an Obsidian vault to
+                        Any folder of .md files. Point it at an Obsidian vault to
                         use it as a memory base.
                       </div>
                     </div>
@@ -1157,12 +1157,12 @@ export function LongTerm() {
                           type="password"
                           value={srcNotionToken}
                           onChange={(e) => setSrcNotionToken(e.target.value)}
-                          placeholder="ntn_… — write-only, stored encrypted"
+                          placeholder="ntn_… (write-only, stored encrypted)"
                           autoComplete="off"
                           className="field"
                         />
                         <div className="mt-1 text-[11px] text-zinc-600">
-                          Paste your Notion integration token — it&apos;s stored
+                          Paste your Notion integration token. It&apos;s stored
                           encrypted in the vault, never shown again.
                         </div>
                       </div>
@@ -1208,15 +1208,15 @@ export function LongTerm() {
                           className="field font-mono"
                         />
                         <div className="mt-1 text-[11px] text-zinc-600">
-                          Folder to index — blank = whole drive.
+                          Folder to index (blank = whole drive).
                         </div>
                       </div>
                       <div className="flex items-start gap-2 rounded-xl border border-accent/20 bg-accent/[0.06] px-3 py-2.5">
                         <Cloud size={14} className="mt-0.5 shrink-0 text-accent-soft/80" />
                         <div className="text-[11px] leading-relaxed text-zinc-400">
                           Connect {DRIVE_LABEL[srcKind]?.replace(" (memory)", "")} on the{" "}
-                          <span className="font-semibold text-accent-soft">Connections</span> page first —
-                          this source resolves its access token from that OAuth connection.
+                          <span className="font-semibold text-accent-soft">Connections</span> page first:
+                          this source uses that signed-in account automatically.
                         </div>
                       </div>
                     </>
@@ -1239,7 +1239,7 @@ export function LongTerm() {
                           />
                         </div>
                         <div className="mt-1 text-[11px] text-zinc-600">
-                          Point Iron Jarvis at your own RAG service — it POSTs the query and reads back matches.
+                          Point Iron Jarvis at your own RAG service: it POSTs the query and reads back matches.
                         </div>
                       </div>
                       <div>
@@ -1251,7 +1251,7 @@ export function LongTerm() {
                           type="password"
                           value={srcBearer}
                           onChange={(e) => setSrcBearer(e.target.value)}
-                          placeholder="write-only — stored encrypted"
+                          placeholder="write-only, stored encrypted"
                           autoComplete="off"
                           className="field"
                         />

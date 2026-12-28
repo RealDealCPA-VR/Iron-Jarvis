@@ -17,8 +17,9 @@
  *    page, says whether you are signed in, and changes nothing.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { pictureHref } from "@/lib/replayPicture";
 import { ConfirmButton } from "@/components/ui";
 
@@ -70,55 +71,82 @@ export function RecordedTaskRow({
   proof: unknown;
   onChanged?: () => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [consent, setConsent] = useState<ReplayConsent | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<"allow" | "check" | null>(null);
   const recorded = browser === "jarvis" && typeof skill === "string" && skill.trim() !== "";
   const last = replayProofOf(proof);
+  const seqRef = useRef(0);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setConsent(await get<ReplayConsent>(`/browser/jarvis/replays/${encodeURIComponent(name)}`));
+      const next = await get<ReplayConsent>(`/browser/jarvis/replays/${encodeURIComponent(name)}`);
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      setConsent(next);
+      setLoadFailed(false);
+      setNote(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setConsent(null);
+      setLoadFailed(true);
       setNote(err instanceof ApiError ? err.message : String(err));
     }
   }, [name]);
 
   useEffect(() => {
     if (recorded) void load();
-  }, [recorded, load, last?.words]);
+  }, [recorded, load, last?.words, epoch]);
 
   if (!recorded) return null;
   const sites = consent?.sites ?? [];
   const href = pictureHref(last?.picture_url);
 
   async function allow() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("allow");
     setNote(null);
     try {
       await post(`/browser/jarvis/replays/${encodeURIComponent(name)}/allow`, {
         sites: sites.map((s) => s.host),
       });
+      if (!mountedRef.current) return;
       await load();
-      onChanged?.();
+      if (mountedRef.current) onChanged?.();
     } catch (err) {
-      setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function check() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("check");
     setNote(null);
     try {
       const out = await post<{ ok?: boolean; words?: string }>("/browser/jarvis/precheck", { skill });
-      setNote(out?.words || null);
+      if (mountedRef.current) setNote(out?.words || null);
     } catch (err) {
-      setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -173,8 +201,18 @@ export function RecordedTaskRow({
         </button>
       </span>
       {note ? (
-        <span className="block break-words text-zinc-400" data-testid={`recorded-task-note-${name}`}>
-          {note}
+        <span className="flex flex-wrap items-center gap-2 break-words text-zinc-400" data-testid={`recorded-task-note-${name}`}>
+          <span>{note}</span>
+          {loadFailed ? (
+            <button
+              type="button"
+              data-testid={`recorded-task-retry-${name}`}
+              onClick={() => void load()}
+              className="rounded text-accent-soft underline-offset-2 hover:underline"
+            >
+              Try again
+            </button>
+          ) : null}
         </span>
       ) : null}
     </div>
