@@ -1677,6 +1677,7 @@ function Canvas() {
       }
       stopPolling();
       runGenRef.current += 1;
+      runningRef.current = false;
       cancellingRef.current = false;
       setBusy(false);
       setCancelling(false);
@@ -1844,19 +1845,21 @@ function Canvas() {
       else setError(err instanceof ApiError ? err.message : String(err));
       setBusy(false);
     } finally {
-      runningRef.current = false;
+      if (runGenRef.current === mine) runningRef.current = false;
     }
   }, [busy, nodes, edges, name, loadedPin, stopPolling]);
 
   const cancelRun = useCallback(async () => {
     const id = activeRun?.id ? String(activeRun.id) : "";
     if (!id || cancellingRef.current || cancelling) return;
+    const mine = runGenRef.current;
     cancellingRef.current = true;
     setCancelling(true);
     try {
       const res = await post<{ id: string; status: string }>(
         `/workflows/runs/${encodeURIComponent(id)}/cancel`,
       );
+      if (runGenRef.current !== mine) return;
       // Reflect the returned status only if this run is still active; if already
       // terminal (e.g. a waiting_until run that cancelled synchronously), settle
       // polling/busy only when no newer run has replaced it.
@@ -1870,13 +1873,14 @@ function Canvas() {
         setCancelling(false);
       }
     } catch (err) {
+      if (runGenRef.current !== mine) return;
       // 409 = the run already finished; surface it and stop the spinner unless a newer run owns polling.
       if (pollRunRef.current === id || pollRunRef.current === null) {
         setCancelling(false);
         setError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      cancellingRef.current = false;
+      if (runGenRef.current === mine) cancellingRef.current = false;
     }
   }, [activeRun, cancelling, stopPolling]);
 

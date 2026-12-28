@@ -258,7 +258,7 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   }, [cli]);
 
   useEffect(() => {
-    if (!cli || gone) return;
+    if (!cli || gone || (typeof window !== "undefined" && dismissed(cli))) return;
     let live = true;
     const mine = genRef.current;
     get<unknown>("/profile/share")
@@ -307,6 +307,7 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   }, [cli]);
 
   const noThanks = useCallback(() => {
+    if (busyRef.current) return;
     try {
       window.localStorage.setItem(shareOfferDismissKey(cli), "1");
     } catch {
@@ -315,7 +316,17 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
     setGone(true);
   }, [cli]);
 
-  if (gone || !row || !row.available || (row.on && !done)) return null;
+  if (
+    gone ||
+    !cli ||
+    (typeof window !== "undefined" && dismissed(cli)) ||
+    !row ||
+    row.cli !== cli ||
+    !row.available ||
+    (row.on && !done)
+  ) {
+    return null;
+  }
   if (done) {
     return (
       <p role="status" data-testid="code-share-offer-done" className="mb-3 text-center text-[12px] text-zinc-500">

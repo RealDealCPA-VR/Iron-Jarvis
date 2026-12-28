@@ -138,6 +138,7 @@ vi.mock("@/lib/useEvents", () => ({
 }));
 
 const streamRunMock = vi.hoisted(() => vi.fn());
+const streamAbortMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/useChatStream", async (orig) => {
   const actual = await orig<typeof import("@/lib/useChatStream")>();
   return {
@@ -152,7 +153,7 @@ vi.mock("@/lib/useChatStream", async (orig) => {
       approval: null,
       answerApproval: vi.fn(),
       run: streamRunMock,
-      abort: vi.fn(),
+      abort: streamAbortMock,
       textStore: {
         get: () => "",
         subscribe: () => () => {},
@@ -308,6 +309,7 @@ beforeEach(() => {
   routerMock.replace.mockReset();
   routerMock.back.mockReset();
   streamRunMock.mockReset();
+  streamAbortMock.mockReset();
   mockPathname = "/";
   mockParams = { id: "id/a?b#c" };
   dictationMock.supported = true;
@@ -462,6 +464,79 @@ describe("C13-D1: WorkflowCanvas & WorkflowsPage locks, epoch recovery & alerts"
     fireEvent.click(cancelBtn);
     expect(calls.filter((c) => c.startsWith("POST ") && c.endsWith("/workflows/runs/run-1/cancel")).length).toBe(1);
     cancelGate.resolve(jsonRes({ id: "run-1", status: "cancelled" }));
+  });
+
+  it("WorkflowCanvas loadDef(B) mid-run/cancel clears runningRef, guards run/cancel finally on runGenRef, and drops stale Workflow A errors", async () => {
+    const runAGate = deferred<Response>();
+    const runBGate = deferred<Response>();
+    const cancelBGate = deferred<Response>();
+    let runPosts = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = reqMethod(init);
+        if (method === "GET" && url.endsWith("/workflows")) {
+          return jsonRes({
+            workflows: [
+              { id: "wf-a", name: "Flow A", description: "a", steps_json: JSON.stringify([{ name: "Step A", agent: "builder", task: "a" }]) },
+              { id: "wf-b", name: "Flow B", description: "b", steps_json: JSON.stringify([{ name: "Step B", agent: "builder", task: "b" }]) },
+            ],
+          });
+        }
+        if (method === "GET" && url.includes("/workflows/Flow%20")) return jsonRes({ project_id: null });
+        if (method === "POST" && url.endsWith("/workflows/run")) {
+          runPosts += 1;
+          return runPosts === 1 ? runAGate.promise : runBGate.promise;
+        }
+        if (method === "POST" && url.endsWith("/workflows/runs/run-b/cancel")) {
+          return cancelBGate.promise;
+        }
+        return jsonRes({});
+      }),
+    );
+
+    render(<WorkflowCanvas />);
+    // Load Flow A and start Run A (stays pending).
+    fireEvent.click(screen.getByRole("button", { name: /^Load/i }));
+    fireEvent.click(await screen.findByText("Flow A"));
+    fireEvent.click(screen.getByRole("button", { name: /Run workflow/i }));
+    expect(runPosts).toBe(1);
+
+    // Load Flow B while Run A is still pending -> clears runningRef so Flow B can Run immediately!
+    fireEvent.click(screen.getByRole("button", { name: /^Load/i }));
+    fireEvent.click(await screen.findByText("Flow B"));
+    fireEvent.click(screen.getByRole("button", { name: /Run workflow/i }));
+    expect(runPosts).toBe(2);
+
+    // Late Run A settles -> must NOT unlock Flow B's in-flight busy/runningRef!
+    await act(async () => {
+      runAGate.resolve(jsonRes({ id: "run-a", workflow_name: "Flow A", status: "running", steps_json: "[]", outputs_json: "{}" }));
+      await Promise.resolve();
+    });
+    const runningBtn = screen.getByRole("button", { name: /Running/i });
+    expect(runningBtn).toBeDisabled();
+    fireEvent.click(runningBtn);
+    expect(runPosts).toBe(2);
+
+    // Resolve Run B as running, start Cancel B (pending), then switch back to Flow A.
+    await act(async () => {
+      runBGate.resolve(jsonRes({ id: "run-b", workflow_name: "Flow B", status: "running", steps_json: "[]", outputs_json: "{}" }));
+      await Promise.resolve();
+    });
+    const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
+    fireEvent.click(cancelBtn);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Load/i }));
+    fireEvent.click(await screen.findByText("Flow A"));
+
+    // Late Cancel B fails with 409 -> must NOT paint Flow B's cancel error onto Flow A!
+    await act(async () => {
+      cancelBGate.resolve(jsonRes({ detail: "stale cancel B error" }, 409));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("stale cancel B error")).toBeNull();
   });
 
   it("WorkflowsPage locks Build with chat, Resume, Stop, and Run again on same-tick double-click and renders error alerts", async () => {
@@ -685,15 +760,55 @@ describe("C13-D2: YourPhone & SecretPasteNotice double-submit & cross-secret gua
       expect((screen.getByLabelText("Which one?") as HTMLInputElement).value).toBe("telegram");
     });
 
-    // Same-tick double-submit -> strictly 1 POST /config/secret, and Cancel is disabled while pending.
+    // Same-tick double-submit -> strictly 1 POST /config/secret; select, input & Cancel disabled while pending.
     const form = screen.getByTestId("secret-held-form");
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(posts).toHaveLength(1);
     expect(posts[0].body).toEqual({ name: "channel.telegram", value: syntheticTelegram });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled());
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(screen.getByLabelText("What is it?")).toBeDisabled();
+      expect(screen.getByLabelText("Which one?")).toBeDisabled();
+    });
 
-    saveGate.resolve(jsonRes({ ok: true }));
+    // Switch message to a third secret mid-POST -> bumps genRef, unlocks Secret C, drops late Secret B resolve!
+    const syntheticOpenAi2 = ["sk", "-", "z".repeat(20)].join("");
+    rerender(
+      <SecretPasteNotice
+        message={`key ${syntheticOpenAi2}`}
+        onSaved={onSaved}
+        onSendAnyway={() => {}}
+        onCancel={onCancel}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("What is it?")).not.toBeDisabled();
+      expect((screen.getByLabelText("Which one?") as HTMLInputElement).value).toBe("openai");
+    });
+    await act(async () => {
+      saveGate.resolve(jsonRes({ ok: true }));
+      await Promise.resolve();
+    });
+    // Late Telegram resolve did NOT fire onSaved over OpenAI secret!
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Now submit Secret C -> succeeds cleanly.
+    const saveGate2 = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (reqMethod(init) === "POST" && reqUrl(input).endsWith("/config/secret")) {
+          posts.push({ url: reqUrl(input), body: JSON.parse(String(init?.body ?? "{}")) });
+          return saveGate2.promise;
+        }
+        return jsonRes({ secrets: [] });
+      }),
+    );
+    fireEvent.submit(screen.getByTestId("secret-held-form"));
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual({ name: "connection.openai", value: syntheticOpenAi2 });
+    saveGate2.resolve(jsonRes({ ok: true }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   });
 });
@@ -803,6 +918,70 @@ describe("C13-D3: PaneChat epoch recovery & double-send / project / undo locks",
       turnGate.resolve({ reply: "hi back" });
       await Promise.resolve();
     });
+  });
+
+  it("PaneChat paneId switch mid-turn aborts stream, unlocks new pane & drops stale reply; cwd switch mid-makeProject drops stale project", async () => {
+    const turn1Gate = deferred<{ reply: string }>();
+    const turn2Gate = deferred<{ reply: string }>();
+    const makeAGate = deferred<Response>();
+    let runIdx = 0;
+    streamRunMock.mockImplementation(() => {
+      runIdx += 1;
+      return runIdx === 1 ? turn1Gate.promise : turn2Gate.promise;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = reqMethod(init);
+        if (method === "GET" && url.endsWith("/projects")) return jsonRes({ projects: [] });
+        if (method === "POST" && url.endsWith("/projects")) return makeAGate.promise;
+        if (method === "PUT" && url.includes("/chat/threads/")) return jsonRes({ id: "th-x" });
+        return jsonRes({});
+      }),
+    );
+
+    const { rerender } = render(<PaneChat paneId="pane-1" cwd="C:\\folderA" />);
+
+    // Start Make project on folderA, switch cwd to folderB before it settles -> late folderA project dropped!
+    const makeBtn = await screen.findByTitle(/Creates a project rooted in this folder/i);
+    fireEvent.click(makeBtn);
+    rerender(<PaneChat paneId="pane-1" cwd="C:\\folderB" />);
+    await act(async () => {
+      makeAGate.resolve(jsonRes({ id: "proj-a", name: "folderA", root: "C:\\folderA" }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("pane-chat-project")).toBeNull();
+
+    // Send on pane-1 (turn1Gate pending), switch paneId to pane-2 -> aborts prior stream & unlocks pane-2!
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "pane 1 msg" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(streamRunMock).toHaveBeenCalledTimes(1));
+
+    rerender(<PaneChat paneId="pane-2" cwd="C:\\folderB" />);
+    expect(streamAbortMock).toHaveBeenCalledTimes(1);
+
+    // Pane 2 can send immediately!
+    const box2 = screen.getByRole("textbox");
+    fireEvent.change(box2, { target: { value: "pane 2 msg" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(streamRunMock).toHaveBeenCalledTimes(2));
+
+    // Late pane-1 reply settles -> must NOT overwrite pane-2's messages or unlock pane-2's sendingRef!
+    await act(async () => {
+      turn1Gate.resolve({ reply: "stale pane 1 reply" });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("stale pane 1 reply")).toBeNull();
+    expect(screen.getByText("pane 2 msg")).toBeTruthy();
+
+    await act(async () => {
+      turn2Gate.resolve({ reply: "fresh pane 2 reply" });
+      await Promise.resolve();
+    });
+    await screen.findByText("fresh pane 2 reply");
   });
 });
 
@@ -1374,9 +1553,11 @@ describe("C13-D6: Browser pairing, SignInPress & LocalServerRows guards", () => 
     expect(screen.getByText(/1:30|1m 30s/i)).toBeTruthy();
   });
 
-  it("SignInPress fires 1 POST & 1 window.open on double-click and resets when switching name from Server A to Server B", async () => {
+  it("SignInPress fires 1 POST & 1 window.open on double-click, resets synchronously on name switch (waiting/done), and drops late Server A GET", async () => {
     const startGate = deferred<Response>();
+    const checkAGate = deferred<Response>();
     const posts: string[] = [];
+    const gets: string[] = [];
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
     vi.stubGlobal(
@@ -1388,7 +1569,11 @@ describe("C13-D6: Browser pairing, SignInPress & LocalServerRows guards", () => 
           posts.push(url);
           return startGate.promise;
         }
+        gets.push(url);
         if (method === "GET" && url.includes("/mcp/servers/srv-a/sign-in")) {
+          return checkAGate.promise;
+        }
+        if (method === "GET" && url.includes("/mcp/servers/srv-c/sign-in")) {
           return jsonRes({ state: "signed_in", tools_ready: 3, tool_names: ["read"] });
         }
         return jsonRes({ state: "idle" });
@@ -1403,12 +1588,34 @@ describe("C13-D6: Browser pairing, SignInPress & LocalServerRows guards", () => 
 
     startGate.resolve(jsonRes({ address: "https://auth.example/a", company: "Notion" }));
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("sign-in-waiting-srv-a");
 
-    // Switch to srv-b -> renders srv-b sign-in button (not srv-a waiting/done state!).
+    // Start an in-flight waiting poll on srv-a via window focus, then switch to srv-b.
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(gets.some((u) => u.includes("/mcp/servers/srv-a/sign-in"))).toBe(true));
+    gets.length = 0;
+
+    // Switch to srv-b -> synchronously renders idle srv-b button (0 waiting polls on srv-b, 0 flash!).
     rerender(<SignInPress name="srv-b" company="Linear" />);
-    await waitFor(() => expect(screen.getByTestId("sign-in-srv-b")).toBeTruthy());
-    expect(screen.queryByTestId("sign-in-waiting-srv-a")).toBeNull();
+    expect(screen.getByTestId("sign-in-srv-b")).toBeTruthy();
+    expect(screen.queryByTestId("sign-in-waiting-srv-b")).toBeNull();
     expect(screen.queryByTestId("sign-in-done-srv-b")).toBeNull();
+    expect(gets.filter((u) => u.includes("/mcp/servers/srv-b/sign-in"))).toHaveLength(0);
+
+    // Late srv-a signed_in GET settles -> dropped cleanly (never flips srv-b to done!).
+    await act(async () => {
+      checkAGate.resolve(jsonRes({ state: "signed_in", tools_ready: 3, tool_names: ["read"] }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("sign-in-done-srv-b")).toBeNull();
+    expect(screen.getByTestId("sign-in-srv-b")).toBeTruthy();
+
+    // Switch from signed-in ("done") srv-c to srv-d -> synchronously renders idle srv-d button (zero "done" flash!).
+    rerender(<SignInPress name="srv-c" company="Slack" checkFirst />);
+    await screen.findByTestId("sign-in-done-srv-c");
+    rerender(<SignInPress name="srv-d" company="GitHub" />);
+    expect(screen.getByTestId("sign-in-srv-d")).toBeTruthy();
+    expect(screen.queryByTestId("sign-in-done-srv-d")).toBeNull();
   });
 
   it("LocalServerRows blocks same-tick double-click Connect to 1 POST", async () => {
@@ -1722,10 +1929,11 @@ describe("C13-D9: HarnessSessionRail, JarvisTools, ArchiveSummaryCard, ReplyPict
     window.removeEventListener("unhandledrejection", onUnhandled);
   });
 
-  it("JarvisToolsChip locks same-tick Memory+Browser toggles and ProfileShareOffer resets on tool switch", async () => {
+  it("JarvisToolsChip locks same-tick Memory+Browser toggles and ProfileShareOffer guards same-tick Share+No thanks & dismissed switch", async () => {
     const patchGate = deferred<Response>();
     const shareGate = deferred<Response>();
     const patches: string[] = [];
+    let shareGets = 0;
 
     vi.stubGlobal(
       "fetch",
@@ -1737,6 +1945,7 @@ describe("C13-D9: HarnessSessionRail, JarvisTools, ArchiveSummaryCard, ReplyPict
           return patchGate.promise;
         }
         if (method === "GET" && url.endsWith("/profile/share")) {
+          shareGets += 1;
           return jsonRes({
             clis: [
               { cli: "claude-code", available: true, on: false, files: [] },
@@ -1772,9 +1981,13 @@ describe("C13-D9: HarnessSessionRail, JarvisTools, ArchiveSummaryCard, ReplyPict
     expect(patches).toHaveLength(1);
     patchGate.resolve(jsonRes({}));
 
-    // ProfileShareOffer: click Share -> No thanks is disabled while busy.
+    // ProfileShareOffer: same-tick Share + No thanks -> No thanks blocked by busyRef (card stays mounted, no dismissal written!).
     const shareYes = await screen.findByTestId("code-share-offer-yes");
+    const shareNo = screen.getByTestId("code-share-offer-no");
     fireEvent.click(shareYes);
+    fireEvent.click(shareNo);
+    expect(screen.getByTestId("code-share-offer")).toBeTruthy();
+    expect(window.localStorage.getItem("ij.code.shareOffer.dismissed.claude-code")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("code-share-offer-no")).toBeDisabled());
     shareGate.resolve(
       jsonRes({
@@ -1783,7 +1996,7 @@ describe("C13-D9: HarnessSessionRail, JarvisTools, ArchiveSummaryCard, ReplyPict
     );
     await screen.findByTestId("code-share-offer-done");
 
-    // Re-render ProfileShareOffer with tool="codex" -> shows Codex offer cleanly!
+    // Re-render ProfileShareOffer with tool="codex" -> shows Codex offer cleanly, and switching to already-dismissed tool fires 0 GETs!
     cleanup();
     const { rerender } = render(<ProfileShareOffer tool="claude-code" toolName="Claude Code" />);
     const noBtn = await screen.findByTestId("code-share-offer-no");
@@ -1792,6 +2005,15 @@ describe("C13-D9: HarnessSessionRail, JarvisTools, ArchiveSummaryCard, ReplyPict
     rerender(<ProfileShareOffer tool="codex" toolName="Codex" />);
     await screen.findByTestId("code-share-offer");
     expect(screen.getByTestId("code-share-offer-yes").textContent).toContain("Codex");
+
+    // Switch back from non-dismissed codex to already-dismissed claude-code -> 0 spurious GET /profile/share & immediate null render!
+    const getsBefore = shareGets;
+    rerender(<ProfileShareOffer tool="claude-code" toolName="Claude Code" />);
+    expect(screen.queryByTestId("code-share-offer")).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(shareGets).toBe(getsBefore);
   });
 
   it("ArchiveSummaryCard clears Session A text on switch & recovers on epoch; ReplyPictures locks Yes+No; AutoCompactChoice recovers on epoch", async () => {
@@ -2057,8 +2279,13 @@ describe("C13-D10: AgentCoach, AgentInbox & StopTeammate locks, resets & alerts"
 
 describe("C13-D11: Undo/mutation locks, timer cleanup, slide guard & UpdateChannelChoice", () => {
   it("ChangedFiles & ArtifactsRail lock same-tick double-click, expose role=alert, and clear copy timer on unmount", async () => {
-    const undoGate = deferred<void>();
-    const onUndo = vi.fn(() => undoGate.promise);
+    const undoGate1 = deferred<void>();
+    const undoGate2 = deferred<void>();
+    let undoCalls = 0;
+    const onUndo = vi.fn(() => {
+      undoCalls += 1;
+      return undoCalls === 1 ? undoGate1.promise : undoGate2.promise;
+    });
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
@@ -2081,12 +2308,22 @@ describe("C13-D11: Undo/mutation locks, timer cleanup, slide guard & UpdateChann
     );
 
     const undoBtns = screen.getAllByRole("button", { name: /Undo/i });
+    // ChangedFiles same-tick double-click -> 1 call + role="alert".
     fireEvent.click(undoBtns[0]);
     fireEvent.click(undoBtns[0]);
     expect(onUndo).toHaveBeenCalledTimes(1);
-    undoGate.reject(new Error("undo blocked"));
+    undoGate1.reject(new Error("undo blocked"));
     const changedErr = await screen.findByTestId("changed-undo-error");
     expect(changedErr.getAttribute("role")).toBe("alert");
+
+    // ArtifactsRail same-tick double-click -> 1 additional call + role="alert".
+    fireEvent.click(undoBtns[1]);
+    fireEvent.click(undoBtns[1]);
+    expect(onUndo).toHaveBeenCalledTimes(2);
+    undoGate2.reject(new Error("rail undo blocked"));
+    await waitFor(() =>
+      expect(screen.getAllByRole("alert").some((el) => el.textContent?.includes("rail undo blocked"))).toBe(true),
+    );
 
     // Copy path timer is tracked and cleared on unmount!
     const copyBtn = screen.getByRole("button", { name: /Copy path/i });
@@ -2298,6 +2535,27 @@ describe("C13-D12: useSpeechRecognition stop-on-error & useProviderHealth visibi
       expect(rec.start).toHaveBeenCalledTimes(1); // 0 restart calls!
       expect(result.current.listening).toBe(false);
       expect(result.current.error).toContain("Unsupported language");
+
+      // Rapid double-start() before async onstart fires 1 rec.start() and preserves continuous auto-restart!
+      act(() => {
+        result.current.start();
+        result.current.start();
+      });
+      expect(rec.start).toHaveBeenCalledTimes(2);
+      act(() => rec.onstart?.());
+      // Engine timeout onend auto-restarts once (proving double-start didn't clear wantRef).
+      act(() => rec.onend?.());
+      expect(rec.start).toHaveBeenCalledTimes(3);
+
+      // If rec.start() throws inside onend, wantRef clears and listening stops cleanly with 0 further restarts.
+      rec.start.mockImplementationOnce(() => {
+        throw new Error("engine dead");
+      });
+      act(() => rec.onend?.());
+      expect(rec.start).toHaveBeenCalledTimes(4);
+      expect(result.current.listening).toBe(false);
+      act(() => rec.onend?.());
+      expect(rec.start).toHaveBeenCalledTimes(4);
     } finally {
       delete (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
     }
@@ -2656,5 +2914,10 @@ describe("C13-D14: role=alert accessibility sweep across live error containers",
       /\{error && <p role="alert" className="mt-1 text-\[11px\] text-tone-danger">\{error\}<\/p>\}/g,
     );
     expect(bellMatches?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // Verify JarvisRecorder has both <span role="alert"> matches (plus the <p role="alert"> = all 3).
+    const recorderSpanMatches = readDash("components/browser/JarvisRecorder.tsx").match(
+      /<span role="alert" className="basis-full text-tone-danger">\{problem\}<\/span>/g,
+    );
+    expect(recorderSpanMatches?.length ?? 0).toBe(2);
   });
 });

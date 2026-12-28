@@ -313,6 +313,8 @@ const PaneLiveReply = memo(function PaneLiveReply({
 export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps) {
   const daemon = useDaemon();
   const stream = useChatStream({ textInState: false, clockInState: false });
+  const streamRef = useRef(stream);
+  streamRef.current = stream;
   // v1.353.0 (G51): the shared model catalog (one reader per window), for
   // the receipt's "answered by <model>".
   const catalog = useModels();
@@ -432,12 +434,20 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   const sendingRef = useRef(false);
   const turnGenRef = useRef(0);
   const makingProjectRef = useRef(false);
+  const projectGenRef = useRef(0);
   const undoBusyRef = useRef(false);
   const undoGenRef = useRef(0);
 
   // ------------------------------------------------------------- thread load
   useEffect(() => {
     let cancelled = false;
+    const wasSending = sendingRef.current;
+    turnGenRef.current += 1;
+    sendingRef.current = false;
+    setSending(false);
+    if (wasSending || streamRef.current.streaming) {
+      streamRef.current.abort();
+    }
     undoGenRef.current += 1;
     undoBusyRef.current = false;
     // Fresh room per pane identity — the old pane's saves keep writing to the
@@ -544,6 +554,12 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
 
   // ------------------------------------------------------ project grounding
   useEffect(() => {
+    projectGenRef.current += 1;
+    makingProjectRef.current = false;
+    setMakingProject(false);
+  }, [cwd]);
+
+  useEffect(() => {
     let cancelled = false;
     get<{ projects: PaneProjectOption[] }>("/projects")
       .then((d) => {
@@ -568,19 +584,24 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   const [makingProject, setMakingProject] = useState(false);
   async function makeProject(): Promise<void> {
     if (!cwd || project || makingProjectRef.current || makingProject) return;
+    const mine = projectGenRef.current;
     makingProjectRef.current = true;
     setMakingProject(true);
     setError(null);
     try {
       const made = await post<PaneProjectOption>("/projects", { name: folder, root: cwd });
+      if (!mountedRef.current || projectGenRef.current !== mine) return;
       if (made && typeof made.id === "string") {
         setProject({ id: made.id, name: made.name || folder, root: made.root ?? cwd });
       }
     } catch (e) {
+      if (!mountedRef.current || projectGenRef.current !== mine) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      makingProjectRef.current = false;
-      setMakingProject(false);
+      if (projectGenRef.current === mine) {
+        makingProjectRef.current = false;
+        if (mountedRef.current) setMakingProject(false);
+      }
     }
   }
 
@@ -982,8 +1003,6 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   // stream so HTTP reader & 60s stall timer tear down immediately, and never
   // leave a stale "working"/"approval" badge (or peek line) behind.
   const mountedRef = useRef(true);
-  const streamRef = useRef(stream);
-  streamRef.current = stream;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -1059,6 +1078,8 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         )
         .catch(() => {});
     }
+    const isStale = () =>
+      !mountedRef.current || (gen !== undefined && turnGenRef.current !== gen);
     notePaneTurn(paneId, turnId);
     try {
       if (!rejoin && saveBox.id) {
@@ -1080,7 +1101,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         } catch {
           /* the last known setup stands */
         }
-        if (!mountedRef.current) return;
+        if (isStale()) return;
       }
       const res = await stream.run(
         buildTurnBody({
@@ -1117,7 +1138,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         undefined,
         rejoin ? { rejoin } : undefined,
       );
-      if (!mountedRef.current) return;
+      if (isStale()) return;
       const reply: PaneMessage = {
         role: "assistant",
         content: res.reply,
@@ -1159,7 +1180,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       setMessages(full);
       queueSave(full);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (isStale()) return;
       // HONEST failure: the error renders as an error; a streamed partial is
       // kept and marked interrupted (never presented as a complete answer);
       // the failed turn still saves so nothing is lost to a pane close.
@@ -1190,11 +1211,11 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       });
       if (asked) setInput((cur) => (cur.trim() ? cur : asked.content));
     } finally {
+      notePaneTurn(paneId, null);
       if (gen === undefined || turnGenRef.current === gen) {
         sendingRef.current = false;
+        if (mountedRef.current) setSending(false);
       }
-      notePaneTurn(paneId, null);
-      if (mountedRef.current) setSending(false);
     }
   }
 

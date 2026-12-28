@@ -188,14 +188,13 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
 
   const start = useCallback(() => {
     const rec = recRef.current;
-    if (!rec) return;
+    if (!rec || wantRef.current || listeningRef.current) return;
     wantRef.current = true;
     setError(null);
     try {
       rec.start();
     } catch {
-      // start() throws if already running; only clear intent when not active.
-      if (!listeningRef.current) wantRef.current = false;
+      wantRef.current = false;
     }
   }, []);
 
