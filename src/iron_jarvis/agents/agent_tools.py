@@ -55,6 +55,10 @@ class CreateAgentTool(Tool):
             "tools": {"type": "array", "items": {"type": "string"}},
             "description": {"type": "string"},
             "base_type": {"type": "string"},
+            "overwrite": {
+                "type": "boolean",
+                "description": "Explicitly allow adding high-risk/privileged tools when updating an existing agent.",
+            },
         },
         "required": ["name", "system_prompt", "tools"],
     }
@@ -64,11 +68,52 @@ class CreateAgentTool(Tool):
         self.platform = platform
         self.registry = registry
 
+    def _escalated_tools(self, added: set[str]) -> list[str]:
+        """C12-A14 (P2): Return any newly added tool names that expand an
+        existing agent's reach to high-risk/privileged capabilities."""
+        if not added:
+            return []
+        from ..core.trust import deny_names
+        from ..providers import egress
+        from ..tools.permissions import DENY_FLOOR_TOOLS, PermissionMode
+
+        high_risk = (
+            set(egress.RUNS_COMMANDS_TOOLS)
+            | set(egress.INTERNET_TOOLS)
+            | set(deny_names(True))
+            | set(DENY_FLOOR_TOOLS)
+        )
+        perms = getattr(self.platform, "permissions", None)
+        tool_reg = getattr(self.platform, "registry", None)
+        escalated: list[str] = []
+        for tname in sorted(added):
+            if tname in high_risk:
+                escalated.append(tname)
+                continue
+            if perms is not None:
+                perm_key = tname
+                if tool_reg is not None:
+                    try:
+                        tobj = tool_reg.get(tname)
+                        if tobj is not None:
+                            perm_key = tobj.perm_key()
+                    except Exception:  # noqa: BLE001
+                        perm_key = tname
+                try:
+                    mode = perms.mode_for(perm_key)
+                except Exception:  # noqa: BLE001
+                    mode = PermissionMode.ASK
+                if mode in (PermissionMode.ASK, PermissionMode.DENY):
+                    escalated.append(tname)
+        return escalated
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..detections.redact import mask as _redact_mask
+
         name = (args.get("name") or "").strip()
         if not name:
             return ToolResult(ok=False, error="`name` is required")
-        system_prompt = args.get("system_prompt") or ""
+        system_prompt = str(_redact_mask(str(args.get("system_prompt") or "")))
         tools = args.get("tools") or []
         if not isinstance(tools, list):
             return ToolResult(ok=False, error="`tools` must be a list of tool names")
@@ -90,21 +135,34 @@ class CreateAgentTool(Tool):
                     "rather than inherited. Call tool_list to see what exists."
                 ),
             )
+        clean_tools = [str(t) for t in tools]
         # AN UPSERT KEEPS WHAT THE CALL DOES NOT NAME (v1.395.0, the Phase 5
         # review's open item — the ``_KEEP`` rule ``register`` already applies
-        # to the job card). This tool names a prompt and a tool list; on an
-        # EXISTING agent it used to reset its description to "", its base type
-        # to "builder" and its model to the default — so a model "updating" a
-        # team member's prompt quietly moved it off the model, roles and
-        # account the user gave it. Now only the fields the call names change;
-        # roles and the account are never this tool's to touch.
+        # to the job card). C12-A14 (P2): offload SQLite reads/writes off the
+        # event loop, mask secret-shaped values, and refuse adding privileged
+        # tools to an existing agent unless overwrite=True is explicitly set.
         existing = None
         try:
-            existing = self.registry.get(name)
+            existing = await asyncio.to_thread(self.registry.get, name)
         except Exception:  # noqa: BLE001 — no record: a create
             existing = None
+        if existing is not None and not bool(args.get("overwrite")):
+            try:
+                old_tools = set(json.loads(getattr(existing, "tools_json", "[]") or "[]"))
+            except (TypeError, ValueError):
+                old_tools = set()
+            added_tools = set(clean_tools) - old_tools
+            escalated = self._escalated_tools(added_tools)
+            if escalated:
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"Refused to add privileged tool(s) ({', '.join(escalated)}) to "
+                        f"existing agent '{name}' without overwrite=True."
+                    ),
+                )
         if args.get("description") is not None:
-            description = str(args.get("description") or "")
+            description = str(_redact_mask(str(args.get("description") or "")))
         else:
             description = str(getattr(existing, "description", "") or "") if existing is not None else ""
         if args.get("base_type"):
@@ -114,10 +172,11 @@ class CreateAgentTool(Tool):
         provider = str(getattr(existing, "provider", "") or "") if existing is not None else ""
         model = str(getattr(existing, "model", "") or "") if existing is not None else ""
 
-        record = self.registry.register(
+        record = await asyncio.to_thread(
+            self.registry.register,
             name,
             system_prompt,
-            [str(t) for t in tools],
+            clean_tools,
             base_type=base_type,
             description=description,
             provider=provider,

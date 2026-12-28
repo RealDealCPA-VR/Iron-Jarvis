@@ -362,6 +362,13 @@ class ConsultTool(Tool):
                 getattr(row, "model", "") or ""
             )
             record = row
+            # C12-A13 (P2): Enforce custom agent monthly token/dollar allowance
+            # cap (matching delegate, spawn_agent, threads, and runtime).
+            from . import allowance as _allowance
+
+            refusal = _allowance.refusal_for(row, self.platform.engine)
+            if refusal:
+                return _Consultation(error=refusal)
             # …and a TEAM MEMBER's account stays in the caller's group.
             refusal = _model_team.account_refusal(self.platform, row)
             if refusal:
@@ -527,9 +534,18 @@ class ConsultTool(Tool):
         if refusal:
             return ToolResult(ok=False, error=refusal)
 
+        from ..providers.egress import LocalOnlyRefused
+
         try:
             return await asyncio.wait_for(
                 self._ask(plan, question, context, ctx), _CONSULT_TIMEOUT_S
+            )
+        except LocalOnlyRefused as exc:
+            return ToolResult(
+                ok=False,
+                output="",
+                error=str(exc),
+                data={"target": plan.entry.name, "local_only": True},
             )
         except asyncio.TimeoutError:
             return ToolResult(

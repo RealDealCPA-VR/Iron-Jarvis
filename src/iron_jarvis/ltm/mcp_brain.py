@@ -24,13 +24,18 @@ connect time — never stored on the record.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
+import socket
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .base import LTMConnector
+from .cloud_base import _is_noncanonical_ipv4_host
+from .http_rag import _CGNAT_NET_V4, _METADATA_HOSTS, _THIS_NET_V4, _daemon_ports
 
 
 def _resolve_maybe_async(value: Any) -> Any:
@@ -277,6 +282,167 @@ def _hits_from_text(text: str, source: str, k: int) -> list[dict[str, Any]]:
     return hits
 
 
+#: Iron Jarvis local proxy port (never a valid MCP brain target).
+_MCP_BLOCKED_LOOPBACK_PORTS: frozenset[int] = frozenset({8765})
+
+
+def _check_mcp_ip(
+    ip: Any,
+    *,
+    port: int | None,
+    allow_local: bool,
+    require_private: bool = False,
+) -> str | None:
+    """Return a refusal reason if *ip* is disallowed for an HTTP MCP brain, else None."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            why = _check_mcp_ip(
+                inner,
+                port=port,
+                allow_local=allow_local,
+                require_private=require_private,
+            )
+            if why:
+                return f"{why} (via {ip})"
+    if ip.is_link_local:
+        return "link-local/cloud metadata address is blocked"
+    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
+        return "unspecified/this-network address is blocked"
+    if ip.is_multicast:
+        return "multicast address is blocked"
+    if ip.is_reserved:
+        return "reserved address is blocked"
+    if ip.is_loopback:
+        blocked_ports = _daemon_ports() | _MCP_BLOCKED_LOOPBACK_PORTS
+        if port in blocked_ports:
+            return "daemon/proxy loopback port is blocked"
+        # Legitimate local non-daemon loopback MCP brain servers are permitted.
+        return None
+    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
+    is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
+    if is_private_or_local:
+        if not allow_local:
+            return "private/LAN/CGNAT address requires explicit allow_local=True"
+        return None
+    if require_private:
+        return "public IP is blocked while Local only is active"
+    return None
+
+
+def validate_mcp_brain_url(
+    url: str,
+    *,
+    allow_local: bool = False,
+    require_private: bool = False,
+    resolve_dns: bool = True,
+    resolver: "Callable[[str], list[str]] | None" = None,
+) -> str:
+    """C12-A5 (P0): Validate an HTTP MCP brain endpoint URL.
+
+    * Allows only ``http://`` and ``https://`` schemes.
+    * Rejects control characters, backslashes in authority, and non-canonical
+      IPv4 literals (hex/octal/shorthand/integer).
+    * Always blocks cloud metadata / link-local (``169.254.0.0/16``,
+      ``fe80::/10``, ``metadata.google.internal``), ``0.0.0.0/8``, ``::``,
+      multicast, reserved, and Iron Jarvis daemon/dashboard/proxy loopback
+      ports (``8787``, ``8788``, ``8765``, ``IRONJARVIS_PORT``).
+    * Blocks RFC1918, ULA, and CGNAT (``100.64.0.0/10``) LAN addresses unless
+      ``allow_local=True``, while permitting legitimate local non-daemon
+      loopback MCP brain servers.
+    * When ``require_private=True`` (Local only), rejects public IPs.
+    * When ``resolve_dns=True``, resolves hostnames and enforces the same IP
+      checks on every returned address to prevent DNS-rebinding SSRF.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("MCP brain URL is required")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("MCP brain URL contains control characters")
+    if "://" not in raw:
+        raise ValueError("MCP brain URL must include http:// or https:// scheme")
+    after_scheme = raw.split("://", 1)[1]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    if "\\" in authority:
+        raise ValueError("MCP brain URL authority contains backslash")
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"MCP brain URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
+        )
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("MCP brain URL has no host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"MCP brain URL has invalid port: {exc}") from exc
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+
+    if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+        raise ValueError(f"MCP brain URL host {host!r} is a blocked metadata host")
+    if _is_noncanonical_ipv4_host(host):
+        raise ValueError(f"MCP brain URL uses non-canonical IPv4 host {host!r}")
+
+    if host == "localhost" or host.endswith(".localhost"):
+        why = _check_mcp_ip(
+            ipaddress.IPv4Address("127.0.0.1"),
+            port=eff_port,
+            allow_local=allow_local,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"MCP brain URL host {host!r} refused: {why}")
+        return raw
+
+    bare_host = host.split("%", 1)[0] if ":" in host else host
+    try:
+        literal = ipaddress.ip_address(bare_host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        why = _check_mcp_ip(
+            literal,
+            port=eff_port,
+            allow_local=allow_local,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"MCP brain URL IP {host!r} refused: {why}")
+        return raw
+
+    if not resolve_dns:
+        return raw
+
+    try:
+        if resolver is not None:
+            addrs = list(resolver(host))
+        else:
+            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
+            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
+    except OSError as exc:
+        raise ValueError(f"could not resolve MCP brain host {host!r}: {exc}") from exc
+    if not addrs:
+        raise ValueError(f"MCP brain host {host!r} resolved to no addresses")
+    for raw_addr in addrs:
+        try:
+            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
+        except ValueError as exc:
+            raise ValueError(
+                f"MCP brain host {host!r} resolved to invalid IP {raw_addr!r}"
+            ) from exc
+        why = _check_mcp_ip(
+            ip,
+            port=eff_port,
+            allow_local=allow_local,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"MCP brain host {host!r} resolves to refused IP {ip}: {why}")
+    return raw
+
+
 class McpBrainConnector(LTMConnector):
     """Long-term memory over an MCP server (HTTP/SSE url or stdio command)."""
 
@@ -292,6 +458,7 @@ class McpBrainConnector(LTMConnector):
         env: "dict[str, str] | None" = None,
         client: Any = None,
         roles: "dict[str, dict[str, Any]] | None" = None,
+        allow_local: bool = False,
     ) -> None:
         self.name = name
         #: The tools the USER confirmed per role (v1.408.0, ``mcp_roles``);
@@ -305,6 +472,7 @@ class McpBrainConnector(LTMConnector):
         self._command = command
         self._args = list(args or [])
         self._env = dict(env or {})
+        self._allow_local = bool(allow_local)
         self._client = client  # injected in tests; built lazily otherwise
         self._tools: "list[dict[str, Any]] | None" = None
         # Health-probe state (v1.173.0): the cached verdict + its stamp, and a
@@ -328,7 +496,9 @@ class McpBrainConnector(LTMConnector):
         probe from it would report green for a server that has since gone
         dark — the precise lie this health check exists to stop."""
         if self._client is None:
-            from ..mcp.client import HttpTransport, MCPClient, StdioTransport
+            from ..mcp.client import HttpTransport, MCPClient
+            from ..mcp.tools import _build_transport
+            from ..providers import egress as _egress
 
             headers = dict(self._headers)
             if self._token_resolver is not None:
@@ -336,10 +506,25 @@ class McpBrainConnector(LTMConnector):
                 if tok:
                     headers.setdefault("Authorization", f"Bearer {tok}")
             if self._url:
+                validate_mcp_brain_url(
+                    self._url,
+                    allow_local=self._allow_local,
+                    require_private=bool(_egress.current_scope().on),
+                    resolve_dns=True,
+                )
                 transport: Any = HttpTransport(self._url, headers=headers)
             elif self._command:
-                transport = StdioTransport(
-                    self._command, self._args, env=self._env or None
+                # C12-A5 (P0): Build stdio transport through mcp.tools._build_transport
+                # so the child env is scrubbed via sandbox.native.build_env() and
+                # merges self._env over that safe base instead of passing env=None.
+                transport = _build_transport(
+                    {
+                        "name": self.name,
+                        "command": self._command,
+                        "args": list(self._args),
+                        "env": dict(self._env),
+                    },
+                    None,
                 )
             else:
                 raise RuntimeError(f"{self.name}: no MCP url or command configured")

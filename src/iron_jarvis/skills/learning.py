@@ -435,6 +435,84 @@ def _client_of_proposal(proposal_id: str, engine: Any) -> str:
         return client_of_evidence(getattr(row, "evidence_json", "")) if row is not None else ""
 
 
+def _frontmatter_local_only(body_md: str) -> bool:
+    """Return True if ``body_md`` YAML frontmatter carries ``local_only: true``."""
+    raw = str(body_md or "").strip()
+    if not raw.startswith("---"):
+        return False
+    try:
+        from .loader import _flag
+
+        meta, _ = _parse_frontmatter(raw)
+        return bool(_flag(meta.get("local_only"), False))
+    except Exception:  # noqa: BLE001 — unreadable frontmatter fails closed
+        return True
+
+
+def _proposal_is_local_only(
+    stored_body: str,
+    edited_body: str,
+    evidence_json: Any,
+    source_session_ids: Any,
+    engine: Any,
+) -> bool:
+    """C12-A2 (P0): True iff the proposal originated from Local-only work or
+    explicitly carries ``local_only: true`` in its stored/edited frontmatter,
+    ``evidence_json``, or any source ``Session`` / ``ChatThreadRecord``.
+    Fails closed when JSON or session/thread setup metadata cannot be read."""
+    from ..core.models import ChatThreadRecord
+    from ..providers.egress import setup_local_only_read
+    from .loader import _flag
+
+    if _frontmatter_local_only(stored_body) or _frontmatter_local_only(edited_body):
+        return True
+
+    raw_ev = str(evidence_json or "").strip()
+    if raw_ev:
+        try:
+            ev = json.loads(raw_ev)
+        except (TypeError, ValueError):
+            return True  # fail closed on corrupt evidence_json
+        if not isinstance(ev, dict):
+            return True
+        if _flag(ev.get("local_only"), False):
+            return True
+        units = ev.get("units")
+        if isinstance(units, list):
+            for u in units:
+                if isinstance(u, dict) and _flag(u.get("local_only"), False):
+                    return True
+
+    raw_sids = str(source_session_ids or "").strip()
+    if not raw_sids:
+        return False
+    try:
+        sids = json.loads(raw_sids)
+    except (TypeError, ValueError):
+        return True  # fail closed on corrupt source_session_ids
+    if not isinstance(sids, list):
+        return True
+    ids = [str(s or "").strip() for s in sids if str(s or "").strip()]
+    if not ids:
+        return False
+    try:
+        with session_scope(engine) as db:
+            for sid in ids:
+                sess = db.get(Session, sid)
+                if sess is not None:
+                    lo = setup_local_only_read(getattr(sess, "options_json", ""))
+                    if lo is None or lo is True:
+                        return True
+                thread = db.get(ChatThreadRecord, sid)
+                if thread is not None:
+                    lo = setup_local_only_read(getattr(thread, "setup_json", ""))
+                    if lo is None or lo is True:
+                        return True
+    except Exception:  # noqa: BLE001 — fail closed on unreadable DB rows
+        return True
+    return False
+
+
 class SkillLearningEngine:
     """Observes finished sessions, distils skill drafts, and manages review."""
 
@@ -1745,6 +1823,7 @@ class SkillLearningEngine:
             prop_name = row.skill_name
             prop_desc = row.description
             source_ids = row.source_session_ids
+            evidence_json = row.evidence_json
 
         body = (body_md or "").strip() or stored_body
         name, description, instructions = self._split_body(body, prop_name, prop_desc)
@@ -1785,6 +1864,12 @@ class SkillLearningEngine:
         client = _client_of_proposal(proposal_id, self.engine)
         if client:
             provenance["client"] = client
+        # C12-A2 (P0): preserve Local-only provenance from frontmatter,
+        # evidence_json, or source sessions/threads (never weakened by edits).
+        if _proposal_is_local_only(
+            stored_body, body_md or "", evidence_json, source_ids, self.engine
+        ):
+            provenance["local_only"] = True
         try:
             save_skill(skills_root, name, description, instructions, **provenance)
         except Exception:

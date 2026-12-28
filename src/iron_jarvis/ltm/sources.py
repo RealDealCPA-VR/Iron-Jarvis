@@ -32,7 +32,7 @@ from .brain import MarkdownBrainConnector
 from .dropbox import DropboxConnector
 from .gdrive import GoogleDriveConnector
 from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
-from .notion import NotionConnector
+from .notion import NotionConnector, validate_database_id
 from .onedrive import OneDriveConnector
 from .ssh import SSHBrainConnector
 
@@ -127,6 +127,28 @@ class CustomSourceStore:
             )
         if kind == "ssh" and not (host.strip() and path.strip()):
             raise ValueError("an ssh source needs a host and a remote path")
+        if kind == "notion":
+            database_id = validate_database_id(database_id)
+        if kind == "mcp":
+            import json as _json
+
+            from .mcp_brain import validate_mcp_brain_url
+
+            mcp_cfg: dict[str, Any] = {}
+            if config_json:
+                try:
+                    parsed_mcp = _json.loads(config_json)
+                    if isinstance(parsed_mcp, dict):
+                        mcp_cfg = parsed_mcp
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"invalid mcp config_json: {exc}") from exc
+            mcp_url = str(endpoint_url or mcp_cfg.get("url") or "").strip()
+            if mcp_url:
+                validate_mcp_brain_url(
+                    mcp_url,
+                    allow_local=bool(mcp_cfg.get("allow_local", False)),
+                    resolve_dns=False,
+                )
         if kind == "http_rag":
             if not endpoint_url.strip():
                 raise ValueError("an http_rag source needs an endpoint_url")
@@ -316,6 +338,7 @@ def connector_from_record(
             args=list(cfg.get("args") or []),
             env=dict(cfg.get("env") or {}),
             roles=_decode_roles(getattr(rec, "roles_json", "")),
+            allow_local=bool(cfg.get("allow_local", False)),
         )
     else:  # pragma: no cover — add() validates kind, but stay defensive
         raise ValueError(f"unknown LTM source kind {rec.kind!r}")

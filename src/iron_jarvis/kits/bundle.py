@@ -468,12 +468,22 @@ def export_bundle(
             units.append({"kind": "workflow", "name": slug, "path": rel})
             written_files.append(rel)
 
-        # 3. Extensions (never exporting secret values or local env tokens!)
+        # 3. Extensions (never exporting secret values, local env tokens, or local_only/locked servers!)
         mcp_servers = list(getattr(platform.config, "mcp_servers", None) or [])
         for ename in extensions:
             srv = next((s for s in mcp_servers if str(s.get("name") or "").lower() == str(ename).lower()), None)
             if srv is None:
                 continue
+            # C12-A14 (P2): Refuse exporting local_only or locked MCP extensions
+            # so private internal URLs/commands are never leaked without restrictions.
+            if bool(srv.get("local_only")):
+                raise ValueError(
+                    f"Extension '{srv.get('name') or ename}' is marked local_only and cannot be exported into a kit bundle."
+                )
+            if bool(srv.get("locked")):
+                raise ValueError(
+                    f"Extension '{srv.get('name') or ename}' is locked and cannot be exported into a kit bundle."
+                )
             slug = _safe_id(ename)
             safe_srv = {
                 "name": str(srv.get("name") or slug),

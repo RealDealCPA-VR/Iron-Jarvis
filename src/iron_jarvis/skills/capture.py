@@ -95,6 +95,87 @@ class CaptureRefused(Exception):
         self.code = str(code or "")
 
 
+#: C12-A2 (P0): Tools that fetch untrusted external content in ordinary chat
+#: turns; a turn that invoked any of these is treated as low-trust for capture
+#: (forcing proposal review rather than unreviewed direct save).
+_UNTRUSTED_CHAT_TOOLS: frozenset[str] = frozenset({
+    "web_fetch",
+    "web_search",
+    "browse",
+    "web_action",
+    "web_extract",
+    "web_look",
+    "page_read",
+    "page_open",
+    "page_click",
+    "page_type",
+    "page_screenshot",
+    "delegate_remote",
+    "rest_call",
+    "mcp_read_resource",
+})
+
+
+def _tool_rows_low_trust(tool_rows: list[dict[str, Any]]) -> bool:
+    """True when any recorded tool invocation in a chat turn pulled external
+    untrusted content or carried flagged prompt-injection text."""
+    from ..computeruse.safety import detect_injection
+
+    for t in tool_rows or ():
+        tname = str(t.get("tool") or "").strip().lower()
+        if tname in _UNTRUSTED_CHAT_TOOLS or tname.startswith(("browser_", "mcp__")):
+            return True
+        out = str(t.get("output") or "")
+        if "[UNTRUSTED CONTENT" in out:
+            return True
+        if out and detect_injection(out[:8000]).get("flagged"):
+            return True
+    return False
+
+
+def _resolve_folder_client(engine: Any, folder: str) -> str:
+    """Resolve confirmed client id (``client_<12 hex>``) for *folder*, or ``""``.
+    Raises :class:`CaptureRefused` if the Client Wall cannot be verified."""
+    clean = str(folder or "").strip()
+    if not clean:
+        return ""
+    from ..workmap.clients import wall
+
+    turn, _cmap = wall.turn_and_map(engine, clean, "")
+    if not getattr(turn, "ok", False):
+        raise CaptureRefused(
+            "The Client Wall could not be verified for this folder, so nothing was captured.",
+            status=409,
+            code="client_wall_unreadable",
+        )
+    owner = str(getattr(turn, "owner", "") or "")
+    if owner.startswith("client:"):
+        return owner[len("client:") :]
+    return ""
+
+
+def _compose_captured_md(
+    name: str,
+    description: str,
+    body: str,
+    *,
+    local_only: bool = False,
+    client: str = "",
+) -> str:
+    """Render SKILL.md frontmatter including ``local_only`` and ``client`` when set."""
+    if not local_only and not client:
+        return _compose_skill_md(name, description, body)
+    import yaml
+
+    meta: dict[str, Any] = {"name": name, "description": description}
+    if client:
+        meta["client"] = client
+    if local_only:
+        meta["local_only"] = True
+    front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{front}\n---\n\n{body.strip()}\n"
+
+
 @dataclass
 class _TurnSnapshot:
     thread_id: str
@@ -106,6 +187,9 @@ class _TurnSnapshot:
     masked_record: str
     raw_record: list[str]
     tools_used: list[str]
+    workspace: str = ""
+    client: str = ""
+    low_trust: bool = False
 
 
 def _mask_and_clip(value: Any, cap: int) -> str:
@@ -245,6 +329,7 @@ def _read_turn_snapshot(
             code="missing_thread",
         )
 
+    workspace = ""
     with session_scope(engine) as db:
         thread = db.get(ChatThreadRecord, tid)
         if thread is not None:
@@ -260,6 +345,24 @@ def _read_turn_snapshot(
             provider = str(setup.get("provider") or "").strip()
             model = str(setup.get("model") or "").strip()
             thread_title = str(title_override or thread.title or "").strip()
+            from ..core.models import BUILD_SURFACE, Project
+            from ..harness.sessions import checkout_of, folder_of
+
+            workspace = str(folder_of(thread) or "").strip()
+            if str(getattr(thread, "surface", "") or "") == BUILD_SURFACE:
+                workspace = str(checkout_of(thread) or "").strip() or workspace
+            if not workspace:
+                for key in ("workspace", "workspace_dir", "folder", "workspace_path"):
+                    cand_ws = str(setup.get(key) or "").strip()
+                    if cand_ws:
+                        workspace = cand_ws
+                        break
+            if not workspace:
+                workspace = str(getattr(thread, "workspace", "") or "").strip()
+            if not workspace and getattr(thread, "project_id", None):
+                proj = db.get(Project, thread.project_id)
+                if proj is not None:
+                    workspace = str(getattr(proj, "root", "") or "").strip()
 
             messages = _load_messages(thread.messages_json)
             found = _find_turn_in_messages(messages, want_turn)
@@ -414,7 +517,14 @@ def _read_turn_snapshot(
                     code="local_only_unreadable",
                 )
             local_only = bool(sess_local)
+            from ..core.models import Project
             from ..goals.goal_list import shown_task_of
+
+            workspace = str(getattr(sess, "workspace_path", "") or "").strip()
+            if not workspace and getattr(sess, "project_id", None):
+                proj = db.get(Project, sess.project_id)
+                if proj is not None:
+                    workspace = str(getattr(proj, "root", "") or "").strip()
 
             provider = str(getattr(sess, "provider", "") or "").strip()
             model = str(getattr(sess, "model", "") or "").strip()
@@ -467,6 +577,8 @@ def _read_turn_snapshot(
     ]
     masked_record = "\n\n".join(masked_parts)
     masked_title = _mask_and_clip(thread_title, 120)
+    client_id = _resolve_folder_client(engine, workspace)
+    turn_low_trust = _tool_rows_low_trust(tool_rows)
 
     return _TurnSnapshot(
         thread_id=tid,
@@ -478,6 +590,9 @@ def _read_turn_snapshot(
         masked_record=masked_record,
         raw_record=raw_record,
         tools_used=tools_used,
+        workspace=workspace,
+        client=client_id,
+        low_trust=turn_low_trust,
     )
 
 
@@ -719,6 +834,8 @@ def _save_directly_sync(
     instructions: str,
     thread_id: str,
     overwrite: bool,
+    local_only: bool = False,
+    client: str = "",
 ) -> tuple[str, str, Path, bool]:
     """Write ``<home>/skills/<slug>/SKILL.md`` and refresh the skill registry. BLOCKING."""
     cfg = getattr(platform, "config", None)
@@ -734,6 +851,11 @@ def _save_directly_sync(
         target_slug = slugify(target_name)
         existed = False
 
+    extra_meta: dict[str, Any] = {}
+    if local_only:
+        extra_meta["local_only"] = True
+    if client:
+        extra_meta["client"] = client
     skill_dir = save_skill(
         skills_root,
         target_name,
@@ -743,6 +865,7 @@ def _save_directly_sync(
         # would bypass promptguard scanning on every future prompt load.
         created_by="proposal",
         created_session=thread_id,
+        **extra_meta,
     )
     registry = getattr(platform, "skills", None)
     if registry is not None:
@@ -765,6 +888,9 @@ def _mint_proposal_sync(
     model: str,
     tools_used: list[str],
     clean: bool,
+    local_only: bool = False,
+    client: str = "",
+    low_trust: bool = False,
 ) -> SkillProposalRecord:
     """Mint a pending ``SkillProposalRecord`` via ``SkillLearningEngine``. BLOCKING."""
     engine = getattr(platform, "skill_learning", None)
@@ -779,6 +905,12 @@ def _mint_proposal_sync(
             "model": str(model or ""),
         },
     }
+    if local_only:
+        evidence["local_only"] = True
+    if client:
+        evidence["client"] = client
+    if low_trust:
+        evidence["low_trust"] = True
     signature = f"capture::{thread_id}:{turn_id or slugify(name)}"
     proposal = engine._mint_proposal(
         kind="create",
@@ -923,10 +1055,20 @@ async def capture_skill_from_turn(
     if not description:
         description = f"Reusable workflow captured from {snapshot.title or name}."[:_MAX_DESCRIPTION]
 
-    body_md = _compose_skill_md(name, description, body)
+    body_md = _compose_captured_md(
+        name,
+        description,
+        body,
+        local_only=effective_local_only,
+        client=snapshot.client,
+    )
 
     verdict = await asyncio.to_thread(
-        draft_check.check, platform.engine, body_md, snapshot.raw_record
+        draft_check.check,
+        platform.engine,
+        body_md,
+        snapshot.raw_record,
+        client=snapshot.client,
     )
     if verdict.refused == draft_check.SECRET:
         raise CaptureRefused(
@@ -953,7 +1095,11 @@ async def capture_skill_from_turn(
             code="unsafe_draft",
         )
 
-    if save_directly:
+    # C12-A2 (P0): Chat turns that invoked untrusted external tools cannot
+    # skip human review via direct save; force proposal mode instead.
+    effective_save_directly = bool(save_directly) and not bool(snapshot.low_trust)
+
+    if effective_save_directly:
         final_name, final_slug, saved_path, overwritten = await asyncio.to_thread(
             _save_directly_sync,
             platform,
@@ -962,8 +1108,16 @@ async def capture_skill_from_turn(
             instructions=body,
             thread_id=snapshot.thread_id,
             overwrite=bool(overwrite),
+            local_only=effective_local_only,
+            client=snapshot.client,
         )
-        final_body_md = _compose_skill_md(final_name, description, body)
+        final_body_md = _compose_captured_md(
+            final_name,
+            description,
+            body,
+            local_only=effective_local_only,
+            client=snapshot.client,
+        )
         return {
             "ok": True,
             "mode": "saved",
@@ -979,6 +1133,8 @@ async def capture_skill_from_turn(
             "turn_id": snapshot.turn_id,
             "provider": effective_provider,
             "model": effective_model,
+            "local_only": effective_local_only,
+            "client": snapshot.client,
         }
 
     proposal = await asyncio.to_thread(
@@ -993,6 +1149,9 @@ async def capture_skill_from_turn(
         model=effective_model,
         tools_used=snapshot.tools_used,
         clean=bool(verdict.clean),
+        local_only=effective_local_only,
+        client=snapshot.client,
+        low_trust=bool(snapshot.low_trust),
     )
     return {
         "ok": True,

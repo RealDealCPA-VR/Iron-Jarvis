@@ -194,27 +194,23 @@ def add_ltm_source_record(d: Any, body: LTMSourceBody) -> dict[str, Any]:
 
     store = CustomSourceStore(d.platform.engine)
     _slug = re.sub(r"[^a-zA-Z0-9_]+", "_", body.name.strip().lower())
-    # A NEW secret (SSH password / http_rag bearer) is stored in the ENCRYPTED
-    # vault (never in the DB); only its secret NAME is persisted on the record.
+    # A NEW secret (SSH password / http_rag / notion / mcp bearer) is stored in
+    # the ENCRYPTED vault ONLY after store.add validates the source settings
+    # (C12-A5: rejected SSRF/invalid URLs never pollute the vault).
     token_secret = body.token_secret
+    pending_secret: tuple[str, str] | None = None
     if body.kind == "ssh" and body.password.strip():
         token_secret = f"ltm_{_slug}_ssh"
-        d.platform.secrets.set(token_secret, body.password.strip(), kind="token")
+        pending_secret = (token_secret, body.password.strip())
     elif body.kind == "http_rag" and body.token.strip():
         token_secret = f"ltm_{_slug}_http_rag"
-        d.platform.secrets.set(token_secret, body.token.strip(), kind="token")
+        pending_secret = (token_secret, body.token.strip())
     elif body.kind == "notion" and body.token.strip():
-        # Notion gets the same one-step setup as ssh/http_rag: paste the
-        # integration token inline, it lands in the vault, only the secret
-        # NAME persists. (Previously Notion alone required pre-creating a
-        # secret on the Secrets page and referencing it by name.)
         token_secret = f"ltm_{_slug}_notion"
-        d.platform.secrets.set(token_secret, body.token.strip(), kind="token")
+        pending_secret = (token_secret, body.token.strip())
     elif body.kind == "mcp" and body.token.strip():
-        # An MCP brain's bearer token (pasted or parsed out of a Claude-
-        # Desktop-style config) — vaulted, never on the record/config.toml.
         token_secret = f"ltm_{_slug}_mcp"
-        d.platform.secrets.set(token_secret, body.token.strip(), kind="token")
+        pending_secret = (token_secret, body.token.strip())
     try:
         rec = store.add(
             body.name,
@@ -231,6 +227,8 @@ def add_ltm_source_record(d: Any, body: LTMSourceBody) -> dict[str, Any]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=plain_failure("That memory base could not be saved.", exc))
+    if pending_secret is not None:
+        d.platform.secrets.set(pending_secret[0], pending_secret[1], kind="token")
     try:  # register it live so it's searchable without a restart
         conn = connector_from_record(
             rec,

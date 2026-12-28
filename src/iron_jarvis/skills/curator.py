@@ -551,15 +551,25 @@ class SkillCurator:
                         continue
             if match is None:
                 return None
+            if match.is_symlink():
+                raise ValueError(
+                    f"archived skill '{match.name}' is a symbolic link and cannot be restored"
+                )
             archived = load_skill(match, source="user")
             try:
                 meta, _ = read_skill_md(match)
                 meta_from = str(meta.get("archived_from") or "").strip()
             except Exception:  # noqa: BLE001
                 meta_from = ""
-            folder = meta_from or match.name
+            # C12-A11 (P1): Validate archived_from (and fallback folder name) as
+            # a single safe directory name strictly contained inside skills_root.
+            skills_root_resolved = self.skills_root.resolve()
+            if meta_from:
+                folder = self._validate_restore_folder(meta_from, skills_root_resolved)
+            else:
+                folder = self._validate_restore_folder(match.name, skills_root_resolved)
             dest = self.skills_root / folder
-            if dest.exists():
+            if dest.is_symlink() or dest.exists():
                 raise ValueError(
                     f"a live skill already uses the folder '{folder}' — "
                     f"archive or rename that one first, then restore '{archived.name}'"
@@ -568,6 +578,32 @@ class SkillCurator:
             self._rewrite_keeping_mtime(dest, archived_at=None, archived_from=None)
             self._rescan()
             return skill_view(load_skill(dest, source="user"))
+
+    def _validate_restore_folder(self, raw: str, skills_root_resolved: Path) -> str:
+        """Ensure *raw* is a single safe directory name inside ``skills_root``."""
+        folder = str(raw or "").strip()
+        if (
+            not folder
+            or folder in (".", "..")
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in folder)
+            or any(bad in folder for bad in ("/", "\\", "..", ":"))
+            or Path(folder).is_absolute()
+            or Path(folder).name != folder
+        ):
+            raise ValueError(
+                f"invalid archived_from folder '{folder}' cannot be restored outside the skills directory"
+            )
+        candidate = self.skills_root / folder
+        if candidate.is_symlink():
+            raise ValueError(
+                f"restore target '{folder}' is a symbolic link and was refused"
+            )
+        resolved = candidate.resolve()
+        if resolved == skills_root_resolved or not resolved.is_relative_to(skills_root_resolved):
+            raise ValueError(
+                f"restore target '{folder}' escapes the skills directory and was refused"
+            )
+        return folder
 
     def _set_pinned(self, name: str, pinned: bool) -> dict[str, Any] | None:
         with self._lock:

@@ -2928,6 +2928,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # (behaviour test: tests/test_c9_wire_integration.py::test_c9_wire_rehearsal_peer_gone_names_computer_instead_of_cloud).
         ("tools/rehearsal_runs.py", "_subject_stays_local"),
         ("tools/rehearsal_runs.py", "_workflow_stays_local._walk"),
+        # C12-A3: POST /skills/{name}/apply checks peer_gone_name before refusing cloud models for Local-only skills.
+        ("daemon/routes/agents_panel.py", "register_tools_and_skills.apply_skill"),
         ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),
         ("workmap/recap.py", "_run_still_ready"), ("workmap/recap.py", "_still_ready"),
     }
@@ -3040,6 +3042,13 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("daemon/routes/learning.py", "register.compact_lessons"): (
             "internal fail-closed privacy gate for lesson distillation; skips "
             "Local-only reflections if not local, never words or refusal"
+        ),
+        # C12-A12: internal fail-closed privacy gate for ImprovementEngine.reflect;
+        # conservatively excludes Local-only and client sessions when not local,
+        # never produces user-visible words or a cloud refusal.
+        ("improve/engine.py", "_reflect_stays_local"): (
+            "internal fail-closed privacy gate for improvement reflection; skips "
+            "Local-only and client sessions when not local, never words or refusal"
         ),
     }
     # 14-c: _next_tool_job's reason above holds only while every coding

@@ -362,6 +362,23 @@ class LongTermMemory:
         rely on being told which base is broken); only FALLBACK passes are
         swallowed.
         """
+        # C12-A7 (P0): Enforce active Local-only scope on every LTM search so
+        # direct callers never send queries to remote cloud LTM connectors.
+        from ..providers import egress as _egress
+
+        if _egress.current_scope().on:
+            if source is not None:
+                conn = self._connectors.get(source)
+                if conn is None:
+                    raise ValueError(f"unknown LTM source '{source}'")
+                if not _egress.ltm_connector_is_local(conn):
+                    return []
+            else:
+                local = _egress.local_ltm(self)
+                if local is not self:
+                    return local.search(
+                        query, k=k, source=None, expand=expand, deadline=deadline
+                    )
         if source is not None:
             conn = self._connectors.get(source)
             if conn is None:
