@@ -322,6 +322,19 @@ export function ProjectTasks({
   const [pendingPlan, setPendingPlan] = useState<TaskPlan | null>(null);
   const [checkedKeys, setCheckedKeys] = useState<Record<string, boolean>>({});
   const [planNote, setPlanNote] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const startingRef = useRef(false);
+  const planningRef = useRef(false);
+  const planSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      planSeqRef.current += 1;
+    };
+  }, []);
 
   const taskDone = taskSession !== null && TERMINAL_STATUSES.has(taskSession.status);
 
@@ -336,6 +349,16 @@ export function ProjectTasks({
   // Rehydrate the active run on mount (per project) so a running task keeps its
   // live strip across a reload; clearing taskSession forces a fresh poll.
   useEffect(() => {
+    planSeqRef.current += 1;
+    planningRef.current = false;
+    startingRef.current = false;
+    setPlanning(false);
+    setTaskStarting(false);
+    setPendingPlan(null);
+    setCheckedKeys({});
+    setPlanNote(null);
+    setTaskError(null);
+    setQueuedNote(null);
     if (typeof window === "undefined") return;
     let saved: ProjectTaskStart | null = null;
     try {
@@ -460,8 +483,12 @@ export function ProjectTasks({
 
   /** Fire the task with an explicit tool grant (the approved perm_keys). */
   async function startTask(allowTools: string[]) {
+    if (startingRef.current || taskStarting) return;
     const text = taskText.trim();
     if (!text) return;
+    const targetProject = projectId;
+    const targetRunKey = runKey;
+    startingRef.current = true;
     setTaskStarting(true);
     setTaskError(null);
     setQueuedNote(null);
@@ -476,6 +503,7 @@ export function ProjectTasks({
       // byte what it was, so an older daemon never sees a key it would 422 on.
       if (effectiveAssignee) body.assignee = effectiveAssignee;
       const started = await post<ProjectTaskStart | ProjectTaskQueued>(`${base}/task`, body);
+      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
       if (isQueued(started)) {
         // 202: the job waits for the agent. No strip — there is no session
         // yet; the assignments list below shows it in line.
@@ -490,7 +518,7 @@ export function ProjectTasks({
       setTaskRun(started); // replaces any previous strip
       try {
         // Persist so the live run survives a tab-switch/reload (rehydrated on mount).
-        window.localStorage.setItem(runKey, JSON.stringify(started));
+        window.localStorage.setItem(targetRunKey, JSON.stringify(started));
       } catch {
         /* storage unavailable — the run still works, just won't rehydrate */
       }
@@ -503,16 +531,22 @@ export function ProjectTasks({
       setPendingPlan(null);
       setCheckedKeys({});
     } catch (err) {
-      setTaskError(errText(err));
+      if (mountedRef.current && projectIdRef.current === targetProject) setTaskError(errText(err));
     } finally {
-      setTaskStarting(false);
+      if (projectIdRef.current === targetProject) {
+        startingRef.current = false;
+        if (mountedRef.current) setTaskStarting(false);
+      }
     }
   }
 
   // Run click: plan first, then either show a bundled grant panel or run through.
   async function onRun() {
     const text = taskText.trim();
-    if (!text || taskStarting || planning) return;
+    if (!text || taskStarting || startingRef.current || planning || planningRef.current) return;
+    const targetProject = projectId;
+    const seq = ++planSeqRef.current;
+    planningRef.current = true;
     setTaskError(null);
     setPlanNote(null);
     setPendingPlan(null);
@@ -523,8 +557,12 @@ export function ProjectTasks({
     } catch {
       plan = null; // planning is best-effort — proceed without a grant
     } finally {
-      setPlanning(false);
+      if (seq === planSeqRef.current) {
+        planningRef.current = false;
+        if (mountedRef.current) setPlanning(false);
+      }
     }
+    if (!mountedRef.current || projectIdRef.current !== targetProject || seq !== planSeqRef.current) return;
     const tools = plan?.tools ?? [];
     if (tools.length > 0) {
       setCheckedKeys(Object.fromEntries(tools.map((t) => [t.perm_key, true])));
@@ -536,7 +574,8 @@ export function ProjectTasks({
   }
 
   function confirmGrant() {
-    const keys = (pendingPlan?.tools ?? [])
+    if (startingRef.current || taskStarting || !pendingPlan) return;
+    const keys = (pendingPlan.tools ?? [])
       .filter((t) => checkedKeys[t.perm_key])
       .map((t) => t.perm_key);
     void startTask(keys);

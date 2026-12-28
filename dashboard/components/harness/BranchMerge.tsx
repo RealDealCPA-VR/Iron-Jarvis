@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { PreviewCard, ResultLine } from "@/components/harness/LastNightMerge";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { decodeMergeLook, readMergeLook, readMergeRecords, startMergeAny, type MergeLook } from "@/lib/mergeAny";
@@ -54,6 +55,15 @@ export function BranchMergeRecord({
 }) {
   const [merge, setMerge] = useState<MergeRecord | null>(null);
   const seq = useRef(0);
+  const mountedRef = useRef(true);
+  const pollInFlightRef = useRef(false);
+  const finishedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // A new callback from the parent never reads again.
   const told = useRef(onRecord);
   told.current = onRecord;
@@ -61,7 +71,7 @@ export function BranchMergeRecord({
     const n = ++seq.current;
     readMergeRecords([card]).then(
       (all) => {
-        if (n !== seq.current) return;
+        if (!mountedRef.current || n !== seq.current) return;
         const newest = all[0] ?? null;
         setMerge(newest);
         if (newest) told.current?.(newest);
@@ -74,18 +84,21 @@ export function BranchMergeRecord({
 
   const running = mergeRunning(merge);
   const poll = useCallback(async () => {
-    if (!merge) return;
+    if (!merge || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const now = await readMerge(merge.id);
-      if (now) {
-        setMerge(now);
-        if (!mergeRunning(now)) {
-          told.current?.(now);
-          onChanged();
-        }
+      if (!mountedRef.current || !now) return;
+      setMerge(now);
+      if (!mergeRunning(now) && finishedIdRef.current !== now.id) {
+        finishedIdRef.current = now.id;
+        told.current?.(now);
+        onChanged();
       }
     } catch {
       // read again on the next beat
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [merge, onChanged]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, running);
@@ -136,65 +149,98 @@ export function BranchMerge({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<MergeRecord | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const pollInFlightRef = useRef(false);
+  const finishedIdRef = useRef<string | null>(null);
+  const hasLookRef = useRef(false);
+  hasLookRef.current = look !== null || merge !== null;
+  const problemRef = useRef<string | null>(null);
+  problemRef.current = problem;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!hasLookRef.current && problemRef.current) setRetryNonce((n) => n + 1);
+  }, [epoch]);
 
   useEffect(() => {
     let gone = false;
     setLook(null);
     setProblem(null);
     setMerge(null);
+    finishedIdRef.current = null;
     readMergeLook([card]).then(
       (l) => {
-        if (!gone) setLook(l);
+        if (!gone && mountedRef.current) setLook(l);
       },
       (e) => {
-        if (!gone) setProblem(errorWords(e));
+        if (!gone && mountedRef.current) setProblem(errorWords(e));
       },
     );
     return () => {
       gone = true;
     };
-  }, [card]);
+  }, [card, retryNonce]);
 
   const running = mergeRunning(merge);
   const poll = useCallback(async () => {
-    if (!merge) return;
+    if (!merge || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const now = await readMerge(merge.id);
-      if (now) {
-        setMerge(now);
-        if (!mergeRunning(now)) {
-          onChanged();
-          if (now.state === "merged") onMerged(now);
-        }
+      if (!mountedRef.current || !now) return;
+      setMerge(now);
+      if (!mergeRunning(now) && finishedIdRef.current !== now.id) {
+        finishedIdRef.current = now.id;
+        onChanged();
+        if (now.state === "merged") onMerged(now);
       }
     } catch {
       // read again on the next beat
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [merge, onChanged, onMerged]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, running);
 
   async function press() {
+    if (busyRef.current || busy) return;
     const landing = look?.landings[0];
     if (!landing?.id) return;
+    busyRef.current = true;
     setBusy(true);
     setProblem(null);
     try {
       const started = await startMergeAny([card], landing.id);
+      if (!mountedRef.current) return;
       if (started) {
         setMerge(started);
         // A merge that already ended (it answers its record) is said now.
-        if (!mergeRunning(started)) {
+        if (!mergeRunning(started) && finishedIdRef.current !== started.id) {
+          finishedIdRef.current = started.id;
           onChanged();
           if (started.state === "merged") onMerged(started);
         }
       }
     } catch (e) {
+      if (!mountedRef.current) return;
       setProblem(errorWords(e));
       // "Changed since you looked": the card shows what is true now.
       const body = e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : null;
       if (body?.preview && typeof body.preview === "object") setLook(decodeMergeLook(body.preview));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -253,6 +299,18 @@ export function BranchMerge({
       {problem ? (
         <p role="alert" data-testid="branch-merge-problem" className="break-words text-[13px] text-tone-danger">
           {problem}
+          {!look && !merge ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="underline underline-offset-2 hover:text-zinc-100"
+              >
+                Try again
+              </button>
+            </>
+          ) : null}
         </p>
       ) : null}
     </section>

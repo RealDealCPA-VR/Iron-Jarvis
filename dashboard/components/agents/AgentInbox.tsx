@@ -38,6 +38,7 @@ import type {
   Project,
 } from "@/lib/types";
 import { Badge, ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { outcomeWords, statusWords } from "@/lib/statusWords";
 import { timeAgo } from "@/lib/format";
 import { agentLabel } from "@/lib/agentWorlds";
@@ -660,8 +661,18 @@ export function AgentInbox({ name, projectId }: { name: string; projectId?: stri
     reload();
   }, [events, name, reload]);
 
-  // An older daemon (404) — or no answer yet — draws nothing at all.
+  // An older daemon (404) draws nothing; other initial load failures say so honestly.
   if (error && error.status === 404) return null;
+  if (error && !data) {
+    return (
+      <section data-testid={`agent-inbox-${name}`} className="space-y-3 border-t hairline pt-4">
+        <div className="flex items-center gap-2 px-1">
+          <h3 className={SECTION_LABEL}>Inbox</h3>
+        </div>
+        <LoadFailedLine thing="Inbox" error={error} onRetry={reload} className="px-1 text-[12px] text-zinc-500" />
+      </section>
+    );
+  }
   if (!data) return null;
 
   const inbox = data.inbox ?? { queued: [], claimed: [], running: [], blocked: [], recent: [] };

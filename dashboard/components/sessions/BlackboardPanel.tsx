@@ -43,6 +43,7 @@
 // the fallback floor rather than the only signal.
 
 import { useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { StickyNote, MessageSquare } from "lucide-react";
 import { get } from "@/lib/api";
@@ -92,15 +93,22 @@ export function BlackboardPanel({
   active: boolean;
 }) {
   const [records, setRecords] = useState<BlackboardRecordView[]>([]);
+  const [shownFor, setShownFor] = useState(sessionId);
+  if (shownFor !== sessionId) {
+    setShownFor(sessionId);
+    setRecords([]);
+  }
 
   // The latest loader, so the visible-only repeat below can reach it.
   const loadRef = useRef<() => void>(() => {});
+  const seqRef = useRef(0);
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      const seq = ++seqRef.current;
       try {
-        const res = await get<BlackboardResponse>(`/blackboard/${sessionId}`);
-        if (alive) setRecords(res.records ?? []);
+        const res = await get<BlackboardResponse>(`/blackboard/${encodeURIComponent(sessionId)}`);
+        if (alive && seq === seqRef.current) setRecords(res.records ?? []);
       } catch {
         /* optional panel — absent beats wrong */
       }
@@ -111,9 +119,17 @@ export function BlackboardPanel({
     loadRef.current = () => void load();
     return () => {
       alive = false;
+      seqRef.current += 1;
       loadRef.current = () => {};
     };
   }, [sessionId, active]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    loadRef.current();
+  }, [epoch]);
   useVisibleInterval(() => loadRef.current(), 5000, active);
 
   if (records.length === 0) return null;

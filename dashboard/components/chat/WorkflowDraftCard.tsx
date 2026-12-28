@@ -18,6 +18,7 @@
 // read the shared WORKFLOW_RUN_TERMINAL set from lib/types.
 
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { useEvents } from "@/lib/useEvents";
 import { useRouter } from "next/navigation";
@@ -290,9 +291,12 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
   useEffect(() => {
     if (!runId || reconciled) return;
     let stop = false;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const rec = await get<WorkflowRun>(`/workflows/runs/${runId}`);
+        const rec = await get<WorkflowRun>(`/workflows/runs/${encodeURIComponent(runId)}`);
         if (stop) return;
         if (rec.status === WAITING_UNTIL) {
           // 09-c: parked until something; the poll slows to once a minute.
@@ -361,6 +365,8 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
           return;
         }
         /* daemon briefly unreachable — the next tick retries */
+      } finally {
+        inFlight = false;
       }
     };
     void poll(); // immediate read — a reloaded thread's chip settles now, not in 2s
@@ -372,6 +378,13 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
       pollRef.current = () => {};
     };
   }, [runId, reconciled]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (runId && !reconciled) pollRef.current();
+  }, [epoch, runId, reconciled]);
   useVisibleInterval(
     () => pollRef.current(),
     // 09-c: a run that waits for days is read once a minute.
@@ -379,21 +392,33 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
     Boolean(runId) && !reconciled,
   );
 
+  const answeringRef = useRef(false);
+  const mountedRunRef = useRef(true);
+  useEffect(() => {
+    mountedRunRef.current = true;
+    return () => {
+      mountedRunRef.current = false;
+    };
+  }, []);
+
   const submitAnswer = useCallback(async () => {
     const text = answerText.trim();
-    if (!text || !runId || answering) return;
+    if (!text || !runId || answering || answeringRef.current) return;
+    answeringRef.current = true;
     setAnswering(true);
     setAnswerError(null);
     try {
-      await post(`/workflows/runs/${runId}/answer`, { answer: text });
+      await post(`/workflows/runs/${encodeURIComponent(runId)}/answer`, { answer: text });
+      if (!mountedRunRef.current) return;
       answeredQRef.current = waitingQ;
       setWaitingQ(null);
       setAnswerText("");
       setRunStatus("running"); // the stream takes it from here
     } catch (e) {
-      setAnswerError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRunRef.current) setAnswerError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setAnswering(false);
+      answeringRef.current = false;
+      if (mountedRunRef.current) setAnswering(false);
     }
   }, [answerText, runId, answering, waitingQ]);
 
@@ -433,7 +458,10 @@ function WaitingBox({ run }: { run: RunState }) {
           value={run.answerText}
           onChange={(e) => run.setAnswerText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void run.submitAnswer();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void run.submitAnswer();
+            }
           }}
           placeholder="Type your answer — the run continues from here"
           aria-label="Answer the workflow"
@@ -616,11 +644,21 @@ export function WorkflowDraftCard({
   const own = useEvents(120, WORKFLOW_RUN_EVENTS);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [starting, setStarting] = useState(false);
   // The name actually saved under — suffixed when the model-chosen name would
   // silently OVERWRITE an existing saved workflow (upsert-by-name semantics).
   const [savedAs, setSavedAs] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const run = useWorkflowRun(runId, events ?? own.events);
   // The ONE step shape (v1.170.0): drafts widened to full step kinds (tool
   // args, on_failure, group) — view them through the shared type so the card
@@ -628,6 +666,8 @@ export function WorkflowDraftCard({
   const draftSteps: WorkflowStep[] = draft.steps;
 
   async function save() {
+    if (savingRef.current || saving || saved) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -639,6 +679,7 @@ export function WorkflowDraftCard({
           (w) => w.name,
         ),
       );
+      if (!mountedRef.current) return;
       let name = draft.name;
       for (let i = 2; existing.has(name); i += 1) name = `${draft.name}-${i}`;
       await post("/workflows", {
@@ -647,16 +688,21 @@ export function WorkflowDraftCard({
         description: draft.description || "saved from chat",
         ...(draft.project_id ? { project_id: draft.project_id } : {}),
       });
+      if (!mountedRef.current) return;
       setSaved(true);
       setSavedAs(name);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
   async function runOnce() {
+    if (startingRef.current || starting || (Boolean(runId) && runIsLive(run.runStatus))) return;
+    startingRef.current = true;
+    setStarting(true);
     setError(null);
     // Clear the PREVIOUS run FIRST (see useWorkflowRun.reset): with the old id
     // still set, run 1's events sitting in the rolling window (plus the 2s
@@ -672,10 +718,14 @@ export function WorkflowDraftCard({
         // name — grounding the run in a different project's folder.
         project_id: draft.project_id ?? "",
       });
+      if (!mountedRef.current) return;
       setRunId(String(rec.id ?? "") || null);
       run.setRunStatus(String(rec.status || "running"));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      startingRef.current = false;
+      if (mountedRef.current) setStarting(false);
     }
   }
 
@@ -702,7 +752,7 @@ export function WorkflowDraftCard({
     router.push(WORKFLOWS_HREF);
   }
 
-  const running = Boolean(runId) && runIsLive(run.runStatus);
+  const running = starting || (Boolean(runId) && runIsLive(run.runStatus));
 
   return (
     <div className="max-w-[640px] rounded-xl border border-accent/20 bg-accent/[0.04]">

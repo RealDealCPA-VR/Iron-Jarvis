@@ -463,7 +463,7 @@ export function ContextWindowsEditor({
       return;
     }
     if (!Number.isFinite(n) || n < 1000) {
-      setErr("Give the window in tokens — for example 1000000.");
+      setErr("Give the window in tokens, for example 1000000.");
       return;
     }
     setErr("");

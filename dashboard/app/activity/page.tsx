@@ -152,7 +152,7 @@ export default function ActivityPage() {
               ? order === ORDER_TIME
                 ? "One day as it happened: what you asked, what ran, and what changed, with Undo where there is one."
                 : "Everything Iron Jarvis changed on one day, how it was before, and Undo for one or many."
-              : "Every action, tool, token, and decision — replayable, newest first. Undo what the action allows, so handing over control feels safe."
+              : "Every action, tool, token, and decision, replayable, newest first. Undo what the action allows, so handing over control feels safe."
           }
           center={
             <ViewSwitch

@@ -142,13 +142,23 @@ function NewSessionFormInner({ onCreated }: { onCreated?: () => void }) {
 
   const isAvailable = (m: ModelOption) => availability.get(m.provider) ?? false;
 
-  // True when no *real* (non-mock) provider is connected — mock still works.
+  // True when /health answered and no *real* (non-mock) provider is connected.
   const onlyMock = useMemo(() => {
-    const reals = (health?.providers ?? []).filter(
+    if (!health) return false;
+    const reals = (health.providers ?? []).filter(
       (p) => p.provider !== "mock" && p.class !== "mock",
     );
     return reals.length === 0 || reals.every((p) => !p.available);
   }, [health]);
+
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function onAttach(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -174,7 +184,8 @@ function NewSessionFormInner({ onCreated }: { onCreated?: () => void }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!task.trim()) return;
+    if (busyRef.current || busy || !task.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     const [provider, model] = choice ? choice.split("|") : ["", ""];
@@ -197,14 +208,16 @@ function NewSessionFormInner({ onCreated }: { onCreated?: () => void }) {
             model: model || undefined,
             wait: false,
           });
+      if (!mountedRef.current) return;
       setTask("");
       setAttachedName(null);
       onCreated?.();
       if (session?.id) router.push(`/sessions/${session.id}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

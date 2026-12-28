@@ -31,6 +31,7 @@
 // "Open the N failed items again", which starts nothing.
 
 import { useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import Link from "next/link";
 import { ListChecks, RotateCcw } from "lucide-react";
@@ -164,6 +165,17 @@ export function WorklistPanel({
   const [rerun, setRerun] = useState<"" | "reset" | "continue">("");
   const [rerunNote, setRerunNote] = useState<{ text: string; sessionId?: string } | null>(null);
   const [rerunError, setRerunError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const rerunRef = useRef(false);
+  const rerunSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   if (shownFor !== sessionId) {
     // Drop the previous session's board AS THE PROP CHANGES (React's
@@ -177,12 +189,20 @@ export function WorklistPanel({
     // reason.
     setShownFor(sessionId);
     setBoard(null);
+    setRerun("");
     setRerunNote(null);
     setRerunError(null);
+    rerunRef.current = false;
+    rerunSeqRef.current += 1;
   }
 
   async function rerunFailed() {
-    if (rerun) return;
+    if (rerun || rerunRef.current) return;
+    const targetId = sessionId;
+    const myRun = ++rerunSeqRef.current;
+    const stillHere = () =>
+      mountedRef.current && sessionIdRef.current === targetId && rerunSeqRef.current === myRun;
+    rerunRef.current = true;
     const said = panelWords(board?.board_id);
     // H-3 review 3: on a goal's own list the press only opens the items
     // again; nothing starts here (the goal's next try takes them up).
@@ -192,9 +212,10 @@ export function WorklistPanel({
     setRerun("reset");
     try {
       const r = await post<{ reset: number }>(
-        `/sessions/${encodeURIComponent(sessionId)}/worklist/reset-failed`,
+        `/sessions/${encodeURIComponent(targetId)}/worklist/reset-failed`,
         {},
       );
+      if (!stillHere()) return;
       const n = Number(r?.reset ?? 0);
       if (openOnly) {
         // H-3 review 4: when nothing was opened (another window opened them
@@ -202,8 +223,8 @@ export function WorklistPanel({
         // still to do and the press goes. Never "re-run" on a goal's list.
         if (n > 0) setRerunNote({ text: openedAgainWords(n) });
         try {
-          const res = await get<WorklistResponse>(`/worklist/${sessionId}`);
-          setBoard(res ?? null);
+          const res = await get<WorklistResponse>(`/worklist/${encodeURIComponent(targetId)}`);
+          if (stillHere()) setBoard(res ?? null);
         } catch {
           /* the note already says what happened */
         }
@@ -214,22 +235,24 @@ export function WorklistPanel({
         return;
       }
       setRerun("continue");
-      const s = await post<SessionView>(`/sessions/${encodeURIComponent(sessionId)}/continue`, {
+      const s = await post<SessionView>(`/sessions/${encodeURIComponent(targetId)}/continue`, {
         message: continueWith(n),
         wait: false,
       });
+      if (!stillHere()) return;
       setRerunNote({
         text: `Re-opened ${n} item${n === 1 ? "" : "s"} — a new run is continuing them.`,
         sessionId: s?.id,
       });
       // Refresh the board: the rows just flipped from failed to todo.
       try {
-        const res = await get<WorklistResponse>(`/worklist/${sessionId}`);
-        setBoard(res ?? null);
+        const res = await get<WorklistResponse>(`/worklist/${encodeURIComponent(targetId)}`);
+        if (stillHere()) setBoard(res ?? null);
       } catch {
         /* the note already says what happened */
       }
     } catch (e) {
+      if (!stillHere()) return;
       setRerunError(
         e instanceof ApiError && e.status === 404
           ? said.nothingToReopen
@@ -238,23 +261,28 @@ export function WorklistPanel({
             : String(e),
       );
     } finally {
-      setRerun("");
+      if (rerunSeqRef.current === myRun) {
+        rerunRef.current = false;
+        if (mountedRef.current) setRerun("");
+      }
     }
   }
 
   // The latest loader, so the visible-only repeat below can reach it.
   const loadRef = useRef<() => void>(() => {});
+  const loadSeqRef = useRef(0);
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      const seq = ++loadSeqRef.current;
       try {
-        const res = await get<WorklistResponse>(`/worklist/${sessionId}`);
-        if (alive) setBoard(res ?? null);
+        const res = await get<WorklistResponse>(`/worklist/${encodeURIComponent(sessionId)}`);
+        if (alive && seq === loadSeqRef.current) setBoard(res ?? null);
       } catch {
         // Optional panel. A failed refetch CLEARS rather than freezing the last
         // good board: a panel that keeps showing counts the daemon can no
         // longer confirm is the silent-staleness lie in miniature.
-        if (alive) setBoard(null);
+        if (alive && seq === loadSeqRef.current) setBoard(null);
       }
     };
     void load();
@@ -263,9 +291,17 @@ export function WorklistPanel({
     loadRef.current = () => void load();
     return () => {
       alive = false;
+      loadSeqRef.current += 1;
       loadRef.current = () => {};
     };
   }, [sessionId, active]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    loadRef.current();
+  }, [epoch]);
   useVisibleInterval(() => loadRef.current(), 5000, active);
 
   const summary = board?.summary;

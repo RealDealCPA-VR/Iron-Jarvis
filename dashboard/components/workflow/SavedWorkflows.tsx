@@ -18,9 +18,10 @@
 // "nothing uses this".
 
 import { RehearseFirstLine } from "@/components/RehearseFirstLine";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FlaskConical, FolderOpen, Trash2, Workflow, X } from "lucide-react";
 import { useApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import { del, get, post, ApiError } from "@/lib/api";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
@@ -139,12 +140,39 @@ export function SavedWorkflows() {
   // and not kept, comes back after a reload (GET /rehearsals?kind=workflow).
   const [rehearsals, setRehearsals] = useState<Record<string, RehearsalView>>({});
   const [rehearsing, setRehearsing] = useState<string | null>(null);
+  const [rehearsalRetry, setRehearsalRetry] = useState(0);
+  const mountedRef = useRef(true);
+  const rehearsalsFailedRef = useRef(false);
+  const rehearsingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const deleteSeqRef = useRef(0);
+  const pendingRef = useRef<string | null>(null);
+  pendingRef.current = pending;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (rehearsalsFailedRef.current) {
+      rehearsalsFailedRef.current = false;
+      setRehearsalRetry((n) => n + 1);
+    }
+  }, [epoch]);
 
   useEffect(() => {
     let live = true;
     get<{ rehearsals?: unknown[] }>("/rehearsals?kind=workflow")
       .then((r) => {
         if (!live) return;
+        rehearsalsFailedRef.current = false;
         const back: Record<string, RehearsalView> = {};
         for (const raw of r.rehearsals ?? []) {
           const v = decodeRehearsal(raw);
@@ -153,24 +181,28 @@ export function SavedWorkflows() {
         setRehearsals((cur) => ({ ...back, ...cur }));
       })
       .catch(() => {
+        if (live) rehearsalsFailedRef.current = true;
         /* an older daemon, or none open: nothing to show again */
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [rehearsalRetry]);
 
   const rehearse = useCallback(async (name: string) => {
+    if (rehearsingRef.current) return;
+    rehearsingRef.current = true;
     setRehearsing(name);
     setErr(null);
     setNotice(null);
     try {
       const view = decodeRehearsal(await post<unknown>("/rehearsals", { kind: "workflow", id: name }));
-      if (view) setRehearsals((cur) => ({ ...cur, [name]: view }));
+      if (mountedRef.current && view) setRehearsals((cur) => ({ ...cur, [name]: view }));
     } catch (e) {
-      setErr(errText(e));
+      if (mountedRef.current) setErr(errText(e));
     } finally {
-      setRehearsing(null);
+      rehearsingRef.current = false;
+      if (mountedRef.current) setRehearsing(null);
     }
   }, []);
 
@@ -199,23 +231,29 @@ export function SavedWorkflows() {
   }, []);
 
   const askDelete = useCallback(async (name: string) => {
+    const seq = ++deleteSeqRef.current;
     setErr(null);
     setNotice(null);
     setPending(name);
+    pendingRef.current = name;
     setRefs(null);
     setRefsFailed(false);
     try {
       const r = await get<{ references: WorkflowReference[] }>(
         `/workflows/${encodeURIComponent(name)}/references`,
       );
+      if (!mountedRef.current || seq !== deleteSeqRef.current || pendingRef.current !== name) return;
       setRefs(Array.isArray(r.references) ? r.references : []);
     } catch {
+      if (!mountedRef.current || seq !== deleteSeqRef.current || pendingRef.current !== name) return;
       // Unknown is not "nothing": the confirm step says the check failed.
       setRefsFailed(true);
     }
   }, []);
 
   const cancelDelete = useCallback(() => {
+    deleteSeqRef.current += 1;
+    pendingRef.current = null;
     setPending(null);
     setRefs(null);
     setRefsFailed(false);
@@ -223,28 +261,37 @@ export function SavedWorkflows() {
 
   const confirmDelete = useCallback(
     async (name: string) => {
+      if (deletingRef.current) return;
+      deletingRef.current = true;
       setDeleting(name);
       setErr(null);
       try {
-        await del(`/workflows/${encodeURIComponent(name)}`);
-        setNotice(`Deleted “${name}”.`);
-      } catch (e) {
-        if (!(e instanceof ApiError && e.status === 404)) {
-          setErr(errText(e));
-          setDeleting(null);
-          return;
+        try {
+          await del(`/workflows/${encodeURIComponent(name)}`);
+          if (!mountedRef.current) return;
+          setNotice(`Deleted “${name}”.`);
+        } catch (e) {
+          if (!mountedRef.current) return;
+          if (!(e instanceof ApiError && e.status === 404)) {
+            setErr(errText(e));
+            return;
+          }
+          // Already gone — the list was stale; refreshing is the whole fix.
+          setNotice(`“${name}” was already deleted.`);
         }
-        // Already gone — the list was stale; refreshing is the whole fix.
-        setNotice(`“${name}” was already deleted.`);
+        // The canvas owns the saved layout for this name and forgets it when it
+        // hears the `deleted` announcement below.
+        deleteSeqRef.current += 1;
+        pendingRef.current = null;
+        setPending(null);
+        setRefs(null);
+        setRefsFailed(false);
+        reload();
+        announceWorkflowsChanged({ deleted: name });
+      } finally {
+        deletingRef.current = false;
+        if (mountedRef.current) setDeleting(null);
       }
-      // The canvas owns the saved layout for this name and forgets it when it
-      // hears the `deleted` announcement below.
-      setDeleting(null);
-      setPending(null);
-      setRefs(null);
-      setRefsFailed(false);
-      reload();
-      announceWorkflowsChanged({ deleted: name });
     },
     [reload],
   );

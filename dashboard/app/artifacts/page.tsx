@@ -13,7 +13,7 @@
  * read the source, and run them again.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Code2,
@@ -109,24 +109,48 @@ export default function ArtifactsPage() {
   );
 
   const [running, setRunning] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [run, setRun] = useState<RunResult | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected;
+  const runSeqRef = useRef(0);
+  const runningRef = useRef(false);
+  const deletingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current += 1;
+    };
+  }, []);
 
   const offline = list.error && list.error.status === 0;
   const items = list.data?.artifacts ?? [];
 
   function select(id: string) {
+    runSeqRef.current += 1;
+    runningRef.current = false;
+    setRunning(false);
+    selectedRef.current = id;
     setSelected(id);
     setRun(null); // a previous script's output must never sit under a new one
     setRunError(null);
   }
 
   async function runIt(id: string) {
+    if (runningRef.current || running) return;
+    const targetId = id;
+    const seq = ++runSeqRef.current;
+    runningRef.current = true;
     setRunning(true);
     setRunError(null);
     try {
-      setRun(await post<RunResult>(`/code-artifacts/${encodeURIComponent(id)}/run`, {}));
+      const res = await post<RunResult>(`/code-artifacts/${encodeURIComponent(targetId)}/run`, {});
+      if (!mountedRef.current || selectedRef.current !== targetId || seq !== runSeqRef.current) return;
+      setRun(res);
       // BOTH views hold now-stale metadata: the tile's run count/exit status and
       // THIS card's "last run" line. Reloading only the list left the detail
       // header showing the previous run's time and exit code next to fresh
@@ -134,23 +158,38 @@ export default function ArtifactsPage() {
       list.reload();
       detail.reload();
     } catch (e) {
+      if (!mountedRef.current || selectedRef.current !== targetId || seq !== runSeqRef.current) return;
       setRunError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setRunning(false);
+      if (seq === runSeqRef.current) {
+        runningRef.current = false;
+        if (mountedRef.current) setRunning(false);
+      }
     }
   }
 
   async function remove(id: string) {
+    if (deletingRef.current || deleting) return;
+    deletingRef.current = true;
+    setDeleting(true);
     // v1.226.0: this was the one truly uncaught mutation on the dashboard — a
     // failed delete surfaced as an unhandled rejection and NOTHING on screen.
     setRemoveError(null);
     try {
       await del(`/code-artifacts/${encodeURIComponent(id)}`);
     } catch (e) {
-      setRemoveError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setRemoveError(e instanceof ApiError ? e.message : String(e));
       return;
+    } finally {
+      deletingRef.current = false;
+      if (mountedRef.current) setDeleting(false);
     }
-    if (selected === id) {
+    if (!mountedRef.current) return;
+    if (selectedRef.current === id) {
+      runSeqRef.current += 1;
+      runningRef.current = false;
+      setRunning(false);
+      selectedRef.current = null;
       setSelected(null);
       setRun(null);
     }
@@ -253,6 +292,10 @@ export default function ArtifactsPage() {
         <Reveal>
           <button
             onClick={() => {
+              runSeqRef.current += 1;
+              runningRef.current = false;
+              setRunning(false);
+              selectedRef.current = null;
               setSelected(null);
               setRun(null);
               setRunError(null);
@@ -282,6 +325,7 @@ export default function ArtifactsPage() {
                     </button>
                     <ConfirmButton
                       label="Delete"
+                      disabled={deleting}
                       onConfirm={() => remove(detail.data!.id)}
                       title="Forget this script (files it created are left alone)"
                     />

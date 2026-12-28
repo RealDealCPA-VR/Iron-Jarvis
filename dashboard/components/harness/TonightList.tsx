@@ -146,7 +146,7 @@ function howOf(d: NightDraft): How {
 }
 
 /** The add / edit fields (one form for both). */
-function TaskForm({
+export function TaskForm({
   initial,
   folders,
   models,
@@ -187,6 +187,14 @@ function TaskForm({
   const [account, setAccount] = useState(initial.account ?? "");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const picker = useFolderPicker({ folder: folder.trim() || null, onPick: setFolder, testId: "tonight-folder-picker" });
   // v1.449.0 (Wave D item 36): is the folder a repository a night task can
   // branch from? Read a moment after the folder settles (GET
@@ -239,7 +247,7 @@ function TaskForm({
     setTryOn(next.map(({ provider, model, tool }) => (tool ? { provider: "", model: "", tool } : { provider, model })));
 
   async function submit() {
-    if (busy) return;
+    if (busy || busyRef.current) return;
     const draft: NightDraft = { folder: folder.trim(), words: words.trim() };
     // 46-c: an edit always says whether it is "Any model" (a cleared choice
     // is sent as false); a new task sends it only when chosen.
@@ -257,11 +265,18 @@ function TaskForm({
     // (an account the form no longer shows is never kept, nor refused beside
     // Any model).
     if (!how.startsWith("model:") && initial.account !== undefined) draft.account = "";
+    busyRef.current = true;
     setBusy(true);
     setProblem(null);
-    const err = await onSubmit(draft);
-    setBusy(false);
-    if (err) setProblem(err);
+    try {
+      const err = await onSubmit(draft);
+      if (err && mountedRef.current) setProblem(err);
+    } catch (e) {
+      if (mountedRef.current) setProblem(errorWords(e));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   return (

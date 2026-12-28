@@ -243,7 +243,7 @@ export default function EverythingPage() {
       </Reveal>
       <Reveal>
         {columns.length === 0 ? (
-          <p className="text-[13px] text-zinc-400">Nothing matches “{q.trim()}”. Try Ctrl K — it also searches settings and chats.</p>
+          <p className="text-[13px] text-zinc-400">Nothing matches “{q.trim()}”. Try Ctrl K: it also searches settings and chats.</p>
         ) : (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-6 sm:grid-cols-2 xl:grid-cols-5" data-testid="everything-grid">
             {columns.map((g) => (

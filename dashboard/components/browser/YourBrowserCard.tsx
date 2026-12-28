@@ -93,6 +93,7 @@ import {
   SuccessNote,
 } from "@/components/ui";
 import { IconButton } from "@/components/IconButton";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 // ONE clipboard path for the whole app (v1.229.0): it prefers the Electron
 // bridge, falls back to navigator.clipboard, and — the part that matters here —
 // REPORTS "unavailable" instead of pretending. A second copy helper in this file
@@ -581,9 +582,11 @@ export function YourBrowserCard() {
   const notSignedIn =
     !data && error !== null && (error.status === 401 || error.status === 403);
   // A daemon that predates this ship answers 404. Say so plainly rather than
-  // rendering an "Off" card that no switch on it can change. A status-0 error
-  // is the offline case, which the page's own OfflineHint already owns.
-  const unavailable = !data && error !== null && error.status !== 0 && !notSignedIn;
+  // rendering an "Off" card that no switch on it can change. Other non-zero
+  // errors (500/502/503) surface honestly with Retry instead of claiming an
+  // outdated install. A status-0 error is the offline case.
+  const unavailable = !data && error !== null && error.status === 404;
+  const loadFailed = !data && error !== null && error.status !== 0 && !notSignedIn && !unavailable;
 
   async function run(
     which: "pair" | "grant" | "test" | "disconnect" | "forget",
@@ -693,6 +696,8 @@ export function YourBrowserCard() {
             This version of Iron Jarvis does not have the Browser surface yet — restart Iron Jarvis
             and reopen this page.
           </ErrorNote>
+        ) : loadFailed ? (
+          <LoadFailedLine thing="Browser status" error={error} onRetry={reload} />
         ) : (
           <>
             {/* What this is, in one line. */}

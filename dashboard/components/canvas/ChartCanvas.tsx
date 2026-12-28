@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BarChart3, X } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { parseChartSpec, type ChartSpec } from "@/lib/chartSpec";
 import { clearCanvasSelection, samePath, setCanvasSelection } from "@/lib/canvasSelection";
@@ -43,10 +44,24 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   const [error, setError] = useState("");
   const [picked, setPicked] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const versionSeqRef = useRef(0);
+  const restoringRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      versionSeqRef.current += 1;
+    };
+  }, []);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const { compare, setCompare, comparing, compareAt } = useVersionCompare(path, listing, setError);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    versionSeqRef.current += 1;
     setError("");
     try {
       const q = encodeURIComponent(path);
@@ -54,11 +69,13 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
         get<ChartFile>(`/documents/chart?path=${q}`),
         get<CanvasListing>(`/documents/versions?path=${q}`).catch(() => null),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setFile(f);
       setListing(l);
       setViewing(null);
       setViewFile(null);
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(errorWords(e));
     }
   }, [path]);
@@ -66,6 +83,18 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   useEffect(() => {
     void load();
   }, [load]);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const hasFileRef = useRef(false);
+  hasFileRef.current = file !== null;
+  const errorRef = useRef("");
+  errorRef.current = error;
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!hasFileRef.current && errorRef.current) void load();
+  }, [epoch, load]);
 
   const shaRef = useRef("");
   shaRef.current = file?.sha256 ?? "";
@@ -94,6 +123,7 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   useEffect(() => () => clearCanvasSelection(path), [path]);
 
   async function showVersion(i: number) {
+    const seq = ++versionSeqRef.current;
     const versions = Array.isArray(listing?.versions) ? listing.versions : [];
     const v = versions[i];
     if (!v || (listing && v.n === listing.current_n)) {
@@ -102,23 +132,29 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
       return;
     }
     try {
-      setViewFile(await get<ChartFile>(`/documents/versions/${encodeURIComponent(v.id)}/chart`));
+      const nextFile = await get<ChartFile>(`/documents/versions/${encodeURIComponent(v.id)}/chart`);
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
+      setViewFile(nextFile);
       setViewing(v);
     } catch (e) {
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
       setError(errorWords(e));
     }
   }
 
   async function restore(v: CanvasVersion | null) {
-    if (!v) return;
+    if (!v || restoringRef.current) return;
+    restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
+      if (!mountedRef.current) return;
       await load();
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setRestoring(false);
+      restoringRef.current = false;
+      if (mountedRef.current) setRestoring(false);
     }
   }
 
@@ -153,7 +189,24 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
         onCompare={(i) => void compareAt(i)}
         onRestore={(v) => void restore(v)}
       />
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {!file ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="underline underline-offset-2 hover:text-zinc-100"
+              >
+                Try again
+              </button>
+            </span>
+          ) : (
+            error
+          )}
+        </ErrorNote>
+      )}
 
       {compare ? (
         <VersionCompare

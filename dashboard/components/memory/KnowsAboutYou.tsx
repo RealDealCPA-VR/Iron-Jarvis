@@ -27,7 +27,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BrainCircuit, UserRound } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { decodePreferences, type PreferencesView } from "@/lib/preferences";
 import { PreferenceSections } from "./PreferenceSections";
 import { ProfileShareRow } from "./ProfileShareRow";
@@ -94,6 +96,11 @@ export function KnowsAboutYou({ onSettled }: { onSettled?: () => void } = {}) {
   const [overviewDone, setOverviewDone] = useState(false);
   const [prefsDone, setPrefsDone] = useState(false);
   const [shareDone, setShareDone] = useState(false);
+  const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const failedRef = useRef(false);
+  const overviewRef = useRef<MemoryOverview | null>(null);
+  overviewRef.current = overview;
   const onShareSettled = useCallback(() => setShareDone(true), []);
   const told = useRef(false);
   // null = the daemon has no status-aware list (older daemon, failed read):
@@ -109,16 +116,34 @@ export function KnowsAboutYou({ onSettled }: { onSettled?: () => void } = {}) {
     }
   }, []);
 
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current && !overviewRef.current) setRetryNonce((n) => n + 1);
+  }, [epoch]);
+
   useEffect(() => {
     let live = true;
+    setLoadError(null);
     void (async () => {
       try {
         const data = await get<MemoryOverview>("/memory/overview");
         if (live && data && typeof data === "object" && Array.isArray(data.preferences)) {
+          failedRef.current = false;
           setOverview(data);
         }
-      } catch {
-        /* an older daemon or a failed fetch: say nothing rather than "nothing" */
+      } catch (err) {
+        if (!live) return;
+        failedRef.current = true;
+        const status =
+          err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+            ? (err as { status: number }).status
+            : null;
+        if (status !== null && status !== 404 && status !== 405 && status !== 0) {
+          setLoadError({ status, message: err instanceof Error ? err.message : String(err) });
+        }
       } finally {
         if (live) setOverviewDone(true);
       }
@@ -129,7 +154,7 @@ export function KnowsAboutYou({ onSettled }: { onSettled?: () => void } = {}) {
     return () => {
       live = false;
     };
-  }, [loadPrefs]);
+  }, [loadPrefs, retryNonce]);
 
   // The bell's scan row links to #prefs-suggested; the section arrives after
   // the fetch, so the browser's own jump found nothing — do it once it exists.
@@ -151,7 +176,18 @@ export function KnowsAboutYou({ onSettled }: { onSettled?: () => void } = {}) {
     onSettled?.();
   }, [overviewDone, prefsDone, shareDone, overview, onSettled]);
 
-  if (!overview) return null;
+  if (!overview) {
+    if (!loadError) return null;
+    return (
+      <Card title="What Jarvis knows about you" icon={<BrainCircuit size={14} />}>
+        <LoadFailedLine
+          thing="What Jarvis knows about you"
+          error={loadError}
+          onRetry={() => setRetryNonce((n) => n + 1)}
+        />
+      </Card>
+    );
+  }
 
   const { profile, preferences } = overview;
   const counts = countsLine(overview);

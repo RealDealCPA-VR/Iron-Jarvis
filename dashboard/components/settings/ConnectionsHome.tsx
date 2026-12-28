@@ -26,12 +26,13 @@
  * tabs, quiet rows, one line per thing.
  */
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { get } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
 import { announceSettingsLink, settingsTarget } from "@/lib/settingsOpen";
 import { providerDisplay } from "@/lib/onboarding";
@@ -323,23 +324,41 @@ function ConnectedPanel({ open }: { open: (d: Door) => void }) {
   const [connectors, setConnectors] = useState<ConnectorRow[] | null>(null);
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [failed, setFailed] = useState<unknown>(null);
+  const [channelsFailed, setChannelsFailed] = useState<unknown>(null);
   const [n, setN] = useState(0);
+  const failedRef = useRef(false);
+  failedRef.current = Boolean(failed || channelsFailed);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current) setN((x) => x + 1);
+  }, [epoch]);
 
   useEffect(() => {
     let live = true;
     setFailed(null);
-    void Promise.all([
+    setChannelsFailed(null);
+    void Promise.allSettled([
       get<{ connectors?: ConnectorRow[] }>("/connectors"),
-      get<{ channels?: ChannelRow[] }>("/comm/channels").catch(() => ({ channels: [] as ChannelRow[] })),
-    ])
-      .then(([c, ch]) => {
-        if (!live) return;
-        setConnectors(Array.isArray(c?.connectors) ? c.connectors : []);
-        setChannels(Array.isArray(ch?.channels) ? ch.channels : []);
-      })
-      .catch((e: unknown) => {
-        if (live) setFailed(e ?? new Error("failed"));
-      });
+      get<{ channels?: ChannelRow[] }>("/comm/channels"),
+    ]).then(([cRes, chRes]) => {
+      if (!live) return;
+      if (cRes.status === "rejected") {
+        setFailed(cRes.reason ?? new Error("failed"));
+        return;
+      }
+      setConnectors(Array.isArray(cRes.value?.connectors) ? cRes.value.connectors : []);
+      if (chRes.status === "rejected") {
+        setChannels([]);
+        setChannelsFailed(chRes.reason ?? new Error("failed"));
+      } else {
+        setChannels(Array.isArray(chRes.value?.channels) ? chRes.value.channels : []);
+        setChannelsFailed(null);
+      }
+    });
     return () => {
       live = false;
     };
@@ -353,6 +372,15 @@ function ConnectedPanel({ open }: { open: (d: Door) => void }) {
   if (failed) return <LoadFailedLine thing="Your connections" error={failed as never} onRetry={() => setN((x) => x + 1)} />;
   if (connectors === null) return <p className="px-2 py-2 text-[12px] text-zinc-500">Reading your connections…</p>;
   if (rows.length === 0) {
+    if (channelsFailed) {
+      return (
+        <LoadFailedLine
+          thing="Your destinations"
+          error={channelsFailed as never}
+          onRetry={() => setN((x) => x + 1)}
+        />
+      );
+    }
     return (
       <p data-testid="connections-none" className="px-2 py-2 text-[12px] text-zinc-500">
         Nothing is connected yet. Discover has every kind of thing you can connect.
@@ -360,24 +388,34 @@ function ConnectedPanel({ open }: { open: (d: Door) => void }) {
     );
   }
   return (
-    <ul className="divide-y divide-white/[0.04]">
-      {rows.map((r) => (
-        <li key={r.key} data-testid={`connections-row-${r.key}`} className="flex items-center gap-3 px-2 py-2">
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] text-zinc-200">{r.name}</span>
-            <span className="block text-[11px] text-zinc-500">{r.kind}</span>
-          </span>
-          <span className={`text-[12px] ${r.warn ? "text-tone-warn" : "text-zinc-400"}`}>{r.state}</span>
-          <button
-            type="button"
-            onClick={() => open(r.door)}
-            className="text-[12px] text-zinc-400 underline-offset-2 transition-colors hover:text-accent-soft hover:underline"
-          >
-            Manage
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-2">
+      <ul className="divide-y divide-white/[0.04]">
+        {rows.map((r) => (
+          <li key={r.key} data-testid={`connections-row-${r.key}`} className="flex items-center gap-3 px-2 py-2">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] text-zinc-200">{r.name}</span>
+              <span className="block text-[11px] text-zinc-500">{r.kind}</span>
+            </span>
+            <span className={`text-[12px] ${r.warn ? "text-tone-warn" : "text-zinc-400"}`}>{r.state}</span>
+            <button
+              type="button"
+              onClick={() => open(r.door)}
+              className="text-[12px] text-zinc-400 underline-offset-2 transition-colors hover:text-accent-soft hover:underline"
+            >
+              Manage
+            </button>
+          </li>
+        ))}
+      </ul>
+      {channelsFailed ? (
+        <LoadFailedLine
+          thing="Your destinations"
+          error={channelsFailed as never}
+          onRetry={() => setN((x) => x + 1)}
+          className="px-2 py-1 text-[12px] text-zinc-500"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -385,6 +423,16 @@ function ImportPanel() {
   const [sources, setSources] = useState<ImportSource[] | null>(null);
   const [failed, setFailed] = useState<unknown>(null);
   const [n, setN] = useState(0);
+  const failedRef = useRef(false);
+  failedRef.current = Boolean(failed);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current) setN((x) => x + 1);
+  }, [epoch]);
 
   useEffect(() => {
     let live = true;

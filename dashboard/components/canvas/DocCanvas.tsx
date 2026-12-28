@@ -65,6 +65,7 @@ import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
 import { DocLinkedMarkdown, DocLinkedText } from "@/components/DocLinkedText";
 import { allowedIds, linksInBlock, linksInCell, type DocLink } from "@/lib/docLinks";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { diffLines, type DiffLine } from "@/lib/diff";
 import { useEvents } from "@/lib/useEvents";
 import {
@@ -393,9 +394,27 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   // A change to this file that arrived while typing: read once typing ends.
   const pendingReloadRef = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const versionSeqRef = useRef(0);
+  const compareSeqRef = useRef(0);
+  const comparingRef = useRef(false);
+  const restoringRef = useRef(false);
+  const openingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      versionSeqRef.current += 1;
+      compareSeqRef.current += 1;
+    };
+  }, []);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    versionSeqRef.current += 1;
     setError("");
     try {
       const q = encodeURIComponent(path);
@@ -403,6 +422,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
         get<CanvasTree>(`/documents/blocks?path=${q}`),
         get<CanvasListing>(`/documents/versions?path=${q}`).catch(() => null),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setTree(t);
       setListing(l);
       setViewing(null);
@@ -411,6 +431,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       setHighlighted("");
       setLockedNote("");
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(errorWords(e));
     }
   }, [path]);
@@ -418,6 +439,18 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const hasTreeRef = useRef(false);
+  hasTreeRef.current = tree !== null;
+  const errorRef = useRef("");
+  errorRef.current = error;
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!hasTreeRef.current && errorRef.current) void load();
+  }, [epoch, load]);
 
   // An Undo names no file: read this file and redraw only if it is not what
   // the canvas shows (so an Undo elsewhere keeps the selection here).
@@ -501,6 +534,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   }
 
   async function showVersion(i: number) {
+    const seq = ++versionSeqRef.current;
     const versions = listing?.versions ?? [];
     const v = versions[i];
     setSelected([]);
@@ -513,23 +547,29 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       return;
     }
     try {
-      setViewTree(await get<CanvasTree>(`/documents/versions/${encodeURIComponent(v.id)}/blocks`));
+      const nextTree = await get<CanvasTree>(`/documents/versions/${encodeURIComponent(v.id)}/blocks`);
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
+      setViewTree(nextTree);
       setViewing(v);
     } catch (e) {
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
       setError(errorWords(e));
     }
   }
 
   async function restore(v: CanvasVersion | null = viewing) {
-    if (!v) return;
+    if (!v || restoringRef.current) return;
+    restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
+      if (!mountedRef.current) return;
       await load();
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setRestoring(false);
+      restoringRef.current = false;
+      if (mountedRef.current) setRestoring(false);
     }
   }
 
@@ -725,6 +765,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
    *  34-b review: both sides are read whole by the daemon, never from the
    *  block tree, which stops at 3000 parts and a table's first 400 rows. */
   async function compareAt(i: number | "now") {
+    if (comparingRef.current) return;
     const vs = listing?.versions ?? [];
     const read = (v: CanvasVersion) => get<CanvasLines>(`/documents/versions/${encodeURIComponent(v.id)}/lines`);
     const showDiff = (title: string, a: CanvasLines, b: CanvasLines) => {
@@ -733,6 +774,8 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       const other = !(a.unread && b.unread && a.unread === b.unread);
       setCompare({ title, lines: diffLines(a.lines, b.lines), cut: cutAt.length ? Math.min(...cutAt) : 0, other });
     };
+    const seq = ++compareSeqRef.current;
+    comparingRef.current = true;
     setComparing(true);
     try {
       if (i === "now") {
@@ -742,29 +785,37 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
           read(last),
           get<CanvasLines>(`/documents/lines?path=${encodeURIComponent(path)}`),
         ]);
+        if (!mountedRef.current || seq !== compareSeqRef.current) return;
         showDiff(compareTitle("now", last.n), before, now);
       } else {
         const v = vs[i];
         const prev = vs[i - 1];
         if (!v || !prev) return;
         const [a, b] = await Promise.all([read(prev), read(v)]);
+        if (!mountedRef.current || seq !== compareSeqRef.current) return;
         showDiff(compareTitle(v.n, prev.n), a, b);
       }
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current && seq === compareSeqRef.current) setError(errorWords(e));
     } finally {
-      setComparing(false);
+      if (seq === compareSeqRef.current) {
+        comparingRef.current = false;
+        if (mountedRef.current) setComparing(false);
+      }
     }
   }
 
   async function openNative() {
+    if (openingRef.current) return;
+    openingRef.current = true;
     setOpening(true);
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setOpening(false);
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }
 
@@ -911,7 +962,24 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
         </p>
       )}
 
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {!tree ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="underline underline-offset-2 hover:text-zinc-100"
+              >
+                Try again
+              </button>
+            </span>
+          ) : (
+            error
+          )}
+        </ErrorNote>
+      )}
 
       {typeError && (
         <div className="flex shrink-0 flex-col gap-1" data-testid="canvas-type-error">

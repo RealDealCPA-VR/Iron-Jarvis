@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -101,17 +101,28 @@ function ProjectTile({
   /** Which action is in flight ("activate" | "status" | "delete" | null). */
   const [busy, setBusy] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function run(action: string, fn: () => Promise<unknown>): Promise<void> {
+    if (busyRef.current || busy !== null) return;
+    busyRef.current = true;
     setBusy(action);
     setCardError(null);
     try {
       await fn();
-      onChanged();
+      if (mountedRef.current) onChanged();
     } catch (err) {
-      setCardError(errText(err));
+      if (mountedRef.current) setCardError(errText(err));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -279,6 +290,7 @@ function ProjectTile({
           ) : (
             <ConfirmButton
               className="pointer-events-auto min-h-7"
+              disabled={busy !== null}
               onConfirm={() => setStatus("archived")}
               label="Archive"
               confirmLabel="Archive?"
@@ -288,6 +300,7 @@ function ProjectTile({
 
           <ConfirmButton
             className="pointer-events-auto min-h-7"
+            disabled={busy !== null}
             onConfirm={() =>
               run("delete", () => del(`/projects/${encodeURIComponent(p.id)}`))
             }
@@ -452,10 +465,19 @@ export default function ProjectsPage() {
   const [rootPickerOpen, setRootPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const submitBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (submitBusyRef.current || busy || !name.trim()) return;
+    submitBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     const body: Record<string, string> = { name: name.trim() };
@@ -463,11 +485,15 @@ export default function ProjectsPage() {
     if (root.trim()) body.root = root.trim();
     try {
       const created = await post<Project>("/projects", body);
+      if (!mountedRef.current) return;
       // Land the user straight in the new project's workspace.
       router.push(`/projects/${encodeURIComponent(created.id)}`);
     } catch (err) {
-      setFormError(errText(err));
-      setBusy(false); // keep the form usable on failure (success navigates away)
+      submitBusyRef.current = false;
+      if (mountedRef.current) {
+        setFormError(errText(err));
+        setBusy(false); // keep the form usable on failure (success navigates away)
+      }
     }
   }
 

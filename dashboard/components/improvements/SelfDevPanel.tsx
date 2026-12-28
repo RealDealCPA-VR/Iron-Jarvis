@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -25,6 +25,7 @@ import {
   LoaderInline,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageShell, Reveal } from "@/components/motion";
 import { PageGrid } from "@/components/PageGrid";
 
@@ -43,16 +44,25 @@ export interface SelfDevPanelProps {
 
 export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
   const router = useRouter();
-  const { data, error, loading } = useApi<SelfDevStatus>("/self-dev");
+  const { data, error, loading, reload } = useApi<SelfDevStatus>("/self-dev");
   const offline = error && error.status === 0;
 
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function start(e: React.FormEvent) {
     e.preventDefault();
-    if (!task.trim()) return;
+    if (busyRef.current || busy || !task.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setFormError(null);
     try {
@@ -62,12 +72,14 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
         self_dev: true,
         wait: false,
       });
+      if (!mountedRef.current) return;
       setTask("");
       if (session?.id) router.push(`/sessions/${session.id}`);
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -113,6 +125,8 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
                     <p className="mt-1.5 break-words font-mono text-[11px] text-zinc-400">{data.reason}</p>
                   </details>
                 </div>
+              ) : error && error.status !== 0 ? (
+                <LoadFailedLine thing="Self-development status" error={error} onRetry={reload} />
               ) : (
                 <p className="text-sm text-zinc-500">Status unavailable.</p>
               )}
@@ -142,8 +156,8 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
                     review you approve on the{" "}
                     <Link href="/kanban" className="text-accent-soft hover:text-accent">
                       Board
-                    </Link>{" "}
-                    — nothing is merged automatically.
+                    </Link>
+                    . Nothing is merged automatically.
                   </p>
                   <button
                     type="submit"
@@ -162,7 +176,7 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
                 </form>
               </Card>
             ) : (
-              <NotReadyCard data={data ?? null} />
+              <NotReadyCard data={data ?? null} error={error} onRetry={reload} />
             )}
           </div>
         </PageGrid>
@@ -183,7 +197,7 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
       <Reveal>
         <PageHeader
           title="Self-development"
-          subtitle="Let Iron Jarvis improve its own source. A Maintainer agent works in its own working copy of this project folder — every change is review-gated and never merges on its own."
+          subtitle="Let Iron Jarvis improve its own source. A Maintainer agent works in its own working copy of this project folder. Every change is review-gated and never merges on its own."
           actions={
             <Link
               href="/improvements"
@@ -200,8 +214,23 @@ export function SelfDevPanel({ embedded = false }: SelfDevPanelProps = {}) {
   );
 }
 
-function NotReadyCard({ data }: { data: SelfDevStatus | null }) {
+function NotReadyCard({
+  data,
+  error,
+  onRetry,
+}: {
+  data: SelfDevStatus | null;
+  error?: ApiError | null;
+  onRetry?: () => void;
+}) {
   if (!data) {
+    if (error && error.status !== 0) {
+      return (
+        <Card title="Could not read status" icon={<FolderGit2 size={15} />}>
+          <LoadFailedLine thing="Self-development status" error={error} onRetry={onRetry} />
+        </Card>
+      );
+    }
     return (
       <Card title="Waiting for Iron Jarvis" icon={<FolderGit2 size={15} />}>
         <p className="text-sm text-zinc-400">

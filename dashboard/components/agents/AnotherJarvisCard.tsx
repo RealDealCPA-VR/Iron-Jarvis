@@ -18,9 +18,10 @@
  * daemon (404) renders nothing; a failed read is the one LoadFailedLine.
  */
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { ConfirmButton, ErrorNote, LoaderInline } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { timeAgo } from "@/lib/format";
@@ -57,14 +58,28 @@ export function AnotherJarvisCard({ embedded = false }: { embedded?: boolean } =
   // daemon never returns it again (a status read carries no token).
   const [minted, setMinted] = useState<string | null>(null);
   const [copied, setCopied] = useState<"token" | "address" | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const statusRef = useRef<TaskDoorStatus | null>(null);
+  statusRef.current = status;
+  const loadErrorRef = useRef<ApiError | null>(null);
+  loadErrorRef.current = loadError;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
       const raw = await get<unknown>("/agents/task-door");
+      if (!mountedRef.current) return;
       setStatus(decodeDoor(raw));
       setSupported(true);
       setLoadError(null);
     } catch (err) {
+      if (!mountedRef.current) return;
       // An older Iron Jarvis has no door: show nothing, never a broken control.
       if (err instanceof ApiError && err.status === 404) {
         setSupported(false);
@@ -78,31 +93,50 @@ export function AnotherJarvisCard({ embedded = false }: { embedded?: boolean } =
     void load();
   }, [load]);
 
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!statusRef.current && loadErrorRef.current) void load();
+  }, [epoch, load]);
+
   async function turnOn(name: string) {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setCopied(null);
     try {
       const raw = await post<unknown>("/agents/task-door/enable", { name: name.trim() });
+      if (!mountedRef.current) return;
       const next = decodeDoor(raw);
       setMinted(next.token ?? null);
       setStatus({ ...next, token: undefined });
       setCaller("");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function turnOff() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    setBusy(true);
     setError(null);
     try {
       const raw = await post<unknown>("/agents/task-door/disable");
+      if (!mountedRef.current) return;
       setStatus(decodeDoor(raw));
       setMinted(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -262,6 +296,7 @@ export function AnotherJarvisCard({ embedded = false }: { embedded?: boolean } =
             </button>
             <ConfirmButton
               variant="calm"
+              disabled={busy}
               onConfirm={turnOff}
               label="Turn off"
               title="Stop taking tasks from another computer. Its token is forgotten"

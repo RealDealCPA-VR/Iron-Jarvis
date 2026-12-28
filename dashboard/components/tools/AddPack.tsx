@@ -35,10 +35,11 @@
  * is (the daemon re-parses it; the browser never holds a parsed value).
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, ClipboardPaste, FolderInput, Globe, Plus, TriangleAlert, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { Badge, ErrorNote, LoaderInline, SuccessNote, WarnNote } from "@/components/ui";
 import { addedButNotStarted, packDidNotStart } from "@/lib/packStartWords";
@@ -586,29 +587,90 @@ function usePasteFlow(onAdded: () => void) {
   const [result, setResult] = useState<ApplyResult | null>(null);
   const toolNames = useToolNames(result);
   const sel = useSelection();
+  const mountedRef = useRef(true);
+  const previewSeqRef = useRef(0);
+  const busyRef = useRef<"preview" | "apply" | null>(null);
+  const inFlightTextRef = useRef("");
+  const previewedRef = useRef("");
+  previewedRef.current = previewed;
+  const selRef = useRef(sel);
+  selRef.current = sel;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  async function runPreview(raw: string) {
+  const invalidate = useCallback((raw: string) => {
     const t = raw.trim();
-    if (!t || t === previewed || busy) return;
+    if (previewedRef.current && t !== previewedRef.current) {
+      previewSeqRef.current += 1;
+      inFlightTextRef.current = "";
+      if (busyRef.current === "preview") {
+        busyRef.current = null;
+        setBusy(null);
+      }
+      setPreview(null);
+      setPreviewed("");
+      setResult(null);
+      setError(null);
+      selRef.current.seed([]);
+      selRef.current.clearOverrides();
+    } else if (busyRef.current === "preview" && t !== inFlightTextRef.current) {
+      previewSeqRef.current += 1;
+      inFlightTextRef.current = "";
+      busyRef.current = null;
+      setBusy(null);
+      setError(null);
+    }
+  }, []);
+
+  const runPreview = useCallback(async (raw: string, opts?: { force?: boolean }): Promise<boolean> => {
+    const t = raw.trim();
+    if (!t || (!opts?.force && t === previewedRef.current) || busyRef.current === "apply") return false;
+    if (busyRef.current === "preview" && inFlightTextRef.current === t && !opts?.force) return false;
+    const seq = ++previewSeqRef.current;
+    inFlightTextRef.current = t;
+    busyRef.current = "preview";
     setBusy("preview");
     setError(null);
     setResult(null);
+    if (previewedRef.current && previewedRef.current !== t) {
+      setPreview(null);
+      setPreviewed("");
+      selRef.current.seed([]);
+      selRef.current.clearOverrides();
+    }
     try {
       const res = await post<PreviewResult>("/mcp/import/preview", { text: t });
+      if (!mountedRef.current || seq !== previewSeqRef.current) return false;
       setPreview(res);
       setPreviewed(t);
-      sel.seed(res.servers ?? []);
+      selRef.current.seed(res.servers ?? []);
+      return true;
     } catch (err) {
+      if (!mountedRef.current || seq !== previewSeqRef.current) return false;
+      setPreview(null);
+      setPreviewed("");
+      selRef.current.seed([]);
+      selRef.current.clearOverrides();
       setError(errorText(err));
+      return false;
     } finally {
-      setBusy(null);
+      if (seq === previewSeqRef.current) {
+        inFlightTextRef.current = "";
+        if (busyRef.current === "preview") busyRef.current = null;
+        if (mountedRef.current) setBusy(null);
+      }
     }
-  }
+  }, []);
 
   async function apply() {
-    if (!preview || busy) return;
+    if (!preview || busyRef.current) return;
     const names = (preview.servers ?? []).filter((r) => !r.exists && sel.selected.has(r.name)).map((r) => r.name);
     if (names.length === 0) return;
+    busyRef.current = "apply";
     setBusy("apply");
     setError(null);
     try {
@@ -619,20 +681,37 @@ function usePasteFlow(onAdded: () => void) {
         auto_approve: false,
         replace: false,
       });
+      if (!mountedRef.current) return;
       setResult(res);
+      const addedNames = (res.added ?? []).map((a) => a.name);
+      if (addedNames.length > 0) {
+        const addedSet = new Set(addedNames);
+        sel.unpick(addedNames);
+        setPreview((cur) =>
+          cur
+            ? {
+                ...cur,
+                servers: (cur.servers ?? []).map((row) =>
+                  addedSet.has(row.name) ? { ...row, exists: true } : row,
+                ),
+              }
+            : cur,
+        );
+      }
       sel.clearOverrides();
       onAdded();
     } catch (err) {
-      setError(errorText(err));
+      if (mountedRef.current) setError(errorText(err));
     } finally {
-      setBusy(null);
+      busyRef.current = null;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   const rows: ImportRow[] = preview?.servers ?? [];
   const fresh = rows.filter((r) => !r.exists);
   const chosen = fresh.filter((r) => sel.selected.has(r.name)).length;
-  return { previewed, preview, busy, error, result, toolNames, sel, runPreview, apply, rows, fresh, chosen };
+  return { previewed, preview, busy, error, result, toolNames, sel, invalidate, runPreview, apply, rows, fresh, chosen };
 }
 
 type PasteFlow = ReturnType<typeof usePasteFlow>;
@@ -644,18 +723,36 @@ function FlowResults({
   app,
   rowsHere,
   onAdded,
+  onRetry,
 }: {
   flow: PasteFlow;
   app: string;
   rowsHere: boolean;
   onAdded: () => void;
+  onRetry?: () => void;
 }) {
   const { busy, error, result, toolNames, sel, rows, fresh, chosen } = flow;
   return (
     <>
       {error && (
         <div className="mt-2">
-          <ErrorNote>{error}</ErrorNote>
+          <ErrorNote>
+            {onRetry ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  disabled={busy !== null}
+                  className="underline underline-offset-2 hover:text-zinc-100 disabled:opacity-50"
+                >
+                  Try again
+                </button>
+              </span>
+            ) : (
+              error
+            )}
+          </ErrorNote>
         </div>
       )}
       <PreviewList
@@ -713,13 +810,18 @@ function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boole
       <textarea
         data-testid="add-pack-paste"
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          setText(next);
+          flow.invalidate(next);
+        }}
         onBlur={() => void runPreview(text)}
         onPaste={(e) => {
           const pasted = e.clipboardData?.getData("text") ?? "";
           if (pasted.trim()) {
             const next = text ? `${text}\n${pasted}` : pasted;
             setText(next);
+            flow.invalidate(next);
             e.preventDefault();
             void runPreview(next);
           }
@@ -762,13 +864,43 @@ function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boole
 export function PresetAdd({ text, app, onAdded }: { text: string; app: string; onAdded: () => void }) {
   const flow = usePasteFlow(onAdded);
   const asked = useRef("");
+  const failedRef = useRef(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const { runPreview } = flow;
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+
+  const retry = useCallback(() => {
+    asked.current = "";
+    failedRef.current = false;
+    setRetryNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current) retry();
+  }, [epoch, retry]);
+
   useEffect(() => {
     // Once per text (a second effect run in development reads nothing new).
     if (!text.trim() || asked.current === text) return;
+    let live = true;
     asked.current = text;
-    void runPreview(text);
-  }, [text, runPreview]);
+    void runPreview(text, { force: true }).then((ok) => {
+      if (!live) return;
+      if (!ok) {
+        if (asked.current === text) asked.current = "";
+        failedRef.current = true;
+      } else {
+        failedRef.current = false;
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [text, retryNonce, runPreview]);
+
   return (
     <div data-testid="preset-add">
       {flow.busy === "preview" && (
@@ -776,7 +908,13 @@ export function PresetAdd({ text, app, onAdded }: { text: string; app: string; o
           <LoaderInline label="Reading" />
         </p>
       )}
-      <FlowResults flow={flow} app={app} rowsHere={false} onAdded={onAdded} />
+      <FlowResults
+        flow={flow}
+        app={app}
+        rowsHere={false}
+        onAdded={onAdded}
+        onRetry={!flow.preview && flow.error ? retry : undefined}
+      />
     </div>
   );
 }
@@ -964,10 +1102,23 @@ export function SourcesDoor({
   const controlled = given !== undefined;
   const [fetched, setFetched] = useState<ImportSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const errorRef = useRef<string | null>(null);
+  errorRef.current = error;
+  const reload = useCallback(() => setRetryNonce((n) => n + 1), []);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!controlled && errorRef.current) reload();
+  }, [epoch, controlled, reload]);
 
   useEffect(() => {
     if (controlled) return;
     let live = true;
+    setError(null);
     get<{ sources: ImportSource[] }>("/mcp/import/sources")
       .then((res) => {
         if (live) setFetched(res.sources ?? []);
@@ -978,7 +1129,7 @@ export function SourcesDoor({
     return () => {
       live = false;
     };
-  }, [controlled]);
+  }, [controlled, retryNonce]);
 
   const sources = controlled ? given : fetched;
   // Apps with tools lead; a file that could not be read keeps its own quiet
@@ -996,7 +1147,18 @@ export function SourcesDoor({
         you want here; nothing is added until you press Add.
       </p>
       {error ? (
-        <ErrorNote>{error}</ErrorNote>
+        <ErrorNote>
+          <span className="flex flex-wrap items-center gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={reload}
+              className="underline underline-offset-2 hover:text-zinc-100"
+            >
+              Try again
+            </button>
+          </span>
+        </ErrorNote>
       ) : sources === null ? (
         <LoaderInline label="Reading your other apps" />
       ) : sources.length === 0 ? (

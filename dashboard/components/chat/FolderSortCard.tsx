@@ -20,7 +20,7 @@
  * nothing pans sideways.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, FolderOpen, FolderTree, RotateCcw } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { Button } from "@/components/ui";
@@ -124,6 +124,14 @@ export function FolderSortCard({
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const settlePile = (path: string, next: StackCard) =>
     onSettle({ ...card, piles: { ...(card.piles ?? {}), [path]: next } });
@@ -143,6 +151,8 @@ export function FolderSortCard({
   // confirmPlan, never a bare `confirm`: a call of `confirm()` reads as the
   // browser's own prompt, and settings-panel-words G68 pins that none exists.
   async function confirmPlan() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -151,9 +161,11 @@ export function FolderSortCard({
         moveBody(rows, card.rows),
         { timeoutMs: 180_000 },
       );
+      if (!mountedRef.current) return;
       const fresh = decodeFolderSortCard(res.card) ?? card;
       onSettle({ ...fresh, piles: card.piles, undone: false });
     } catch (err) {
+      if (!mountedRef.current) return;
       // The wait may have run out while the daemon moved the files: the card
       // as it is now says what really happened, never "Nothing was moved"
       // over files that moved.
@@ -164,6 +176,7 @@ export function FolderSortCard({
       } catch {
         fresh = null;
       }
+      if (!mountedRef.current) return;
       const refused = typeof (err as { status?: unknown })?.status === "number" && (err as { status: number }).status >= 400;
       if (fresh?.applied) {
         onSettle({ ...fresh, piles: card.piles, undone: false });
@@ -173,11 +186,14 @@ export function FolderSortCard({
         setError("No answer came back, so the files may still be moving. Open this chat again to see the plan as it is now.");
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function undo() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -185,17 +201,21 @@ export function FolderSortCard({
         `/documents/stack/${encodeURIComponent(card.plan_id)}/undo`,
         {},
       );
+      if (!mountedRef.current) return;
       const said = folderUndoNote(res.output);
       onSettle({ ...card, applied: false, undone: true, ...(said ? { undo_note: said } : {}) });
     } catch (err) {
-      setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      if (mountedRef.current) setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function sortPile(path: string) {
+    if (busyRef.current || busy) return;
     const sc = scope?.() ?? null;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -204,13 +224,15 @@ export function FolderSortCard({
         { path, thread_id: sc?.threadId ?? "", local_only: sc?.localOnly === true },
         { timeoutMs: 600_000 },
       );
+      if (!mountedRef.current) return;
       const pile = decodeStackCard(res.card);
       if (pile) settlePile(path, pile);
       else setError("No plan came back for that file.");
     } catch (err) {
-      setError(errorWords(err, "That file could not be sorted. Nothing was written."));
+      if (mountedRef.current) setError(errorWords(err, "That file could not be sorted. Nothing was written."));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

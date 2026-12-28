@@ -1113,7 +1113,7 @@ function ProjectWorkspaceInner({
                     )}
                   </div>
 
-                  <KnowledgePanel projectId={id} />
+                  <KnowledgePanel key={id} projectId={id} />
                 </aside>
                 ) : undefined
               }

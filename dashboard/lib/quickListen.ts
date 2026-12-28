@@ -44,6 +44,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { hasOpenModal } from "@/components/Modal";
 
 /** The address flag the talk key opens the answer window with. */
 export const QUICK_LISTEN_PARAM = "listen";
@@ -268,15 +269,19 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
   }, [waiting, d.supported, d.reason, begin]);
 
   // The engine stopped by itself (an error, the stream closed): the press is
-  // over; the strip shows the engine's own words.
+  // over; cancel any pending delayed send too so an errored clip is never sent.
   useEffect(() => {
-    if (activeRef.current && d.error) end();
+    if ((activeRef.current || finishingRef.current) && d.error) {
+      end();
+      finishingRef.current = false;
+      setFinishing(false);
+    }
   }, [d.error, end]);
 
   // The second press: once the microphone is closed and the last words are
   // in (nothing transcribing for QUICK_LISTEN_SETTLE_MS), send the box.
   useEffect(() => {
-    if (!finishing || d.listening || d.processing) return;
+    if (!finishing || d.listening || d.processing || d.error) return;
     const t = setTimeout(() => {
       if (!finishingRef.current) return;
       finishingRef.current = false;
@@ -284,7 +289,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
       optsRef.current.sendHeard();
     }, QUICK_LISTEN_SETTLE_MS);
     return () => clearTimeout(t);
-  }, [finishing, d.listening, d.processing]);
+  }, [finishing, d.listening, d.processing, d.error]);
 
   // Nothing heard for QUICK_LISTEN_IDLE_MS: the microphone closes (said in
   // one line); words heard and then quiet that long: they are sent. Not
@@ -319,7 +324,7 @@ export function useQuickListen(o: QuickListenOptions): QuickListen {
   useEffect(() => {
     if (!active && !finishing) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      if (e.key !== "Escape" || e.isComposing || hasOpenModal()) return;
       e.preventDefault();
       e.stopPropagation();
       cancel();

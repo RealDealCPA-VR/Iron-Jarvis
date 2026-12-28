@@ -26,10 +26,12 @@
 // second place would double the network checks per visit. If the wrappers ever
 // stop being wrappers, this card moves into MemorySurface rather than being
 // copied.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Database, RefreshCw } from "lucide-react";
 import { get } from "@/lib/api";
-import { Card } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { Card, ErrorNote } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { MemorySurface } from "@/components/memory/MemorySurface";
 import { MemoryReview } from "@/components/memory/MemoryReview";
 import { BrainUnsaved } from "@/components/memory/BrainUnsaved";
@@ -90,12 +92,38 @@ function baseTone(available: boolean | null | undefined): BaseTone {
  * export fails the build, not a lint. The test mounts the PAGE instead, which
  * also pins that this card is actually wired into it.
  */
+function errorStatus(err: unknown): number | null {
+  if (err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number") {
+    return (err as { status: number }).status;
+  }
+  return null;
+}
+
 function MemoryBaseHealth() {
   const [bases, setBases] = useState<MemoryBase[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
+  const [recheckError, setRecheckError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const basesRef = useRef<MemoryBase[] | null>(null);
+  basesRef.current = bases;
+  const failedRef = useRef(false);
+  const recheckErrorRef = useRef<string | null>(null);
+  recheckErrorRef.current = recheckError;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async (refresh = false) => {
+    const seq = ++seqRef.current;
     setBusy(true);
+    setRecheckError(null);
+    if (!basesRef.current) setLoadError(null);
     try {
       // `probe=true` is what makes the daemon do NETWORK checks for remote
       // bases. It is opt-in per request on purpose: the same endpoint feeds
@@ -105,12 +133,23 @@ function MemoryBaseHealth() {
       const data = await get<{ bases?: MemoryBase[] }>(
         refresh ? "/ltm/sources?refresh=true&probe=true" : "/ltm/sources?probe=true",
       );
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      failedRef.current = false;
+      setLoadError(null);
       setBases(Array.isArray(data.bases) ? data.bases : null);
-    } catch {
-      // No answer is not a verdict — say nothing rather than invent one.
-      setBases(null);
+    } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      failedRef.current = true;
+      const status = errorStatus(err);
+      const message = err instanceof Error ? err.message : String(err);
+      if (basesRef.current !== null) {
+        // Keep the existing card visible and explain why Re-check failed.
+        setRecheckError(message);
+      } else if (status !== null && status !== 404 && status !== 405 && status !== 0) {
+        setLoadError({ status, message });
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === seqRef.current) setBusy(false);
     }
   }, []);
 
@@ -118,7 +157,22 @@ function MemoryBaseHealth() {
     void load();
   }, [load]);
 
-  if (!bases || bases.length === 0) return null;
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current || recheckErrorRef.current) void load(false);
+  }, [epoch, load]);
+
+  if (!bases || bases.length === 0) {
+    if (!loadError) return null;
+    return (
+      <Card title="Memory bases" icon={<Database size={14} />}>
+        <LoadFailedLine thing="Memory bases" error={loadError} onRetry={() => void load(false)} />
+      </Card>
+    );
+  }
 
   const broken = bases.filter((b) => b.available === false).length;
 
@@ -147,6 +201,23 @@ function MemoryBaseHealth() {
         </div>
       }
     >
+      {recheckError && (
+        <div className="mb-3">
+          <ErrorNote>
+            <span className="flex flex-wrap items-center gap-2">
+              <span>Re-check failed: {recheckError}</span>
+              <button
+                type="button"
+                onClick={() => void load(true)}
+                disabled={busy}
+                className="underline underline-offset-2 hover:text-zinc-100 disabled:opacity-50"
+              >
+                Try again
+              </button>
+            </span>
+          </ErrorNote>
+        </div>
+      )}
       <ul className="space-y-2">
         {bases.map((base) => {
           const tone = baseTone(base.available);

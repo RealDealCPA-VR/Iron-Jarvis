@@ -35,6 +35,7 @@ import { diffTexts } from "@/lib/diff";
 import { findingWords } from "@/lib/modelTeam";
 import type { AgentCoachView, CoachAskResult, CoachCluster, CoachProposal, CoachRun } from "@/lib/types";
 import { ErrorNote, LoaderInline } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { DiffBlock } from "./AgentFiles";
 import { GHOST_BASE, GHOST_BTN, SECTION_LABEL, primaryBtn } from "./teamLook";
 
@@ -286,8 +287,18 @@ export function AgentCoach({ name }: { name: string }) {
     reload();
   }, [events, name, reload]);
 
-  // An older daemon (404) — or no answer yet — draws nothing at all.
+  // An older daemon (404) draws nothing; other initial load failures say so honestly.
   if (error && error.status === 404) return null;
+  if (error && !data) {
+    return (
+      <section data-testid={`coach-${name}`} className="space-y-3 border-t hairline pt-4">
+        <div className="flex items-center gap-2 px-1">
+          <h3 className={SECTION_LABEL}>Coach</h3>
+        </div>
+        <LoadFailedLine thing="Coach" error={error} onRetry={reload} className="px-1 text-[12px] text-zinc-500" />
+      </section>
+    );
+  }
   if (!data) return null;
 
   const runs = data.report?.runs ?? [];
