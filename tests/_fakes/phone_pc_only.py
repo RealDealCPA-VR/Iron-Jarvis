@@ -246,8 +246,10 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/tools/custom'): 'apps',
     ('POST', '/tools/custom/generate'): 'apps',
     ('DELETE', '/tools/custom/{name}'): 'apps',
+    ('POST', '/templates/skill-bundles/github/load'): 'apps',
     # model_servers
     ('POST', '/connections/local-servers/{key}/connect'): 'model_servers',
+    ('PUT', '/fleet/code-route'): 'model_servers',
     ('POST', '/fleet/nodes'): 'model_servers',
     ('DELETE', '/fleet/nodes/{node_id}'): 'model_servers',
     ('PATCH', '/fleet/nodes/{node_id}'): 'model_servers',
@@ -264,6 +266,10 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/build/accounts/{account_id}/default'): 'accounts',
     ('POST', '/build/accounts/{account_id}/usage/refresh'): 'accounts',
     ('DELETE', '/connections/{provider}'): 'accounts',
+    ('POST', '/connections/{provider}/default'): 'accounts',
+    ('POST', '/ltm/sources'): 'accounts',
+    ('DELETE', '/ltm/sources/{name}'): 'accounts',
+    ('PUT', '/ltm/sources/{name}/roles'): 'accounts',
     ('POST', '/iron-proxy/accounts'): 'accounts',
     ('POST', '/iron-proxy/accounts/adopt'): 'accounts',
     ('POST', '/iron-proxy/accounts/reorder'): 'accounts',
@@ -328,13 +334,20 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('WS', '/voice/wake'): 'other_doors',  # 37-c: "Hey Jarvis" streams THIS PC's microphone, from its own app
     ('POST', '/webhooks/{slug}'): 'other_doors',
     # programs
+    ('POST', '/agents/{name}/files/open'): 'programs',
+    ('GET', '/creative/file-by-path'): 'programs',
     ('POST', '/desktop/never'): 'programs',
     ('PATCH', '/desktop/programs'): 'programs',
     ('POST', '/desktop/precheck'): 'programs',  # 35-c: a saved task's pre-check reads a window on the PC
     ('GET', '/documents/file'): 'programs',
     ('POST', '/documents/open'): 'programs',
     ('GET', '/documents/read'): 'programs',
+    ('POST', '/documents/redact/apply'): 'programs',
+    ('POST', '/documents/save-copy'): 'programs',
+    ('POST', '/documents/write'): 'programs',
     ('POST', '/editor/open'): 'programs',
+    ('POST', '/fs/mkdir'): 'programs',
+    ('POST', '/profile/share/{cli}/overwrite'): 'programs',
     # phones
     ('GET', '/phone'): 'phones',
     ('POST', '/phone/code'): 'phones',
@@ -364,11 +377,13 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/computeruse/approvals/{approval_id}/approve'): 'cards',
     ('POST', '/computeruse/approvals/{approval_id}/deny'): 'cards',
     ('POST', '/computeruse/enable'): 'cards',
+    ('PATCH', '/goals/{goal_id}/grants'): 'cards',
     # recorder
     ('POST', '/browser/jarvis/record/start'): 'recorder',
     ('POST', '/browser/jarvis/record/stop'): 'recorder',
     # sealed_room
     ('POST', '/build/sessions/{thread_id}/sealed'): 'sealed_room',
+    ('POST', '/build/night/room'): 'sealed_room',
     # 29-d: the sealed room's setup on Windows (a download, done at the PC)
     ('POST', '/build/night/room/setup'): 'sealed_room',
     # board_merge

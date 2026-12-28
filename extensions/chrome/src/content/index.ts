@@ -33,7 +33,8 @@ import {
   METHOD_TYPE_TEXT,
 } from "../protocol";
 import { BridgeError } from "../bridge/errors";
-import { click, lastActed, locate, pressKey, scroll, typeText } from "./actions";
+import { click, lastActed, locate, pressKey, requireSameOrigin, resolveTarget, scroll, typeText } from "./actions";
+import { isSensitiveField } from "./scrub";
 import {
   isPageRequest,
   LAST_ACTED_OP,
@@ -64,6 +65,29 @@ const ACTING_OPS: ReadonlySet<string> = new Set([
   METHOD_SCROLL,
 ]);
 
+/**
+ * C13-C3: Backstop on the live DOM node before typing into the user's browser.
+ * If the daemon frame does not carry an explicit approval flag for sensitive
+ * fields, resolve the live target node and refuse password/payment fields
+ * before `typeText` writes anything into them (mirrors `content/managed.ts`).
+ */
+function refuseUnapprovedSensitiveField(params: Record<string, unknown>): void {
+  if (params["sensitive_approved"] === true) {
+    return;
+  }
+  requireSameOrigin(params);
+  const resolved = resolveTarget(
+    params["target"] as Record<string, unknown> | undefined,
+    (params["snapshot_id"] as string | undefined) ?? null,
+  );
+  if (isSensitiveField(resolved.node)) {
+    throw new BridgeError("EXTENSION_ERROR", {
+      detail:
+        "Refused typing into a password or payment field without approval. Call browser_read_page so Iron Jarvis can ask the user first.",
+    });
+  }
+}
+
 /** Run one page operation, or throw a `BridgeError` a model can act on. */
 function handle(request: PageRequest): Record<string, unknown> {
   const params = { ...(request.params ?? {}) };
@@ -93,6 +117,7 @@ function handle(request: PageRequest): Record<string, unknown> {
     return whileActing(() => ({ ...click(params) }));
   }
   if (request.op === METHOD_TYPE_TEXT) {
+    refuseUnapprovedSensitiveField(params);
     return whileActing(() => ({ ...typeText(params) }));
   }
   if (request.op === METHOD_PRESS_KEY) {

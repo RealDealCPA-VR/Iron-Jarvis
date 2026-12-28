@@ -65,6 +65,10 @@ _PII_WORDS = (
     "national id",
 )
 
+#: C13-C3: reason when a typing target did not match any known field row in the
+#: page snapshot, so its DOM type / autocomplete / sensitivity cannot be verified.
+UNMATCHED_TYPE_REASON = "typing into an unmatched field (attributes could not be verified)"
+
 #: Destructive / transactional verbs that make a click/type/navigate need approval.
 #:
 #: ONE list, shared by ``classify`` (computer use) and :func:`escalate_browser`
@@ -234,10 +238,16 @@ class ComputerUsePolicy:
     def _field_for(action: Action, page: Page | None) -> dict[str, Any] | None:
         if page is None or action.selector is None:
             return None
+        fallback: dict[str, Any] | None = None
         for el in page.a11y_tree:
             if match_element(action.selector, el):
-                return el
-        return None
+                # Prefer enriched form-control nodes carrying DOM type/autocomplete
+                # over bare accessibility snapshot rows that precede them (C13-C3).
+                if el.get("field") is True or "type" in el or "autocomplete" in el:
+                    return el
+                if fallback is None:
+                    fallback = el
+        return fallback
 
     # -- classification -----------------------------------------------------
     def classify(self, action: Action, page: Page | None) -> dict[str, Any]:
@@ -307,6 +317,12 @@ class ComputerUsePolicy:
         # 3) Navigating off the domain allowlist (also denied by ``check``).
         if kind == "navigate" and not self.domain_allowed(action.value):
             return {"sensitive": True, "reason": "navigating off the domain allowlist"}
+
+        # 4) C13-C3: fail closed on unmatched typing targets (e.g. alternate CSS
+        # selectors like `form input` or `body #f1`, nameless inputs, or snapshot
+        # misses) whose DOM type / autocomplete could not be verified.
+        if kind == "type" and field is None:
+            return {"sensitive": True, "reason": UNMATCHED_TYPE_REASON}
 
         return {"sensitive": False, "reason": ""}
 
@@ -433,7 +449,7 @@ def escalate_browser(
 
     resolved = policy if policy is not None else ComputerUsePolicy()
     verdict = resolved.classify(action, page)
-    if verdict.get("sensitive"):
+    if verdict.get("sensitive") and verdict.get("reason") != UNMATCHED_TYPE_REASON:
         return Decision(
             allowed=True,
             requires_approval=True,
@@ -481,6 +497,13 @@ def escalate_browser(
                     requires_approval=True,
                     reason=f"personal/PII target ({word!r})",
                 )
+
+    if verdict.get("sensitive"):
+        return Decision(
+            allowed=True,
+            requires_approval=True,
+            reason=str(verdict.get("reason") or "sensitive action"),
+        )
 
     if base is RiskClass.PAGE_ACTION:
         return Decision(allowed=True, requires_approval=False, reason="allowed by policy")

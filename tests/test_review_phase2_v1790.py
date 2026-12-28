@@ -618,8 +618,10 @@ class TestF2PrefixCacheCompactorAndAutoJudge:
         from iron_jarvis.core import auto_approve as AA
 
         safe_cmds = [
-            "pnpm typecheck",
-            "pnpm run typecheck",
+            # C13-C4: `pnpm [run] typecheck` executes arbitrary package.json
+            # scripts and now routes to JUDGE; only deterministic
+            # `pnpm exec tsc --noEmit` auto-passes.
+            "pnpm exec tsc --noEmit",
             "tsc --noEmit",
             "uv run ruff check src/",
             "ruff check .",
@@ -635,6 +637,8 @@ class TestF2PrefixCacheCompactorAndAutoJudge:
             assert v.rule == "check_command"
 
         blocked_cmds = [
+            "pnpm typecheck",
+            "pnpm run typecheck",
             "uv run ruff check --fix src/",
             "ruff check --fix-only .",
             "pnpm typecheck && rm -rf /",
@@ -1589,16 +1593,21 @@ class TestPhase2ReviewerMustFixes:
         assert AA.classify("shell", {"command": "python -m py_compile app.py"}, mode=AA.AUTO, workspace=py_ws).kind != AA.PASS
         assert AA.classify("shell", {"command": "python -I -m py_compile app.py"}, mode=AA.AUTO, workspace=py_ws).kind == AA.PASS
 
-        # cargo check with build.rs + changed .rs fails closed to JUDGE!
+        # C13-C4: cargo check fails closed to JUDGE whenever ANY build.rs exists
+        # in the workspace tree (regardless of `changed`), while a clean Rust
+        # workspace without build.rs still auto-passes.
         rs_ws = tmp_path / "rsproj"
         rs_ws.mkdir()
         (rs_ws / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
         assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_ws, changed=["src/helper.rs"]).kind != AA.PASS
-        assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_ws, changed=["README.md"]).kind == AA.PASS
+        assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_ws, changed=["README.md"]).kind != AA.PASS
+        assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_ws).kind != AA.PASS
 
-        # cargo check with .cargo/config.toml (slash or backslash) fails closed to JUDGE!
+        # cargo check passes in a clean Rust workspace without build.rs, and
+        # still fails closed to JUDGE when .cargo/config.toml (slash or backslash) changed.
         rs_clean = tmp_path / "rsclean"
         rs_clean.mkdir()
+        assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_clean, changed=["README.md"]).kind == AA.PASS
         assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_clean, changed=[".cargo/config.toml"]).kind != AA.PASS
         assert AA.classify("shell", {"command": "cargo check"}, mode=AA.AUTO, workspace=rs_clean, changed=[r".cargo\config.toml"]).kind != AA.PASS
 

@@ -1987,26 +1987,101 @@ def _host_and_port(url: str) -> tuple[str, int | None] | None:
     return url_host.host_and_port(url)
 
 
+_LOCAL_IPS_CACHE: tuple[float, frozenset[str]] = (0.0, frozenset())
+_LOCAL_IPS_TTL_S = 30.0
+
+
+def _local_interface_ips() -> frozenset[str]:
+    """Cached set of this machine's own bound non-loopback IP addresses (LAN,
+    Tailscale, etc.) so own-app and local-page gates recognize Iron Jarvis when
+    reached over a local interface IP as well as loopback (C13-C8). Never raises."""
+    global _LOCAL_IPS_CACHE
+    import time
+
+    now = time.monotonic()
+    ts, cached = _LOCAL_IPS_CACHE
+    if ts > 0.0 and (now - ts) < _LOCAL_IPS_TTL_S:
+        return cached
+    ips: set[str] = set()
+    try:
+        import psutil
+
+        for _iface, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                raw = str(getattr(a, "address", "") or "").strip().split("%", 1)[0].strip("[]")
+                if not raw:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(raw)
+                except ValueError:
+                    continue
+                mapped = getattr(ip, "ipv4_mapped", None)
+                if mapped is not None:
+                    ip = mapped
+                if not ip.is_unspecified:
+                    ips.add(str(ip).lower())
+    except Exception:  # noqa: BLE001 — fallback to stdlib socket below
+        pass
+    if not ips:
+        try:
+            import socket
+
+            for info in socket.getaddrinfo(socket.gethostname(), None):
+                raw = str(info[4][0] or "").strip().split("%", 1)[0].strip("[]")
+                try:
+                    ip = ipaddress.ip_address(raw)
+                except ValueError:
+                    continue
+                mapped = getattr(ip, "ipv4_mapped", None)
+                if mapped is not None:
+                    ip = mapped
+                if not ip.is_unspecified:
+                    ips.add(str(ip).lower())
+        except Exception:  # noqa: BLE001 — fail gracefully
+            pass
+    result = frozenset(ips)
+    _LOCAL_IPS_CACHE = (now, result)
+    return result
+
+
+def _own_interface_host(host: str) -> bool:
+    """Whether ``host`` is one of this machine's own bound LAN/Tailscale IPs."""
+    name = str(host or "").strip().strip("[]").lower().rstrip(".")
+    if not name:
+        return False
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(name)
+    except ValueError:
+        ip = _legacy_ipv4(name)
+    if ip is None:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return str(ip).lower() in _local_interface_ips()
+
+
 def local_page_kind(url: str) -> str:
     """``"file"``, ``"loopback"`` or ``""``: whether ``url`` is a page on this
     computer (v1.511.0, B10). Acting there, or going there, always asks."""
-    text = url_host.clean(url)
+    text = url_host.unwrap_nested(url)
     if not text:
         return ""
     if text.lower().startswith("file:"):
         return "file"
     found = _host_and_port(text)
-    if found is not None and _loopback_host(found[0]):
+    if found is not None and (_loopback_host(found[0]) or _own_interface_host(found[0])):
         return "loopback"
     return ""
 
 
 def own_app_page(url: str, ports: Any) -> bool:
-    """Whether ``url`` is one of Iron Jarvis's own pages: a loopback address on
-    one of ``ports`` (the daemon's and the dashboard's). Never acted on,
-    opened or read through the browser (v1.511.0, B10)."""
+    """Whether ``url`` is one of Iron Jarvis's own pages: a loopback or own
+    LAN/Tailscale interface address on one of ``ports`` (daemon, dashboard,
+    Phone Door, Iron-Proxy, Code Host). Never acted on, opened or read through
+    the browser (v1.511.0, B10; C13-C8)."""
     found = _host_and_port(url)
-    if found is None or not _loopback_host(found[0]):
+    if found is None or not (_loopback_host(found[0]) or _own_interface_host(found[0])):
         return False
     return found[1] is not None and found[1] in set(ports or ())
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from .base import (
     Page,
+    PolicyDenied,
     Selector,
     UnknownSelector,
     match_element,
@@ -167,6 +168,7 @@ class PlaywrightBrowser:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._last_snapshot: Page | None = None
 
     # -- lifecycle ----------------------------------------------------------
     async def _ensure(self) -> Any:
@@ -215,7 +217,9 @@ class PlaywrightBrowser:
         # field-type / autocomplete layer (passwords, payment, PII) has real
         # data to inspect — the bare a11y snapshot carries only {role, name}.
         a11y.extend(fields)
-        return Page(url=page.url, a11y_tree=a11y, text=text)
+        snap = Page(url=page.url, a11y_tree=a11y, text=text)
+        self._last_snapshot = snap
+        return snap
 
     async def _field_nodes(self, page: Any) -> list[dict[str, Any]]:
         """Query form controls and emit field nodes mirroring ``FakeBrowser``.
@@ -301,9 +305,73 @@ class PlaywrightBrowser:
             await self._locator(page, selector).click()
         return await self._snapshot(page)
 
-    async def type(self, selector: Selector, value: str) -> Page:
+    async def _probe_live_target(self, locator: Any) -> dict[str, Any] | None:
+        """C13-C3: Probe the live DOM node's type/autocomplete/label attributes
+        before filling so a CSS selector or post-snapshot DOM mutation cannot
+        silently type into a password/payment field."""
+        evaluate = getattr(locator, "evaluate", None)
+        if not callable(evaluate):
+            return None
+        try:
+            raw = await evaluate(_LIVE_FIELD_ATTRS_JS)
+            return dict(raw) if isinstance(raw, dict) else None
+        except Exception:  # noqa: BLE001 — minimal test doubles or detached nodes
+            return None
+
+    @staticmethod
+    def _attrs_sensitive(attrs: dict[str, Any] | None) -> bool:
+        if not attrs:
+            return False
+        from .policy import (
+            _PASSWORD_AUTOCOMPLETE,
+            _PASSWORD_FIELD_TYPES,
+            _PASSWORD_WORDS,
+            _PAYMENT_AUTOCOMPLETE,
+            _PAYMENT_FIELD_TYPES,
+            _PAYMENT_WORDS,
+            _PII_WORDS,
+        )
+
+        ftype = str(attrs.get("type") or "").strip().lower()
+        ac_tokens = set(str(attrs.get("autocomplete") or "").strip().lower().split())
+        if ftype in _PASSWORD_FIELD_TYPES or ftype in _PAYMENT_FIELD_TYPES:
+            return True
+        if ac_tokens & (_PASSWORD_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE):
+            return True
+        raw_hay = " ".join(
+            str(attrs.get(k) or "")
+            for k in ("name", "id", "ariaLabel", "placeholder", "autocomplete")
+        ).lower()
+        norm_hay = raw_hay.replace("_", " ").replace("-", " ")
+        hay = f"{raw_hay} {norm_hay}"
+        if any(w in hay for w in (*_PASSWORD_WORDS, *_PAYMENT_WORDS, *_PII_WORDS)):
+            return True
+        return False
+
+    async def type(
+        self,
+        selector: Selector,
+        value: str,
+        *,
+        allow_sensitive: bool = False,
+    ) -> Page:
         page = await self._ensure()
-        await self._locator(page, selector).fill(value)
+        locator = self._locator(page, selector)
+        live_attrs = await self._probe_live_target(locator)
+        if not allow_sensitive and self._attrs_sensitive(live_attrs):
+            # If the last snapshot matched this selector to a NON-sensitive field
+            # (DOM bait-and-switch after policy check) or no snapshot was taken at
+            # all, refuse before filling. (When the snapshot already flagged the
+            # field sensitive or unmatched, ComputerUsePolicy already gated it.)
+            from .base import Action
+            from .policy import ComputerUsePolicy
+
+            if self._last_snapshot is None:
+                raise PolicyDenied("refused typing into a sensitive field without snapshot verification")
+            prior_field = ComputerUsePolicy._field_for(Action(kind="type", selector=selector), self._last_snapshot)
+            if prior_field is not None and not self._attrs_sensitive(prior_field):
+                raise PolicyDenied("refused typing into a field that became sensitive after snapshot")
+        await locator.fill(value)
         return await self._snapshot(page)
 
     async def extract(self, selector: Selector) -> str:
@@ -327,6 +395,15 @@ class PlaywrightBrowser:
             await self._pw.stop()
         self._pw = self._browser = self._context = self._page = None
 
+
+_LIVE_FIELD_ATTRS_JS = """(el) => ({
+  type: el.getAttribute('type') || '',
+  autocomplete: el.getAttribute('autocomplete') || '',
+  name: el.getAttribute('name') || '',
+  id: el.getAttribute('id') || '',
+  ariaLabel: el.getAttribute('aria-label') || '',
+  placeholder: el.getAttribute('placeholder') || '',
+})"""
 
 _FIELD_NODES_JS = """() => {
   const els = document.querySelectorAll('input, select, textarea');

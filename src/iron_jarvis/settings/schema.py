@@ -430,7 +430,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("default_provider", "Default AI", "models", "string",
       "The AI service used when a chat doesn't pick one. Manage accounts and keys under Connections. "
       "One chat can pick its own model from the model menu above the message box without changing this.",
-      tier="ask", aliases=("ai provider", "which ai", "default ai", "default provider"), placeholder="anthropic"),
+      tier="ask", aliases=("ai provider", "which ai", "default ai", "default provider"), placeholder="anthropic",
+      destination="your chats by default"),
     S("default_model", "Default model", "models", "string",
       "The model that answers by default. One chat can pick its own model from the model menu above "
       "the message box without changing this.", tier="allow",
@@ -579,7 +580,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("send coding work to the fleet",)),
     S("fleet_code_target", "Model server for coding work", "models", "string",
       "The model that takes coding work, written provider:model.", tier="ask", section="Model servers",
-      advanced=True, aliases=("fleet coding target",)),
+      advanced=True, aliases=("fleet coding target",),
+      destination="your coding work"),
     S("fleet_code_task_classes", "Kinds of coding work it takes", "models", "string",
       "Comma-separated kinds of work; empty = the built-in set.", tier="ask", section="Model servers",
       advanced=True, aliases=("fleet coding task classes",)),

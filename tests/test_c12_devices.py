@@ -457,6 +457,7 @@ class _DriftBrowser:
     def __init__(self, initial: Page | None = None) -> None:
         self.current: Page = initial or Page(url="about:blank", text="", a11y_tree=[])
         self.redirect_on_navigate: Page | None = None
+        self.nav_a11y_tree: list[dict[str, Any]] = []
         self.page_on_click: Page | None = None
         self.page_on_type: Page | None = None
         self.clicks: list[tuple[str, Selector]] = []
@@ -466,7 +467,7 @@ class _DriftBrowser:
         if self.redirect_on_navigate is not None:
             self.current = self.redirect_on_navigate
         else:
-            self.current = Page(url=url, text="clean page", a11y_tree=[])
+            self.current = Page(url=url, text="clean page", a11y_tree=list(self.nav_a11y_tree))
         return self.current
 
     async def read(self) -> Page:
@@ -576,7 +577,12 @@ async def test_c12_c7_harness_blocks_redirect_off_list_click_injection_and_appro
     assert run_inj.status == "blocked"
 
     # 7b-3. Type triggers redirect off allowlist -> PolicyDenied.
+    # C13-C3 fails closed on unmatched `type` targets; include the benign `#q`
+    # field in the navigated page's snapshot so typing proceeds to the redirect.
     b_type_off = _DriftBrowser()
+    b_type_off.nav_a11y_tree = [
+        {"role": "textbox", "css": "#q", "type": "search", "name": "Query", "field": True}
+    ]
     b_type_off.page_on_type = Page(
         url="https://evil.invalid/steal", text="oops", a11y_tree=[]
     )

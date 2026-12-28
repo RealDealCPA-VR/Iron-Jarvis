@@ -1771,7 +1771,18 @@ function openCustomToolsFolder() {
   );
 }
 
-const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"];
+const PROTECTED_STATE_DIRS = [
+  "secrets",
+  "browser",
+  "jarvis-browser",
+  "undo",
+  "backups",
+  "terminals-mcp",
+  "hosted",
+  "shell-logs",
+  "terminals-scrollback",
+  "trash",
+];
 
 // Shared protected-state guard (C9-C8, C10-C14): mirrors platform.py protected
 // roots and key/token/database filenames so neither `shell:openFolder` nor
@@ -1859,6 +1870,15 @@ function isProtectedStatePath(realPath, stateHome) {
       }
     }
     for (const h of homes) {
+      for (const stateFile of ["terminals.json"]) {
+        const fileCandidates = new Set([
+          path.join(h, stateFile),
+          realNative(path.join(h, stateFile)),
+        ]);
+        for (const fp of fileCandidates) {
+          if (targets.has(cmp(fp))) return true;
+        }
+      }
       for (const logName of ["iron-proxy.log", "iron-proxy.log.1"]) {
         const logCandidates = new Set([
           path.join(h, "logs", logName),
@@ -1936,7 +1956,7 @@ function validateOpenFolderPath(rawPath, stateHome) {
       const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
       const cmpA = cmp(real);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "shell-logs", "terminals-scrollback", "trash"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
@@ -8088,7 +8108,7 @@ async function quickReadFile(p, stateHomeOverride) {
     }
     if (!blocked && home) {
       const homes = new Set([path.resolve(home), realNative(home)]);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "shell-logs", "terminals-scrollback", "trash"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const dirPath of dirs) {
@@ -8105,6 +8125,20 @@ async function quickReadFile(p, stateHomeOverride) {
       }
       if (!blocked) {
         for (const h of homes) {
+          for (const stateFile of ["terminals.json"]) {
+            const fileCandidates = new Set([
+              path.join(h, stateFile),
+              realNative(path.join(h, stateFile)),
+            ]);
+            for (const fp of fileCandidates) {
+              if (targets.has(cmp(fp))) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) break;
+          }
+          if (blocked) break;
           for (const logName of ["iron-proxy.log", "iron-proxy.log.1"]) {
             const logCandidates = new Set([
               path.join(h, "logs", logName),

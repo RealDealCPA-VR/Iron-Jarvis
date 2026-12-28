@@ -927,11 +927,167 @@ class _Single:
         return True
 
 
+def _is_link_path(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        if os.name == "nt" and os.path.lexists(path):
+            st = os.lstat(path)
+            if bool(getattr(st, "st_file_attributes", 0) & 0x400):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+#: C13-C7: daemon credentials and ambient provider/cloud secrets stripped from
+#: the detached Code Host process environment (case-insensitive, stdlib-only,
+#: mirroring ``sandbox/native.py`` secret-name, URL-userinfo, and secret-value
+#: scrubbing without adding a dep-graph edge).
+_DAEMON_ONLY_ENV_UPPER: frozenset[str] = frozenset({
+    "IRONJARVIS_TOKEN",
+    "IRONJARVIS_MCP_TOKEN",
+    "IRONJARVIS_INSTALL_TOKEN",
+})
+_KEEP_HOST_ENV_NAMES: frozenset[str] = frozenset({"PWD", "SSH_AUTH_SOCK", "OLDPWD"})
+_SEARCH_PATH_ENV_VARS: frozenset[str] = frozenset({
+    "PATH", "PATHEXT", "PYTHONPATH", "NODE_PATH", "GOPATH",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    "CLASSPATH", "PKG_CONFIG_PATH", "MANPATH", "INFOPATH", "PSMODULEPATH",
+    "HOMEPATH", "CMAKE_PREFIX_PATH", "CMAKE_MODULE_PATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+})
+_SECRET_NAME_WORDS: tuple[str, ...] = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE",
+    "CREDENTIAL", "CRED", "BEARER", "OAUTH", "COOKIE", "JWT",
+    "WEBHOOK", "PRIVATE", "ASKPASS",
+)
+_SECRET_NAME_PARTS: frozenset[str] = frozenset({"PAT", "DSN", "PASS", "PWD"})
+_SECRET_VENDOR_PREFIXES: tuple[str, ...] = (
+    "OPENAI_", "ANTHROPIC_", "GEMINI_", "XAI_", "GROQ_",
+    "AZURE_OPENAI_", "STRIPE_", "GITHUB_", "GH_",
+    "AWS_SECRET", "AWS_ACCESS", "AWS_SESSION", "PIXIO_",
+)
+_AUTH_ENV_RX = None
+_PART_SPLIT_RX = None
+_URL_USERINFO_MULTI_RX = None
+_SECRET_VALUE_RX = None
+
+
+def _ensure_env_regexes() -> None:
+    global _AUTH_ENV_RX, _PART_SPLIT_RX, _URL_USERINFO_MULTI_RX, _SECRET_VALUE_RX
+    if _AUTH_ENV_RX is not None:
+        return
+    import re
+
+    _AUTH_ENV_RX = re.compile(r"AUTH(?!OR(?:S|ED)?(?:_|$))")
+    _PART_SPLIT_RX = re.compile(r"[^A-Z0-9]+")
+    _URL_USERINFO_MULTI_RX = re.compile(
+        r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"<>]*:[^/\s?#"<>]*@|((?:git\+)?https?://)[^/\s?#"<>]+@)"""
+    )
+    _SECRET_VALUE_RX = re.compile(
+        r"(?i:accountkey\s*=|sharedaccesssignature\s*=|[?&]sig=)"
+        r"|(?i:hooks\.slack\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/"
+        r"|webhook\.office\.com/|outlook\.office(?:365)?\.com/webhook)"
+        r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+        r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+        r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+        r"|\bsk-ant-[A-Za-z0-9_-]{16,}"
+        r"|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"
+        r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+        r"|\bAIza[0-9A-Za-z_-]{30,}"
+        r"|\bnpm_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{30,}"
+        r"|\bxox[baprs]-[0-9A-Za-z-]{10,}|\bAKIA[0-9A-Z]{16}\b"
+    )
+
+
+def _is_secret_env_name(name: str) -> bool:
+    _ensure_env_regexes()
+    up = str(name or "").upper()
+    if not up:
+        return True
+    if up in _DAEMON_ONLY_ENV_UPPER:
+        return True
+    if up.startswith("IRONJARVIS_CODEHOST_") or up == PARENT_HANDLE_ENV:
+        return False
+    if up in _KEEP_HOST_ENV_NAMES:
+        return False
+    if any(up.startswith(p) for p in _SECRET_VENDOR_PREFIXES):
+        return True
+    if any(word in up for word in _SECRET_NAME_WORDS) or _AUTH_ENV_RX.search(up):
+        return True
+    return any(part in _SECRET_NAME_PARTS for part in _PART_SPLIT_RX.split(up))
+
+
+def _strip_url_userinfo(value: str) -> str:
+    _ensure_env_regexes()
+    if "://" not in value or "@" not in value:
+        return value
+    return _URL_USERINFO_MULTI_RX.sub(lambda m: m.group(1) or m.group(2) or "", value)
+
+
+def _is_secret_env_value(name: str, value: str) -> bool:
+    _ensure_env_regexes()
+    if not value or str(name or "").upper() in _SEARCH_PATH_ENV_VARS:
+        return False
+    return bool(_SECRET_VALUE_RX.search(value))
+
+
+def _clean_host_env(source: Any) -> dict[str, str]:
+    """Return a copy of *source* with daemon tokens, ambient secret env vars,
+    URL credentials, and secret-shaped values scrubbed case-insensitively
+    (C13-C7)."""
+    out: dict[str, str] = {}
+    for k, v in dict(source).items():
+        key = str(k)
+        if _is_secret_env_name(key):
+            continue
+        cleaned = _strip_url_userinfo(str(v))
+        if _is_secret_env_value(key, cleaned):
+            continue
+        out[key] = cleaned
+    return out
+
+
 def write_record(home: Any, rec: dict[str, Any]) -> None:
+    """Write ``hosted/codehost.json`` owner-only (``0o600`` inside ``0o700`` on
+    POSIX) with symlink/``O_NOFOLLOW`` guards before atomic replace (C13-C7)."""
     path = record_path(home)
+    if _is_link_path(path.parent) or _is_link_path(path):
+        raise OSError("refusing to write codehost record through a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(rec), encoding="utf-8")
+    if _is_link_path(tmp):
+        raise OSError("refusing to write codehost temp record through a symlink")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    payload = json.dumps(rec).encode("utf-8")
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(payload)
+            fh.flush()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if _is_link_path(path):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise OSError("refusing to replace symlinked codehost record")
     os.replace(tmp, path)
 
 
@@ -1009,7 +1165,7 @@ def _inheritable_self_handle() -> int | None:
 def launch(home: Any) -> int:
     """The LAUNCHER: start the host and exit at once (see the module
     docstring). Exit code 0 when the host was started."""
-    env = dict(os.environ)
+    env = _clean_host_env(os.environ)
     handle = _inheritable_self_handle()
     if handle:
         env[PARENT_HANDLE_ENV] = str(handle)

@@ -58,7 +58,10 @@ LOGIN = {
             {"role": "heading", "name": "Sign in"},
             {"role": "button", "name": "Delete account"},
         ],
-        "fields": [{"selector": "#password", "type": "password", "name": "Password"}],
+        "fields": [
+            {"selector": "#password", "type": "password", "name": "Password"},
+            {"selector": "#search", "type": "search", "name": "Search"},
+        ],
     }
 }
 

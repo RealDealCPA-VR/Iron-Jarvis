@@ -189,8 +189,15 @@ def add_ltm_source_record(d: Any, body: LTMSourceBody) -> dict[str, Any]:
     import re
 
     from ...ltm.sources import CustomSourceStore, connector_from_record
+    from ...phone.context import from_phone
 
     import json
+
+    if from_phone():
+        raise HTTPException(
+            status_code=403,
+            detail="Memory bases are added on your PC. Open this on your PC: Memory.",
+        )
 
     store = CustomSourceStore(d.platform.engine)
     _slug = re.sub(r"[^a-zA-Z0-9_]+", "_", body.name.strip().lower())
@@ -255,6 +262,13 @@ def remove_ltm_source_record(d: Any, name: str) -> dict[str, Any]:
     """THE removal of a custom memory base, from the record AND the live set
     (v1.438.0: lifted out of ``DELETE /ltm/sources/{name}``). BLOCKING."""
     from ...ltm.sources import CustomSourceStore
+    from ...phone.context import from_phone
+
+    if from_phone():
+        raise HTTPException(
+            status_code=403,
+            detail="Memory bases are removed on your PC. Open this on your PC: Memory.",
+        )
 
     removed = CustomSourceStore(d.platform.engine).remove(name)
     unloaded = False
@@ -644,6 +658,13 @@ def register(app: FastAPI, d) -> None:
         from ...core.db import session_scope
         from ...ltm import mcp_roles
         from ...ltm.sources import LTMSourceRecord
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Memory base roles are changed on your PC. Open this on your PC: Memory.",
+            )
 
         rec = _mcp_record(name)
         conn = d.platform.ltm.get(name)
