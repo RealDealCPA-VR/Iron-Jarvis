@@ -2557,8 +2557,9 @@ def build_platform(
         )
         named = LOCAL_ONLY_SCHEDULE_TITLE if kept_home else f"Schedule “{task.name}”"
         message = f"{named}: {head}" + (f" — {excerpt}" if excerpt else "")
-        if picture:
-            # 07-b: a recorded task's run names its picture's place on this PC.
+        if picture and not kept_home:
+            # 07-b / C9-B8: a recorded task's run names its picture's place on
+            # this PC, except when Local only keeps local paths off cloud channels.
             message += f" Picture: {picture}"
         try:
             targets = list(payload.get("notify_channels") or platform.notifier.channels())
@@ -2931,6 +2932,21 @@ def build_platform(
         so every call that would change something is held, the pre-run
         script NOT run (one rehearsed row says it would), no memory review
         recorded. Only a task schedule is rehearsed (``_rehearse_scheduled``)."""
+        # C9-B8: resolve Local only upfront for ALL schedule kinds (including
+        # desktop & replay) from both payload["local_only"] and linked chat.
+        if isinstance(payload, dict) and payload.get("local_only") is True:
+            fired["local_only"] = True
+        elif not fired.get("local_only"):
+            _disp_chat = str(getattr(task, "chat_thread_id", "") or "").strip()
+            if _disp_chat:
+                def _disp_chat_local() -> bool:
+                    from .providers import egress as _egress_disp
+
+                    return bool(_egress_disp.thread_local_only_or_unread(platform.engine, _disp_chat))
+
+                if await asyncio.to_thread(_disp_chat_local):
+                    fired["local_only"] = True
+
         if task.kind == "task" and "desktop" in payload:
             # Next leaps 35-c: a task SAVED from a chat's work in a program's
             # window, run there by code (``desktop/replay.fire``), never a
@@ -2939,15 +2955,20 @@ def build_platform(
             # Done only from a passed check, with the picture's path. A
             # rehearsal is its pre-check: it finds the first window and its
             # control and changes nothing.
+            from contextlib import nullcontext as _nullcontext
+
             from .browser import replay as _replay
             from .desktop import replay as _dreplay
+            from .providers import egress as _egress_rep
 
             if rehearsal_id:
                 checked = await _dreplay.precheck(platform, str(payload.get("desktop") or ""))
                 if not checked.get("ok"):
                     raise _ScheduleRefused(str(checked.get("words") or "the pre-check could not run"))
                 return str(checked.get("words") or "")
-            r_status, r_words, r_row = await _dreplay.fire(platform, task.name, payload)
+            fired["replay_ran"] = True
+            with _egress_rep.local_only_scope(True) if fired.get("local_only") else _nullcontext():
+                r_status, r_words, r_row = await _dreplay.fire(platform, task.name, payload)
             fired["replay"] = r_row
             fired["replay_rings"] = _bell_pings(
                 {"type": _replay.EVENT_FINISHED, "payload": {"status": r_status}}
@@ -2967,13 +2988,18 @@ def build_platform(
             # It runs only with each site's "nobody there" yes and the
             # schedule's standing OK for the recording as it is now; its row
             # says Done only from a passed check, with the picture's link.
+            from contextlib import nullcontext as _nullcontext
+
             from .browser import replay as _replay
+            from .providers import egress as _egress_rep
 
             if rehearsal_id:
                 raise _ScheduleRefused(
                     "a recorded task is checked with its pre-check, not rehearsed: press Check it on its row"
                 )
-            r_status, r_words, r_row = await _replay.fire(platform, task.name, payload)
+            fired["replay_ran"] = True
+            with _egress_rep.local_only_scope(True) if fired.get("local_only") else _nullcontext():
+                r_status, r_words, r_row = await _replay.fire(platform, task.name, payload)
             fired["replay"] = r_row
             # The bell rings this run's event unless it ended Done (one
             # notice per outcome: "This PC" then stays quiet, G03).
@@ -3673,11 +3699,17 @@ def build_platform(
             _log.warning("schedule %r: its end could not reach the rules", task.name, exc_info=True)
 
     def _phone_words(kept_home: bool, fired: dict, detail: str) -> str:
-        """H-1: what a fire's phone and desktop line may quote. A Local only
-        schedule's fire whose run (or workflow run) existed quotes nothing of
-        it; one refused before any run quotes Iron Jarvis's own reason (the
-        model it refused by name). Pure."""
-        if kept_home and (fired.get("session_id") or fired.get("workflow_run")):
+        """H-1 / C9-B8: what a fire's phone and desktop line may quote. A Local
+        only schedule's fire whose run (session, workflow run, or recorded
+        desktop/browser replay) existed quotes nothing of it; one refused
+        before any run quotes Iron Jarvis's own reason (the model it refused by
+        name). Pure."""
+        if kept_home and (
+            fired.get("session_id")
+            or fired.get("workflow_run")
+            or fired.get("replay")
+            or fired.get("replay_ran")
+        ):
             return ""
         return detail
 
@@ -3725,6 +3757,20 @@ def build_platform(
                 # workflow, goal, linked chat) also set ``fired["local_only"]``.
                 if payload.get("local_only") is True:
                     fired["local_only"] = True
+                else:
+                    _sched_chat = str(getattr(task, "chat_thread_id", "") or "").strip()
+                    if _sched_chat:
+                        def _sched_chat_local() -> bool:
+                            from .providers import egress as _egress_sc
+
+                            return bool(
+                                _egress_sc.thread_local_only_or_unread(
+                                    platform.engine, _sched_chat
+                                )
+                            )
+
+                        if await asyncio.to_thread(_sched_chat_local):
+                            fired["local_only"] = True
                 # v1.360.0 (lane 10A): a run this fire starts is announced by
                 # this schedule's own delivery below (which honours its
                 # notify / notify_channels), never a second time by the

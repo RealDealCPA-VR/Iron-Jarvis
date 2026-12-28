@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -206,6 +208,21 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         return d.platform.integrations.test(iid, d.platform.secrets.get)
 
 
+#: C9-B10: Hard body and rate limits for auth-exempt ``POST /webhooks/{slug}``.
+WEBHOOK_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MB
+WEBHOOK_RATE_WINDOW_S = 60.0
+WEBHOOK_RATE_LIMIT_PER_IP = 120
+WEBHOOK_RATE_LIMIT_GLOBAL = 600
+
+
+def _parse_webhook_json(raw: bytes) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw or b"{}")
+    except Exception:  # noqa: BLE001
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def register_webhooks(app: FastAPI, d) -> None:
     """Register ``/webhooks*`` routes in original ``routes/comm.py`` order."""
 
@@ -388,21 +405,109 @@ def register_webhooks(app: FastAPI, d) -> None:
             payload["error"] = error
         return payload
 
+    # C9-B10: per-app sliding-window rate limiter (never holds platform at module scope).
+    _rate_global: deque[float] = deque()
+    _rate_by_ip: dict[str, deque[float]] = {}
+
+    def _take_webhook_slot(client_ip: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - WEBHOOK_RATE_WINDOW_S
+        while _rate_global and _rate_global[0] <= cutoff:
+            _rate_global.popleft()
+        if len(_rate_global) >= WEBHOOK_RATE_LIMIT_GLOBAL:
+            return False
+        bucket = _rate_by_ip.get(client_ip)
+        if bucket is None:
+            if len(_rate_by_ip) >= 1024:
+                stale_ips = [
+                    ip
+                    for ip, dq in _rate_by_ip.items()
+                    if not dq or dq[-1] <= cutoff
+                ]
+                for ip in stale_ips:
+                    del _rate_by_ip[ip]
+            bucket = deque()
+            _rate_by_ip[client_ip] = bucket
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= WEBHOOK_RATE_LIMIT_PER_IP:
+            return False
+        _rate_global.append(now)
+        bucket.append(now)
+        return True
+
     @app.post("/webhooks/{slug}")
     async def inbound_webhook(slug: str, request: Request) -> Any:
         from ..auth import _configured_token, _from_another_computer, auth_enabled, token_matches
+        from ...webhooks.security import normalize_signature, verify, verify_signed
 
-        raw = await request.body()
+        client_obj = getattr(request, "client", None)
+        client_ip = str(getattr(client_obj, "host", "") or "unknown")
+        if not _take_webhook_slot(client_ip):
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "ok": False,
+                    "error": "Too many webhook requests. Try again shortly.",
+                    "rejected": "rate_limited",
+                },
+            )
+
+        # C9-B10: pre-check Content-Length BEFORE reading or parsing anything.
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared > WEBHOOK_MAX_BODY_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "ok": False,
+                    "error": "Webhook payload is too large.",
+                    "rejected": "payload_too_large",
+                },
+            )
+
+        iw = d.platform.inbound_webhooks
+        handlers = getattr(iw, "_handlers", None)
+        if isinstance(handlers, dict) and slug not in handlers:
+            result = {
+                "ok": False,
+                "error": f"unknown webhook: {slug}",
+                "rejected": "unknown_slug",
+            }
+            try:
+                await d.platform.event_bus.publish(
+                    "webhook.rejected", {"slug": slug, "reason": "unknown_slug"}
+                )
+            except Exception:  # noqa: BLE001 — the bus must never mask the refusal
+                pass
+            return JSONResponse(status_code=404, content=result)
+
+        # Stream incrementally up to WEBHOOK_MAX_BODY_BYTES so chunked or
+        # misreported bodies can never buffer up to the global 256 MB ceiling.
+        buf = bytearray()
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > WEBHOOK_MAX_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "ok": False,
+                        "error": "Webhook payload is too large.",
+                        "rejected": "payload_too_large",
+                    },
+                )
+        raw = bytes(buf)
+
         sig = request.headers.get("X-IronJarvis-Signature") or request.headers.get(
             "X-Signature"
         )
         ts = request.headers.get("X-IronJarvis-Timestamp") or request.headers.get(
             "X-Timestamp"
         )
-        try:
-            body = json.loads(raw or b"{}")
-        except Exception:
-            body = {}
 
         # P0-8 + north-star 2.15: When daemon auth is enabled, fail closed (401)
         # on webhooks with no configured HMAC secret unless a valid master bearer
@@ -419,7 +524,31 @@ def register_webhooks(app: FastAPI, d) -> None:
         else:
             require_secret = _from_another_computer(request)
 
-        result = await d.platform.inbound_webhooks.dispatch(
+        # C9-B10: verify webhook state and HMAC BEFORE parsing JSON (and parse
+        # JSON off-loop when verified so unauthenticated/invalid requests never
+        # stall the event loop with JSON decoding).
+        should_parse_json = True
+        lookup_fn = getattr(iw, "_lookup_dispatch_state", None)
+        if callable(lookup_fn):
+            enabled, secret_expected, secret = await asyncio.to_thread(lookup_fn, slug)
+            if not enabled:
+                should_parse_json = False
+            elif secret:
+                if ts is not None:
+                    norm_sig = normalize_signature(sig)
+                    if not verify_signed(ts, raw, secret, norm_sig):
+                        should_parse_json = False
+                elif not verify(raw, secret, sig):
+                    should_parse_json = False
+            elif secret_expected or require_secret:
+                should_parse_json = False
+
+        if should_parse_json:
+            body = await asyncio.to_thread(_parse_webhook_json, raw)
+        else:
+            body = {}
+
+        result = await iw.dispatch(
             slug,
             body,
             raw=raw,

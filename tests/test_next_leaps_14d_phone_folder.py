@@ -448,6 +448,8 @@ def _watch_door(d, monkeypatch, name, ch, *, own_folder="", voice_deps=None):
     monkeypatch.setattr(d.platform.router, "complete", fake_complete)
     poll = d.inbound_poller
     poll.notifier.add_channel(name, ch)
+    if type(ch).__name__ == "EmailChannel":
+        poll._set_offset(name, 1)  # C9-B9: offset=0 seeds high-water UID
     if voice_deps is not None:
         poll.voice_deps = voice_deps
     if own_folder:
@@ -1644,7 +1646,7 @@ def test_an_html_only_replys_quote_is_not_its_own_words_as_a_plain_replys_is(mon
         _mail("Re: Iron Jarvis", GMAIL_HTML, html=True),
         _mail("Fwd: voice memo", APPLE_FORWARD_HTML, html=True),
     ])
-    msgs, _next = ch.poll(0)
+    msgs, _next = ch.poll(1)  # C9-B9: offset=0 seeds high-water UID
     assert [m.own_words for m in msgs] == ["", "", "thanks", ""]
     assert [m.body_words for m in msgs][:3] == [f"{ON_WROTE}{EARLIER}", "", f"thanks{ON_WROTE}{EARLIER}"]
     assert msgs[3].body_words.startswith("Begin forwarded message:From: Bob")

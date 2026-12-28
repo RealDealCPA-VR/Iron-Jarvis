@@ -628,12 +628,65 @@ def floor_problem(name: str, size: int | None, hw: HW.Hardware, where: str = "th
 # --------------------------------------------------------------------------- #
 _measured_lock = threading.Lock()
 _measured: dict[str, tuple[float, int]] = {}
+_MANIFEST_MAX_BYTES = 2 * 1024 * 1024
+_HF_MAX_BYTES = 4 * 1024 * 1024
+_MANIFEST_MAX_REDIRECTS = 3
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _open_http_client(timeout: float) -> Any:
+    """Open a bounded HTTP client with ``trust_env=False`` and
+    ``follow_redirects=False`` (C9-B5). Only relaxes kwargs on TypeError when
+    ``httpx.Client`` has been replaced by a test double."""
+    import httpx
+
+    from ..core import http as _http
+
+    try:
+        return _http.client(timeout=timeout, follow_redirects=False, trust_env=False)
+    except TypeError:
+        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
+            raise
+        return _http.client(timeout=timeout)
+
+
+def _read_json_capped(resp: Any, max_bytes: int) -> Any:
+    """Read and parse a JSON HTTP response up to *max_bytes* (C9-B5)."""
+    import json as _json
+
+    headers = getattr(resp, "headers", None)
+    if headers:
+        try:
+            cl = int(headers.get("content-length") or 0)
+        except (TypeError, ValueError):
+            cl = 0
+        if cl > max_bytes:
+            raise ValueError(f"response exceeded {max_bytes} byte cap")
+    if hasattr(resp, "iter_bytes"):
+        buf = bytearray()
+        for chunk in resp.iter_bytes():
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} byte cap")
+        return _json.loads(bytes(buf) or b"{}")
+    raw = getattr(resp, "content", None)
+    if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
+        raise ValueError(f"response exceeded {max_bytes} byte cap")
+    return resp.json()
 
 
 def measured_size(name: str, *, clock=time.monotonic) -> tuple[int | None, str]:
     """``(bytes, "")`` read from the registry the server pulls *name* from
     (the manifest's config and layers), or ``(None, why)``. One bounded GET
     that carries only the name; kept :data:`MEASURED_KEEP_S`. BLOCKING."""
+    from urllib.parse import urljoin
+
+    from ..providers import egress as _egress
+
+    if _egress.local_only_now():
+        return None, "not checked while Local only is on"
     url = manifest_url(name)
     if not url:
         return None, "its registry is not one Iron Jarvis reads"
@@ -643,17 +696,57 @@ def measured_size(name: str, *, clock=time.monotonic) -> tuple[int | None, str]:
         if hit is not None and now - hit[0] < MEASURED_KEEP_S:
             return hit[1], ""
     try:
-        from ..core import http as _http
+        from ..webhooks.validate import assert_safe_webhook_url
 
-        with _http.client(timeout=MANIFEST_TIMEOUT_S, follow_redirects=True, max_redirects=3) as c:
-            r = c.get(url, headers={"Accept": MANIFEST_ACCEPT})
-        if r.status_code == 404:
-            return None, "the registry does not have that name"
-        if r.status_code != 200:
-            return None, f"the registry answered {r.status_code}"
-        body = r.json()
+        body: Any = None
+        current = url
+        with _open_http_client(MANIFEST_TIMEOUT_S) as c:
+            for hop in range(_MANIFEST_MAX_REDIRECTS + 1):
+                req_headers = {"Accept": MANIFEST_ACCEPT}
+                if hasattr(c, "stream"):
+                    with c.stream("GET", current, headers=req_headers) as r:
+                        status = int(r.status_code)
+                        if status in _REDIRECT_STATUSES:
+                            loc = str((getattr(r, "headers", None) or {}).get("location") or "").strip()
+                            if not loc or hop >= _MANIFEST_MAX_REDIRECTS:
+                                return None, "the registry could not be reached"
+                            next_url = urljoin(current, loc)
+                            if not next_url.lower().startswith("https://"):
+                                return None, "the registry redirected to an unsafe address"
+                            assert_safe_webhook_url(next_url, allow_internal=False)
+                            current = next_url
+                            continue
+                        if status == 404:
+                            return None, "the registry does not have that name"
+                        if status != 200:
+                            return None, f"the registry answered {status}"
+                        body = _read_json_capped(r, _MANIFEST_MAX_BYTES)
+                        break
+                else:
+                    r = c.get(current, headers=req_headers)
+                    status = int(r.status_code)
+                    if status in _REDIRECT_STATUSES:
+                        loc = str((getattr(r, "headers", None) or {}).get("location") or "").strip()
+                        if not loc or hop >= _MANIFEST_MAX_REDIRECTS:
+                            return None, "the registry could not be reached"
+                        next_url = urljoin(current, loc)
+                        if not next_url.lower().startswith("https://"):
+                            return None, "the registry redirected to an unsafe address"
+                        assert_safe_webhook_url(next_url, allow_internal=False)
+                        current = next_url
+                        continue
+                    if status == 404:
+                        return None, "the registry does not have that name"
+                    if status != 200:
+                        return None, f"the registry answered {status}"
+                    body = _read_json_capped(r, _MANIFEST_MAX_BYTES)
+                    break
+            else:
+                return None, "the registry could not be reached"
     except Exception:  # noqa: BLE001 — not known
         return None, "the registry could not be reached"
+    if not isinstance(body, dict):
+        return None, "the registry's answer had no size"
     total = 0
     seen = False
     for part in [body.get("config")] + list(body.get("layers") or []):
@@ -748,17 +841,27 @@ def hf_search(words: str) -> tuple[list[Entry], str]:
     words and :data:`HF_FIXED_PARAMS` (no key, no name, no address). What
     comes back is data: a repository id outside a model name's characters is
     dropped. BLOCKING."""
+    from ..providers import egress as _egress
+
+    if _egress.local_only_now():
+        return [], "not searched while Local only is on"
     text = clean_search_words(words)
     if len(text) < 2:
         return [], ""
     try:
-        from ..core import http as _http
-
-        with _http.client(timeout=HF_TIMEOUT_S, follow_redirects=False) as c:
-            r = c.get(f"{HF_API.rstrip('/')}/api/models", params={"search": text, **HF_FIXED_PARAMS})
-        if r.status_code != 200:
-            return [], f"Hugging Face answered {r.status_code}"
-        rows = r.json()
+        target_url = f"{HF_API.rstrip('/')}/api/models"
+        params = {"search": text, **HF_FIXED_PARAMS}
+        with _open_http_client(HF_TIMEOUT_S) as c:
+            if hasattr(c, "stream"):
+                with c.stream("GET", target_url, params=params) as r:
+                    if r.status_code != 200:
+                        return [], f"Hugging Face answered {r.status_code}"
+                    rows = _read_json_capped(r, _HF_MAX_BYTES)
+            else:
+                r = c.get(target_url, params=params)
+                if r.status_code != 200:
+                    return [], f"Hugging Face answered {r.status_code}"
+                rows = _read_json_capped(r, _HF_MAX_BYTES)
     except Exception:  # noqa: BLE001
         return [], "Hugging Face could not be reached"
     out: list[Entry] = []

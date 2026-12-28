@@ -738,19 +738,56 @@ def _workflow_run_local_only(engine: Any, run_id: str) -> bool:
         return True
 
 
+def _goal_row_local_only(engine: Any, goal_id: str) -> bool:
+    """Whether ``goalcontract`` row *goal_id* is Local only (either
+    ``local_only = True`` or linked to a Local-only ``chat_thread_id``).
+    BLOCKING, one indexed read; queries ``goalcontract`` directly so ``core``
+    adds no import edge on ``goals``. Missing row is False; a DB read error
+    fails CLOSED (True) (C9-B7)."""
+    try:
+        from sqlalchemy import text
+
+        from .db import session_scope
+
+        with session_scope(engine) as db:
+            row = db.execute(
+                text("SELECT local_only, chat_thread_id FROM goalcontract WHERE id = :id"),
+                {"id": goal_id},
+            ).first()
+        if row is None:
+            return False
+        local_val = row[0]
+        if bool(local_val):
+            return True
+        chat_tid = str(row[1] or "").strip() if len(row) > 1 else ""
+        if chat_tid:
+            from ..providers.egress import thread_local_only_or_unread
+
+            if thread_local_only_or_unread(engine, chat_tid):
+                return True
+        return False
+    except Exception as exc:  # noqa: BLE001 — fail closed on DB errors
+        msg = str(exc).lower()
+        if "no such table" in msg and "goalcontract" in msg:
+            return False
+        return True
+
+
 def event_is_local_only(event: Any, engine: Any = None) -> bool:
     """Was *event* published for Local only work (v1.502.0, north-star 2.6)?
 
     True when its payload carries the bus's stamp (:data:`LOCAL_ONLY_KEY`);
     else, with an *engine*, when the session it names was created Local only
     (``options.local_only``), the workflow run it names (``run_id``) is marked
-    ``WorkflowRunRecord.local_only``, or the saved chat it names
-    (``thread_id`` / ``chat_thread_id``) is switched to Local only
-    (``setup.local_only``) — for an event the bus never saw run (a run cut by
-    a restart and finished at boot, a parked workflow failing after resume, a
-    chat's ``chat.turn_finished`` published after the turn's scope ended).
-    BLOCKING with an engine (up to three indexed reads): a sync event handler
-    runs off the loop. Never raises."""
+    ``WorkflowRunRecord.local_only``, the goal it names (``goal_id``) is
+    marked ``GoalContractRecord.local_only`` or linked to a Local-only chat
+    (C9-B7), or the saved chat it names (``thread_id`` / ``chat_thread_id``)
+    is switched to Local only (``setup.local_only``) — for an event the bus
+    never saw run (a run cut by a restart and finished at boot, a parked
+    workflow failing after resume, a chat's ``chat.turn_finished`` published
+    after the turn's scope ended). BLOCKING with an engine (up to four indexed
+    reads): a sync event handler runs off the loop. Never raises; fails closed
+    on unexpected DB errors when *engine* is given."""
     try:
         if isinstance(event, dict):
             payload = event.get("payload") or {}
@@ -770,6 +807,9 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
         run_id = str(payload.get("run_id") or "").strip()
         if run_id and _workflow_run_local_only(engine, run_id):
             return True
+        goal_id = str(payload.get("goal_id") or "").strip()
+        if goal_id and _goal_row_local_only(engine, goal_id):
+            return True
         tids: list[str] = []
         for key in ("thread_id", "chat_thread_id"):
             val = str(payload.get(key) or "").strip()
@@ -784,8 +824,8 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
                 if thread_local_only_or_unread(engine, tid):
                     return True
         return False
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception:  # noqa: BLE001 — fail closed when an engine was supplied (C9-B7)
+        return engine is not None
 
 
 #: Bounded background queue defaults for non-blocking EventBus handlers (P0-6).

@@ -778,20 +778,50 @@ def register(app: FastAPI, d) -> None:
             # door used to drop it, so the run lost the project's folder,
             # brief and knowledge — and is stamped ``comm:<channel>`` so the
             # runtime may pause it on an ask-tier tool (bell + phone).
-            session = await d.orchestrator.create_session(
-                task,
-                agent_type,
-                project_id=rec_project_id or None,
-                origin=f"comm:{channel_name}",
-                **_spawn_kwargs,
-            )
+            # C9-B6: preserve the phone chat's Local-only setting fail-closed
+            # on both create_session and run_session.
+            from contextlib import nullcontext as _nullcontext
+
+            from ...providers import egress as _egress_comm
+
+            _esc_local_only = False
+            _comm_engine = getattr(d, "engine", None) or getattr(d.platform, "engine", None)
+            if thread_id and _comm_engine is not None:
+                try:
+                    _esc_local_only = bool(
+                        await _asyncio.to_thread(
+                            _egress_comm.thread_local_only_or_unread,
+                            _comm_engine,
+                            thread_id,
+                        )
+                    )
+                except Exception:  # noqa: BLE001 — fail closed
+                    _esc_local_only = True
+            if _esc_local_only:
+                _spawn_kwargs["options"] = {
+                    **dict(_spawn_kwargs.get("options") or {}),
+                    "local_only": True,
+                }
+            with _egress_comm.local_only_scope(True) if _esc_local_only else _nullcontext():
+                session = await d.orchestrator.create_session(
+                    task,
+                    agent_type,
+                    project_id=rec_project_id or None,
+                    origin=f"comm:{channel_name}",
+                    **_spawn_kwargs,
+                )
 
             async def _finish() -> None:
                 try:
-                    if dyn_def is not None:
-                        s = await poller._run_dynamic_session(session, dyn_def)
-                    else:
-                        s = await d.orchestrator.run_session(session.id)
+                    with (
+                        _egress_comm.local_only_scope(True)
+                        if _esc_local_only
+                        else _nullcontext()
+                    ):
+                        if dyn_def is not None:
+                            s = await poller._run_dynamic_session(session, dyn_def)
+                        else:
+                            s = await d.orchestrator.run_session(session.id)
                     summary = (s.summary or "(no result)").strip()
                 except Exception as exc:  # noqa: BLE001 — deliver, don't vanish
                     # v1.378.0 review: a refusal in words (comm.inbound).

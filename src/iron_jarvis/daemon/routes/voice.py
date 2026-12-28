@@ -731,6 +731,14 @@ def register(app: FastAPI, d) -> None:
             return
         rec = await asyncio.to_thread(_recognizer, model)
         await ws.accept()
+        def _step_pcm(recognizer: Any, data: bytes) -> tuple[bool, str]:
+            if recognizer.AcceptWaveform(data):
+                return True, json.loads(recognizer.Result()).get("text", "")
+            return False, json.loads(recognizer.PartialResult()).get("partial", "")
+
+        def _finish_eof(recognizer: Any) -> str:
+            return json.loads(recognizer.FinalResult()).get("text", "")
+
         try:
             while True:
                 msg = await ws.receive()
@@ -738,16 +746,16 @@ def register(app: FastAPI, d) -> None:
                     break
                 pcm = msg.get("bytes")
                 if pcm:
-                    # Kaldi decode is CPU-bound — off the event loop so a burst of
-                    # frames never stalls the daemon.
-                    done = await asyncio.to_thread(rec.AcceptWaveform, pcm)
+                    # C9-B14: enforce MAX_FRAME_BYTES (matching /voice/wake) and
+                    # bundle all CPU-bound Kaldi calls off the event loop.
+                    if len(pcm) > _vw.MAX_FRAME_BYTES:
+                        continue
+                    done, val = await asyncio.to_thread(_step_pcm, rec, pcm)
                     if done:
-                        text = json.loads(rec.Result()).get("text", "")
-                        if text:
-                            await ws.send_json({"text": text, "final": True})
+                        if val:
+                            await ws.send_json({"text": val, "final": True})
                     else:
-                        partial = json.loads(rec.PartialResult()).get("partial", "")
-                        await ws.send_json({"partial": partial})
+                        await ws.send_json({"partial": val})
                     continue
                 text_msg = msg.get("text")
                 if text_msg:
@@ -756,7 +764,7 @@ def register(app: FastAPI, d) -> None:
                     except (ValueError, TypeError):
                         obj = None
                     if isinstance(obj, dict) and obj.get("eof"):
-                        final = json.loads(rec.FinalResult()).get("text", "")
+                        final = await asyncio.to_thread(_finish_eof, rec)
                         await ws.send_json({"text": final, "final": True})
                         rec = await asyncio.to_thread(_recognizer, model)  # ready for next
         except WebSocketDisconnect:

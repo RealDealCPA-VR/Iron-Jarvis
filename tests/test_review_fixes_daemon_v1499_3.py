@@ -622,7 +622,7 @@ def _poll_one(monkeypatch, em: EmailMessage):
         },
         secret_resolver=lambda name: "pw" if name == "imap_pw" else None,
     )
-    msgs, _off = ch.poll(0)
+    msgs, _off = ch.poll(1)  # C9-B9: offset=0 seeds high-water UID; read UID 5 from offset=1
     assert len(msgs) == 1
     return ch, msgs[0]
 

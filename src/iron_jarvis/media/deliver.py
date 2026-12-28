@@ -17,9 +17,47 @@ SYNC on purpose: the callers are async and run it through ``asyncio.to_thread``
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 from .pixio_http import safe_name
+
+_EXT_CLEAN_RE = re.compile(r"^[A-Za-z0-9]{1,8}$")
+
+
+def _clean_ext(ext: str) -> str:
+    """Sanitize a media file extension to ``.<alnum 1..8>`` (fallback ``.bin``, C9-B13)."""
+    raw = str(ext or "").strip()
+    if raw.startswith("."):
+        raw = raw[1:]
+    return f".{raw}" if _EXT_CLEAN_RE.fullmatch(raw) else ".bin"
+
+
+def _validate_rel_dir(rel_dir: str) -> str:
+    """Validate a workspace-relative delivery directory (C9-B13).
+
+    Rejects absolute paths, drive prefixes, backslashes, NUL bytes, and
+    ``.``/``..`` traversal segments with ``ValueError``."""
+    if not isinstance(rel_dir, str):
+        raise ValueError("invalid media delivery directory")
+    if (
+        not rel_dir
+        or rel_dir.startswith("/")
+        or "\\" in rel_dir
+        or ":" in rel_dir
+        or "\x00" in rel_dir
+    ):
+        raise ValueError(f"unsafe media delivery directory: {rel_dir!r}")
+    parts: list[str] = []
+    for seg in rel_dir.split("/"):
+        if not seg:
+            continue
+        if seg != seg.strip() or seg.rstrip(". ") in ("", ".", "..") or seg.endswith("."):
+            raise ValueError(f"unsafe media delivery directory: {rel_dir!r}")
+        parts.append(seg)
+    if not parts:
+        raise ValueError(f"unsafe media delivery directory: {rel_dir!r}")
+    return "/".join(parts)
 
 #: (artifact_name, blob, filename, kind, session_id, *, project_id=...) — the
 #: durable gallery sink. ``project_id`` rides as a KEYWORD, and only when the
@@ -52,10 +90,17 @@ def deliver(
     """
     from ..creative.service import media_kind
 
-    folder = rel_dir if rel_dir is not None else f"media/{safe_name(provider or 'media')}"
-    suffix = ext if ext.startswith(".") else (f".{ext}" if ext else ".bin")
+    folder = (
+        _validate_rel_dir(rel_dir)
+        if rel_dir is not None
+        else f"media/{safe_name(provider or 'media')}"
+    )
+    suffix = _clean_ext(ext)
     rel = f"{folder}/{safe_name(job_id)}{suffix}".replace("//", "/")
-    dest = (Path(workspace) / rel).resolve()
+    ws_root = Path(workspace).resolve()
+    dest = (ws_root / rel).resolve()
+    if not dest.is_relative_to(ws_root) or dest == ws_root:
+        raise ValueError(f"media delivery path escapes workspace: {rel!r}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     existed = dest.exists()
     dest.write_bytes(data)

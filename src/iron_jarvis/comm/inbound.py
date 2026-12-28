@@ -830,6 +830,22 @@ class InboundPoller:
 
         await drain_tasks(self._session_tasks)
 
+    async def _thread_is_local_only(self, tid: str) -> bool:
+        """Fail-closed Local-only lookup for a phone chat thread (C9-B6)."""
+        if not tid:
+            return False
+        eng = getattr(self, "engine", None) or getattr(self.platform, "engine", None)
+        if eng is None:
+            return False
+        from ..providers import egress as _egress
+
+        try:
+            return bool(
+                await asyncio.to_thread(_egress.thread_local_only_or_unread, eng, tid)
+            )
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+
     async def _deliver_session(
         self,
         name: str,
@@ -841,6 +857,7 @@ class InboundPoller:
         tid: str = "",
         display: str = "",
         chat_on: bool = False,
+        local_only: bool = False,
     ) -> None:
         """The half of a phone-started job that used to stall the poll: run
         the session, then put its summary on the thread and send it to the
@@ -855,12 +872,18 @@ class InboundPoller:
         ``_recover_inflight`` then sends :data:`DROPPED_REPLY` to this chat.
         A desktop Cancel of the job is the same ``CancelledError`` with the
         flag False: the user stopped it on purpose, nothing to re-arm."""
+        from contextlib import nullcontext
+
+        from ..providers import egress as _egress
+
         ran = False
+        _run_ctx = _egress.local_only_scope(True) if local_only else nullcontext()
         try:
-            if dyn_def is not None:
-                done = await self._run_dynamic_session(session, dyn_def)
-            else:
-                done = await self.orchestrator.run_session(session.id)
+            with _run_ctx:
+                if dyn_def is not None:
+                    done = await self._run_dynamic_session(session, dyn_def)
+                else:
+                    done = await self.orchestrator.run_session(session.id)
             summary = (done.summary or "(no result)").strip()
             ran = str(getattr(getattr(done, "status", None), "value", getattr(done, "status", ""))) == "completed"
         except asyncio.CancelledError:
@@ -2296,18 +2319,30 @@ class InboundPoller:
         # LOW TRUST (v1.298.0): the escalated run is still a run the phone
         # started — same posture as the one-shot door (``_comm_trust``).
         _trust, _trust_reason = self._comm_trust(name)
+        from contextlib import nullcontext
+
         from ..agents.orchestrator import EmergencyStopOn
+        from ..providers import egress as _egress
+
+        _effective_tid = tid or str(getattr(thread, "id", "") or "")
+        _esc_local_only = await self._thread_is_local_only(_effective_tid)
+        if _esc_local_only:
+            _spawn_kwargs["options"] = {
+                **dict(_spawn_kwargs.get("options") or {}),
+                "local_only": True,
+            }
 
         try:
-            session = await self.orchestrator.create_session(
-                task,
-                agent_type,
-                project_id=project_id or None,
-                origin=f"comm:{name}",  # v1.231.0 (AE17): may ask back via the phone
-                trust=_trust,
-                trust_reason=_trust_reason,
-                **_spawn_kwargs,
-            )
+            with _egress.local_only_scope(True) if _esc_local_only else nullcontext():
+                session = await self.orchestrator.create_session(
+                    task,
+                    agent_type,
+                    project_id=project_id or None,
+                    origin=f"comm:{name}",  # v1.231.0 (AE17): may ask back via the phone
+                    trust=_trust,
+                    trust_reason=_trust_reason,
+                    **_spawn_kwargs,
+                )
         except EmergencyStopOn as exc:
             # The switch flipped between the read above and this start: the
             # ack already went, so the phone hears the refusal too.
@@ -2325,11 +2360,12 @@ class InboundPoller:
                 "reason": why,
                 "sent": sent,
             }
-        await self._publish(
-            EventType.COMM_RECEIVED,
-            {"channel": name, "sender": str(msg.sender_id), "task": text},
-            session_id=session.id,
-        )
+        with _egress.local_only_scope(True) if _esc_local_only else nullcontext():
+            await self._publish(
+                EventType.COMM_RECEIVED,
+                {"channel": name, "sender": str(msg.sender_id), "task": text},
+                session_id=session.id,
+            )
         # v1.291.0 (io-03): the run — and the summary onto the thread + to the
         # phone when it lands — moves into a tracked task so this pass (and
         # the poll behind it) returns now and the phone keeps being read.
@@ -2337,6 +2373,7 @@ class InboundPoller:
             self._deliver_session(
                 name, ch, msg, session,
                 dyn_def=dyn_def, tid=tid, display=display, chat_on=True,
+                local_only=_esc_local_only,
             )
         )
         return {
@@ -2407,65 +2444,120 @@ class InboundPoller:
         reply is appended attributed (``panelWho``) and sent to the phone
         named, and the conversation STAYS with it until "@jarvis".
         """
+        from contextlib import nullcontext
         from types import SimpleNamespace
 
         from ..agents.threads import AgentThreads, clean_participants
+        from ..providers import egress as _egress
 
         who = f"remote:{remote_name}"
-        try:
-            threads = AgentThreads(self.engine)
-            room = threads.for_chat(thread.id, title=text[:60])
-            threads.add_participants(
-                room.id,
-                clean_participants(
-                    [{"source": "remote", "name": remote_name, "role": "participant"}]
-                ),
-            )
-            # Build-out R0.1 review: the rows older than the tail are counted,
-            # so another Iron Jarvis says how many were left out, truly. 48-b:
-            # its older messages are counted too (a read of them), so off the
-            # loop.
-            rows, earlier = (
-                await asyncio.to_thread(
-                    self.thread_store.history_window, tid, limit=_REMOTE_CHAT_ROWS
+        _effective_tid = tid or str(getattr(thread, "id", "") or "")
+        _remote_local_only = await self._thread_is_local_only(_effective_tid)
+        _refused_local_only = False
+        if _remote_local_only:
+            def _lookup_remote_url() -> str:
+                reg = getattr(self.platform, "remote_agents", None)
+                if reg is not None:
+                    rec = reg.get(remote_name)
+                    return str(getattr(rec, "base_url", "") or "").strip()
+                eng = getattr(self, "engine", None) or getattr(self.platform, "engine", None)
+                if eng is None:
+                    return ""
+                from sqlalchemy import text as _sql_text
+
+                from ..core.db import session_scope as _session_scope
+
+                with _session_scope(eng) as db:
+                    row = db.execute(
+                        _sql_text("SELECT base_url FROM remoteagentrecord WHERE name = :n"),
+                        {"n": remote_name},
+                    ).first()
+                return str(row[0] or "").strip() if row else ""
+
+            try:
+                remote_url = await asyncio.to_thread(_lookup_remote_url)
+            except Exception:  # noqa: BLE001 — fail closed
+                remote_url = ""
+            if not remote_url or not _egress.private_host(remote_url):
+                _refused_local_only = True
+                reply = (
+                    f"This chat is Local only, so I did not send it to {remote_name} "
+                    "because it is outside this network."
                 )
-                if tid
-                else ([], {})
-            )
-            # The user's line was appended above — it is the MESSAGE, not history.
-            if rows and rows[-1].get("who") == "user" and rows[-1].get("content") == text:
-                rows = rows[:-1]
-            shim = SimpleNamespace(platform=self.platform)
-            out = await threads.run_round(
-                room.id,
-                text,
-                shim,
-                directed=[remote_name],
-                chat_history=rows,
-                **({"chat_earlier": earlier} if earlier else {}),
-            )
-            spoken = [e for e in out.get("entries", []) if e.get("who") != "user"]
-            last = spoken[-1] if spoken else {}
-            reply = str(last.get("content") or "").strip()
-            failed = str(last.get("error") or "").strip()
-            if not reply:
-                reply = failed or f"{remote_name} did not answer."
-            pending = bool(last.get("pending"))
-        except Exception as exc:  # noqa: BLE001 — the phone still gets an answer
-            log.exception("remote chat failed on %r for %r", name, remote_name)
-            reply = f"{remote_name} couldn't answer: {_run_problem(exc, manager=self._providers(), started=False)}"
-            pending = False
-        # The conversation is with the remote now — until "@jarvis".
+                pending = False
+        if not _refused_local_only:
+            try:
+                threads = AgentThreads(self.engine)
+                room = threads.for_chat(thread.id, title=text[:60])
+                threads.add_participants(
+                    room.id,
+                    clean_participants(
+                        [{"source": "remote", "name": remote_name, "role": "participant"}]
+                    ),
+                )
+                # Build-out R0.1 review: the rows older than the tail are counted,
+                # so another Iron Jarvis says how many were left out, truly. 48-b:
+                # its older messages are counted too (a read of them), so off the
+                # loop.
+                rows, earlier = (
+                    await asyncio.to_thread(
+                        self.thread_store.history_window, tid, limit=_REMOTE_CHAT_ROWS
+                    )
+                    if tid
+                    else ([], {})
+                )
+                # The user's line was appended above — it is the MESSAGE, not history.
+                if rows and rows[-1].get("who") == "user" and rows[-1].get("content") == text:
+                    rows = rows[:-1]
+                shim = SimpleNamespace(platform=self.platform)
+                with _egress.local_only_scope(True) if _remote_local_only else nullcontext():
+                    out = await threads.run_round(
+                        room.id,
+                        text,
+                        shim,
+                        directed=[remote_name],
+                        chat_history=rows,
+                        **({"chat_earlier": earlier} if earlier else {}),
+                    )
+                spoken = [e for e in out.get("entries", []) if e.get("who") != "user"]
+                last = spoken[-1] if spoken else {}
+                reply = str(last.get("content") or "").strip()
+                failed = str(last.get("error") or "").strip()
+                if not reply:
+                    reply = failed or f"{remote_name} did not answer."
+                pending = bool(last.get("pending"))
+            except Exception as exc:  # noqa: BLE001 — the phone still gets an answer
+                log.exception("remote chat failed on %r for %r", name, remote_name)
+                reply = f"{remote_name} couldn't answer: {_run_problem(exc, manager=self._providers(), started=False)}"
+                pending = False
+        # The conversation is with the remote now — until "@jarvis" (not when refused).
         if tid:
-            self.thread_store.set_setup_value(tid, ADDRESSEE_KEY, who)
+            if not _refused_local_only:
+                self.thread_store.set_setup_value(tid, ADDRESSEE_KEY, who)
             tid = self._safe_append(
                 tid, "assistant", reply,
                 channel=name, sender_id=msg.sender_id, display=display,
-                extra={"panelWho": who, **({"panelKind": "pending"} if pending else {})},
+                extra=(
+                    None
+                    if _refused_local_only
+                    else {"panelWho": who, **({"panelKind": "pending"} if pending else {})}
+                ),
             ) or tid
         sent = await self.send_chunked(
-            ch, reply, chat_id=msg.reply_to, prefix=f"{remote_name}: "
+            ch,
+            reply,
+            chat_id=msg.reply_to,
+            prefix="" if _refused_local_only else f"{remote_name}: ",
         )
+        if _refused_local_only:
+            return {
+                "channel": name,
+                "status": "remote_refused",
+                "thread_id": tid,
+                "remote": remote_name,
+                "reason": "local_only",
+                "sent": sent,
+            }
         await self._publish(
             EventType.COMM_RECEIVED,
             {"channel": name, "sender": str(msg.sender_id), "task": text, "remote": remote_name},

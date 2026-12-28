@@ -725,8 +725,9 @@ def test_c4_b5_email_poll_delivers_every_consecutive_uid(monkeypatch):
         secret_resolver=lambda name: "unit-imap-pw" if name == "imap_pw" else None,
     )
 
-    # Poll 1: UID 10 -> next_offset 11
-    m1, off1 = ch.poll(0)
+    # Poll 1: offset=0 seeds high-water UID; starting from offset=1 reads UID 10 -> next_offset 11
+    assert ch.poll(0) == ([], 11)
+    m1, off1 = ch.poll(1)
     assert [m.update_id for m in m1] == [10]
     assert off1 == 11
     assert fake.search_calls[-1] == "UID 1:*"
@@ -795,6 +796,7 @@ async def test_c4_b5_inbound_poller_processes_consecutive_email_uids(tmp_path, m
 
     monkeypatch.setattr(poller, "_handle", _fake_handle)
 
+    poller._set_offset("email", 1)  # C9-B9: seed past initial-connect watermark
     await poller.poll_once()
     fake.mails.append((11, _raw_verified_email("Alice <alice@example.com>", "Two", "Msg 2")))
     await poller.poll_once()

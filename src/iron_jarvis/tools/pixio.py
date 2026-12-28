@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from typing import Any
 from urllib.parse import quote
 
@@ -109,7 +110,8 @@ class _PixioTool(Tool):
             return None
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        key = self._key()
+        # C9-B14: offload blocking SQLite vault key lookup off the event loop.
+        key = await asyncio.to_thread(self._key)
         if not key:
             return ToolResult(ok=False, error=_MISSING_KEY_ERROR)
         try:
@@ -121,12 +123,17 @@ class _PixioTool(Tool):
         raise NotImplementedError
 
     async def _api(
-        self, method: str, path: str, key: str, json_body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        key: str,
+        json_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
         """One authenticated round-trip → ``(status_code, parsed-json)``. The transport
         is a SYNC callable (httpx by default), so it runs off the event loop — a slow
         Pixio round-trip must not freeze the daemon (``media.pixio_http.api_call``)."""
-        answer = await api_call(self._http, method, path, key, json_body)
+        answer = await api_call(self._http, method, path, key, json_body, extra_headers)
         return answer.status, answer.payload
 
     async def _deliver(
@@ -346,11 +353,13 @@ class PixioGenerateTool(_PixioTool):
             timeout_seconds = _DEFAULT_TIMEOUT_SECONDS
         timeout_seconds = max(1, timeout_seconds)
 
+        # C9-B14: attach a unique Idempotency-Key so retries never double-bill.
         status, payload = await self._api(
             "POST",
             "/api/v1/generate",
             key,
             {"providerId": "pixio", "modelId": model_id, "params": params},
+            extra_headers={"Idempotency-Key": f"ij-tool-{uuid.uuid4().hex}"},
         )
         err = _http_error(status, payload)
         if err:
@@ -539,29 +548,33 @@ class PixioUploadTool(_PixioTool):
         p = Path(raw_path)
         if not p.is_absolute():
             p = ctx.workspace / raw_path
-        problem = self._local_problem(p)
-        if problem:
-            return ToolResult(ok=False, error=problem)
 
-        # read_bytes() (up to 200MB) + the POST both run OFF the loop.
-        def _read_and_publish() -> tuple[str, int]:
-            blob = p.read_bytes()
-            return (
-                pixio_publish(
-                    key,
-                    blob=blob,
-                    filename=p.name,
-                    mime=mime_for(p.name),
-                    endpoint=endpoint,
-                    http_upload=self._http_upload,
-                ),
-                len(blob),
+        # C9-B14: run blocking disk validation, bounded read (MAX_UPLOAD + 1 to
+        # prevent TOCTOU growth past 200 MB), and multipart POST off the loop.
+        def _validate_read_and_publish() -> tuple[str | None, str, int]:
+            problem = self._local_problem(p)
+            if problem:
+                return problem, "", 0
+            with p.open("rb") as fh:
+                blob = fh.read(self._MAX_UPLOAD + 1)
+            if len(blob) > self._MAX_UPLOAD:
+                return "file too large to publish (200MB max)", "", 0
+            public_url = pixio_publish(
+                key,
+                blob=blob,
+                filename=p.name,
+                mime=mime_for(p.name),
+                endpoint=endpoint,
+                http_upload=self._http_upload,
             )
+            return None, public_url, len(blob)
 
         try:
-            public, size = await asyncio.to_thread(_read_and_publish)
-        except RuntimeError as exc:
+            problem, public, size = await asyncio.to_thread(_validate_read_and_publish)
+        except (RuntimeError, OSError) as exc:
             return ToolResult(ok=False, error=str(exc))
+        if problem:
+            return ToolResult(ok=False, error=problem)
         return ToolResult(
             ok=True,
             output=(
