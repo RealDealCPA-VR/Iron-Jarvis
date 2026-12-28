@@ -20,7 +20,7 @@
  * At 390 px every row stacks and the page strip wraps; nothing pans sideways.
  */
 
-import { useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Check, FolderOpen, Layers, RotateCcw, TriangleAlert } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { Button } from "@/components/ui";
@@ -106,6 +106,14 @@ export function StackPlanCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const pageOwner = (n: number) => docs.findIndex((d) => d.pages.includes(n));
 
@@ -128,6 +136,7 @@ export function StackPlanCard({
   // confirmPlan, never a bare `confirm`: a call of `confirm()` reads as the
   // browser's own prompt, and settings-panel-words G68 pins that none exists.
   async function confirmPlan() {
+    if (busyRef.current || busy) return;
     if (!everyPageOnce(docs, card.page_count)) {
       setError("Every page goes in one document. Move the pages back first.");
       return;
@@ -136,6 +145,7 @@ export function StackPlanCard({
       setError("Every document needs a name.");
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -144,9 +154,11 @@ export function StackPlanCard({
         applyBody(docs.map((d) => ({ ...d, name: fileName(d.name) }))),
         { timeoutMs: 180_000 },
       );
+      if (!mountedRef.current) return;
       const fresh = decodeStackCard(res.card) ?? card;
       onSettle({ ...fresh, written: res.files ?? [], undone: false });
     } catch (err) {
+      if (!mountedRef.current) return;
       // The wait may have run out (or the answer been lost) while the daemon
       // wrote the documents: the card as it is now says what really happened,
       // never "Nothing was changed" over files that are there.
@@ -157,6 +169,7 @@ export function StackPlanCard({
       } catch {
         fresh = null;
       }
+      if (!mountedRef.current) return;
       const refused = typeof (err as { status?: unknown })?.status === "number" && (err as { status: number }).status >= 400;
       if (fresh?.applied) {
         onSettle({ ...fresh, written: [], undone: false });
@@ -166,11 +179,14 @@ export function StackPlanCard({
         setError("No answer came back, so the documents may still be being written. Open this chat again to see the plan as it is now.");
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function undo() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -178,13 +194,15 @@ export function StackPlanCard({
         `/documents/stack/${encodeURIComponent(card.plan_id)}/undo`,
         {},
       );
+      if (!mountedRef.current) return;
       const fresh = decodeStackCard(res.card) ?? card;
       const said = undoNote(res.output);
       onSettle({ ...fresh, written: card.written, undone: true, ...(said ? { undo_note: said } : {}) });
     } catch (err) {
-      setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      if (mountedRef.current) setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -201,9 +219,10 @@ export function StackPlanCard({
   }
 
   async function readMore() {
-    if (!card.offer) return;
+    if (!card.offer || busyRef.current || busy) return;
     const wereUnread = card.unread.length;
     const sc = scope?.() ?? null;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     setNote("");
@@ -213,6 +232,7 @@ export function StackPlanCard({
         readMoreBody(card, sc),
         { timeoutMs: 600_000 },
       );
+      if (!mountedRef.current) return;
       const fresh = decodeStackCard(res.card);
       const said: string[] = [];
       if (res.changed && fresh?.offer) {
@@ -222,6 +242,7 @@ export function StackPlanCard({
       if (fresh) takePlan(fresh, said);
       setNote(said.join(" "));
     } catch (err) {
+      if (!mountedRef.current) return;
       // The daemon may have read (and kept) some pages before this failed or
       // the wait ran out: the card as it is now says what really happened.
       let fresh: StackCard | null = null;
@@ -232,6 +253,7 @@ export function StackPlanCard({
       } catch {
         fresh = null;
       }
+      if (!mountedRef.current) return;
       const read = fresh ? wereUnread - fresh.unread.length : 0;
       if (fresh && read > 0) {
         const said = [`${read === 1 ? "1 page was" : `${read} pages were`} read and kept before this stopped.`];
@@ -244,7 +266,8 @@ export function StackPlanCard({
         setError(errorWords(err, "Those pages may not have been read. Open this chat again to see the plan as it is now."));
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

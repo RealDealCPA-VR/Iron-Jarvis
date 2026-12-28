@@ -185,7 +185,7 @@ export function SkillCurator({
                 checked={dryRun}
                 onChange={(e) => setDryRun(e.target.checked)}
               />
-              Dry run — only say what would be archived
+              Dry run: only say what would be archived
             </label>
           </div>
           {sweepResult && (

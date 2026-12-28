@@ -934,7 +934,7 @@ export default function SessionDetailPage({
               ceiling still says exactly what it finished and what is left.
               Renders nothing for a session that queued no items, which is
               almost all of them. */}
-          <WorklistPanel sessionId={id} active={isActive} />
+          <WorklistPanel key={`worklist:${id}`} sessionId={id} active={isActive} />
 
           {/* Files handover (v1.168.0, P2) — what this session's tool ledger
               says it wrote, previewable/downloadable right here. Renders
@@ -945,6 +945,7 @@ export default function SessionDetailPage({
               said. The raw record (live feed, Time-travel, runs, tool
               table) still follows below, nothing removed. */}
           <SessionFiles
+            key={`files:${id}`}
             sessionId={id}
             workspacePath={session.workspace_path}
             active={isActive}
@@ -1118,11 +1119,12 @@ export default function SessionDetailPage({
           {/* Team + blackboard (v1.166.0, B3) — both render nothing for a
               solo session, so most pages are unchanged. */}
           <TeamTree
+            key={`team:${id}`}
             sessionId={id}
             active={isActive}
             onPreviewFile={setPreviewPath}
           />
-          <BlackboardPanel sessionId={id} active={isActive} />
+          <BlackboardPanel key={`blackboard:${id}`} sessionId={id} active={isActive} />
 
           {/* Live activity feed (filtered to this session) */}
           <Reveal>

@@ -399,7 +399,7 @@ export function CliUpdatesModal({
                             data-testid={`cli-tool-changed-${t.id}`}
                             className="text-[12px] text-accent-soft"
                           >
-                            Updated on disk — refresh models &amp; commands to pick up new capabilities.
+                            Updated on disk: refresh models &amp; commands to pick up new capabilities.
                           </p>
                         ) : null}
                       </div>

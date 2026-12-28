@@ -4,7 +4,7 @@
 // the project (the daemon injects it into prompts). Two ways to add: paste a
 // note (name + text) or upload a file (base64 → the daemon extracts its text).
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -85,6 +85,7 @@ export function KnowledgePanel({
   const [uploadBusy, setUploadBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   /* Viewer: the opened item's full text + an inline rename field. */
@@ -94,46 +95,106 @@ export function KnowledgePanel({
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
 
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const openSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const renamingRef = useRef(false);
+  const uploadBusyRef = useRef(false);
+  const removingRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [shownFor, setShownFor] = useState(projectId);
+  if (shownFor !== projectId) {
+    setShownFor(projectId);
+    setViewing(null);
+    setViewLoading(false);
+    setViewErr(null);
+    setRenameDraft(null);
+    setRenaming(false);
+    setPendingDelete(null);
+    setDeletingId(null);
+    setNoteOpen(false);
+    setNoteName("");
+    setNoteText("");
+    setErr(null);
+    openSeqRef.current += 1;
+    savingRef.current = false;
+    renamingRef.current = false;
+    removingRef.current.clear();
+  }
+
+  useEffect(() => {
+    openSeqRef.current += 1;
+    setViewing(null);
+    setViewLoading(false);
+    setViewErr(null);
+    setRenameDraft(null);
+    setRenaming(false);
+    setPendingDelete(null);
+    setDeletingId(null);
+    setNoteOpen(false);
+    setErr(null);
+  }, [projectId]);
+
   const base = `/projects/${encodeURIComponent(projectId)}/knowledge`;
 
   async function openItem(id: string) {
+    const targetProject = projectId;
+    const seq = ++openSeqRef.current;
     setViewErr(null);
     setRenameDraft(null);
     setViewLoading(true);
     try {
       const detail = await get<KnowledgeDetail>(`${base}/${encodeURIComponent(id)}`);
+      if (!mountedRef.current || projectIdRef.current !== targetProject || seq !== openSeqRef.current) return;
       setViewing(detail);
     } catch (e) {
+      if (!mountedRef.current || projectIdRef.current !== targetProject || seq !== openSeqRef.current) return;
       setViewing(null);
       setErr(errText(e));
     } finally {
-      setViewLoading(false);
+      if (mountedRef.current && seq === openSeqRef.current) setViewLoading(false);
     }
   }
 
   async function saveRename() {
-    if (!viewing || renameDraft === null) return;
+    if (renamingRef.current || renaming || !viewing || renameDraft === null) return;
     const name = renameDraft.trim();
     if (!name || name === viewing.name) {
       setRenameDraft(null);
       return;
     }
+    const targetProject = projectId;
+    const targetId = viewing.id;
+    renamingRef.current = true;
     setRenaming(true);
     setViewErr(null);
     try {
-      await patch(`${base}/${encodeURIComponent(viewing.id)}`, { name });
-      setViewing({ ...viewing, name });
+      await patch(`${base}/${encodeURIComponent(targetId)}`, { name });
+      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
+      setViewing((cur) => (cur && cur.id === targetId ? { ...cur, name } : cur));
       setRenameDraft(null);
       reload();
     } catch (e) {
-      setViewErr(errText(e));
+      if (mountedRef.current && projectIdRef.current === targetProject) setViewErr(errText(e));
     } finally {
-      setRenaming(false);
+      renamingRef.current = false;
+      if (mountedRef.current) setRenaming(false);
     }
   }
 
   async function addNote() {
-    if (!noteText.trim()) return;
+    if (savingRef.current || saving || !noteText.trim()) return;
+    const targetProject = projectId;
+    savingRef.current = true;
     setSaving(true);
     setErr(null);
     try {
@@ -141,19 +202,23 @@ export function KnowledgePanel({
         ...(noteName.trim() ? { name: noteName.trim() } : {}),
         text: noteText.trim(),
       });
+      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
       setNoteName("");
       setNoteText("");
       setNoteOpen(false);
       reload();
     } catch (e) {
-      setErr(errText(e));
+      if (mountedRef.current && projectIdRef.current === targetProject) setErr(errText(e));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
   async function addFiles(files: File[]) {
-    if (!files.length) return;
+    if (uploadBusyRef.current || !files.length) return;
+    const targetProject = projectId;
+    uploadBusyRef.current = true;
     setUploadBusy(true);
     setErr(null);
     // One file failing (too large, unreadable, no extractable text) must NOT
@@ -173,6 +238,8 @@ export function KnowledgePanel({
         failures.push(`${f.name}: ${errText(e)}`);
       }
     }
+    uploadBusyRef.current = false;
+    if (!mountedRef.current || projectIdRef.current !== targetProject) return;
     if (added) reload();
     setErr(failures.length ? failures.join(" · ") : null);
     setUploadBusy(false);
@@ -185,14 +252,31 @@ export function KnowledgePanel({
   }
 
   async function remove(id: string) {
+    if (removingRef.current.has(id)) return;
+    const targetProject = projectId;
+    removingRef.current.add(id);
+    setDeletingId(id);
     setErr(null);
     try {
       await del(`${base}/${encodeURIComponent(id)}`);
+      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
+      setViewing((cur) => {
+        if (cur && cur.id === id) {
+          setRenameDraft(null);
+          setViewErr(null);
+          return null;
+        }
+        return cur;
+      });
       reload();
     } catch (e) {
-      setErr(errText(e));
+      if (mountedRef.current && projectIdRef.current === targetProject) setErr(errText(e));
     } finally {
-      setPendingDelete(null);
+      removingRef.current.delete(id);
+      if (mountedRef.current) {
+        setDeletingId((cur) => (cur === id ? null : cur));
+        setPendingDelete((cur) => (cur === id ? null : cur));
+      }
     }
   }
 
@@ -319,7 +403,10 @@ export function KnowledgePanel({
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveRename();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void saveRename();
+                  }
                   if (e.key === "Escape") setRenameDraft(null);
                 }}
                 autoFocus
@@ -373,8 +460,8 @@ export function KnowledgePanel({
 
       {loading && !data ? (
         <SkeletonRows rows={3} />
-      ) : error && error.status === 0 ? (
-        <LoadFailedLine thing="Knowledge" error={error} />
+      ) : error && !data ? (
+        <LoadFailedLine thing="Project knowledge" error={error} onRetry={reload} />
       ) : items.length === 0 ? (
         <Empty icon={<BookOpen size={22} />}>
           No knowledge yet. Paste a note or add a file to ground this project.
@@ -411,7 +498,8 @@ export function KnowledgePanel({
                   <button
                     type="button"
                     onClick={() => void remove(it.id)}
-                    className="rounded p-1 text-tone-danger"
+                    disabled={deletingId === it.id}
+                    className="rounded p-1 text-tone-danger disabled:opacity-50"
                     title="Confirm delete"
                   >
                     <Check size={13} />

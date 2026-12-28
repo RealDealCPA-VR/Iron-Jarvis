@@ -17,6 +17,7 @@
 //    beats a silently missing one.
 
 import { useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import Link from "next/link";
 import { FileText, Network } from "lucide-react";
@@ -247,15 +248,23 @@ export function TeamTree({
 }) {
   const [team, setTeam] = useState<TeamResponse | null>(null);
   const [files, setFiles] = useState<Record<string, ChildFiles>>({});
+  const [shownFor, setShownFor] = useState(sessionId);
+  if (shownFor !== sessionId) {
+    setShownFor(sessionId);
+    setTeam(null);
+    setFiles({});
+  }
 
   // The latest loader, so the visible-only repeat below can reach it.
   const loadRef = useRef<() => void>(() => {});
+  const seqRef = useRef(0);
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      const seq = ++seqRef.current;
       try {
-        const t = await get<TeamResponse>(`/sessions/${sessionId}/team`);
-        if (!alive) return;
+        const t = await get<TeamResponse>(`/sessions/${encodeURIComponent(sessionId)}/team`);
+        if (!alive || seq !== seqRef.current) return;
         setTeam(t);
         const kids = t?.children ?? [];
         if (kids.length === 0) return;
@@ -273,7 +282,7 @@ export function TeamTree({
               c,
             ): Promise<readonly [string, ChildFiles | null] | null> => {
               try {
-                const r = await get<SessionResult>(`/sessions/${c.id}/result`);
+                const r = await get<SessionResult>(`/sessions/${encodeURIComponent(c.id)}/result`);
                 if (!r?.found) return [c.id, null] as const;
                 const rows = sessionFileRows(r, c.workspace_path ?? "");
                 if (rows.length === 0) return [c.id, null] as const;
@@ -287,7 +296,7 @@ export function TeamTree({
             },
           ),
         );
-        if (alive) {
+        if (alive && seq === seqRef.current) {
           setFiles((prev) => {
             const next = { ...prev };
             for (const e of entries) {
@@ -309,9 +318,17 @@ export function TeamTree({
     loadRef.current = () => void load();
     return () => {
       alive = false;
+      seqRef.current += 1;
       loadRef.current = () => {};
     };
   }, [sessionId, active]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    loadRef.current();
+  }, [epoch]);
   useVisibleInterval(() => loadRef.current(), 8000, active);
 
   if (!team?.found) return null;

@@ -560,6 +560,22 @@ export function BrowserSetupModal({
 
   /* -- The window ---------------------------------------------------------- */
 
+  const mountedRef = useRef(true);
+  const armSeqRef = useRef(0);
+  const deadlineRef = useRef<number | null>(null);
+  const disarmedRef = useRef(false);
+
+  const disarmOnce = useCallback(() => {
+    if (disarmedRef.current) return;
+    disarmedRef.current = true;
+    deadlineRef.current = null;
+    void post("/browser/setup/disarm", {}).catch(() => {
+      /* Best effort: the window expires on its own timer regardless, and a
+         dialog that refuses to shut because a teardown call failed is worse
+         than a window that lapses two minutes later. */
+    });
+  }, []);
+
   /**
    * Open the setup window — and NOTHING ELSE.
    *
@@ -570,36 +586,66 @@ export function BrowserSetupModal({
    * effect of mounting a component.
    */
   const arm = useCallback(async () => {
+    const seq = ++armSeqRef.current;
+    disarmedRef.current = false;
     setArming(true);
     setArmError(null);
     try {
       const r = await post<ArmResult>("/browser/setup/arm", {});
+      if (!mountedRef.current || seq !== armSeqRef.current) return;
       setArmedDir((r?.addon_dir ?? "").trim());
       // Set LAST: `left` is the signal every "the window is open" assertion
       // reads, so it must not be observable before the arm actually returned.
-      setLeft(r?.armed ? Math.max(0, Math.floor(r.expires_in_s ?? 0)) : 0);
+      const secs = r?.armed ? Math.max(0, Math.floor(r.expires_in_s ?? 0)) : 0;
+      deadlineRef.current = secs > 0 ? Date.now() + secs * 1000 : null;
+      setLeft(secs);
       changedRef.current?.();
     } catch (e) {
+      if (!mountedRef.current || seq !== armSeqRef.current) return;
       setArmError(humanFailure("arm", e));
+      deadlineRef.current = null;
       setLeft(0);
     } finally {
-      setArming(false);
+      if (mountedRef.current && seq === armSeqRef.current) setArming(false);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void arm();
-  }, [arm]);
+    return () => {
+      mountedRef.current = false;
+      armSeqRef.current += 1;
+      disarmOnce();
+    };
+  }, [arm, disarmOnce]);
 
-  // One second at a time, and only while there is something to count. The
-  // interval is not a poll — the daemon owns the deadline; this is the same
-  // number displayed, so a clock that drifts a second is cosmetic and a clock
-  // that keeps running after the window shut is a lie, which is why it stops.
+  // Wall-clock deadline so sleep or hidden-tab throttling never freezes the
+  // countdown past when the daemon actually closed the pairing window.
   const running = left > 0;
   useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => setLeft((s) => (s <= 1 ? 0 : s - 1)), 1000);
-    return () => window.clearInterval(id);
+    const sync = () => {
+      const deadline = deadlineRef.current;
+      if (deadline === null) {
+        setLeft(0);
+        return;
+      }
+      const next = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (next <= 0) deadlineRef.current = null;
+      setLeft(next);
+    };
+    const id = window.setInterval(sync, 1000);
+    const onWake = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", sync);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", sync);
+    };
   }, [running]);
 
   /** Closing gives the window back. A window left armed after the user walked
@@ -607,13 +653,9 @@ export function BrowserSetupModal({
    *  watching, so the disarm is fired on every exit path — the button, Escape
    *  and the backdrop all land here, because `Modal.onClose` is this. */
   const close = useCallback(() => {
-    void post("/browser/setup/disarm", {}).catch(() => {
-      /* Best effort: the window expires on its own timer regardless, and a
-         dialog that refuses to shut because a teardown call failed is worse
-         than a window that lapses two minutes later. */
-    });
+    disarmOnce();
     closeRef.current();
-  }, []);
+  }, [disarmOnce]);
 
   /* -- What the status says ------------------------------------------------ */
 

@@ -160,10 +160,17 @@ function CodeFolders({
 }: {
   peer: Peer;
   busy: boolean;
-  onSave: (folders: string[]) => void;
+  onSave: (folders: string[]) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
   const typed = draft.trim();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   return (
     <div data-testid={`peer-code-folders-${peer.name}`} className="space-y-1.5">
       <p className="text-[12px] leading-relaxed text-zinc-500">{CODE_HINT}</p>
@@ -179,7 +186,7 @@ function CodeFolders({
                 type="button"
                 disabled={busy}
                 aria-label={removeFolderLabel(folder)}
-                onClick={() => onSave(peer.codeFolders.filter((f) => f !== folder))}
+                onClick={() => void onSave(peer.codeFolders.filter((f) => f !== folder))}
                 className="btn-ghost shrink-0 py-0 text-[12px]"
               >
                 {REMOVE}
@@ -190,11 +197,11 @@ function CodeFolders({
       )}
       <form
         className="flex flex-wrap items-center gap-2"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           if (!typed || busy) return;
-          onSave([...peer.codeFolders, typed]);
-          setDraft("");
+          const ok = await onSave([...peer.codeFolders, typed]);
+          if (ok && mountedRef.current) setDraft("");
         }}
       >
         <input
@@ -228,22 +235,35 @@ function PeerSwitches({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const name = encodeURIComponent(peer.name);
   const ready = switches.filter((s) => s.ready);
   const later = switches.filter((s) => !s.ready);
 
-  async function send(body: Record<string, unknown>, door: "allows" | "send-queued" = "allows") {
+  async function send(body: Record<string, unknown>, door: "allows" | "send-queued" = "allows"): Promise<boolean> {
+    if (busyRef.current || busy) return false;
+    busyRef.current = true;
     setBusy(true);
     setProblem("");
     try {
       // Each door written out whole (the route guard reads the callers).
       const url = door === "send-queued" ? `/peers/${name}/send-queued` : `/peers/${name}/allows`;
       const out = await patch<{ said?: unknown }>(url, body);
-      onChanged(typeof out?.said === "string" ? out.said : "");
+      if (mountedRef.current) onChanged(typeof out?.said === "string" ? out.said : "");
+      return true;
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't change that. Try again."));
+      if (mountedRef.current) setProblem(failureWords(err, "Couldn't change that. Try again."));
+      return false;
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -309,7 +329,7 @@ function PeerSwitches({
             </p>
           )}
           {ready.some((s) => s.key === "may_code") && (peer.allows.may_code === true || peer.codeFolders.length > 0) && (
-            <CodeFolders peer={peer} busy={busy} onSave={(folders) => void send({ code_folders: folders })} />
+            <CodeFolders peer={peer} busy={busy} onSave={(folders) => send({ code_folders: folders })} />
           )}
           {ready.some((s) => s.key === "may_use_models") && (
             <p data-testid={`peer-models-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
@@ -518,7 +538,15 @@ export function OtherComputers() {
   const [supported, setSupported] = useState(true);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
-  const [busy, setBusy] = useState<"" | "network" | "code" | "join">("");
+  const [busy, setBusy] = useState<"" | "network" | "code" | "cancel" | "restart" | "join">("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [joining, setJoining] = useState(false);
   const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
@@ -614,52 +642,83 @@ export function OtherComputers() {
     return () => clearTimeout(t);
   }, [codeEnds, load]);
 
-  async function restartToApply() {
+  async function doRestart() {
     setNote(RESTARTING);
     const tidy = await requestTidyRestart();
+    if (!mountedRef.current) return;
     if (tidy === "no-bridge") setNote(RESTART_NO_BRIDGE);
     else if (tidy === "refused") setNote(RESTART_REFUSED);
   }
 
+  async function restartToApply() {
+    if (busyRef.current || busy !== "") return;
+    busyRef.current = true;
+    setBusy("restart");
+    try {
+      await doRestart();
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
+    }
+  }
+
   async function setNetwork(on: boolean) {
+    if (busyRef.current || busy !== "") return;
+    busyRef.current = true;
     setBusy("network");
     setProblem("");
     setNote("");
     try {
       await put("/settings/values", { values: { [NETWORK_SETTING_KEY]: on } });
-      await restartToApply();
+      if (!mountedRef.current) return;
+      await doRestart();
       void load();
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't change the setting. Try again."));
+      if (mountedRef.current) setProblem(failureWords(err, "Couldn't change the setting. Try again."));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
   async function showCode() {
+    if (busyRef.current || busy !== "") return;
+    busyRef.current = true;
     setBusy("code");
     setProblem("");
     setNote("");
     try {
-      take(await post<unknown>("/peers/code", thisName !== null ? { this_name: thisName } : {}));
+      const out = await post<unknown>("/peers/code", thisName !== null ? { this_name: thisName } : {});
+      if (!mountedRef.current) return;
+      take(out);
       setThisName(null);
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't make a pairing code. Try again."));
+      if (mountedRef.current) setProblem(failureWords(err, "Couldn't make a pairing code. Try again."));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
   async function cancelCode() {
+    if (busyRef.current || busy !== "") return;
+    busyRef.current = true;
+    setBusy("cancel");
     setProblem("");
     try {
-      take(await post<unknown>("/peers/code/cancel", {}));
+      const out = await post<unknown>("/peers/code/cancel", {});
+      if (mountedRef.current) take(out);
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't cancel the code. Try again."));
+      if (mountedRef.current) setProblem(failureWords(err, "Couldn't cancel the code. Try again."));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
   async function join() {
+    if (busyRef.current || busy !== "") return;
+    busyRef.current = true;
     setBusy("join");
     setProblem("");
     setNote("");
@@ -670,6 +729,7 @@ export function OtherComputers() {
         name: callIt.trim(),
         this_name: thisName ?? "",
       });
+      if (!mountedRef.current) return;
       setNote(typeof out?.said === "string" ? out.said : "Paired.");
       setAddress("");
       setCode("");
@@ -678,9 +738,10 @@ export function OtherComputers() {
       setJoining(false);
       take(out);
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't pair with that computer. Try again."));
+      if (mountedRef.current) setProblem(failureWords(err, "Couldn't pair with that computer. Try again."));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
@@ -753,6 +814,7 @@ export function OtherComputers() {
                     variant="primary"
                     size="sm"
                     data-testid="other-computers-restart"
+                    disabled={busy !== ""}
                     onClick={() => void restartToApply()}
                   >
                     {RESTART_NOW}
@@ -826,7 +888,12 @@ export function OtherComputers() {
                   <p className="mt-1 text-[12px] text-zinc-400">
                     {codeSteps(net.addresses)} {codeEndsWords(view.code.expiresAt)}
                   </p>
-                  <button type="button" onClick={() => void cancelCode()} className="btn-ghost mt-1 py-0.5 text-[12px]">
+                  <button
+                    type="button"
+                    disabled={busy !== ""}
+                    onClick={() => void cancelCode()}
+                    className="btn-ghost mt-1 py-0.5 text-[12px] disabled:opacity-50"
+                  >
                     {CANCEL_CODE}
                   </button>
                 </div>

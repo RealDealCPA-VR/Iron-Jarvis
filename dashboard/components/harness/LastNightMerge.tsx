@@ -23,7 +23,7 @@
  * wraps; nothing sits side by side.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GitMerge, Loader2 } from "lucide-react";
 import { Button, ConfirmButton } from "@/components/ui";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -210,12 +210,35 @@ export function ResultLine({
 }) {
   const [plan, setPlan] = useState<MergeRecord | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [shownFor, setShownFor] = useState(merge.id);
+  const mountedRef = useRef(true);
+  const readSeqRef = useRef(0);
+  const undoBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readSeqRef.current += 1;
+    };
+  }, []);
+  if (shownFor !== merge.id) {
+    setShownFor(merge.id);
+    setPlan(null);
+    setProblem(null);
+    setUndoing(false);
+    readSeqRef.current += 1;
+    undoBusyRef.current = false;
+  }
   const read = useCallback(async (): Promise<MergeRecord | null> => {
+    const seq = ++readSeqRef.current;
     try {
       const now = await readMerge(merge.id);
+      if (!mountedRef.current || seq !== readSeqRef.current) return null;
       setPlan(now);
       return now;
     } catch {
+      if (!mountedRef.current || seq !== readSeqRef.current) return null;
       setPlan(null);
       return null;
     }
@@ -264,19 +287,28 @@ export function ResultLine({
                   label={undo.button || "Undo"}
                   confirmLabel="Undo this merge?"
                   title={undo.words}
+                  disabled={undoing}
                   onConfirm={async () => {
+                    if (undoBusyRef.current) return;
+                    undoBusyRef.current = true;
+                    setUndoing(true);
                     setProblem(null);
                     try {
                       const done = await undoMerge(merge.id, undo.how);
+                      if (!mountedRef.current) return;
                       if (done) setPlan(done);
                       if (done?.undone) onUndone?.(done);
                     } catch (e) {
+                      if (!mountedRef.current) return;
                       setProblem(errorWords(e));
                       // Undone elsewhere meanwhile (chat, Last night): said too.
                       const now = await read();
-                      if (now?.undone) onUndone?.(now);
+                      if (mountedRef.current && now?.undone) onUndone?.(now);
+                    } finally {
+                      undoBusyRef.current = false;
+                      if (mountedRef.current) setUndoing(false);
                     }
-                    onChanged();
+                    if (mountedRef.current) onChanged();
                   }}
                 />
               </span>
@@ -322,13 +354,25 @@ export function SettleIt({
   const [mine, setMine] = useState<SettleView | null>(null);
   const [pressing, setPressing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const pollInFlightRef = useRef(false);
+  const finishedSettleRef = useRef<string | null>(null);
+  const pressingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const shown = mine ?? row?.settle ?? null;
   const running = settleRunning(shown);
 
   const took = look.took;
   const lookAgain = useCallback(async (): Promise<boolean> => {
     try {
-      took(await readPreview(night));
+      const p = await readPreview(night);
+      if (!mountedRef.current) return false;
+      took(p);
       return true;
     } catch {
       return false;
@@ -336,35 +380,43 @@ export function SettleIt({
   }, [took, night]);
 
   const poll = useCallback(async () => {
-    if (!shown || !running) return;
+    if (!shown || !running || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const s = await readSettle(shown.id);
-      if (!s) return;
+      if (!mountedRef.current || !s) return;
       setMine(s);
       if (settleRunning(s)) return;
+      if (finishedSettleRef.current === s.id) return;
+      finishedSettleRef.current = s.id;
       // It ended: the row and Merge all follow the preview read now.
-      if (await lookAgain()) setMine(null);
-      onChanged();
+      if ((await lookAgain()) && mountedRef.current) setMine(null);
+      if (mountedRef.current) onChanged();
     } catch {
       // read again on the next beat
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [shown, running, lookAgain, onChanged]);
   useVisibleInterval(() => void poll(), SETTLE_POLL_MS, running);
 
   async function press() {
-    if (pressing || !row?.settleId) return;
+    if (pressingRef.current || pressing || !row?.settleId) return;
+    pressingRef.current = true;
     setPressing(true);
     setProblem(null);
     try {
       const s = await startSettle(night, taskId, row.settleId);
-      if (s) setMine(s);
+      if (mountedRef.current && s) setMine(s);
     } catch (e) {
-      setProblem(errorWords(e));
+      if (mountedRef.current) setProblem(errorWords(e));
       // What it would settle changed since it was read: read it again.
       await lookAgain();
+    } finally {
+      pressingRef.current = false;
+      if (mountedRef.current) setPressing(false);
     }
-    setPressing(false);
-    onChanged();
+    if (mountedRef.current) onChanged();
   }
 
   if (!running && !row?.settleId && !shown && !problem) return null;
@@ -430,6 +482,17 @@ export function LastNightMerge({
   const [merging, setMerging] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [running, setRunning] = useState<MergeRecord | null>(null);
+  const mountedRef = useRef(true);
+  const pollInFlightRef = useRef(false);
+  const finishedMergeRef = useRef<string | null>(null);
+  const openingRef = useRef(false);
+  const mergingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const latest = running ?? land?.merges[0] ?? null;
   const live = mergeRunning(latest);
 
@@ -440,53 +503,70 @@ export function LastNightMerge({
   }, [land, running]);
 
   const poll = useCallback(async () => {
-    if (!running) return;
+    if (!running || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const m = await readMerge(running.id);
-      if (!m) return;
+      if (!mountedRef.current || !m) return;
       setRunning(m);
-      if (!mergeRunning(m)) onChanged();
+      if (!mergeRunning(m) && finishedMergeRef.current !== m.id) {
+        finishedMergeRef.current = m.id;
+        onChanged();
+      }
     } catch {
       // read again on the next beat
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, [running, onChanged]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, live);
 
   async function open() {
-    if (opening) return;
+    if (openingRef.current || opening) return;
+    openingRef.current = true;
     setOpening(true);
     setProblem(null);
     try {
       const p = await readPreview(night);
+      if (!mountedRef.current) return;
       setPreview(p);
       look.took(p);
     } catch (e) {
-      setProblem(errorWords(e));
+      if (mountedRef.current) setProblem(errorWords(e));
+    } finally {
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
-    setOpening(false);
   }
 
   async function merge(l: Landing) {
-    if (merging) return;
+    if (mergingRef.current || merging) return;
+    mergingRef.current = true;
     setMerging(true);
     setProblem(null);
     try {
       const m = await startMerge(night, l.id);
+      if (!mountedRef.current) return;
       setPreview(null);
       if (m) setRunning(m);
     } catch (e) {
+      if (!mountedRef.current) return;
       setProblem(errorWords(e));
       // The list changed since it was read: read it again, so the card shows what is true now.
       try {
         const p = await readPreview(night);
-        setPreview(p);
-        look.took(p);
+        if (mountedRef.current) {
+          setPreview(p);
+          look.took(p);
+        }
       } catch {
         // the problem line says enough
       }
+    } finally {
+      mergingRef.current = false;
+      if (mountedRef.current) setMerging(false);
     }
-    setMerging(false);
-    onChanged();
+    if (mountedRef.current) onChanged();
   }
 
   const heads = (land?.folders ?? []).filter((f) => f.green > 0 && f.button);

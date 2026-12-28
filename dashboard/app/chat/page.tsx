@@ -18944,7 +18944,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   </div>
                 ) : activeProject && railTab === "knowledge" ? (
                   <div className="min-h-0 flex-1 overflow-y-auto">
-                    <KnowledgePanel projectId={activeProject.id} bare />
+                    <KnowledgePanel key={activeProject.id} projectId={activeProject.id} bare />
                   </div>
                 ) : (
                 <>

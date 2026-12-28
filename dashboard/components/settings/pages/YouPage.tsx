@@ -14,7 +14,7 @@
  * see is one people fill in once and then quietly stop trusting.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   UserRound,
@@ -201,6 +201,18 @@ export default function YouPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const draftRef = useRef<Profile>(EMPTY);
+  draftRef.current = draft;
+  const previewRef = useRef<ProfilePayload | null>(null);
+  previewRef.current = preview;
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // v1.316.0: how many kept preferences and lessons Jarvis holds about the
   // user. They live in Memory, not in the profile, so the preview below never
   // showed them — the line under it says they exist and links there. The
@@ -239,7 +251,15 @@ export default function YouPage() {
   useEffect(() => {
     if (loaded.data) {
       const normalized: Profile = { ...EMPTY, ...loaded.data.profile, office_style: loaded.data.profile.office_style ?? "" };
-      setDraft(normalized);
+      const prev = previewRef.current;
+      const hasUnsaved =
+        prev !== null &&
+        (Object.keys(EMPTY) as (keyof Profile)[]).some(
+          (k) => (draftRef.current[k] ?? "") !== (prev.profile[k] ?? ""),
+        );
+      if (!hasUnsaved) {
+        setDraft(normalized);
+      }
       setPreview({ ...loaded.data, profile: normalized });
     }
   }, [loaded.data]);
@@ -262,18 +282,22 @@ export default function YouPage() {
   }
 
   async function save() {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
-      const res = await put<ProfilePayload>("/profile", { values: draft });
+      const res = await put<ProfilePayload>("/profile", { values: draftRef.current });
+      if (!mountedRef.current) return;
       const normalized: Profile = { ...EMPTY, ...res.profile, office_style: res.profile.office_style ?? "" };
       setPreview({ ...res, profile: normalized });
       setDraft(normalized);
       setSaved(true);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
@@ -281,18 +305,31 @@ export default function YouPage() {
    *  the companion fields below (only the ones you left empty), which is why
    *  it saves immediately and refreshes the draft rather than staying local. */
   async function applyAccessibility(mode: string) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    const prevServer = previewRef.current?.profile ?? EMPTY;
     setSaving(true);
     setError(null);
     try {
       const res = await post<ProfilePayload>("/profile/accessibility", { mode });
+      if (!mountedRef.current) return;
       const normalized: Profile = { ...EMPTY, ...res.profile, office_style: res.profile.office_style ?? "" };
+      const merged: Profile = { ...normalized };
+      const currentDraft = draftRef.current;
+      for (const k of Object.keys(EMPTY) as (keyof Profile)[]) {
+        if (k === "accessibility") continue;
+        if ((currentDraft[k] ?? "") !== (prevServer[k] ?? "")) {
+          (merged as unknown as Record<string, unknown>)[k] = currentDraft[k];
+        }
+      }
       setPreview({ ...res, profile: normalized });
-      setDraft(normalized);
+      setDraft(merged);
       setSaved(true);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
@@ -362,13 +399,33 @@ export default function YouPage() {
             )}
             <button
               type="button"
-              onClick={() => loaded.reload()}
+              onClick={() => {
+                loaded.reload();
+                options.reload();
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors hover:border-white/20 hover:text-zinc-100"
             >
               <RotateCcw size={14} /> Try again
             </button>
           </div>
         </Reveal>
+      )}
+      {known && options.error && !options.data && (
+        <ErrorNote>
+          <span className="flex flex-wrap items-center gap-2">
+            <span>Could not load profile options: {options.error.message}.</span>
+            <button
+              type="button"
+              onClick={() => {
+                loaded.reload();
+                options.reload();
+              }}
+              className="underline underline-offset-2 hover:text-zinc-100"
+            >
+              Try again
+            </button>
+          </span>
+        </ErrorNote>
       )}
       {error && <ErrorNote>{error}</ErrorNote>}
       {saved && !dirty && <SuccessNote>Saved — it applies from your next message.</SuccessNote>}
@@ -477,8 +534,9 @@ export default function YouPage() {
               <button
                 key={m.key || "off"}
                 type="button"
+                disabled={saving}
                 onClick={() => void applyAccessibility(m.key)}
-                className={`rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
+                className={`rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition-colors disabled:opacity-50 ${
                   draft.accessibility === m.key
                     ? "border-accent/40 bg-accent/[0.10] text-accent-soft"
                     : "border-white/10 text-zinc-400 hover:border-white/20 hover:text-zinc-100"

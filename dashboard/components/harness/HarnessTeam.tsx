@@ -856,7 +856,7 @@ function TeamModelPicker({
             <>
               {found.hits.map(({ group, model }) => modelButton(model, group.label))}
               {found.more > 0 ? (
-                <p className="px-2 py-1 text-[11px] text-zinc-500">{found.more} more — type more to narrow it down.</p>
+                <p className="px-2 py-1 text-[11px] text-zinc-500">{found.more} more: type more to narrow it down.</p>
               ) : null}
             </>
           ) : (

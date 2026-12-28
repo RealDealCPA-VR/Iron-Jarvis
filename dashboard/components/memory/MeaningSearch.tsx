@@ -25,6 +25,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import {
   BIGGER_WHY,
   CHOOSE,
@@ -65,17 +67,33 @@ const LINK =
 function useMeaning(all: boolean) {
   const [view, setView] = useState<MeaningView | null>(null);
   const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
   const rereads = useRef(0);
   const here = useRef(true);
+  const failedRef = useRef(false);
+  const viewRef = useRef<MeaningView | null>(null);
+  viewRef.current = view;
 
   const load = useCallback(async () => {
+    setLoadError(null);
     try {
       const got = decodeMeaning(await get<unknown>(`${MEANING_PATH}${all ? "?all=1" : ""}`));
       if (!here.current) return;
       setView(got);
-      setFailed(got === null);
-    } catch {
-      if (here.current) setFailed(true);
+      const isBad = got === null;
+      failedRef.current = isBad;
+      setFailed(isBad);
+    } catch (err) {
+      if (!here.current) return;
+      failedRef.current = true;
+      setFailed(true);
+      const status =
+        err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+          ? (err as { status: number }).status
+          : null;
+      if (status !== null && status !== 404 && status !== 405 && status !== 0) {
+        setLoadError({ status, message: err instanceof Error ? err.message : String(err) });
+      }
     }
   }, [all]);
 
@@ -87,6 +105,14 @@ function useMeaning(all: boolean) {
       here.current = false;
     };
   }, [load]);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current && !viewRef.current) void load();
+  }, [epoch, load]);
 
   useEffect(() => {
     // Again while a look runs, and while the open list still has a model
@@ -100,7 +126,7 @@ function useMeaning(all: boolean) {
     return () => clearTimeout(t);
   }, [view, load, all]);
 
-  return { view, setView, failed, load };
+  return { view, setView, failed, loadError, load };
 }
 
 function errorWords(e: unknown): string {
@@ -197,26 +223,49 @@ function ModelList({
 /** The plain settings row (File Search, Settings › Memory & you). */
 export function MeaningSearchRow() {
   const [open, setOpen] = useState(false);
-  const { view, failed, load } = useMeaning(open);
+  const { view, failed, loadError, load } = useMeaning(open);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function press(run: () => Promise<unknown>) {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      setNote(noteOf(await run()));
+      const res = await run();
+      if (!mountedRef.current) return;
+      setNote(noteOf(res));
       setOpen(false);
       await load();
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   if (!view) {
+    if (loadError) {
+      return (
+        <LoadFailedLine
+          thing="Search by meaning"
+          error={loadError}
+          onRetry={() => void load()}
+          className="text-[12px] text-zinc-500"
+        />
+      );
+    }
     return failed ? null : <p className="text-[12px] text-zinc-500">{LOOKING}</p>;
   }
   return (
@@ -254,17 +303,29 @@ export function MeaningSearchOffer() {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function press(run: () => Promise<unknown>, fallback = "") {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      setSaid(noteOf(await run()) || fallback);
+      const res = await run();
+      if (mountedRef.current) setSaid(noteOf(res) || fallback);
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
       await load();
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

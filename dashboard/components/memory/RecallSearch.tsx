@@ -6,7 +6,7 @@
 // tabs on the Memory surface, so it reads as "search everything" no matter
 // which scope is selected. Backed by GET /memory/recall.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Search,
   Sparkles,
@@ -158,6 +158,15 @@ export function RecallSearch() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   function toggleSource(s: Source) {
     setEnabled((prev) => {
@@ -171,6 +180,7 @@ export function RecallSearch() {
   async function search(e: React.FormEvent) {
     e.preventDefault();
     if (!q.trim() || enabled.size === 0) return;
+    const seq = ++seqRef.current;
     setBusy(true);
     setError(null);
     setOffline(false);
@@ -182,17 +192,18 @@ export function RecallSearch() {
         params.set("sources", SOURCES.filter((s) => enabled.has(s)).join(","));
       }
       const res = await get<RecallResponse>(`/memory/recall?${params.toString()}`);
+      if (!mountedRef.current || seq !== seqRef.current) return;
       // Guard against a store the UI doesn't know about — render only known ones.
       setData({
         ...res,
         results: (res.results ?? []).filter((r) => isSource(r.source)),
       });
     } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (err instanceof ApiError && err.status === 0) setOffline(true);
       else setError(err instanceof ApiError ? err.message : String(err));
-      setData(null);
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === seqRef.current) setBusy(false);
     }
   }
 
@@ -294,12 +305,14 @@ export function RecallSearch() {
         {/* Results / states */}
         <div className="mt-3">
           {busy ? null : results === null ? (
+            error || offline ? null : (
             // v1.316.0: one quiet line before the first search, not the big
             // empty-state block — it held ~150px of blank space on every visit.
             <p data-testid="recall-hint" className="text-[12px] text-zinc-500">
               One search across everything Iron Jarvis remembers: files, notes,
               working memory, projects, lessons, and past runs.
             </p>
+            )
           ) : results.length === 0 ? (
             <Empty icon={<Search size={22} />}>Nothing in memory matches that yet.</Empty>
           ) : (

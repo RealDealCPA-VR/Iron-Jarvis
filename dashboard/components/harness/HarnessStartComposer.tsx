@@ -80,6 +80,7 @@ import { couldnt, failureOf, serverSentence } from "@/lib/loadFailed";
 import { folderOnShare } from "@/lib/codeEditor";
 import { useModels } from "@/lib/useModels";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { modelRowName } from "@/lib/onboarding";
 import type { PermissionMode } from "@/lib/permissionLevels";
 import { friendlyModelName } from "@/lib/friendlyModelName";
@@ -392,6 +393,13 @@ export function HarnessStartComposer({
   // folder's git read that resets it to off).
   const branchKeptRef = useRef<boolean | null>(typeof seeded?.branch === "boolean" ? seeded.branch : null);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const att = useHarnessAttachments();
   const catalog = useModels();
   const usable = catalog.usable;
@@ -708,27 +716,34 @@ export function HarnessStartComposer({
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
-    const err = await onStart({
-      folder: folder ?? "",
-      ...(canBranch ? { branch: onBranch } : folder && !gitKnownHere ? { branch: false } : {}),
-      ...(pickProvider ? { provider: pickProvider, model: pickModel ?? "" } : {}),
-      ...(pickProvider && account ? { account } : {}),
-      ...(reasoning ? { reasoning } : {}),
-      ...(posture ? { approval_mode: posture } : {}),
-      ...(plan ? { mode: "plan" as const } : {}),
-      ...(team !== undefined ? { team } : {}),
-      ...(team && Object.keys(teamMembers).length ? { teamMembers } : {}),
-      ...(localOnly ? { local_only: true } : {}),
-      ...(sealing ? { sealed: true, branch: true } : {}),
-      ...(trying ? { tryOn } : {}),
-      ...(title ? { title } : {}),
-      ...(pickedAt.length ? { atFiles: pickedAt } : {}),
-      text: words,
-      files,
-    });
-    busyRef.current = false;
-    setBusy(false);
-    if (err) setProblem(err);
+    try {
+      const err = await onStart({
+        folder: folder ?? "",
+        ...(canBranch ? { branch: onBranch } : folder && !gitKnownHere ? { branch: false } : {}),
+        ...(pickProvider ? { provider: pickProvider, model: pickModel ?? "" } : {}),
+        ...(pickProvider && account ? { account } : {}),
+        ...(reasoning ? { reasoning } : {}),
+        ...(posture ? { approval_mode: posture } : {}),
+        ...(plan ? { mode: "plan" as const } : {}),
+        ...(team !== undefined ? { team } : {}),
+        ...(team && Object.keys(teamMembers).length ? { teamMembers } : {}),
+        ...(localOnly ? { local_only: true } : {}),
+        ...(sealing ? { sealed: true, branch: true } : {}),
+        ...(trying ? { tryOn } : {}),
+        ...(title ? { title } : {}),
+        ...(pickedAt.length ? { atFiles: pickedAt } : {}),
+        text: words,
+        files,
+      });
+      if (err && mountedRef.current) setProblem(err);
+    } catch (e) {
+      if (mountedRef.current) {
+        setProblem(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   // ------------------------------------------------------------ the "/" & "@" menus
@@ -761,33 +776,77 @@ export function HarnessStartComposer({
     note: string;
   } | null>(null);
   const yoursAsked = useRef(false);
+  const yoursFailed = useRef(false);
   const listsAsked = useRef<string | null>(null);
+  const listsFailed = useRef(false);
+  const listsSeqRef = useRef(0);
+  const [slashRetry, setSlashRetry] = useState(0);
   const slashToken = !busy && !slashDismissed ? slashTokenAt(text, caret) : null;
   const atToken = !busy && !slashToken && !atDismissed && !!folder ? tokenAt(text, caret, "@") : null;
   const leading = !busy ? leadingSlash(text) : null;
   const wantsLists = !!slashToken || !!leading;
   const listFolder = folder ?? "";
+  const listFolderRef = useRef(listFolder);
+  listFolderRef.current = listFolder;
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    let retry = false;
+    if (yoursFailed.current) {
+      yoursAsked.current = false;
+      yoursFailed.current = false;
+      retry = true;
+    }
+    if (listsFailed.current) {
+      listsAsked.current = null;
+      listsFailed.current = false;
+      retry = true;
+    }
+    if (retry) setSlashRetry((n) => n + 1);
+  }, [epoch]);
   useEffect(() => {
     if (!wantsLists) return;
     if (!yoursAsked.current) {
       yoursAsked.current = true;
+      yoursFailed.current = false;
       get<unknown>("/skills")
-        .then((r) => setYourSkills(decodeSkills(r, "yours")))
-        .catch(() => setYourSkills([]));
+        .then((r) => {
+          if (!mountedRef.current) return;
+          yoursFailed.current = false;
+          setYourSkills(decodeSkills(r, "yours"));
+        })
+        .catch(() => {
+          if (!mountedRef.current) return;
+          yoursFailed.current = true;
+          setYourSkills((cur) => cur ?? []);
+        });
     }
     if (listsAsked.current === listFolder) return;
     listsAsked.current = listFolder;
-    const q = listFolder ? `?folder=${encodeURIComponent(listFolder)}` : "";
+    listsFailed.current = false;
+    const reqFolder = listFolder;
+    const seq = ++listsSeqRef.current;
+    const q = reqFolder ? `?folder=${encodeURIComponent(reqFolder)}` : "";
     get<unknown>(`/build/start/slash${q}`)
       .then((r) => {
+        if (!mountedRef.current || seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) return;
         const o = r && typeof r === "object" ? (r as { note?: unknown; commands_note?: unknown }) : {};
         const note = [o.note, o.commands_note].filter((x): x is string => typeof x === "string" && !!x).join(" ");
-        setStartLists({ folder: listFolder, skills: decodeSkills(r, "folder"), custom: decodeCommands(r), note });
+        listsFailed.current = false;
+        setStartLists({ folder: reqFolder, skills: decodeSkills(r, "folder"), custom: decodeCommands(r), note });
       })
       // An older Iron Jarvis (no such route) or one that is away: your own
-      // skills still list.
-      .catch(() => setStartLists({ folder: listFolder, skills: [], custom: [], note: "" }));
-  }, [wantsLists, listFolder]);
+      // skills still list, and a reconnect retries when it failed.
+      .catch(() => {
+        if (!mountedRef.current || seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) return;
+        listsFailed.current = true;
+        setStartLists((cur) =>
+          cur && cur.folder === reqFolder ? cur : { folder: reqFolder, skills: [], custom: [], note: "" },
+        );
+      });
+  }, [wantsLists, listFolder, slashRetry]);
   const lists = startLists && startLists.folder === listFolder ? startLists : null;
   // Claude Code recognizes its custom commands only at the START of a
   // message, so they are offered only for a "/word" there.

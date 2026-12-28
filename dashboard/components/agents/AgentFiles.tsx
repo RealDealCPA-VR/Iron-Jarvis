@@ -22,13 +22,14 @@
  * renders nothing — the agents room looks exactly as it did in v1.296.0.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, History, NotebookPen, Pencil } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { diffTexts, type DiffLine } from "@/lib/diff";
 import type { AgentFilesView, AgentFileRevisionText } from "@/lib/types";
 import { ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { timeAgo } from "@/lib/format";
 import { GHOST_BTN, QUIET_FIELD, ROW_BTN, SECTION_LABEL, SUB_LABEL, primaryBtn } from "./teamLook";
 
@@ -119,38 +120,56 @@ function RevisionRow({
     return () => clearTimeout(t);
   }, [armed]);
 
+  const viewBusyRef = useRef(false);
+  const restoringRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function view() {
+    if (viewBusyRef.current || viewBusy) return;
     if (shown) {
       setShown(null);
       return;
     }
+    viewBusyRef.current = true;
     setViewBusy(true);
     setError(null);
     try {
-      setShown(await get<AgentFileRevisionText>(base));
+      const next = await get<AgentFileRevisionText>(base);
+      if (mountedRef.current) setShown(next);
     } catch (err) {
-      setError(errText(err));
+      if (mountedRef.current) setError(errText(err));
     } finally {
-      setViewBusy(false);
+      viewBusyRef.current = false;
+      if (mountedRef.current) setViewBusy(false);
     }
   }
 
   async function restore() {
+    if (restoringRef.current || restoring) return;
     if (!armed) {
       setArmed(true);
       return;
     }
+    restoringRef.current = true;
     setRestoring(true);
     setError(null);
     try {
       await post(`${base}/restore`);
+      if (!mountedRef.current) return;
       setArmed(false);
       setShown(null);
       onRestored();
     } catch (err) {
-      setError(errText(err));
+      if (mountedRef.current) setError(errText(err));
     } finally {
-      setRestoring(false);
+      restoringRef.current = false;
+      if (mountedRef.current) setRestoring(false);
     }
   }
 
@@ -217,6 +236,21 @@ export function AgentFiles({ name }: { name: string }) {
   const [notesBusy, setNotesBusy] = useState(false);
   const [notesNote, setNotesNote] = useState<string | null>(null);
   const [notesError, setNotesError] = useState<string | null>(null);
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const lastServerNotesRef = useRef<string | null>(null);
+  const saveBusyRef = useRef(false);
+  const notesBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    lastServerNotesRef.current = null;
+  }, [name]);
 
   // Open: offered until the daemon says it has no such route.
   const [openSupported, setOpenSupported] = useState(true);
@@ -231,11 +265,25 @@ export function AgentFiles({ name }: { name: string }) {
     if (!editing) setDraft(serverInstructions);
   }, [serverInstructions, editing]);
   useEffect(() => {
-    setNotes(serverNotes);
-  }, [serverNotes]);
+    if (!data) return;
+    const prevServer = lastServerNotesRef.current;
+    const isDirty = prevServer !== null && notesRef.current !== prevServer;
+    lastServerNotesRef.current = serverNotes;
+    if (!isDirty) setNotes(serverNotes);
+  }, [data, serverNotes]);
 
-  // An older daemon (404) — or no answer yet — draws nothing at all.
+  // An older daemon (404) draws nothing; other initial load failures say so honestly.
   if (error && error.status === 404) return null;
+  if (error && !data) {
+    return (
+      <section data-testid={`files-${name}`} className="space-y-4 border-t hairline pt-4">
+        <div className="flex items-center gap-2 px-1">
+          <h3 className={SECTION_LABEL}>Folder</h3>
+        </div>
+        <LoadFailedLine thing="Folder" error={error} onRetry={reload} className="px-1 text-[12px] text-zinc-500" />
+      </section>
+    );
+  }
   if (!data) return null;
 
   const lines = serverInstructions.split(/\r?\n/);
@@ -243,7 +291,8 @@ export function AgentFiles({ name }: { name: string }) {
   const preview = clipped ? lines.slice(0, PREVIEW_LINES).join("\n") : serverInstructions;
 
   async function saveInstructions() {
-    if (saveBusy) return;
+    if (saveBusyRef.current || saveBusy) return;
+    saveBusyRef.current = true;
     setSaveBusy(true);
     setSaveError(null);
     setSaveNote(null);
@@ -251,30 +300,37 @@ export function AgentFiles({ name }: { name: string }) {
       const body: { text: string; reason?: string } = { text: draft };
       if (reason.trim()) body.reason = reason.trim();
       await put<AgentFilesView>(`${path}/instructions`, body);
+      if (!mountedRef.current) return;
       setEditing(false);
       setReason("");
       setSaveNote("Saved. The old text is kept in History.");
       reload();
     } catch (err) {
-      setSaveError(errText(err));
+      if (mountedRef.current) setSaveError(errText(err));
     } finally {
-      setSaveBusy(false);
+      saveBusyRef.current = false;
+      if (mountedRef.current) setSaveBusy(false);
     }
   }
 
   async function saveNotes() {
-    if (notesBusy) return;
+    if (notesBusyRef.current || notesBusy) return;
+    const savedText = notesRef.current;
+    notesBusyRef.current = true;
     setNotesBusy(true);
     setNotesError(null);
     setNotesNote(null);
     try {
-      await put<AgentFilesView>(`${path}/notes`, { text: notes });
+      await put<AgentFilesView>(`${path}/notes`, { text: savedText });
+      if (!mountedRef.current) return;
+      lastServerNotesRef.current = savedText;
       setNotesNote("Notebook saved.");
       reload();
     } catch (err) {
-      setNotesError(errText(err));
+      if (mountedRef.current) setNotesError(errText(err));
     } finally {
-      setNotesBusy(false);
+      notesBusyRef.current = false;
+      if (mountedRef.current) setNotesBusy(false);
     }
   }
 

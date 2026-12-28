@@ -24,6 +24,7 @@
 //    they do in chat.
 
 import { useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { get, API_BASE, ijToken } from "@/lib/api";
 import { ArtifactsRail } from "@/components/chat/ArtifactsRail";
@@ -187,6 +188,11 @@ export function SessionFiles({
   onResult?: (result: SessionResult) => void;
 }) {
   const [result, setResult] = useState<SessionResult | null>(null);
+  const [shownFor, setShownFor] = useState(sessionId);
+  if (shownFor !== sessionId) {
+    setShownFor(sessionId);
+    setResult(null);
+  }
   // The latest callback, read at answer time: a new function from the page
   // on each render must not restart the load below.
   const onResultRef = useRef(onResult);
@@ -194,12 +200,14 @@ export function SessionFiles({
 
   // The latest loader, so the visible-only repeat below can reach it.
   const loadRef = useRef<() => void>(() => {});
+  const seqRef = useRef(0);
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      const seq = ++seqRef.current;
       try {
-        const r = await get<SessionResult>(`/sessions/${sessionId}/result`);
-        if (alive) {
+        const r = await get<SessionResult>(`/sessions/${encodeURIComponent(sessionId)}/result`);
+        if (alive && seq === seqRef.current) {
           setResult(r);
           if (r) onResultRef.current?.(r);
         }
@@ -213,9 +221,17 @@ export function SessionFiles({
     loadRef.current = () => void load();
     return () => {
       alive = false;
+      seqRef.current += 1;
       loadRef.current = () => {};
     };
   }, [sessionId, active, reloadNonce]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    loadRef.current();
+  }, [epoch]);
   useVisibleInterval(() => loadRef.current(), 8000, active);
 
   if (!result?.found) return null;

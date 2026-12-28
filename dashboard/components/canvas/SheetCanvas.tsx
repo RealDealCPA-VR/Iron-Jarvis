@@ -40,6 +40,7 @@ import {
 } from "react";
 import { ExternalLink, Loader2, Sheet, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import {
   cellName,
@@ -144,37 +145,71 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   const [saving, setSaving] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [sheets, setSheets] = useState<string[]>([]);
+  const [selectedSheet, setSelectedSheet] = useState("");
   const [typeError, setTypeError] = useState<{ words: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const dragRef = useRef(false);
   const startRef = useRef<{ before: string; sha: string; sheet: string } | null>(null);
   const savingRef = useRef(false);
+  const restoringRef = useRef(false);
+  const openingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const versionSeqRef = useRef(0);
+  const requestedSheetRef = useRef("");
   const cancelRef = useRef(false);
   const typingRef = useRef<CellAt | null>(null);
   typingRef.current = typing;
   const pendingReloadRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      versionSeqRef.current += 1;
+    };
+  }, []);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const { compare, setCompare, comparing, compareAt } = useVersionCompare(path, listing, setError);
 
   const load = useCallback(
     async (sheet?: string) => {
+      const seq = ++loadSeqRef.current;
+      versionSeqRef.current += 1;
+      const targetSheet = sheet ?? "";
+      requestedSheetRef.current = targetSheet;
+      if (targetSheet) setSelectedSheet(targetSheet);
+      if (targetSheet && targetSheet !== sheetRef.current) {
+        setView(null);
+        setViewing(null);
+        setViewView(null);
+        setAnchor(null);
+        setFocus(null);
+      }
       setError("");
       try {
         const q = encodeURIComponent(path);
-        const s = sheet ? `&sheet=${encodeURIComponent(sheet)}` : "";
+        const s = targetSheet ? `&sheet=${encodeURIComponent(targetSheet)}` : "";
         const [got, l] = await Promise.all([
           get<unknown>(`/documents/sheet?path=${q}${s}`),
           get<CanvasListing>(`/documents/versions?path=${q}`).catch(() => null),
         ]);
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
         const v = asSheetView(got);
         if (!v) throw new Error(UNREADABLE);
         setView(v);
+        setSheets(v.sheets);
+        setSelectedSheet(v.sheet);
+        requestedSheetRef.current = v.sheet;
         setListing(l);
         setViewing(null);
         setViewView(null);
         setAnchor(null);
         setFocus(null);
       } catch (e) {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        if (targetSheet && targetSheet !== sheetRef.current) setView(null);
         setError(errorWords(e));
       }
     },
@@ -187,6 +222,19 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
 
   const sheetRef = useRef("");
   sheetRef.current = view?.sheet ?? "";
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const hasViewRef = useRef(false);
+  hasViewRef.current = view !== null;
+  const errorRef = useRef("");
+  errorRef.current = error;
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!hasViewRef.current && errorRef.current) {
+      void load(requestedSheetRef.current || undefined);
+    }
+  }, [epoch, load]);
   const shaRef = useRef("");
   shaRef.current = view?.sha256 ?? "";
   // The version list carries the file's sha256: the sheet itself is read
@@ -359,6 +407,7 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   }
 
   async function showVersion(i: number) {
+    const seq = ++versionSeqRef.current;
     const versions = Array.isArray(listing?.versions) ? listing.versions : [];
     const v = versions[i];
     setAnchor(null);
@@ -371,35 +420,43 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
     try {
       const s = view?.sheet ? `?sheet=${encodeURIComponent(view.sheet)}` : "";
       const got = asSheetView(await get<unknown>(`/documents/versions/${encodeURIComponent(v.id)}/sheet${s}`));
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
       if (!got) throw new Error(UNREADABLE);
       setViewView(got);
       setViewing(v);
     } catch (e) {
+      if (!mountedRef.current || seq !== versionSeqRef.current) return;
       setError(errorWords(e));
     }
   }
 
   async function restore(v: CanvasVersion | null) {
-    if (!v) return;
+    if (!v || restoringRef.current) return;
+    restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
+      if (!mountedRef.current) return;
       await load(sheetRef.current);
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setRestoring(false);
+      restoringRef.current = false;
+      if (mountedRef.current) setRestoring(false);
     }
   }
 
   async function openNative() {
+    if (openingRef.current) return;
+    openingRef.current = true;
     setOpening(true);
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      setError(errorWords(e));
+      if (mountedRef.current) setError(errorWords(e));
     } finally {
-      setOpening(false);
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }
 
@@ -444,16 +501,16 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
         onRestore={(v) => void restore(v)}
       />
 
-      {view && view.sheets.length > 1 && !viewing && (
+      {sheets.length > 1 && !viewing && (
         <label className="flex shrink-0 items-center gap-2 px-1 text-[12px] text-zinc-400">
           {SHEET_LABEL}
           <select
-            value={view.sheet}
+            value={selectedSheet || view?.sheet || sheets[0]}
             onChange={(e) => void load(e.target.value)}
             disabled={!!typing || saving}
             className="min-w-0 max-w-full rounded-md border border-white/[0.08] bg-ink-850 px-2 py-1 text-[12px] text-zinc-200"
           >
-            {view.sheets.map((s) => (
+            {sheets.map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>
@@ -472,7 +529,24 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
           {view.locked}
         </p>
       )}
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {!view ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void load(selectedSheet || undefined)}
+                className="underline underline-offset-2 hover:text-zinc-100"
+              >
+                Try again
+              </button>
+            </span>
+          ) : (
+            error
+          )}
+        </ErrorNote>
+      )}
       {typeError && (
         <div className="shrink-0 rounded-xl border border-tone-danger/30 bg-tone-danger/10 px-3 py-2 text-[12px] text-zinc-200" data-testid="sheet-type-error">
           <p>{typeError.words}</p>

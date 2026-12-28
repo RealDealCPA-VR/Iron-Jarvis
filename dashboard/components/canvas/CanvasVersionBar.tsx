@@ -15,7 +15,7 @@
  * - Light on the PC: nothing here runs on a timer; it reads when pressed.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { get } from "@/lib/api";
 import { diffLines, type DiffLine } from "@/lib/diff";
@@ -48,7 +48,24 @@ export function versionPlace(listing: CanvasListing | null, viewing: CanvasVersi
 export function useVersionCompare(path: string, listing: CanvasListing | null, onError: (words: string) => void) {
   const [compare, setCompare] = useState<CompareState | null>(null);
   const [comparing, setComparing] = useState(false);
+  const mountedRef = useRef(true);
+  const comparingRef = useRef(false);
+  const seqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    seqRef.current += 1;
+    comparingRef.current = false;
+    setComparing(false);
+    setCompare(null);
+  }, [path]);
   async function compareAt(i: number | "now") {
+    if (comparingRef.current) return;
     const vs = Array.isArray(listing?.versions) ? listing.versions : [];
     const read = (v: CanvasVersion) => get<CanvasLines>(`/documents/versions/${encodeURIComponent(v.id)}/lines`);
     const show = (title: string, a: CanvasLines, b: CanvasLines) => {
@@ -56,6 +73,8 @@ export function useVersionCompare(path: string, listing: CanvasListing | null, o
       const other = !(a.unread && b.unread && a.unread === b.unread);
       setCompare({ title, lines: diffLines(a.lines, b.lines), cut: cutAt.length ? Math.min(...cutAt) : 0, other });
     };
+    const seq = ++seqRef.current;
+    comparingRef.current = true;
     setComparing(true);
     try {
       if (i === "now") {
@@ -65,18 +84,23 @@ export function useVersionCompare(path: string, listing: CanvasListing | null, o
           read(last),
           get<CanvasLines>(`/documents/lines?path=${encodeURIComponent(path)}`),
         ]);
+        if (!mountedRef.current || seq !== seqRef.current) return;
         show(compareTitle("now", last.n), before, now);
       } else {
         const v = vs[i];
         const prev = vs[i - 1];
         if (!v || !prev) return;
         const [a, b] = await Promise.all([read(prev), read(v)]);
+        if (!mountedRef.current || seq !== seqRef.current) return;
         show(compareTitle(v.n, prev.n), a, b);
       }
     } catch (e) {
-      onError(errorWords(e));
+      if (mountedRef.current && seq === seqRef.current) onError(errorWords(e));
     } finally {
-      setComparing(false);
+      if (seq === seqRef.current) {
+        comparingRef.current = false;
+        if (mountedRef.current) setComparing(false);
+      }
     }
   }
   return { compare, setCompare, comparing, compareAt };

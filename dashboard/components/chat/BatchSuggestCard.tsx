@@ -126,15 +126,28 @@ export function BatchSuggestCard({
   const [done, setDone] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const startedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const runSeqRef = useRef(0);
 
   const folder = preview?.folder ?? "";
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
   const progress = useMemo(() => batchProgressFor(events, folder), [events, folder]);
   const latest = progress.at(-1);
   const failedSoFar = progress.filter((p) => p.status === "failed").length;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current += 1;
+    };
+  }, []);
+
   // A folder swap retires the previous run's state: the card must never show
   // one folder's progress under another folder's numbers.
   useEffect(() => {
+    runSeqRef.current += 1;
     setRunning(false);
     setDone(null);
     setError(null);
@@ -145,6 +158,8 @@ export function BatchSuggestCard({
 
   async function run() {
     if (startedRef.current) return; // one click, one batch
+    const targetFolder = preview!.folder;
+    const seq = ++runSeqRef.current;
     startedRef.current = true;
     setRunning(true);
     setError(null);
@@ -154,7 +169,7 @@ export function BatchSuggestCard({
         report: Record<string, unknown>;
         created_paths: string[];
       }>("/documents/batch", {
-        folder: preview!.folder,
+        folder: targetFolder,
         // Read at the press, so the sheet covers what is in the box NOW.
         instructions: (getInstructions?.() ?? instructions ?? "").trim(),
         output: "xlsx",
@@ -166,15 +181,17 @@ export function BatchSuggestCard({
         local_only: localOnly,
         thread_id: getThreadId?.() || "",
       });
+      if (!mountedRef.current || folderRef.current !== targetFolder || seq !== runSeqRef.current) return;
       const made = res.created_paths || [];
       setDone(made);
       onDone?.(made, res.report || {});
     } catch (e) {
+      if (!mountedRef.current || folderRef.current !== targetFolder || seq !== runSeqRef.current) return;
       // An honest failure, and the card stays so it can be retried.
       setError(e instanceof ApiError ? e.message : String(e));
       startedRef.current = false;
     } finally {
-      setRunning(false);
+      if (mountedRef.current && seq === runSeqRef.current) setRunning(false);
     }
   }
 
@@ -192,14 +209,14 @@ export function BatchSuggestCard({
             <p className="text-[13px] leading-snug text-zinc-200">
               <CheckCircle2 size={13} className="mr-1 inline text-tone-success" />
               {done.length > 0
-                ? `Summary sheet made from ${noun} — it's in this chat's files.`
+                ? `Summary sheet made from ${noun}. It's in this chat's files.`
                 : `Read ${noun}, but no sheet was written.`}
             </p>
           ) : (
             <>
               <p className="text-[13px] leading-snug text-zinc-200">
                 This folder has {noun}. I can read them all and make one summary
-                sheet — {estimateWords(preview.estimate_calls)}.
+                sheet ({estimateWords(preview.estimate_calls)}).
               </p>
               {preview.truncated && (
                 <p className="mt-0.5 text-[12px] leading-snug text-tone-warn">
@@ -216,7 +233,7 @@ export function BatchSuggestCard({
                 >
                   {preview.skipped.length} item
                   {preview.skipped.length === 1 ? "" : "s"} in the folder can&apos;t be
-                  read as documents — they&apos;ll be named in the sheet, not skipped
+                  read as documents. They&apos;ll be named in the sheet, not skipped
                   silently.
                 </p>
               )}

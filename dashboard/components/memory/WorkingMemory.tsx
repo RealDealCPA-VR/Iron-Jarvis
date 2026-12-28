@@ -4,7 +4,7 @@
 // store (session/project/user) agents read mid-run. Moved verbatim from the
 // old app/memory/page.tsx body — search UI + scored results table.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search, BrainCircuit } from "lucide-react";
 import { get, ApiError } from "@/lib/api";
 import type { MemoryResult } from "@/lib/types";
@@ -20,10 +20,20 @@ export function WorkingMemory() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   async function search(e: React.FormEvent) {
     e.preventDefault();
     if (!q.trim()) return;
+    const seq = ++seqRef.current;
     setBusy(true);
     setError(null);
     setOffline(false);
@@ -31,13 +41,14 @@ export function WorkingMemory() {
       const data = await get<{ results: MemoryResult[] }>(
         `/memory/search?q=${encodeURIComponent(q.trim())}&k=${k}`,
       );
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setResults(data.results);
     } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (err instanceof ApiError && err.status === 0) setOffline(true);
       else setError(err instanceof ApiError ? err.message : String(err));
-      setResults(null);
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === seqRef.current) setBusy(false);
     }
   }
 
@@ -117,7 +128,7 @@ export function WorkingMemory() {
       <Reveal>
         <Card title="Results" icon={<BrainCircuit size={15} />}>
           {results === null ? (
-            <Empty icon={<Search size={22} />}>Run a search to see results.</Empty>
+            error || offline ? null : <Empty icon={<Search size={22} />}>Run a search to see results.</Empty>
           ) : results.length === 0 ? (
             <Empty>No matches.</Empty>
           ) : (

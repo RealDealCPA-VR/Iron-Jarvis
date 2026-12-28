@@ -423,6 +423,14 @@ export function StartComposer({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [piConfigOpen, setPiConfigOpen] = useState(false);
   // v1.412.0 review: a refusal about one choice is said on THAT chip (the
@@ -754,11 +762,12 @@ export function StartComposer({
         ...atFilesRef.current.map((f) => f.path),
       ]),
     );
-    if (!tool || unavailable || (!words && !files.length) || busy) return;
+    if (!tool || unavailable || (!words && !files.length) || busy || busyRef.current) return;
     if (accountMissing) {
       if (!noAccount) setAccountOpen(true);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setFolderProblem(null);
@@ -775,6 +784,7 @@ export function StartComposer({
         ...(title ? { title } : {}),
         ...(canBranch && onBranch ? { branch: true } : {}),
       });
+      if (!mountedRef.current) return;
       const made = decodeCodeSession(raw);
       if (!made) throw new Error("The session could not be made.");
       keep(LAST_TOOL_KEY, tool.id);
@@ -788,6 +798,8 @@ export function StartComposer({
       }
       onStarted(made, words, files);
     } catch (e) {
+      busyRef.current = false;
+      if (!mountedRef.current) return;
       const words2 = errorWords(e, "The session could not be made.");
       // v1.412.0 review: each refusal on the chip it is about — the daemon
       // names it (`field`); one it does not name is said under the composer.

@@ -15,7 +15,7 @@
 // errors surfaced verbatim, and a whole-section 404 -> the card is absent
 // (an older daemon simply doesn't have these routes yet).
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -26,7 +26,9 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card, ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 
 type ProposalKind = "duplicate" | "stale" | "contradiction" | "merge";
 
@@ -164,6 +166,7 @@ export function MemoryReview() {
   const [absent, setAbsent] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
   const [running, setRunning] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -171,21 +174,42 @@ export function MemoryReview() {
     null,
   );
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const failedRef = useRef(false);
+  const overviewRef = useRef<ReviewOverview | null>(null);
+  overviewRef.current = overview;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const body = await get<ReviewOverview>("/memory/review");
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      failedRef.current = false;
       setOverview(body);
       setAbsent(false);
+      setLoadError(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        failedRef.current = false;
         setAbsent(true);
+        setLoadError(null);
         return;
       }
+      failedRef.current = true;
       // A live daemon that errors is worth saying out loud; a dead one isn't
       // (status 0 = the app is simply not running, every page shows that once).
       if (err instanceof ApiError && err.status !== 0) {
         setError(err.message);
+        if (!overviewRef.current) setLoadError({ status: err.status, message: err.message });
       }
     }
   }, []);
@@ -193,6 +217,14 @@ export function MemoryReview() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current && !overviewRef.current) void refresh();
+  }, [epoch, refresh]);
 
   /** POST /memory/review/run — a 400 (no model connected) shows its detail. */
   async function reviewNow() {
@@ -297,7 +329,15 @@ export function MemoryReview() {
     }
   }
 
-  if (absent || !overview) return null;
+  if (absent) return null;
+  if (!overview) {
+    if (!loadError) return null;
+    return (
+      <Card title="Memory housekeeping" icon={<Sparkles size={15} />}>
+        <LoadFailedLine thing="Memory housekeeping" error={loadError} onRetry={() => void refresh()} />
+      </Card>
+    );
+  }
 
   const pending = (overview.proposals ?? []).filter((p) => p.status === "pending");
   const stewardStats = overview.steward?.stats ?? {};

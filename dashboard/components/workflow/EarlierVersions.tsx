@@ -8,10 +8,11 @@
 // The daemon checks the steps first (the one save check) and its refusal is
 // shown in its own words.
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { History } from "lucide-react";
 import { get, post, ApiError } from "@/lib/api";
 import { LoaderInline } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { WF_GHOST_SM } from "./calm";
 
 export interface WorkflowVersion {
@@ -52,17 +53,34 @@ export function EarlierVersions({
 }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<WorkflowVersion[] | null>(null);
+  const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState<string>("");
   const [said, setSaid] = useState<string>("");
   const [refused, setRefused] = useState<string>("");
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoadError(null);
+    setRefused("");
     try {
       const r = await get<{ versions?: WorkflowVersion[] }>(`/workflows/${encodeURIComponent(name)}/versions`);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setList(Array.isArray(r.versions) ? r.versions : []);
     } catch (e) {
-      setRefused(e instanceof ApiError ? e.message : String(e));
-      setList([]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      const err = e instanceof ApiError ? e : new ApiError(e instanceof Error ? e.message : String(e), 0);
+      setLoadError(err);
+      setRefused(err.message);
     }
   }, [name]);
 
@@ -71,11 +89,14 @@ export function EarlierVersions({
     setOpen(next);
     setSaid("");
     setRefused("");
+    setLoadError(null);
     if (next) void load();
   }, [open, load]);
 
   const putBack = useCallback(
     async (v: WorkflowVersion) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusy(v.id);
       setSaid("");
       setRefused("");
@@ -84,6 +105,7 @@ export function EarlierVersions({
           `/workflows/${encodeURIComponent(name)}/versions/${encodeURIComponent(v.id)}/restore`,
           {},
         );
+        if (!mountedRef.current) return;
         // Final check: a version the same as the workflow now changes nothing
         // and keeps no version, so the daemon's own sentence says so.
         setSaid(
@@ -92,12 +114,13 @@ export function EarlierVersions({
             : putBackWords(versionWhen(v.replaced_at)),
         );
         await load();
-        onPutBack();
+        if (mountedRef.current) onPutBack();
       } catch (e) {
         // The daemon's own sentence (the save check's words, or "no such version").
-        setRefused(e instanceof ApiError ? e.message : String(e));
+        if (mountedRef.current) setRefused(e instanceof ApiError ? e.message : String(e));
       } finally {
-        setBusy("");
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
       }
     },
     [name, load, onPutBack],
@@ -118,7 +141,14 @@ export function EarlierVersions({
       </button>
       {open ? (
         <div className="mt-1 space-y-1 pl-1">
-          {list === null ? (
+          {loadError && list === null ? (
+            <LoadFailedLine
+              thing="Earlier versions"
+              error={loadError}
+              onRetry={() => void load()}
+              className="text-[12px] text-zinc-500"
+            />
+          ) : list === null ? (
             <LoaderInline label="Reading…" />
           ) : list.length === 0 ? (
             <p className="text-[12px] text-zinc-500">It has no earlier version.</p>
