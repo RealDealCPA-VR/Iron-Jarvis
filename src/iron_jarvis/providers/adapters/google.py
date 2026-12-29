@@ -29,6 +29,23 @@ from .base import (
 from ..reasoning import budget_tokens
 
 _BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+#: C19-B12 (P1): Strict Gemini model-ID regex to block URL path/query/fragment injection.
+_GOOGLE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _validated_google_model(raw_model: Any) -> str:
+    """Normalize (strip optional single ``models/`` prefix) and validate a
+    Gemini model identifier against URL path/query/fragment injection (C19-B12)."""
+    m = str(raw_model or "").strip()
+    if m.startswith("models/"):
+        m = m[len("models/"):]
+    if not m or ".." in m or not _GOOGLE_MODEL_ID_RE.match(m):
+        raise ProviderError(
+            "google: invalid model identifier",
+            status_code=400,
+            transient=False,
+        )
+    return m
 
 #: ``candidates[].finishReason`` values that mean the model produced NO answer
 #: because the request/response was REFUSED or filtered — not a completion.
@@ -276,7 +293,7 @@ class GoogleAdapter(LLMAdapter):
         return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
     def _url(self) -> str:
-        return f"{_BASE}/{self.model}:generateContent"
+        return f"{_BASE}/{_validated_google_model(self.model)}:generateContent"
 
     # -- request shaping ----------------------------------------------------
     @staticmethod
@@ -593,13 +610,26 @@ class GoogleAdapter(LLMAdapter):
             # Typed error (status + Retry-After) so the router classifies
             # transient (429/5xx) vs permanent (4xx) by status, not by string.
             raise provider_error_from_response("google", resp, detail)
-        return self._parse(resp.json())
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            from ...detections.redact import mask as redact_mask
+
+            raw_snippet = (getattr(resp, "text", "") or "").strip().replace("\n", " ")[:200]
+            snippet = redact_mask(scrub_sent_credentials(raw_snippet, resp))
+            raise ProviderError(
+                f"google: non-JSON HTTP {status} response"
+                + (f": {snippet}" if snippet else ""),
+                status_code=502,
+                transient=True,
+            ) from exc
+        return self._parse(payload)
 
     # -- streaming (FX-01) --------------------------------------------------
     def _stream_url(self) -> str:
         # SSE variant of generateContent: incremental GenerateContentResponse
         # chunks, one per ``data:`` line, terminated by the stream closing.
-        return f"{_BASE}/{self.model}:streamGenerateContent?alt=sse"
+        return f"{_BASE}/{_validated_google_model(self.model)}:streamGenerateContent?alt=sse"
 
     async def stream(
         self,

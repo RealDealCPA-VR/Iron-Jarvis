@@ -34,6 +34,7 @@ import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -479,21 +480,98 @@ def live_dir(home: "str | Path", part: str) -> Path:
     return d
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _safe_remove_dir(target: Path, root_res: Path, *, _depth: int = 0) -> bool:
+    """Remove *target* only when it is a real directory strictly inside
+    *root_res*, never descending into symlinks or Windows NTFS junctions (C19-B6)."""
+    if _depth > 64 or _is_link_or_junction(target):
+        return False
+    try:
+        res = target.resolve()
+        res.relative_to(root_res)
+    except (OSError, ValueError):
+        return False
+    if res == root_res:
+        return False
+    try:
+        with os.scandir(target) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    ok = True
+    for entry in entries:
+        ep = Path(entry.path)
+        if _is_link_or_junction(ep):
+            ok = False
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if not _safe_remove_dir(ep, root_res, _depth=_depth + 1):
+                    ok = False
+            else:
+                ep.unlink()
+        except OSError:
+            ok = False
+    if not ok:
+        return False
+    try:
+        target.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def sweep(home: "str | Path") -> None:
     """Remove undo records older than 30 days and the copies of decks kept
     before a removal older than 14 days (32-b). BLOCKING; never raises."""
     now = time.time()
+    home_p = Path(home)
+    try:
+        home_res = home_p.resolve()
+    except OSError:
+        return
+    live_root = home_p / DIRNAME
+    if _is_link_or_junction(live_root):
+        return
     for part, keep_s in (("undo", UNDO_KEEP_DAYS * 86400), ("copies", COPY_KEEP_DAYS * 86400)):
+        part_dir = live_root / part
+        if _is_link_or_junction(part_dir):
+            continue
         try:
-            for f in (Path(home) / DIRNAME / part).iterdir():
+            part_res = part_dir.resolve()
+            part_res.relative_to(home_res)
+        except (OSError, ValueError):
+            continue
+        try:
+            for f in part_dir.iterdir():
                 try:
-                    if now - f.stat().st_mtime <= keep_s:
+                    if _is_link_or_junction(f):
                         continue
-                    if f.is_dir():
-                        shutil.rmtree(f, ignore_errors=True)
+                    f_res = f.resolve()
+                    f_res.relative_to(part_res)
+                    if f_res == part_res:
+                        continue
+                    st = os.lstat(f)
+                    if now - st.st_mtime <= keep_s:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        _safe_remove_dir(f, part_res)
                     else:
                         f.unlink()
-                except OSError:
+                except (OSError, ValueError):
                     continue
         except OSError:
             continue

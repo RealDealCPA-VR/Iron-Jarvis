@@ -615,6 +615,62 @@ def copy_folder_name() -> str:
     return COPY_FOLDER if uid is None else f"{COPY_FOLDER}-u{uid}"
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _safe_remove_dir(target: Path, root_res: Path, *, _depth: int = 0) -> bool:
+    """Remove *target* only when it is a real directory strictly inside
+    *root_res*, never descending into symlinks or Windows NTFS junctions (C19-B6)."""
+    import stat
+
+    if _depth > 64 or _is_link_or_junction(target):
+        return False
+    try:
+        res = target.resolve()
+        res.relative_to(root_res)
+    except (OSError, ValueError):
+        return False
+    if res == root_res:
+        return False
+    try:
+        with os.scandir(target) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    ok = True
+    for entry in entries:
+        ep = Path(entry.path)
+        if _is_link_or_junction(ep):
+            ok = False
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if not _safe_remove_dir(ep, root_res, _depth=_depth + 1):
+                    ok = False
+            else:
+                ep.unlink()
+        except OSError:
+            ok = False
+    if not ok:
+        return False
+    try:
+        target.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def _copy_root() -> str:
     """:func:`copy_folder_name` in the system's temp folder, made when
     missing. Where the temp folder is shared, the folder is made for this
@@ -627,6 +683,8 @@ def _copy_root() -> str:
     root = os.path.join(tempfile.gettempdir(), copy_folder_name())
     uid = _account()
     os.makedirs(root, mode=0o700, exist_ok=True)
+    if _is_link_or_junction(Path(root)):
+        raise PermissionError(f"{root} is a link or junction, not a safe copy folder")
     if uid is not None:
         st = os.lstat(root)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
@@ -655,7 +713,7 @@ def _sweep_copies(*, now: "float | None" = None) -> int:
     :data:`STALE_COPY_SECONDS`: one a write could not remove when it was
     done. At most once every :data:`COPY_SWEEP_EVERY` seconds. Returns how
     many were removed. Never raises."""
-    import shutil
+    import stat
     import time
 
     clock = time.time() if now is None else now
@@ -665,15 +723,23 @@ def _sweep_copies(*, now: "float | None" = None) -> int:
         _last_sweep[0] = clock
     removed = 0
     try:
-        with os.scandir(_copy_root()) as entries:
+        copy_root = Path(_copy_root())
+        if _is_link_or_junction(copy_root):
+            return 0
+        root_res = copy_root.resolve()
+        with os.scandir(copy_root) as entries:
             for e in entries:
                 try:
-                    if not e.name.startswith(COPY_PREFIX) or not e.is_dir(follow_symlinks=False):
+                    ep = Path(e.path)
+                    if not e.name.startswith(COPY_PREFIX) or _is_link_or_junction(ep):
                         continue
-                    if clock - e.stat(follow_symlinks=False).st_mtime < STALE_COPY_SECONDS:
+                    st = e.stat(follow_symlinks=False)
+                    if not stat.S_ISDIR(st.st_mode):
                         continue
-                    shutil.rmtree(e.path)
-                    removed += 1
+                    if clock - st.st_mtime < STALE_COPY_SECONDS:
+                        continue
+                    if _safe_remove_dir(ep, root_res):
+                        removed += 1
                 except OSError:
                     continue  # still held: the next sweep tries again
     except OSError:

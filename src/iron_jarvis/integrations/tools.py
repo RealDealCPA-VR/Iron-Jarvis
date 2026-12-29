@@ -43,7 +43,7 @@ class IntegrationListTool(Tool):
         self._resolver = secret_resolver
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        status = self._registry.list_status()
+        status = await asyncio.to_thread(self._registry.list_status)
         lines = [
             f"{s['id']} ({s['kind']}) enabled={s['enabled']} configured={s['configured']}"
             for s in status
@@ -109,6 +109,9 @@ def _ip_stays_local(ip: Any) -> bool:
         ipv4_compat = ipaddress.IPv6Network("::/96")
         siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
         nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
+        nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
+        if ip in nat64_local:
+            return False
         embedded: list[ipaddress.IPv4Address] = []
         if ip.ipv4_mapped is not None:
             embedded.append(ip.ipv4_mapped)
@@ -169,6 +172,16 @@ def _url_stays_on_local_network(url: str) -> bool:
         or _is_always_blocked_hostname(host)
     ):
         return False
+    labels = host.split(".")
+    if any(lbl in ("metadata", "instance-data") for lbl in labels):
+        return False
+    if len(labels) > 4:
+        try:
+            prefix_ip = ipaddress.IPv4Address(".".join(labels[:4]))
+        except ValueError:
+            prefix_ip = None
+        if prefix_ip is not None and not _ip_stays_local(prefix_ip):
+            return False
     if host == "localhost" or host.endswith(
         (".localhost", ".local", ".lan", ".home.arpa", ".internal", ".ts.net")
     ):

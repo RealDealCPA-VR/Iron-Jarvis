@@ -35,6 +35,7 @@ import datetime as _dt
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -309,26 +310,90 @@ _STALE_WORK_S = max(600, 2 * DOC_CONVERT_TIMEOUT_S)
 _ACTIVE: set[str] = set()
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _safe_remove_dir(target: Path, root_res: Path, *, _depth: int = 0) -> bool:
+    """Remove *target* only when it is a real directory strictly inside
+    *root_res*, never descending into symlinks or Windows NTFS junctions (C19-B6)."""
+    if _depth > 64 or _is_link_or_junction(target):
+        return False
+    try:
+        res = target.resolve()
+        res.relative_to(root_res)
+    except (OSError, ValueError):
+        return False
+    if res == root_res:
+        return False
+    try:
+        with os.scandir(target) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    ok = True
+    for entry in entries:
+        ep = Path(entry.path)
+        if _is_link_or_junction(ep):
+            ok = False
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if not _safe_remove_dir(ep, root_res, _depth=_depth + 1):
+                    ok = False
+            else:
+                ep.unlink()
+        except OSError:
+            ok = False
+    if not ok:
+        return False
+    try:
+        target.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def _sweep(base: Path, *, now: float) -> None:
     """Remove what earlier versions and crashed reads left in *base*: every
     loose ``.docx`` (the old forever-cache) and any stale work folder. Never
     raises; a file Word still holds is tried again next time."""
+    if _is_link_or_junction(base):
+        return
     try:
+        base_res = base.resolve()
         entries = list(base.iterdir())
     except OSError:
         return
     for entry in entries:
         try:
-            if entry.is_file() and entry.suffix.lower() == ".docx":
+            if _is_link_or_junction(entry):
+                continue
+            entry_res = entry.resolve()
+            entry_res.relative_to(base_res)
+            if entry_res == base_res:
+                continue
+            st = os.lstat(entry)
+            if stat.S_ISREG(st.st_mode) and entry.suffix.lower() == ".docx":
                 entry.unlink()
             elif (
-                entry.is_dir()
+                stat.S_ISDIR(st.st_mode)
                 and entry.name.startswith("read-")
                 and str(entry) not in _ACTIVE
-                and now - entry.stat().st_mtime > _STALE_WORK_S
+                and now - st.st_mtime > _STALE_WORK_S
             ):
-                shutil.rmtree(entry, ignore_errors=True)
-        except OSError:
+                _safe_remove_dir(entry, base_res)
+        except (OSError, ValueError):
             continue
 
 

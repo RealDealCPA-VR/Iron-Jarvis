@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -585,6 +586,19 @@ def _restore_locked(engine: Any, home: "str | Path", v: DocVersion, target: Path
     return {"restored": v.n, "version": _row(row) if row else None, "path": str(target)}
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def sweep(engine: Any, home: "str | Path", *, path: "str | Path | None" = None) -> int:
     """D-34.1: drop versions past the newest 50 of a document, and versions
     older than 30 days, never a document's newest. One document (*path*) or
@@ -615,19 +629,35 @@ def sweep(engine: Any, home: "str | Path", *, path: "str | Path | None" = None) 
                         gone.append(r)
             for r in gone:
                 try:
-                    Path(r.copy_path).unlink(missing_ok=True)
+                    cp = Path(r.copy_path)
+                    if not _is_link_or_junction(cp):
+                        cp.unlink(missing_ok=True)
                 except OSError:
                     continue  # kept until the copy can go
                 s.delete(r)
                 removed += 1
             s.commit()
-        root = Path(home) / DIRNAME
-        if root.is_dir():
+        home_p = Path(home)
+        root = home_p / DIRNAME
+        if not _is_link_or_junction(root) and root.is_dir():
+            home_res = home_p.resolve()
+            root_res = root.resolve()
+            try:
+                root_res.relative_to(home_res)
+            except ValueError:
+                return removed
             for folder in root.iterdir():
                 try:
-                    if folder.is_dir() and not any(folder.iterdir()):
-                        shutil.rmtree(folder, ignore_errors=True)
-                except OSError:
+                    if _is_link_or_junction(folder):
+                        continue
+                    folder_res = folder.resolve()
+                    folder_res.relative_to(root_res)
+                    if folder_res == root_res:
+                        continue
+                    st = os.lstat(folder)
+                    if stat.S_ISDIR(st.st_mode) and not any(folder.iterdir()):
+                        folder.rmdir()
+                except (OSError, ValueError):
                     continue
     except Exception:  # noqa: BLE001 — a tidy-up never fails a change
         log.warning("the document versions could not be tidied", exc_info=True)

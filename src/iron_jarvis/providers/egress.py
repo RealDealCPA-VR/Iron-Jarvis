@@ -207,16 +207,21 @@ _IMDS_IPS: frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address] = frozenset(
     ipaddress.IPv4Address("100.100.100.200"),
     ipaddress.IPv6Address("fd00:ec2::254"),
 })
+_IMDS_V4_NET = ipaddress.IPv4Network("169.254.169.0/24")
 _UNSPEC_V6 = ipaddress.IPv6Address("::")
 _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
 _SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+_IMDS_HOST_LABELS: frozenset[str] = frozenset({"metadata", "instance-data"})
 
 
 def _is_imds_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """True if *ip* (or any IPv6-transition embedded IPv4 inside it) is a cloud
-    metadata endpoint."""
+    metadata endpoint or RFC 8215 NAT64 local prefix (C16-B4, C19-B5)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_LOCAL_NET:
+        return True
     candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
@@ -229,9 +234,37 @@ def _is_imds_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
             (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
             or ip in _SIIT_NET
             or ip in _NAT64_WK_NET
+            or ip in _NAT64_LOCAL_NET
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    return any(cand in _IMDS_IPS for cand in candidates)
+    return any(
+        cand in _IMDS_IPS
+        or (isinstance(cand, ipaddress.IPv4Address) and cand in _IMDS_V4_NET)
+        for cand in candidates
+    )
+
+
+def _is_imds_hostname(host: str) -> bool:
+    """True for cloud metadata hostnames including ``metadata.*``,
+    ``instance-data.*``, or link-local/IMDS IP prefixes under private suffixes
+    like ``169.254.169.254.local`` (C19-B5)."""
+    if (
+        host in _IMDS_HOSTS
+        or host == "ipv6-literal.net"
+        or host.endswith(_IMDS_SUFFIXES)
+    ):
+        return True
+    labels = host.split(".")
+    if any(lbl in _IMDS_HOST_LABELS for lbl in labels):
+        return True
+    if len(labels) > 4:
+        try:
+            prefix_ip = ipaddress.IPv4Address(".".join(labels[:4]))
+        except ValueError:
+            prefix_ip = None
+        if prefix_ip is not None and (prefix_ip.is_link_local or _is_imds_ip(prefix_ip)):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -253,11 +286,7 @@ def private_host(url: str) -> bool:
         host = (urlsplit(raw).hostname or "").strip().lower().rstrip(".")
         if not host:
             return False
-        if (
-            host in _IMDS_HOSTS
-            or host == "ipv6-literal.net"
-            or host.endswith(_IMDS_SUFFIXES)
-        ):
+        if _is_imds_hostname(host):
             return False
         if ":" in host:
             # An IPv6 zone id (fe80::1%eth0). ONLY there: in a NAME a "%" is

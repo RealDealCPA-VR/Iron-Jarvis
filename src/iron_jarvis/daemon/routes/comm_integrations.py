@@ -90,16 +90,22 @@ _METADATA_HOSTNAMES = frozenset({
     "169.254.169.254",
     "169.254.170.2",
     "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 _IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 _UNSPEC_V6 = ipaddress.IPv6Address("::")
 _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
 _SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
 _THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
 _CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+#: C19-B2 (P0): Iron Jarvis daemon / dashboard / proxy loopback control ports
+#: that integrations may never target even when ``allow_internal=True``.
+_DAEMON_LOOPBACK_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
 
 
 def _ip_candidates(
@@ -120,6 +126,7 @@ def _ip_candidates(
             (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
             or ip in _SIIT_NET
             or ip in _NAT64_WK_NET
+            or ip in _NAT64_LOCAL_NET
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return candidates
@@ -199,14 +206,34 @@ def _is_always_blocked_host(host: str) -> bool:
             cand.is_link_local
             or cand.is_multicast
             or cand.is_unspecified
+            or (cand.is_reserved and not cand.is_loopback)
             or cand == _IMDS_V6
+            or cand == _ALIBABA_IMDS_V4
+            or (isinstance(cand, ipaddress.IPv6Address) and cand in _NAT64_LOCAL_NET)
             or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4)
         ):
             return True
     return False
 
 
-def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str:
+def _is_loopback_host(host: str) -> bool:
+    h = host.strip().rstrip(".").lower()
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    return any(cand.is_loopback for cand in _ip_candidates(ip))
+
+
+def _integration_base_url_problem(
+    base_url: Any,
+    *,
+    allow_internal: bool,
+    blocked_loopback_ports: frozenset[int] | set[int] = _DAEMON_LOOPBACK_PORTS,
+) -> str:
     """Validate an integration's ``base_url`` syntactically and against SSRF /
     cloud metadata hosts without making live DNS queries at save time."""
     if not isinstance(base_url, str):
@@ -216,16 +243,20 @@ def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str
         return INTEGRATION_URL_INVALID
     try:
         parts = urlsplit(raw)
-        _ = parts.port
+        port = parts.port
         host = parts.hostname
     except ValueError:
         return INTEGRATION_URL_INVALID
-    if (parts.scheme or "").lower() not in ("http", "https") or not host:
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https") or not host:
         return INTEGRATION_URL_INVALID
     if parts.username is not None or parts.password is not None or "@" in (parts.netloc or ""):
         return INTEGRATION_URL_INVALID
     h = host.strip().rstrip(".").lower()
     if _is_always_blocked_host(h):
+        return INTEGRATION_URL_BLOCKED
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    if _is_loopback_host(h) and eff_port in blocked_loopback_ports:
         return INTEGRATION_URL_BLOCKED
     if allow_internal:
         return ""
@@ -349,7 +380,17 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=NAME_REQUIRED)
         if not (body.base_url or "").strip():
             raise HTTPException(status_code=400, detail=ADDRESS_REQUIRED)
-        url_problem = _integration_base_url_problem(body.base_url, allow_internal=True)
+        daemon_port = getattr(getattr(d.platform, "config", None), "port", None)
+        blocked_ports = (
+            _DAEMON_LOOPBACK_PORTS | {int(daemon_port)}
+            if isinstance(daemon_port, int) and daemon_port > 0
+            else _DAEMON_LOOPBACK_PORTS
+        )
+        url_problem = _integration_base_url_problem(
+            body.base_url,
+            allow_internal=True,
+            blocked_loopback_ports=blocked_ports,
+        )
         if url_problem:
             raise HTTPException(status_code=400, detail=url_problem)
         problem = auth_problem(body.auth_kind, body.auth_header, body.auth_user)
@@ -427,8 +468,16 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=ALLOW_INTERNAL_ESCALATION_REFUSED)
         if "base_url" in sent or "base_url" in merged:
             if not ("base_url" in sent and sent.get("base_url") is None and "base_url" not in merged):
+                daemon_port = getattr(getattr(d.platform, "config", None), "port", None)
+                blocked_ports = (
+                    _DAEMON_LOOPBACK_PORTS | {int(daemon_port)}
+                    if isinstance(daemon_port, int) and daemon_port > 0
+                    else _DAEMON_LOOPBACK_PORTS
+                )
                 url_problem = _integration_base_url_problem(
-                    merged.get("base_url"), allow_internal=_parse_bool(merged.get("allow_internal"))
+                    merged.get("base_url"),
+                    allow_internal=_parse_bool(merged.get("allow_internal")),
+                    blocked_loopback_ports=blocked_ports,
                 )
                 if url_problem:
                     raise HTTPException(status_code=400, detail=url_problem)
@@ -485,8 +534,16 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         ):
             return {"ok": False, "detail": AUTH_SECRET_NOT_ALLOWED}
         if stored.get("base_url"):
+            daemon_port = getattr(getattr(d.platform, "config", None), "port", None)
+            blocked_ports = (
+                _DAEMON_LOOPBACK_PORTS | {int(daemon_port)}
+                if isinstance(daemon_port, int) and daemon_port > 0
+                else _DAEMON_LOOPBACK_PORTS
+            )
             url_problem = _integration_base_url_problem(
-                stored.get("base_url"), allow_internal=_parse_bool(stored.get("allow_internal"))
+                stored.get("base_url"),
+                allow_internal=_parse_bool(stored.get("allow_internal")),
+                blocked_loopback_ports=blocked_ports,
             )
             if url_problem:
                 return {"ok": False, "detail": url_problem}

@@ -108,7 +108,14 @@ def probe_google_key(
         )
     if status == 429:
         return True, "google reachable (rate-limited, but credential is valid)"
-    return False, f"google probe returned HTTP {status}: {text[:200]}"
+    from ..detections.redact import mask as redact_mask
+
+    clean_key = (key or "").strip()
+    safe_text = text
+    if clean_key:
+        safe_text = safe_text.replace(clean_key, "***")
+    safe_text = redact_mask(safe_text)
+    return False, f"google probe returned HTTP {status}: {safe_text[:200]}"
 
 
 def _says_bad_key(text: str) -> bool:

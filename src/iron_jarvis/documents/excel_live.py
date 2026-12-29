@@ -33,9 +33,11 @@ import asyncio
 import atexit
 import json
 import logging
+import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -355,20 +357,97 @@ def live_dir(home: "str | Path", part: str) -> Path:
     return d
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _safe_remove_dir(target: Path, root_res: Path, *, _depth: int = 0) -> bool:
+    """Remove *target* only when it is a real directory strictly inside
+    *root_res*, never descending into symlinks or Windows NTFS junctions (C19-B6)."""
+    if _depth > 64 or _is_link_or_junction(target):
+        return False
+    try:
+        res = target.resolve()
+        res.relative_to(root_res)
+    except (OSError, ValueError):
+        return False
+    if res == root_res:
+        return False
+    try:
+        with os.scandir(target) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    ok = True
+    for entry in entries:
+        ep = Path(entry.path)
+        if _is_link_or_junction(ep):
+            ok = False
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if not _safe_remove_dir(ep, root_res, _depth=_depth + 1):
+                    ok = False
+            else:
+                ep.unlink()
+        except OSError:
+            ok = False
+    if not ok:
+        return False
+    try:
+        target.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def sweep(home: "str | Path") -> None:
     """Remove what has aged out. BLOCKING; never raises."""
     now = time.time()
+    home_p = Path(home)
+    try:
+        home_res = home_p.resolve()
+    except OSError:
+        return
+    live_root = home_p / DIRNAME
+    if _is_link_or_junction(live_root):
+        return
     for part, keep_s in (("undo", UNDO_KEEP_DAYS * 86400), ("copies", COPY_KEEP_DAYS * 86400), ("snap", SNAP_KEEP_S)):
+        part_dir = live_root / part
+        if _is_link_or_junction(part_dir):
+            continue
         try:
-            for f in (Path(home) / DIRNAME / part).iterdir():
+            part_res = part_dir.resolve()
+            part_res.relative_to(home_res)
+        except (OSError, ValueError):
+            continue
+        try:
+            for f in part_dir.iterdir():
                 try:
-                    if now - f.stat().st_mtime <= keep_s:
+                    if _is_link_or_junction(f):
                         continue
-                    if f.is_dir():
-                        shutil.rmtree(f, ignore_errors=True)
+                    f_res = f.resolve()
+                    f_res.relative_to(part_res)
+                    if f_res == part_res:
+                        continue
+                    st = os.lstat(f)
+                    if now - st.st_mtime <= keep_s:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        _safe_remove_dir(f, part_res)
                     else:
                         f.unlink()
-                except OSError:
+                except (OSError, ValueError):
                     continue
         except OSError:
             continue
@@ -399,13 +478,47 @@ def is_destructive(ops: Any) -> bool:
 def _read_refusal(path: str) -> str:
     """Why Jarvis may not read this open workbook, or "". Only a saved local
     file is judged: an unsaved Book1 or a OneDrive address has no folder. A
-    check that fails is a refusal, never a pass."""
-    try:
-        p = Path(path)
-        if "://" in path or not p.is_absolute():
-            return ""
-    except Exception:  # noqa: BLE001
+    check that fails is a refusal, never a pass. ``file://`` URIs are decoded
+    to local filesystem paths and checked through ``fs_read_ok``; unknown URI
+    schemes fail closed (C19-B7)."""
+    raw = str(path or "").strip()
+    if not raw:
         return ""
+    from_file_uri = False
+    if "://" in raw:
+        from urllib.parse import unquote, urlparse
+        from urllib.request import url2pathname
+
+        try:
+            parsed = urlparse(raw)
+        except ValueError:
+            return NOT_READABLE
+        scheme = (parsed.scheme or "").lower()
+        if scheme in ("http", "https"):
+            return ""
+        if scheme == "file":
+            if parsed.netloc and parsed.netloc.lower() != "localhost":
+                return NOT_READABLE
+            local_str = url2pathname(unquote(parsed.path or ""))
+            if not local_str:
+                return NOT_READABLE
+            raw = local_str
+            from_file_uri = True
+        else:
+            return NOT_READABLE
+    try:
+        from ..tools.base import _network_spelling  # noqa: PLC0415
+
+        if _network_spelling(raw):
+            return NOT_READABLE
+    except Exception:  # noqa: BLE001
+        return NOT_READABLE
+    try:
+        p = Path(raw)
+        if not p.is_absolute():
+            return NOT_READABLE if from_file_uri else ""
+    except Exception:  # noqa: BLE001
+        return NOT_READABLE
     try:
         from ..core.fs_policy import fs_read_ok  # noqa: PLC0415
 
@@ -448,12 +561,17 @@ def formula_entries(ops: Any) -> "list[str]":
 
 _INDIRECT_RX = re.compile(r"(?i)(?<![A-Za-z0-9_.])INDIRECT\s*\(")
 _QUOTED_RX = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+_XL_FN_PREFIX_RX = re.compile(r"(?i)(?:_xlfn\.|_xlws\.|_xll\.|_xlpm\.|_xleta\.|_xludf\.)+")
 
 
 def uses_indirect(entry: str) -> bool:
     """Whether a formula entry CALLS INDIRECT (the word inside quoted text is
-    not a call). Pure, linear."""
-    return bool(_INDIRECT_RX.search(_QUOTED_RX.sub('""', entry))) if "(" in entry else False
+    not a call; Excel function namespace prefixes like ``_xlfn.`` / ``_xlws.``
+    are stripped before matching, C19-B7). Pure, linear."""
+    if "(" not in entry:
+        return False
+    bare = _XL_FN_PREFIX_RX.sub("", _QUOTED_RX.sub('""', entry))
+    return bool(_INDIRECT_RX.search(bare))
 
 
 async def link_refusal(ops: Any) -> str:

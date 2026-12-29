@@ -600,12 +600,27 @@ class MarkdownDirConnector(LTMConnector):
         import time as _time
 
         base = self.dir.resolve()
+        is_junc = getattr(os.path, "isjunction", lambda _p: False)
         if action in ("archive", "delete"):
             trash = base / ".trash"
+            if trash.is_symlink() or is_junc(trash):
+                raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}")
             trash.mkdir(exist_ok=True)
+            if trash.is_symlink() or is_junc(trash):
+                raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}")
+            try:
+                trash.resolve().relative_to(base)
+            except (OSError, ValueError) as exc:
+                raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}") from exc
             dest = trash / path.name
             if dest.exists():
                 dest = trash / f"{path.stem}-{_time.strftime('%Y%m%d-%H%M%S')}{path.suffix}"
+            try:
+                dest.resolve().relative_to(base)
+            except (OSError, ValueError) as exc:
+                raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}") from exc
+            if dest.is_symlink() or is_junc(dest):
+                raise LTMWriteRefused(f"{self.name}: {dest.name} is outside {self.dir}")
         else:
             target = str(to or "").strip()
             if not target:
@@ -630,10 +645,11 @@ class MarkdownDirConnector(LTMConnector):
 
 def _refuse_network_path(source: str, raw: str) -> None:
     """Refuse a network or device spelling (a UNC share, a forward-slash
-    share, a long-path or device prefix) before it is looked up (v1.406.0
-    review). Pure string work: never touches the disk or the network."""
+    share, a long-path or device prefix including ``\\??\\UNC\\...`` and
+    ``/??/UNC/...``) before it is looked up (v1.406.0 review, C19-B11).
+    Pure string work: never touches the disk or the network."""
     s = str(raw or "").strip().replace("/", "\\")
-    if s.startswith("\\\\"):
+    if s.startswith("\\\\") or s.startswith("\\??\\"):
         raise LTMWriteRefused(
             f"{source}: {raw} is a network or device path, not a note in this memory base"
         )

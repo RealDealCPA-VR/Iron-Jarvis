@@ -530,6 +530,15 @@ def _keep_consent(home: "str | Path", thread_id: str, provider: str) -> None:
     os.replace(tmp, target)
 
 
+def _safe_recording_exc(exc: BaseException) -> str:
+    """Scrub credentials/URL userinfo from exception text before persisting or
+    showing it on a recording card or chat message (C19-B13)."""
+    from ..detections.redact import mask as redact_mask
+
+    text = redact_mask(str(exc or ""))
+    return " ".join(text.split())[:200]
+
+
 async def _ask_notes_model(router: Any, choice: "dict[str, Any]", prompt: str, *, local_only: bool) -> str:
     """ONE bounded notes call, PINNED to the model the choice named (the
     router raises instead of moving the transcript to another model)."""
@@ -553,7 +562,7 @@ async def _ask_notes_model(router: Any, choice: "dict[str, Any]", prompt: str, *
             who = friendly_name(refused.provider, getattr(router, "manager", None))
             raise NotesError(f"This chat is Local only, and {who} is not on this PC or your network. "
                              "Nothing was sent.") from exc
-        raise NotesError(f"{name} did not answer ({type(exc).__name__}: {str(exc)[:200]}).") from exc
+        raise NotesError(f"{name} did not answer ({type(exc).__name__}: {_safe_recording_exc(exc)}).") from exc
     if getattr(route, "provider", "") == "mock":
         raise NotesError("Only the demo model answered, and made-up notes of a real recording are worse "
                          "than none.")
@@ -845,7 +854,7 @@ async def _run(job: Job, kept: "tuple[list[R.Line], float, float, bool, str] | N
         raise
     except Exception as exc:  # noqa: BLE001 — a job always ends in words
         log.warning("recording %s failed", job.id, exc_info=True)
-        why = f"{type(exc).__name__}: {str(exc)[:200]}"
+        why = f"{type(exc).__name__}: {_safe_recording_exc(exc)}"
         if job.state.get("transcript_written"):
             # The transcript is already a file in the chat's folder: only the
             # notes failed (say, a disk or permission error on the notes file).
@@ -2053,7 +2062,9 @@ async def reconcile_at_boot(env: Env) -> int:
             job.task = asyncio.get_running_loop().create_task(_notes_again(job), name=f"notes:{job.id}")
             started += 1
             continue
-        if not again or not Path(str(st.get("source") or "")).is_file():
+        src_path = str(st.get("source") or "")
+        src_is_file = bool(src_path) and await asyncio.to_thread(Path(src_path).is_file)
+        if not again or not src_is_file:
             started += int(await _end_not_again(job))
             continue
         try:
@@ -2228,7 +2239,17 @@ async def choose_now(env: Env, *, local_only: bool) -> R.Transcriber:
         return backend, here, False
 
     backend, here, large = await asyncio.to_thread(_read)
-    return R.choose_transcriber(pick, backend, here, local_only=local_only, large=large)
+    stt_model = str(getattr(env.config, "voice_transcribe_model", "") or "").strip()
+    plat = getattr(deps, "platform", None) if deps is not None else None
+    return R.choose_transcriber(
+        pick,
+        backend,
+        here,
+        local_only=local_only,
+        large=large,
+        model=stt_model,
+        platform=plat,
+    )
 
 
 def cancel_all() -> None:

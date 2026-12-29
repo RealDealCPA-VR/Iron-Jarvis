@@ -304,18 +304,23 @@ async def run_and_record(engine: Any, orchestrator: Any, steward: Any, plan: Any
     if not callable(recorder):
         return
     try:
-        recorder(
-            ok=ok,
-            cursor=str((plan or {}).get("cursor") or ""),
-            since=str((plan or {}).get("since") or ""),
-            conversations=int((plan or {}).get("conversations") or 0),
-            docs=int((plan or {}).get("docs") or 0),
-            notes_added=count_notes(engine, session_id),
-            proposals_raised=count_proposals(engine, session_id),
-            outcome=outcome[:400],
-            session_id=session_id,
-            refs=list((plan or {}).get("refs") or []),
-        )
+        def _record_sync() -> None:
+            notes_added = count_notes(engine, session_id)
+            proposals_raised = count_proposals(engine, session_id)
+            recorder(
+                ok=ok,
+                cursor=str((plan or {}).get("cursor") or ""),
+                since=str((plan or {}).get("since") or ""),
+                conversations=int((plan or {}).get("conversations") or 0),
+                docs=int((plan or {}).get("docs") or 0),
+                notes_added=notes_added,
+                proposals_raised=proposals_raised,
+                outcome=outcome[:400],
+                session_id=session_id,
+                refs=list((plan or {}).get("refs") or []),
+            )
+
+        await asyncio.to_thread(_record_sync)
     except Exception:  # noqa: BLE001 — bookkeeping must not break a run
         pass
 
