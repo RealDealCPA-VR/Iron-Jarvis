@@ -183,7 +183,7 @@ async def test_inbound_verifies_via_resolver_after_restart(tmp_path):
 
 def test_outbound_signs_via_resolver_after_restart(tmp_path):
     engine = _engine(tmp_path)
-    vault = {"vault:hook": "abc"}
+    vault = {"vault:webhook-hook": "abc"}
 
     # First boot registers with the real vault key only.
     first = OutboundWebhooks(
@@ -193,7 +193,7 @@ def test_outbound_signs_via_resolver_after_restart(tmp_path):
         "notify",
         "https://example.com/hook",
         ["session.completed"],
-        secret_name="vault:hook",
+        secret_name="vault:webhook-hook",
     )
 
     # Restart: fresh instance with an empty in-memory secret cache.

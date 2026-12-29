@@ -78,6 +78,21 @@ REST_SPEC = IntegrationSpec(
 _HEALTH_GET_MAX_BYTES = 64 * 1024
 
 
+def _parse_bool(val: Any) -> bool:
+    """Strict boolean parser for persisted config flags (C16-B10).
+
+    String ``"false"`` / ``"0"`` / ``"no"`` / ``"off"`` evaluate to ``False``
+    instead of Python's truthy ``bool("false") == True``.
+    """
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
 def _httpx_get(
     url: str,
     headers: dict[str, str] | None = None,
@@ -161,10 +176,9 @@ class RestApiIntegration(Integration):
         # unless the config explicitly opts in — the same guard the webhooks use.
         from ..webhooks.validate import assert_safe_webhook_url
 
+        allow_internal = _parse_bool(self.config.get("allow_internal"))
         try:
-            assert_safe_webhook_url(
-                base_url, allow_internal=bool(self.config.get("allow_internal"))
-            )
+            assert_safe_webhook_url(base_url, allow_internal=allow_internal)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "detail": f"refused unsafe base_url: {exc}"}
 
@@ -224,13 +238,19 @@ class RestApiIntegration(Integration):
         out["url"] = url
         from ..webhooks.validate import assert_safe_webhook_url
 
+        allow_internal = _parse_bool(self.config.get("allow_internal"))
         try:
-            assert_safe_webhook_url(url, allow_internal=bool(self.config.get("allow_internal")))
+            assert_safe_webhook_url(url, allow_internal=allow_internal)
         except Exception:  # noqa: BLE001 — the guard's own words name webhooks
-            out["error"] = (
-                "its address points inside this network, which a call to a saved "
-                "web service does not reach unless the service allows it"
-            )
+            if allow_internal:
+                out["error"] = (
+                    "its address points to a blocked internal or cloud metadata host"
+                )
+            else:
+                out["error"] = (
+                    "its address points inside this network, which a call to a saved "
+                    "web service does not reach unless the service allows it"
+                )
             return out
 
         auth_secret = self.config.get("auth_secret")

@@ -1399,7 +1399,7 @@ def test_c3_d1_inbound_webhook_test_flags_missing_vault_secret(tmp_path, monkeyp
 
     create_resp = client.post(
         "/webhooks",
-        json={"slug": "missing-sec-hook", "direction": "inbound", "secret_name": "nonexistent_vault_secret"},
+        json={"slug": "missing-sec-hook", "direction": "inbound", "secret_name": "webhook_nonexistent_vault_secret"},
         headers=_auth_headers(),
     )
     assert create_resp.status_code == 200, create_resp.text
@@ -1410,10 +1410,10 @@ def test_c3_d1_inbound_webhook_test_flags_missing_vault_secret(tmp_path, monkeyp
     assert body["ok"] is False
     assert body["has_secret"] is False
     assert body["secret_missing"] is True
-    assert "nonexistent_vault_secret" in body["error"]
+    assert "webhook_nonexistent_vault_secret" in body["error"]
 
     # Once the secret is stored in Vault, test passes green.
-    platform.secrets.set("nonexistent_vault_secret", "live-signing-secret-value")
+    platform.secrets.set("webhook_nonexistent_vault_secret", "live-signing-secret-value")
     test_ok = client.post("/webhooks/missing-sec-hook/test", headers=_auth_headers())
     assert test_ok.status_code == 200, test_ok.text
     body_ok = test_ok.json()

@@ -246,16 +246,32 @@ def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str
     return ""
 
 
+def _parse_bool(val: Any) -> bool:
+    """Strict boolean parser so string ``"false"`` / ``"0"`` never evaluates
+    truthy via ``bool(val)`` (C16-B10)."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
 def merged_integration_config(stored: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
     """The config a Configure save stores: what was sent, plus the sign-in
     keys (``KEPT_INTEGRATION_KEYS``) it did not name; a key sent as ``null``
-    is removed. Never raises."""
+    is removed. ``allow_internal`` is normalized to a strict ``bool`` so string
+    ``"false"`` / ``"0"`` disables internal access instead of remaining truthy
+    (C16-B10). Never raises."""
     out = {k: stored[k] for k in KEPT_INTEGRATION_KEYS if isinstance(stored, dict) and k in stored}
     for k, v in (sent or {}).items():
         if v is None:
             out.pop(k, None)
         else:
             out[k] = v
+    if "allow_internal" in out and out["allow_internal"] is not None:
+        out["allow_internal"] = _parse_bool(out["allow_internal"])
     return out
 
 
@@ -375,9 +391,9 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         if d.platform.integrations.get_spec(iid) is None:
             raise HTTPException(status_code=404, detail="unknown integration")
         stored = d.platform.integrations.stored_config(iid) or {}
-        sent = body.config if isinstance(body.config, dict) else {}
+        sent = dict(body.config) if isinstance(body.config, dict) else {}
         stored_secret = str(stored.get("auth_secret") or "").strip()
-        stored_allow_internal = bool(stored.get("allow_internal"))
+        stored_allow_internal = _parse_bool(stored.get("allow_internal"))
 
         # C15-B3 (P0): Restrict auth_secret to this integration's own vault key
         # scope (or its existing stored secret) so /configure + /test cannot
@@ -387,31 +403,30 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         ):
             raise HTTPException(status_code=400, detail=AUTH_SECRET_NOT_ALLOWED)
 
-        # C15-B3 (P0): Refuse allow_internal escalation via /configure when not
-        # already enabled on the stored config.
+        # C15-B3 (P0) / C16-B10 (P1): Refuse allow_internal escalation via
+        # /configure when not already enabled, and coerce string booleans
+        # ("false", "0") to real Python bools before merging/persisting.
         if "allow_internal" in sent:
             raw_ai = sent.get("allow_internal")
-            wants_internal = (
-                raw_ai
-                if isinstance(raw_ai, bool)
-                else str(raw_ai or "").strip().lower() in ("1", "true", "yes", "on")
-                if raw_ai is not None
-                else False
-            )
+            wants_internal = _parse_bool(raw_ai) if raw_ai is not None else False
+            if raw_ai is not None:
+                sent["allow_internal"] = wants_internal
             if wants_internal and not stored_allow_internal:
                 raise HTTPException(status_code=400, detail=ALLOW_INTERNAL_ESCALATION_REFUSED)
 
         merged = _comm_mod().merged_integration_config(stored, sent)
+        if "allow_internal" in merged and merged.get("allow_internal") is not None:
+            merged["allow_internal"] = _parse_bool(merged.get("allow_internal"))
         if "auth_secret" in merged and not _is_allowed_integration_secret(
             iid, merged.get("auth_secret"), stored_secret=stored_secret
         ):
             raise HTTPException(status_code=400, detail=AUTH_SECRET_NOT_ALLOWED)
-        if bool(merged.get("allow_internal")) and not stored_allow_internal:
+        if _parse_bool(merged.get("allow_internal")) and not stored_allow_internal:
             raise HTTPException(status_code=400, detail=ALLOW_INTERNAL_ESCALATION_REFUSED)
         if "base_url" in sent or "base_url" in merged:
             if not ("base_url" in sent and sent.get("base_url") is None and "base_url" not in merged):
                 url_problem = _integration_base_url_problem(
-                    merged.get("base_url"), allow_internal=bool(merged.get("allow_internal"))
+                    merged.get("base_url"), allow_internal=_parse_bool(merged.get("allow_internal"))
                 )
                 if url_problem:
                     raise HTTPException(status_code=400, detail=url_problem)
@@ -469,7 +484,7 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
             return {"ok": False, "detail": AUTH_SECRET_NOT_ALLOWED}
         if stored.get("base_url"):
             url_problem = _integration_base_url_problem(
-                stored.get("base_url"), allow_internal=bool(stored.get("allow_internal"))
+                stored.get("base_url"), allow_internal=_parse_bool(stored.get("allow_internal"))
             )
             if url_problem:
                 return {"ok": False, "detail": url_problem}
@@ -532,6 +547,23 @@ def register_webhooks(app: FastAPI, d) -> None:
                     "Remove it first or choose a different name."
                 ),
             )
+        # C16-B2 (P0): Restrict newly supplied/changed secret_name to webhook-
+        # scoped vault keys (preserving any already-persisted secret_name on
+        # updates of the same slug).
+        from ...webhooks.validate import (
+            WEBHOOK_SECRET_NAME_REFUSED,
+            is_allowed_webhook_secret_name,
+        )
+
+        existing_secret = (
+            str(getattr(existing, "secret_name", "") or "").strip()
+            if existing is not None
+            else ""
+        )
+        if body.secret_name and not is_allowed_webhook_secret_name(
+            body.secret_name, existing=existing_secret
+        ):
+            raise HTTPException(status_code=400, detail=WEBHOOK_SECRET_NAME_REFUSED)
         secret = d.platform.secrets.get(body.secret_name) if body.secret_name else None
         if body.direction == "outbound":
             if not body.target_url:

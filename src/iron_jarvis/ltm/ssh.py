@@ -34,30 +34,51 @@ _SSH_HOST_RE = re.compile(
 )
 
 
-#: AWS IPv6 IMDS endpoint (always blocked, C14-B7).
+#: AWS IPv6 IMDS endpoint and IPv6-transition networks (always blocked, C14-B7 / C16-B5).
 _AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
+_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _ssh_ip_candidates(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return candidates
 
 
 def _check_ssh_ip(ip: Any) -> str | None:
     """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip == _AWS_IPV6_IMDS:
-            return "cloud metadata address is blocked"
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
-            why = _check_ssh_ip(inner)
-            if why:
-                return f"{why} (via {ip})"
-    if ip.is_link_local:
-        return "link-local or cloud metadata address is blocked"
-    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
-        return "unspecified or this-network address is blocked"
-    if ip.is_loopback:
-        return "loopback address is blocked"
-    if ip.is_multicast:
-        return "multicast address is blocked"
-    if ip.is_reserved:
-        return "reserved address is blocked"
+    for cand in _ssh_ip_candidates(ip):
+        suffix = f" (via {ip})" if cand != ip else ""
+        if cand == _AWS_IPV6_IMDS:
+            return f"cloud metadata address is blocked{suffix}"
+        if cand.is_link_local:
+            return f"link-local or cloud metadata address is blocked{suffix}"
+        if cand.is_unspecified or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4):
+            return f"unspecified or this-network address is blocked{suffix}"
+        if cand.is_loopback:
+            return f"loopback address is blocked{suffix}"
+        if cand.is_multicast:
+            return f"multicast address is blocked{suffix}"
+        if cand.is_reserved:
+            return f"reserved address is blocked{suffix}"
     return None
 
 
@@ -142,7 +163,18 @@ def validate_ssh_source(
     low_host = unbracketed.lower().rstrip(".")
     if not low_host:
         raise ValueError("SSH host is invalid")
-    if low_host in _METADATA_HOSTS or low_host.endswith(".metadata.google.internal"):
+    if (
+        low_host in _METADATA_HOSTS
+        or low_host == "ipv6-literal.net"
+        or low_host.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
         raise ValueError(f"SSH host {raw_host!r} is a blocked metadata host")
     if low_host == "localhost" or low_host.endswith(".localhost"):
         raise ValueError(f"SSH host {raw_host!r} is a blocked loopback host")
@@ -163,15 +195,17 @@ def validate_ssh_source(
         if "%" in low_host or ":" in low_host or not _SSH_HOST_RE.match(low_host):
             raise ValueError(f"SSH host {raw_host!r} is not a valid hostname or IP")
         if resolve_dns:
-            addrs: list[str] = []
             try:
                 if resolver is not None:
                     addrs = list(resolver(low_host))
                 else:
                     infos = socket.getaddrinfo(low_host, port_val, type=socket.SOCK_STREAM)
                     addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
-            except OSError:
-                addrs = []
+            except OSError as exc:
+                # C16-B5 (P0): Fail closed on DNS errors when resolve_dns=True.
+                raise ValueError(f"SSH host {raw_host!r} could not be resolved") from exc
+            if not addrs:
+                raise ValueError(f"SSH host {raw_host!r} could not be resolved")
             for raw_addr in addrs:
                 try:
                     ip = ipaddress.ip_address(str(raw_addr).split("%")[0])

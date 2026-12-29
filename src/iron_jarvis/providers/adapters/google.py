@@ -21,6 +21,7 @@ from .base import (
     LLMResponse,
     ProviderError,
     ProviderRefusal,
+    TRANSIENT_STATUS,
     ToolCall,
     provider_error_from_response,
 )
@@ -726,6 +727,32 @@ class GoogleAdapter(LLMAdapter):
                     continue
                 if not isinstance(chunk, dict):
                     continue
+                err = chunk.get("error")
+                if err is not None:
+                    # C16-B12 (P1): Honor structured in-stream Gemini errors
+                    # over HTTP 200 SSE instead of dropping them and triggering
+                    # a duplicate non-streaming complete() retry.
+                    if isinstance(err, dict):
+                        raw_code = err.get("code")
+                        code = (
+                            int(raw_code)
+                            if isinstance(raw_code, int)
+                            and not isinstance(raw_code, bool)
+                            and 400 <= raw_code <= 599
+                            else 500
+                        )
+                        raw_msg = str(
+                            err.get("message") or err.get("status") or "stream error"
+                        ).strip()
+                    else:
+                        code = 500
+                        raw_msg = str(err).strip() or "stream error"
+                    msg = raw_msg[:300]
+                    raise ProviderError(
+                        f"google stream error {code}: {msg}",
+                        status_code=code,
+                        transient=code in TRANSIENT_STATUS,
+                    )
                 raw_candidates = chunk.get("candidates")
                 candidates = raw_candidates if isinstance(raw_candidates, list) else []
                 dict_candidates = [c for c in candidates if isinstance(c, dict)]

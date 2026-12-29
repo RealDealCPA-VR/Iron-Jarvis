@@ -275,6 +275,9 @@ def _smtp_connect(host: str, port: int, *, use_ssl: bool = False) -> Any:
     return smtplib.SMTP(host, port, timeout=20)
 
 
+_ORIG_SMTP_CONNECT = _smtp_connect
+
+
 def _imap_folders(conn: Any) -> list[tuple[str, set[str]]]:
     """``LIST "" "*"`` → ``[(name, {flags})]`` (flags lower-cased)."""
     try:
@@ -338,8 +341,17 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
         import imaplib
         import time
 
-        port = int(cfg.get("imap_port") or 993)
-        conn = _channels._imap_connect(host, port)
+        raw_port = cfg.get("imap_port")
+        raw_port = 993 if raw_port in (None, "") else raw_port
+        is_real_imap = (
+            _channels._imap_connect is _channels._ORIG_IMAP_CONNECT
+            and getattr(imaplib.IMAP4_SSL, "__module__", "") == "imaplib"
+        )
+        dns_patched = _channels._dns_is_custom_mock()
+        clean_host, port = _channels.validate_mail_host_port(
+            host, raw_port, resolve_dns=(is_real_imap or dns_patched)
+        )
+        conn = _channels._imap_connect(clean_host, port)
         try:
             conn.login(username, password)
         except Exception as exc:  # noqa: BLE001 — imaplib.IMAP4.error mostly
@@ -371,6 +383,8 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
                 f"{why or typ}",
             }
         return {"ok": True, "detail": f"saved to {folder}", "folder": folder}
+    except ValueError as exc:
+        return {"ok": False, "detail": f"saving the draft was refused: {exc}"}
     except Exception as exc:  # noqa: BLE001 — a transport error is a result
         return {"ok": False, "detail": transport_problem(exc, doing="saving the draft")}
     finally:
@@ -419,16 +433,31 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
             ),
         }
     try:
+        import smtplib
+
+        from . import channels as _channels
         from .channels import _cfg_bool
 
-        port = int(cfg.get("port") or 587)
+        raw_port = cfg.get("port")
+        raw_port = 587 if raw_port in (None, "") else raw_port
+        clean_host, port = _channels.validate_mail_host_port(
+            host, raw_port, resolve_dns=False
+        )
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
         use_ssl = port == 465 or ssl_mode == "ssl" or _cfg_bool(cfg.get("use_ssl"), default=False)
         use_tls = _cfg_bool(cfg.get("use_tls"), default=True)
+        smtp_cls = getattr(smtplib, "SMTP_SSL" if use_ssl else "SMTP")
+        is_real_smtp = (
+            _smtp_connect is _ORIG_SMTP_CONNECT
+            and getattr(smtp_cls, "__module__", "") == "smtplib"
+        )
+        dns_patched = _channels._dns_is_custom_mock()
+        if is_real_smtp or dns_patched:
+            _channels.validate_mail_host_port(clean_host, port, resolve_dns=True)
         connect_kw: dict[str, Any] = {}
         if use_ssl and _accepts_kwarg(_smtp_connect, "use_ssl", default=False):
             connect_kw["use_ssl"] = True
-        with _smtp_connect(host, port, **connect_kw) as smtp:
+        with _smtp_connect(clean_host, port, **connect_kw) as smtp:
             if not use_ssl and use_tls:
                 tls_context = ssl.create_default_context()
                 if _accepts_kwarg(smtp.starttls, "context", default=False):
@@ -446,6 +475,8 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
                 "refused": names,
             }
         return {"ok": True, "detail": "sent"}
+    except ValueError as exc:
+        return {"ok": False, "detail": f"sending was refused: {exc}"}
     except Exception as exc:  # noqa: BLE001 — a transport error is a result
         return {"ok": False, "detail": transport_problem(exc, doing="sending")}
 

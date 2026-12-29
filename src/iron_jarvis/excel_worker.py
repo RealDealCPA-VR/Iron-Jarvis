@@ -169,10 +169,106 @@ def sheet_name_problem(name: Any) -> str:
 
 _OUTSIDE_FUNCS = re.compile(
     r"(?i)(?<![A-Za-z0-9_.])("
-    r"WEBSERVICE|RTD|IMAGE|CALL|REGISTER\.ID|SQL\.REQUEST|"
+    r"WEBSERVICE|RTD|IMAGE|CALL|REGISTER\.ID|REGISTER|SQL\.REQUEST|"
+    r"EXEC|FOPEN|FWRITE|FWRITELN|FREAD|FREADLN|FILES|COPILOT|"
     r"PY|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY"
     r")\s*\("
 )
+_HYPERLINK_CALL = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.])(?:(?:_xlfn\.|_xlws\.|_xll\.|_xlpm\.|_xludf\.)*)HYPERLINK\s*\("
+)
+_STATIC_EXCEL_STR = re.compile(r'^"(?:[^"]|"")*"$')
+_SAFE_HYPERLINK_SCHEME = re.compile(r"^(?:https?://|mailto:|#)", re.I)
+
+
+def _hyperlink_reaches_out(formula: str) -> str:
+    """Return a refusal reason if *formula* contains a ``HYPERLINK(...)`` call
+    that can exfiltrate cell values (dynamic first argument) or reach a UNC
+    share, local file, or disallowed scheme (C16-B9). Static ``http://``,
+    ``https://``, ``mailto:``, and ``#`` anchor literals stay allowed."""
+    # Walk outside quoted strings/sheet names so literal text like
+    # ="HYPERLINK(A1)" is never misread as a function call.
+    n = len(formula)
+    i = 0
+    while i < n:
+        ch = formula[i]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if formula[i] == '"':
+                    i += 1
+                    if i < n and formula[i] == '"':
+                        i += 1
+                        continue
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if formula[i] == "'":
+                    i += 1
+                    if i < n and formula[i] == "'":
+                        i += 1
+                        continue
+                    break
+                i += 1
+            continue
+        m = _HYPERLINK_CALL.match(formula, i)
+        if not m:
+            i += 1
+            continue
+        # Extract the first argument up to top-level comma/semicolon/close-paren.
+        arg_start = m.end()
+        j = arg_start
+        depth = 0
+        while j < n:
+            c = formula[j]
+            if c == '"':
+                j += 1
+                while j < n:
+                    if formula[j] == '"':
+                        j += 1
+                        if j < n and formula[j] == '"':
+                            j += 1
+                            continue
+                        break
+                    j += 1
+                continue
+            if c == "'":
+                j += 1
+                while j < n:
+                    if formula[j] == "'":
+                        j += 1
+                        if j < n and formula[j] == "'":
+                            j += 1
+                            continue
+                        break
+                    j += 1
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c in (",", ";") and depth == 0:
+                break
+            j += 1
+        first_arg = formula[arg_start:j].strip()
+        if not _STATIC_EXCEL_STR.match(first_arg):
+            return "HYPERLINK() with a dynamic address makes Excel send cell values outside the workbook"
+        target = first_arg[1:-1].replace('""', '"').strip()
+        if (
+            not target
+            or "\\" in target
+            or target.startswith("//")
+            or any(ord(c) < 32 or ord(c) == 127 for c in target)
+            or not _SAFE_HYPERLINK_SCHEME.match(target)
+        ):
+            return "HYPERLINK() links to a network share or disallowed address"
+        i = arg_start
+    return ""
 
 
 def reaches_out(text: Any) -> str:
@@ -197,6 +293,9 @@ def reaches_out(text: Any) -> str:
     m = _OUTSIDE_FUNCS.search(bare)
     if m:
         return f"{m.group(1).upper()}() makes Excel call outside the workbook"
+    hl_err = _hyperlink_reaches_out(s)
+    if hl_err:
+        return hl_err
     # C13-B5: strip both double- and single-quoted payloads for the DDE pipe check
     # so quoted program names (='cmd'|'/C calc'!A0) and spaced pipes (=cmd |'x'!A0)
     # are caught without false-flagging pipes inside sheet names ('Sales | 2026'!A1).

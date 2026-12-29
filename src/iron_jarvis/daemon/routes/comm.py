@@ -93,6 +93,27 @@ def _channel_config_problem(ctype: str, config: dict) -> str | None:
     if ctype == "email":
         if not (config.get("host") and config.get("from_addr") and config.get("to_addr")):
             return "Email needs at least an SMTP host, a From address, and a Send-to address."
+        # C16-B3 (P0): Validate SMTP and IMAP hosts & ports against SSRF, cloud
+        # IMDS, loopback/daemon ports, private ranges, and invalid port numbers.
+        from ...comm.channels import validate_mail_host_port
+
+        raw_port = config.get("port")
+        raw_port = 587 if raw_port in (None, "") else raw_port
+        try:
+            validate_mail_host_port(config.get("host"), raw_port, resolve_dns=False)
+        except ValueError as exc:
+            return f"Email SMTP settings are not valid: {exc}."
+        imap_host = str(config.get("imap_host") or "").strip()
+        raw_iport = config.get("imap_port")
+        if imap_host or raw_iport not in (None, ""):
+            try:
+                validate_mail_host_port(
+                    imap_host or config.get("host"),
+                    993 if raw_iport in (None, "") else raw_iport,
+                    resolve_dns=False,
+                )
+            except ValueError as exc:
+                return f"Email IMAP settings are not valid: {exc}."
         # Two-way (inbound) email READS a mailbox over IMAP, which SMTP settings
         # alone can't do — require an IMAP host + a mailbox password, fail-closed
         # like the other per-type checks. Outbound-only email is unaffected.
@@ -545,7 +566,11 @@ def register(app: FastAPI, d) -> None:
         iport = config.get("imap_port")
         if ctype == "email" and iport not in (None, ""):
             try:
-                int(str(iport).strip())
+                if isinstance(iport, bool):
+                    raise ValueError
+                parsed_iport = int(str(iport).strip())
+                if not (1 <= parsed_iport <= 65535):
+                    raise ValueError
             except ValueError:
                 raise HTTPException(status_code=400, detail=IMAP_PORT_RULE) from None
 

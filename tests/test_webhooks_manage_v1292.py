@@ -110,9 +110,9 @@ def test_outbound_with_an_event_type_still_registers_and_delivers(tmp_path, monk
 
 def test_delete_inbound_removes_row_and_live_handler(tmp_path):
     client, platform = _client(tmp_path)
-    platform.secrets.set("gh_secret", "shh")
+    platform.secrets.set("webhook_gh_secret", "shh")
     assert client.post(
-        "/webhooks", json={"slug": "gh", "direction": "inbound", "secret_name": "gh_secret"}
+        "/webhooks", json={"slug": "gh", "direction": "inbound", "secret_name": "webhook_gh_secret"}
     ).status_code == 200
     assert "gh" in _slugs(client)
     assert "gh" in platform.inbound_webhooks._handlers
@@ -132,7 +132,7 @@ def test_delete_inbound_removes_row_and_live_handler(tmp_path):
     assert r2.status_code == 404, r2.text
     assert r2.json()["rejected"] == "unknown_slug"
     # The vault secret is NOT touched (secret_name may be shared).
-    assert platform.secrets.get("gh_secret") == "shh"
+    assert platform.secrets.get("webhook_gh_secret") == "shh"
 
 
 def test_delete_outbound_pops_secret_cache_and_stops_delivery(tmp_path, monkeypatch):
@@ -144,7 +144,7 @@ def test_delete_outbound_pops_secret_cache_and_stops_delivery(tmp_path, monkeypa
     monkeypatch.setattr(
         "iron_jarvis.webhooks.outbound.assert_safe_webhook_url", lambda *a, **k: None
     )
-    platform.secrets.set("hook_secret", "shh")
+    platform.secrets.set("webhook_hook_secret", "shh")
     assert client.post(
         "/webhooks",
         json={
@@ -152,7 +152,7 @@ def test_delete_outbound_pops_secret_cache_and_stops_delivery(tmp_path, monkeypa
             "direction": "outbound",
             "target_url": "https://example.com/hook",
             "event_types": ["session.completed"],
-            "secret_name": "hook_secret",
+            "secret_name": "webhook_hook_secret",
         },
     ).status_code == 200
     assert platform.outbound_webhooks._secrets.get("out") == "shh"
@@ -162,7 +162,7 @@ def test_delete_outbound_pops_secret_cache_and_stops_delivery(tmp_path, monkeypa
     assert r.json()["direction"] == "outbound"
     assert "out" not in _slugs(client)
     assert "out" not in platform.outbound_webhooks._secrets
-    assert platform.secrets.get("hook_secret") == "shh"
+    assert platform.secrets.get("webhook_hook_secret") == "shh"
 
     # Nothing is delivered to a removed webhook.
     asyncio.run(platform.event_bus.publish("session.completed", {"status": "completed"}))

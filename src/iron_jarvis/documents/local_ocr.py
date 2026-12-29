@@ -65,6 +65,12 @@ LOW_CONFIDENCE = "low confidence"
 #: Seconds one page may take before we give up on it and let the vision path
 #: (or the honest note) take over. Measured 0.02–0.10 s on this machine.
 PAGE_DEADLINE_S = 20.0
+#: C16-B13 (P1): Hard bounds on batched local OCR worker calls so a 50-page
+#: scan + 3-way rotation retry never holds ``_POOL._lock`` for 50 minutes.
+BATCH_DEADLINE_S = 120.0
+WORKER_CHUNK_DEADLINE_S = 60.0
+MAX_WORKER_BATCH = 16
+MAX_ROTATION_RETRY_PAGES = 16
 
 #: Tests switch the engine off for the whole offline suite (``conftest``) so the
 #: existing vision-path tests stay deterministic on every runner; the tests for
@@ -342,33 +348,46 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
         return [None] * len(pngs)  # never block a running event loop
     except RuntimeError:
         pass
-    out: "dict | None"
-    try:
-        with tempfile.TemporaryDirectory(prefix="ij-ocr-") as tmpdir:
-            paths: list[str] = []
-            for idx, png in enumerate(pngs):
-                p = Path(tmpdir) / f"page-{idx:04d}.png"
-                p.write_bytes(png)
-                paths.append(str(p))
-            request: dict[str, Any] = {
+    per_page = max(0.1, float(deadline_s))
+    overall_budget = min(BATCH_DEADLINE_S, per_page * len(pngs))
+    overall_end = time.monotonic() + overall_budget
+    results: list[str | None] = []
+    for start in range(0, len(pngs), MAX_WORKER_BATCH):
+        chunk = pngs[start : start + MAX_WORKER_BATCH]
+        remaining = overall_end - time.monotonic()
+        if remaining <= 0:
+            results.extend([None] * (len(pngs) - start))
+            break
+        chunk_timeout = min(per_page * len(chunk), remaining, WORKER_CHUNK_DEADLINE_S)
+        out: "dict | None"
+        try:
+            with tempfile.TemporaryDirectory(prefix="ij-ocr-") as tmpdir:
+                paths: list[str] = []
+                for idx, png in enumerate(chunk):
+                    p = Path(tmpdir) / f"page-{idx:04d}.png"
+                    p.write_bytes(png)
+                    paths.append(str(p))
+                request: dict[str, Any] = {
+                    "op": "recognize",
+                    "image_paths": paths,
+                    "deadline_s": deadline_s,
+                }
+                out = _ask_worker(request, chunk_timeout)
+        except OSError:
+            import base64  # noqa: PLC0415
+
+            request = {
                 "op": "recognize",
-                "image_paths": paths,
+                "pngs": [base64.b64encode(p).decode("ascii") for p in chunk],
                 "deadline_s": deadline_s,
             }
-            out = _ask_worker(request, deadline_s * len(pngs))
-    except OSError:
-        import base64  # noqa: PLC0415
-
-        request = {
-            "op": "recognize",
-            "pngs": [base64.b64encode(p).decode("ascii") for p in pngs],
-            "deadline_s": deadline_s,
-        }
-        out = _ask_worker(request, deadline_s * len(pngs))
-    texts = (out or {}).get("texts")
-    if not isinstance(texts, list) or len(texts) != len(pngs):
-        return [None] * len(pngs)
-    return [t if isinstance(t, str) else None for t in texts]
+            out = _ask_worker(request, chunk_timeout)
+        texts = (out or {}).get("texts")
+        if not isinstance(texts, list) or len(texts) != len(chunk):
+            results.extend([None] * (len(pngs) - start))
+            break
+        results.extend(t if isinstance(t, str) else None for t in texts)
+    return results
 
 
 def recognize_png(png: bytes, *, deadline_s: float = PAGE_DEADLINE_S) -> "str | None":
@@ -478,6 +497,7 @@ def local_ocr_many(
         if not live:
             return out
         t0 = time.perf_counter()
+        batch_end = time.monotonic() + BATCH_DEADLINE_S
         texts = recognize_many([pngs[i] for i in live], deadline_s=deadline_s)  # type: ignore[misc]
         each = (time.perf_counter() - t0) / len(live)
         retry_indices: list[int] = []
@@ -497,17 +517,18 @@ def local_ocr_many(
                 )
             if out[i] is None or not out[i].confident:
                 retry_indices.append(i)
-        if retry_indices:
+        if retry_indices and time.monotonic() < batch_end:
+            bounded_retries = retry_indices[:MAX_ROTATION_RETRY_PAGES]
             rot_pngs: list[bytes] = []
             rot_owners: list[int] = []
-            for i in retry_indices:
+            for i in bounded_retries:
                 for cand in _rotated_pngs(pngs[i]):  # type: ignore[arg-type]
                     rot_pngs.append(cand)
                     rot_owners.append(i)
             if rot_pngs:
                 t1 = time.perf_counter()
                 rot_texts = recognize_many(rot_pngs, deadline_s=deadline_s)
-                rot_each = (time.perf_counter() - t1) / max(1, len(retry_indices))
+                rot_each = (time.perf_counter() - t1) / max(1, len(bounded_retries))
                 for i, rtext in zip(rot_owners, rot_texts):
                     if not rtext or not rtext.strip():
                         continue

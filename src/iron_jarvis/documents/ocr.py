@@ -513,12 +513,14 @@ def saved_readings(home: "str | Path", digest: str) -> "list[dict[str, Any]]":
 
 
 def _encode_jpeg(data: bytes) -> "bytes | None":
-    """Re-encode arbitrary image bytes as JPEG under the vision payload cap,
-    halving the resolution until it fits. ``None`` = undecodable."""
-    from PIL import Image
+    """Re-encode arbitrary image bytes as upright JPEG under the vision payload
+    cap, honoring EXIF Orientation and halving the resolution until it fits
+    (C16-B7). ``None`` = undecodable."""
+    from PIL import Image, ImageOps
 
     try:
         with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im)
             rgb = im.convert("RGB")
             while True:
                 buf = io.BytesIO()
@@ -721,36 +723,67 @@ def _raw_image_bytes(path: Path) -> "bytes | None":
         return None
 
 
-def _raw_image_frames(path: Path, *, max_pages: int = MAX_OCR_PAGES) -> "tuple[list[bytes], int]":
-    """Return ``(frame_blobs, total_frames)`` for a raster image file.
+def _raw_image_frames_numbered(
+    path: Path, *, max_pages: int = MAX_OCR_PAGES
+) -> "tuple[list[bytes], list[int], int]":
+    """Return ``(frame_blobs, page_numbers_1based, total_frames)`` for a raster
+    image file (C16-B14).
 
-    Single-frame images (PNG/JPEG/BMP/single-page TIFF) return raw file bytes
-    unchanged. Multi-page TIFF scans return up to *max_pages* lossless RGB PNG
-    frames so every page is transcribed instead of silently dropping pages 2..N.
+    * Multi-frame expansion is restricted to ``TIFF`` document scans; animated
+      GIF/WebP/APNG files read only frame 0 as a single image so they never
+      explode into 50-page OCR jobs.
+    * Damaged TIFF frames are skipped while preserving the true 1-based page
+      numbers of every decoded frame.
     """
     from PIL import Image, ImageOps
 
     try:
         data = Path(path).read_bytes()
         with Image.open(io.BytesIO(data)) as im:
-            total = max(1, int(getattr(im, "n_frames", 1) or 1))
-            if total <= 1:
+            fmt = str(getattr(im, "format", "") or "").upper()
+            raw_frames = max(1, int(getattr(im, "n_frames", 1) or 1))
+            if fmt != "TIFF":
+                if raw_frames <= 1:
+                    im.verify()
+                    return [data], [1], 1
+                im.seek(0)
+                frame0 = ImageOps.exif_transpose(im).convert("RGB")
+                buf = io.BytesIO()
+                frame0.save(buf, format="PNG")
+                return [buf.getvalue()], [1], 1
+            if raw_frames <= 1:
                 im.verify()
-                return [data], 1
+                return [data], [1], 1
             frames: list[bytes] = []
+            numbers: list[int] = []
             limit = max(1, min(int(max_pages), MAX_OCR_PAGES_CEILING))
-            for idx in range(min(total, limit)):
+            for idx in range(min(raw_frames, limit)):
                 try:
                     im.seek(idx)
                     frame = ImageOps.exif_transpose(im).convert("RGB")
                     buf = io.BytesIO()
                     frame.save(buf, format="PNG")
                     frames.append(buf.getvalue())
+                    numbers.append(idx + 1)
                 except Exception:  # noqa: BLE001 — skip a damaged frame
                     continue
-            return frames, total
+            return frames, numbers, raw_frames
     except Exception:  # noqa: BLE001
-        return [], 0
+        return [], [], 0
+
+
+def _raw_image_frames(path: Path, *, max_pages: int = MAX_OCR_PAGES) -> "tuple[list[bytes], int]":
+    """Return ``(frame_blobs, total_frames)`` for a raster image file.
+
+    Single-frame images (PNG/JPEG/BMP/single-page TIFF) return raw file bytes
+    unchanged. Animated GIF/WebP/APNG return only frame 0 as a single image.
+    Multi-page TIFF scans return up to *max_pages* lossless RGB PNG frames.
+    """
+    frames, _numbers, total = _raw_image_frames_numbered(path, max_pages=max_pages)
+    return frames, total
+
+
+_ORIG_RAW_IMAGE_FRAMES = _raw_image_frames
 
 
 def image_scan_blob(path: Path) -> "bytes | None":
@@ -997,6 +1030,41 @@ async def _transcribe(
     return pages, ""
 
 
+_LEADING_PAGE_RE = re.compile(r"^\[page (\d+)\][ \t]*(?:\r?\n)?")
+
+
+def _assign_vision_pages(
+    vision_pages: "list[str]",
+    requested_numbers: "list[int]",
+    by_page: "dict[int, str]",
+) -> None:
+    """Assign each element of *vision_pages* ONLY to its own requested page
+    number, never re-parsing untrusted ``[page N]`` markers inside model output
+    so a vision response cannot clobber another page (C16-B8)."""
+    requested_set = set(requested_numbers)
+    positional_ok = len(vision_pages) == len(requested_numbers)
+    for idx, entry in enumerate(vision_pages):
+        text = str(entry or "")
+        m = _LEADING_PAGE_RE.match(text)
+        if m:
+            num = int(m.group(1))
+            if num not in requested_set:
+                continue
+            body = text[m.end() :].strip()
+        elif positional_ok:
+            num = requested_numbers[idx]
+            body = text.strip()
+        else:
+            continue
+        if not body:
+            continue
+        # Neutralize any embedded standalone "[page N]" lines inside the
+        # untrusted body so downstream transcript_pages()/merge_transcript()
+        # cannot attribute them to a different page.
+        safe_body = _PAGE_LABEL_RE.sub(r"(page \1)", body)
+        by_page[num] = safe_body
+
+
 def _harvest_page_cap(max_pages: int, config: Any) -> int:
     """How many pages to harvest for OCR: paid vision fallback stays bounded
     by *max_pages*, while free on-PC Windows OCR reads up to
@@ -1078,8 +1146,10 @@ async def ocr_pdf(
     by_page: dict[int, str] = {n: r.text for n, r in confident.items()}
     local_used = set(confident)
     fatal = ""
+    vision_capped_nums: list[int] = []
     if todo and vision:
         vision_candidates = todo[:max_pages]
+        vision_capped_nums = [n for _b, n in todo[max_pages:]]
         if using_raw:
             def _encode_todo() -> "list[tuple[bytes, int]]":
                 encoded: list[tuple[bytes, int]] = []
@@ -1093,14 +1163,15 @@ async def ocr_pdf(
         else:
             vision_todo = vision_candidates
         if vision_todo:
+            req_nums = [n for _b, n in vision_todo]
             vision_pages, fatal = await _transcribe(
                 [b for b, _n in vision_todo],
                 router,
                 route_kwargs=_vision_route_kwargs(router, config),
                 label_pages=True,
-                page_numbers=[n for _b, n in vision_todo],
+                page_numbers=req_nums,
             )
-            by_page.update(transcript_pages("\n\n".join(vision_pages)))
+            _assign_vision_pages(vision_pages, req_nums, by_page)
     # A page the model could not answer for — it failed, it is the offline mock,
     # or it came back empty — keeps whatever this PC read, doubtful or not. The
     # asymmetry rule: never read LESS because the check was unavailable.
@@ -1161,11 +1232,14 @@ async def ocr_pdf(
             local_clause += f" — {LOW_CONFIDENCE}"
         if local_figures or local_doubtful:
             local_clause += f" — {CHECK_FIGURES}"
-    unchecked_clause = (
-        f"; {len(unchecked)} page(s) a vision model could not check"
-        if unchecked and fatal
-        else ""
-    )
+    skipped_vision = [n for n in vision_capped_nums if n not in by_page]
+    unchecked_clause = ""
+    if unchecked and fatal:
+        unchecked_clause = f"; {len(unchecked)} page(s) a vision model could not check"
+    elif skipped_vision:
+        unchecked_clause = (
+            f"; {len(skipped_vision)} page(s) left unread (vision cap is {max_pages} pages)"
+        )
     note = (
         f"scanned PDF — {OCR_MARK} ({len(pages)} of {candidates} page(s) transcribed"
         + where
@@ -1205,10 +1279,21 @@ async def ocr_image(
     harvest_cap = await asyncio.to_thread(_harvest_page_cap, max_pages, config)
     using_raw = image_scan_blob is _ORIG_IMAGE_SCAN_BLOB
     if using_raw:
-        frames, total_frames = await asyncio.to_thread(_raw_image_frames, p, max_pages=harvest_cap)
+        if _raw_image_frames is _ORIG_RAW_IMAGE_FRAMES:
+            frames, frame_numbers, total_frames = await asyncio.to_thread(
+                _raw_image_frames_numbered, p, max_pages=harvest_cap
+            )
+        else:
+            res = await asyncio.to_thread(_raw_image_frames, p, max_pages=harvest_cap)
+            if len(res) == 3:
+                frames, frame_numbers, total_frames = res  # type: ignore[misc]
+            else:
+                frames, total_frames = res  # type: ignore[misc]
+                frame_numbers = list(range(1, len(frames) + 1))
     else:
         one = await asyncio.to_thread(image_scan_blob, p)
         frames = [one] if one is not None else []
+        frame_numbers = [1] if frames else []
         total_frames = len(frames)
     if not frames:
         return "", (
@@ -1263,15 +1348,17 @@ async def ocr_image(
     # mirror ocr_pdf's local-first + vision-fallback per-page path.
     from .local_ocr import CHECK_FIGURES, LOCAL_NOTE, LOW_CONFIDENCE, read_pages
 
-    numbers = list(range(1, len(frames) + 1))
+    numbers = list(frame_numbers)
     local_map = await asyncio.to_thread(read_pages, frames, numbers, config)
     confident = {n: r for n, r in local_map.items() if r.confident}
     todo = [(b, n) for b, n in zip(frames, numbers) if n not in confident]
     by_page: dict[int, str] = {n: r.text for n, r in confident.items()}
     local_used = set(confident)
     fatal = ""
+    vision_capped_nums: list[int] = []
     if todo and vision:
         vision_candidates = todo[:max_pages]
+        vision_capped_nums = [n for _b, n in todo[max_pages:]]
 
         def _encode_frames() -> "list[tuple[bytes, int]]":
             encoded: list[tuple[bytes, int]] = []
@@ -1283,14 +1370,15 @@ async def ocr_image(
 
         vision_todo = await asyncio.to_thread(_encode_frames)
         if vision_todo:
+            req_nums = [n for _b, n in vision_todo]
             vision_pages, fatal = await _transcribe(
                 [b for b, _n in vision_todo],
                 router,
                 route_kwargs=_vision_route_kwargs(router, config),
                 label_pages=True,
-                page_numbers=[n for _b, n in vision_todo],
+                page_numbers=req_nums,
             )
-            by_page.update(transcript_pages("\n\n".join(vision_pages)))
+            _assign_vision_pages(vision_pages, req_nums, by_page)
     for _blob, number in todo:
         if number in by_page:
             continue
@@ -1315,7 +1403,9 @@ async def ocr_image(
     local_count = sum(1 for n in ordered if n in local_used)
     local_doubtful = any(n in local_used and not local_map[n].confident for n in ordered)
     local_figures = any(n in local_used and local_map[n].number_heavy for n in ordered)
-    capped = total_frames > len(frames)
+    unchecked = [n for _b, n in todo if n not in by_page]
+    skipped_vision = [n for n in vision_capped_nums if n not in by_page]
+    capped = total_frames > harvest_cap
     local_clause = ""
     if local_count:
         local_clause = f"; {local_count} {LOCAL_NOTE}"
@@ -1323,10 +1413,18 @@ async def ocr_image(
             local_clause += f" — {LOW_CONFIDENCE}"
         if local_figures or local_doubtful:
             local_clause += f" — {CHECK_FIGURES}"
+    unchecked_clause = ""
+    if unchecked and fatal:
+        unchecked_clause = f"; {len(unchecked)} page(s) a vision model could not check"
+    elif skipped_vision:
+        unchecked_clause = (
+            f"; {len(skipped_vision)} page(s) left unread (vision cap is {max_pages} pages)"
+        )
     note = (
         f"image file — {OCR_MARK} ({len(out_pages)} of {total_frames} page(s) transcribed"
         + (f"; only the first {harvest_cap} pages are attempted" if capped else "")
         + local_clause
+        + unchecked_clause
         + ")"
     )
     return "\n\n".join(out_pages), note
