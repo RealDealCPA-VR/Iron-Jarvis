@@ -387,8 +387,7 @@ export async function createPr(
   root: GitRoot = CHAT_CODE_GIT,
 ): Promise<{ url: string; number: number | null }> {
   const r = rec(await post<unknown>(at(root, `${base(id)}/pr`, `${appBase(id)}/pr`), { title, body })) ?? {};
-  const url = str(r.url, 1000);
-  return { url: /^https:\/\//.test(url) ? url : "", number: typeof r.number === "number" ? r.number : null };
+  return { url: safeHttpsUrl(r.url, 1000), number: typeof r.number === "number" ? r.number : null };
 }
 
 export async function getPr(id: string, root: GitRoot = CHAT_CODE_GIT): Promise<PrInfo | null> {

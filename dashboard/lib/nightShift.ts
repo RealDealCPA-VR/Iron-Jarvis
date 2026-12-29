@@ -765,7 +765,7 @@ export async function openNightPullRequest(threadId: string): Promise<string> {
   const made = rec(
     await post<unknown>(`${base}/pr`, { title: str(draft?.title, 300), body: str(draft?.body, 20_000) }),
   );
-  return str(made?.url, 500);
+  return safeHttpsUrl(made?.url, 500);
 }
 
 /** Throw the task's branch folder away (the session's own Discard, after

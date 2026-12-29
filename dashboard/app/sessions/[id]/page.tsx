@@ -428,6 +428,7 @@ export default function SessionDetailPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [followup, setFollowup] = useState("");
   const actingRef = useRef(false);
+  const actingGenRef = useRef(0);
   const interruptedLookupRef = useRef(false);
   const interruptedGenRef = useRef(0);
   const mountedRef = useRef(true);
@@ -439,6 +440,7 @@ export default function SessionDetailPage({
     return () => {
       mountedRef.current = false;
       actingRef.current = false;
+      actingGenRef.current += 1;
       interruptedLookupRef.current = false;
       interruptedGenRef.current += 1;
     };
@@ -458,6 +460,7 @@ export default function SessionDetailPage({
     if (prevIdRef.current === id) return;
     prevIdRef.current = id;
     actingRef.current = false;
+    actingGenRef.current += 1;
     interruptedLookupRef.current = false;
     interruptedGenRef.current += 1;
     setActing(null);
@@ -472,18 +475,19 @@ export default function SessionDetailPage({
   async function stop() {
     if (actingRef.current || acting !== null) return;
     actingRef.current = true;
+    const gen = ++actingGenRef.current;
     const startedId = idRef.current;
     setActing("stop");
     setActionError(null);
     try {
       await post(`/sessions/${encodeURIComponent(startedId)}/cancel`);
-      if (mountedRef.current && idRef.current === startedId) detail.reload();
+      if (mountedRef.current && actingGenRef.current === gen && idRef.current === startedId) detail.reload();
     } catch (err) {
-      if (mountedRef.current && idRef.current === startedId) {
+      if (mountedRef.current && actingGenRef.current === gen && idRef.current === startedId) {
         setActionError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      if (idRef.current === startedId) {
+      if (actingGenRef.current === gen && idRef.current === startedId) {
         actingRef.current = false;
         if (mountedRef.current) setActing(null);
       }
@@ -493,23 +497,24 @@ export default function SessionDetailPage({
   async function rerun() {
     if (actingRef.current || acting !== null) return;
     actingRef.current = true;
+    const gen = ++actingGenRef.current;
     const startedId = idRef.current;
     setActing("rerun");
     setActionError(null);
     try {
       const s = await post<SessionView>(`/sessions/${encodeURIComponent(startedId)}/rerun?wait=false`);
-      if (!mountedRef.current || idRef.current !== startedId) return;
+      if (!mountedRef.current || actingGenRef.current !== gen || idRef.current !== startedId) return;
       if (s?.id) {
         router.push(`/sessions/${encodeURIComponent(s.id)}`);
       } else {
         setActionError("Could not open the new run. Try refreshing your runs list.");
       }
     } catch (err) {
-      if (mountedRef.current && idRef.current === startedId) {
+      if (mountedRef.current && actingGenRef.current === gen && idRef.current === startedId) {
         setActionError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      if (idRef.current === startedId) {
+      if (actingGenRef.current === gen && idRef.current === startedId) {
         actingRef.current = false;
         if (mountedRef.current) setActing(null);
       }
@@ -538,6 +543,7 @@ export default function SessionDetailPage({
     const message = (words ?? followup).trim();
     if (!message) return;
     actingRef.current = true;
+    const gen = ++actingGenRef.current;
     const startedId = idRef.current;
     setRedirectNote(null);
     setActing("continue");
@@ -551,18 +557,18 @@ export default function SessionDetailPage({
         // the run picks up where it was, with these words added.
         ...(restartOffer ? { resume: true } : {}),
       });
-      if (!mountedRef.current || idRef.current !== startedId) return;
+      if (!mountedRef.current || actingGenRef.current !== gen || idRef.current !== startedId) return;
       if (s?.id) {
         router.push(`/sessions/${encodeURIComponent(s.id)}`);
       } else {
         setActionError("Could not open the continued run. Try refreshing your runs list.");
       }
     } catch (err) {
-      if (mountedRef.current && idRef.current === startedId) {
+      if (mountedRef.current && actingGenRef.current === gen && idRef.current === startedId) {
         setActionError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      if (idRef.current === startedId) {
+      if (actingGenRef.current === gen && idRef.current === startedId) {
         actingRef.current = false;
         if (mountedRef.current) setActing(null);
       }
@@ -612,15 +618,16 @@ export default function SessionDetailPage({
   async function remove() {
     if (actingRef.current || acting !== null) return;
     actingRef.current = true;
+    const gen = ++actingGenRef.current;
     const startedId = idRef.current;
     setActing("delete");
     setActionError(null);
     try {
       await del(`/sessions/${encodeURIComponent(startedId)}`);
-      if (!mountedRef.current || idRef.current !== startedId) return;
+      if (!mountedRef.current || actingGenRef.current !== gen || idRef.current !== startedId) return;
       router.push("/sessions");
     } catch (err) {
-      if (idRef.current === startedId) {
+      if (actingGenRef.current === gen && idRef.current === startedId) {
         actingRef.current = false;
         if (mountedRef.current) {
           setActionError(err instanceof ApiError ? err.message : String(err));

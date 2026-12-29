@@ -76,7 +76,10 @@ export function issueLink(raw: unknown): string {
     if (u.protocol !== "https:") return "";
     if (u.port || u.search || u.hash) return "";
     const host = u.hostname.toLowerCase();
-    if (host !== "github.com" && !host.endsWith(".github.com")) return "";
+    const validGithubHost =
+      host === "github.com" ||
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.github\.com$/.test(host);
+    if (!validGithubHost) return "";
     if (!/^\/[^/\s]+\/[^/\s]+\/issues\/\d+$/.test(u.pathname)) return "";
     return safe;
   } catch {

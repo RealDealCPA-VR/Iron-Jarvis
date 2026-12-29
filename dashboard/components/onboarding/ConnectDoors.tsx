@@ -1201,6 +1201,7 @@ export function ConnectDoors({
                   data-testid="ollama-use"
                   onClick={() =>
                     void press(ollamaCandidate, (provider, label) => {
+                      if (!mountedRef.current) return;
                       onEnabled?.(provider);
                       onChosen?.(label);
                     })

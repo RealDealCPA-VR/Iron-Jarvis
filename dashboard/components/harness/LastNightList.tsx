@@ -331,28 +331,28 @@ function NightTaskRow({
             Changes
           </button>
         ) : null}
-        {live && row.commit && !s.pushed && !s.prUrl ? (
-          <button
-            type="button"
-            data-testid={`last-night-push-${row.id}`}
-            disabled={!!busy || !!keeping}
-            onClick={() =>
-              void act("push", async () => {
-                await pushNightBranch(row.threadId);
-                return `Pushed ${row.branch}.`;
-              })
-            }
-            className={QUIET_BUTTON}
-          >
-            {busy === "push" ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
-            Push
-          </button>
-        ) : null}
         {(() => {
           const rawPrHref = safeExternalUrl(s.prUrl);
           const safePrUrl = rawPrHref.startsWith("https://") ? rawPrHref : "";
           return (
             <>
+              {live && row.commit && !s.pushed && !safePrUrl ? (
+                <button
+                  type="button"
+                  data-testid={`last-night-push-${row.id}`}
+                  disabled={!!busy || !!keeping}
+                  onClick={() =>
+                    void act("push", async () => {
+                      await pushNightBranch(row.threadId);
+                      return `Pushed ${row.branch}.`;
+                    })
+                  }
+                  className={QUIET_BUTTON}
+                >
+                  {busy === "push" ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+                  Push
+                </button>
+              ) : null}
               {live && row.commit && !safePrUrl ? (
                 <button
                   type="button"

@@ -208,9 +208,9 @@ export function PaletteDoIt({
   }
 
   async function start() {
+    if (stoppedRef.current) return;
     const turnId = mintTurnId();
     turnRef.current = turnId;
-    stoppedRef.current = false;
     streamActiveRef.current = false;
     try {
       const today = dayKey(new Date());
@@ -277,8 +277,9 @@ export function PaletteDoIt({
   }
 
   useEffect(() => {
-    // Once per press (a dev build's double effect must not send twice).
-    if (startedRef.current) return;
+    // Once per press (a dev build's double effect must not send twice), and
+    // never start if Stop was already pressed before passive effects flushed.
+    if (startedRef.current || stoppedRef.current) return;
     startedRef.current = true;
     void start();
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1785,7 +1785,7 @@ export function parseBusyRuns(events: readonly IJEvent[]): BusyRunsAsk | null {
  *  saves `max_concurrent_sessions` through the one settings writer (a ledger
  *  row with Undo, like any setting); "Not now" keeps the daemon quiet about
  *  it for a day. */
-function BusyRunsRow({
+export function BusyRunsRow({
   ask,
   onGone,
 }: {
@@ -1890,7 +1890,7 @@ function BusyRunsRow({
  *  into a silent degrade. GET /chat/approvals/pending lists them (id + tool +
  *  session, NEVER args — the registry's own no-secrets posture) and the answer
  *  goes through the same POST /chat/approvals/{id} the chat card uses. */
-interface PendingAgentApproval {
+export interface PendingAgentApproval {
   id: string;
   tool: string;
   sessionId: string;
@@ -2296,7 +2296,7 @@ function agentAskHref(ask: PendingAgentApproval): string | null {
   return ask.sessionId ? `/sessions/${encodeURIComponent(ask.sessionId)}` : null;
 }
 
-function AgentApprovalRow({
+export function AgentApprovalRow({
   ask,
   onGone,
   onAnswered,

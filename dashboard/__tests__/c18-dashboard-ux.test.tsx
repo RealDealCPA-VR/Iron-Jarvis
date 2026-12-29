@@ -80,6 +80,27 @@ const streamMock = vi.hoisted(() => ({
   gate: null as null | { promise: Promise<void>; resolve: () => void },
 }));
 
+const modalState = vi.hoisted(() => ({
+  sync: false,
+}));
+
+vi.mock("@/components/Modal", async (orig) => {
+  const real = await orig<typeof import("@/components/Modal")>();
+  return {
+    ...real,
+    Modal: (props: Parameters<typeof real.Modal>[0]) => {
+      if (modalState.sync) {
+        return (
+          <div role="dialog" aria-label={props.label} data-testid={props.testId}>
+            {props.children}
+          </div>
+        );
+      }
+      return real.Modal(props);
+    },
+  };
+});
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: navState.push, replace: navState.replace, back: navState.back }),
   usePathname: () => navState.pathname,
@@ -246,10 +267,11 @@ vi.mock("@/components/sessions/ApprovalCard", () => ({
 
 /* ---- real module imports -------------------------------------------------- */
 
+import { __resetApiCache, cacheSet } from "@/lib/apiCache";
 import { DaemonEpochContext } from "@/lib/daemonEpoch";
 import { EventsHub, EventsProvider } from "@/lib/useEvents";
-import { decodeBranchStatus, decodePr, decodeSessionGit } from "@/lib/buildGit";
-import { decodeRow } from "@/lib/nightShift";
+import { createPr, decodeBranchStatus, decodePr, decodeSessionGit } from "@/lib/buildGit";
+import { decodeRow, openNightPullRequest } from "@/lib/nightShift";
 import { issueLink } from "@/lib/nightIssues";
 import { asHoldView } from "@/lib/updateChannel";
 import { useDictation } from "@/lib/useDictation";
@@ -261,7 +283,13 @@ import { UpdateChannelChoice, type ChannelBridge } from "@/components/settings/U
 import { SourcesRow, extractWebSources } from "@/components/chat/SourcesRow";
 import { acquirePaneHost, resetPaneHostsForTests } from "@/components/terminal/paneHost";
 import { ApprovalCard, type ApprovalAsk } from "@/components/chat/ApprovalCard";
-import { NotificationBell } from "@/components/NotificationBell";
+import {
+  AgentApprovalRow,
+  BusyRunsRow,
+  NotificationBell,
+  type BusyRunsAsk,
+  type PendingAgentApproval,
+} from "@/components/NotificationBell";
 import { CodeAskCard } from "@/components/buildCode/CodeAskCard";
 import {
   BackgroundWorkList,
@@ -367,6 +395,8 @@ class FakeWS {
 }
 
 beforeEach(() => {
+  __resetApiCache();
+  modalState.sync = false;
   navState.params = { id: "proj-a" };
   navState.pathname = "/projects/proj-a";
   navState.search = "";
@@ -456,11 +486,15 @@ describe("C18-D1: PR/compare/actions URL sanitization, issueLink host check & Ho
       })?.actions_url,
     ).toBe("https://github.com/acme/repo/actions/workflows/stable.yml");
 
-    // issueLink host spoofing bypasses
+    // issueLink host spoofing bypasses (including empty/malformed DNS labels)
     for (const spoof of [
       "https://github.evil.com/a/b/issues/12",
       "https://notgithub.attacker.org/a/b/issues/9",
       "https://evilgithub.com/a/b/issues/9",
+      "https://.github.com/a/b/issues/1",
+      "https://a..github.com/a/b/issues/1",
+      "https://-a.github.com/a/b/issues/1",
+      "https://a-.github.com/a/b/issues/1",
       "https://user:pass@github.com/a/b/issues/9",
       "https://github.com/a/b/issues/9?redirect=evil",
       "https://github.com/a/b/issues/9#frag",
@@ -476,6 +510,44 @@ describe("C18-D1: PR/compare/actions URL sanitization, issueLink host check & Ho
     expect(issueLink("https://ghe.github.com/acme/proj/issues/12")).toBe(
       "https://ghe.github.com/acme/proj/issues/12",
     );
+  });
+
+  it("createPr and openNightPullRequest sanitize returned PR URLs through safeHttpsUrl", async () => {
+    const badPrUrls = [
+      "javascript:alert(1)",
+      "http://github.com/acme/repo/pull/1",
+      "https://user:pass@evil.com/pull/1",
+      "https:///evil.com/pull/1",
+      "https://evil.com\\foo",
+      "https://@evil.com/pull/1",
+      "https://github.com/acme/repo/pull/1\nfoo",
+    ];
+    for (const bad of badPrUrls) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          if (reqUrl(input).endsWith("/pr")) return Promise.resolve(jsonRes({ url: bad, number: 5 }));
+          return Promise.resolve(jsonRes({ pr_draft: { title: "Fix", body: "" } }));
+        }),
+      );
+      expect((await createPr("s1", "Fix", "body")).url, `createPr(${bad})`).toBe("");
+      expect(await openNightPullRequest("th1"), `openNightPullRequest(${bad})`).toBe("");
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        if (reqUrl(input).endsWith("/pr")) {
+          return Promise.resolve(jsonRes({ url: "https://github.com/acme/repo/pull/11", number: 11 }));
+        }
+        return Promise.resolve(jsonRes({ pr_draft: { title: "Fix", body: "" } }));
+      }),
+    );
+    expect(await createPr("s1", "Fix", "body")).toEqual({
+      url: "https://github.com/acme/repo/pull/11",
+      number: 11,
+    });
+    expect(await openNightPullRequest("th1")).toBe("https://github.com/acme/repo/pull/11");
   });
 
   it("defensively suppresses unsafe PR/compare/actions links even when passed directly to JSX components", async () => {
@@ -499,7 +571,8 @@ describe("C18-D1: PR/compare/actions URL sanitization, issueLink host check & Ho
                       folder_name: "w",
                       branch: "ij/fix",
                       state: "done",
-                      session: { exists: true, has_branch: true, pr_url: "javascript:alert(1)" },
+                      commit: { sha: "abc1234", subject: "Fix bug" },
+                      session: { exists: true, has_branch: true, pushed: false, pr_url: "javascript:alert(1)" },
                     },
                   ],
                 },
@@ -620,10 +693,12 @@ describe("C18-D1: PR/compare/actions URL sanitization, issueLink host check & Ho
     expect(screen.queryByTestId("code-git-pr-link")).toBeNull();
     cleanup();
 
-    // LastNightList rejects malicious pr_url
+    // LastNightList rejects malicious pr_url AND keeps Push + Open PR buttons consistent
     render(<LastNightList onOpenSession={() => {}} />);
     await screen.findByText("Fix bug");
     expect(screen.queryByTestId("last-night-pr-link-row-bad")).toBeNull();
+    expect(screen.getByTestId("last-night-push-row-bad")).toBeTruthy();
+    expect(screen.getByTestId("last-night-pr-row-bad")).toBeTruthy();
   });
 
   it("UpdateChannelChoice HoldThisVersion survives immediate React 19 mount click & suppresses unsafe actions_url", async () => {
@@ -1063,67 +1138,88 @@ describe("C18-D4: NotificationBell BusyRunsRow/AgentApprovalRow mount safety & c
           busyPuts += 1;
           return busyDef.promise;
         }
-        if (u.includes("/chat/approvals/pending")) {
-          return Promise.resolve(
-            jsonRes({
-              approvals: [
-                {
-                  id: "ag-m1",
-                  session_id: "sess-m1",
-                  tool: "run_shell",
-                  args: { cmd: "ls" },
-                  reversible: false,
-                  requested_at: "2026-12-28T00:00:00Z",
-                },
-              ],
-            }),
-          );
-        }
-        return Promise.resolve(jsonRes({ entries: [], runs: [], jobs: [], workflows: [] }));
+        return Promise.resolve(jsonRes({}));
       }),
     );
 
-    const hub = new EventsHub();
+    const approvalAsk: PendingAgentApproval = {
+      id: "ag-m1",
+      tool: "run_shell",
+      sessionId: "sess-m1",
+      requestedAt: "2026-12-28T00:00:00Z",
+      count: 1,
+      reversible: false,
+    };
+    const busyAsk: BusyRunsAsk = {
+      id: "ev-busy-m1",
+      ts: "2026-12-28T00:00:00Z",
+      running: 5,
+      cap: 3,
+    };
+    const onAnswered = vi.fn();
+    const onApprovalGone = vi.fn();
+    const onBusyGone = vi.fn();
+    let clickedAppr = false;
+    let clickedBusy = false;
+
+    // Fire immediate mount clicks inside useLayoutEffect — strictly BEFORE React 19
+    // flushes passive `useEffect([ask.id])` on both BusyRunsRow and AgentApprovalRow.
     render(
-      <EventsProvider hub={hub}>
-        <NotificationBell />
-      </EventsProvider>,
+      <LayoutEffectTrigger
+        onLayout={(box) => {
+          const allowBtn = Array.from(box.querySelectorAll("button")).find((b) =>
+            /Allow once/i.test(b.textContent || ""),
+          );
+          if (allowBtn) {
+            clickedAppr = true;
+            allowBtn.click();
+          }
+          const queueBtn = Array.from(box.querySelectorAll("button")).find((b) =>
+            /Queue extras/i.test(b.textContent || ""),
+          );
+          if (queueBtn) {
+            clickedBusy = true;
+            queueBtn.click();
+          }
+        }}
+      >
+        <ul>
+          <AgentApprovalRow
+            ask={approvalAsk}
+            onGone={onApprovalGone}
+            onAnswered={onAnswered}
+          />
+          <BusyRunsRow ask={busyAsk} onGone={onBusyGone} />
+        </ul>
+      </LayoutEffectTrigger>,
     );
 
-    await waitFor(() => expect(FakeWS.instances.length).toBeGreaterThan(0));
-    act(() => {
-      FakeWS.instances[0].open();
-      FakeWS.instances[0].emit({
-        id: "ev-busy-m1",
-        type: "runs.busy",
-        session_id: null,
-        ts: "2026-12-28T00:00:00Z",
-        payload: { running: 5, threshold: 4, cap: 3 },
-      });
-    });
+    expect(clickedAppr).toBe(true);
+    expect(clickedBusy).toBe(true);
+    expect(approvalPosts).toBe(1);
+    expect(busyPuts).toBe(1);
 
-    // Clicking the bell mounts AgentApprovalRow & BusyRunsRow fresh — verify layout-click lock
-    fireEvent.click(await screen.findByRole("button", { name: /notification/i }));
-    const apprRow = await screen.findByTestId("bell-agent-approval");
-    const busyRow = await screen.findByTestId("bell-busy-runs");
-
-    const allowBtn = within(apprRow).getByRole("button", { name: /Allow once/i });
-    const denyBtn = within(apprRow).getByRole("button", { name: /^Deny$/i });
-    fireEvent.click(allowBtn);
+    // After passive mount `useEffect([ask.id])` flushed, BOTH rows MUST retain busy lock!
+    const apprRow = screen.getByTestId("bell-agent-approval");
+    const busyRow = screen.getByTestId("bell-busy-runs");
+    const denyBtn = within(apprRow).getByRole("button", { name: /^Deny$/i }) as HTMLButtonElement;
+    expect(denyBtn.disabled).toBe(true);
     fireEvent.click(denyBtn);
     expect(approvalPosts).toBe(1);
 
-    const queueBtn = within(busyRow).getByRole("button", { name: /Queue extras/i });
-    fireEvent.click(queueBtn);
-    fireEvent.click(queueBtn);
+    const notNowBtn = within(busyRow).getByRole("button", { name: /Not now/i }) as HTMLButtonElement;
+    expect(notNowBtn.disabled).toBe(true);
+    fireEvent.click(notNowBtn);
     expect(busyPuts).toBe(1);
 
     await act(async () => {
       approvalDef.resolve(jsonRes({ ok: true }));
       busyDef.resolve(jsonRes({ updated: ["max_concurrent_sessions"] }));
     });
-    await waitFor(() => expect(screen.queryByTestId("bell-agent-approval")).toBeNull());
-    await waitFor(() => expect(screen.queryByTestId("bell-busy-runs")).toBeNull());
+    expect(onAnswered).toHaveBeenCalledTimes(1);
+    expect(onAnswered).toHaveBeenCalledWith(approvalAsk, "approved");
+    expect(onBusyGone).toHaveBeenCalledTimes(1);
+    expect(onBusyGone).toHaveBeenCalledWith("ev-busy-m1");
   });
 });
 
@@ -1309,35 +1405,40 @@ describe("C18-D6: ConnectorSetupModal, SecretPasteNotice, ProjectDetailPage & Se
       synced_folders: [{ label: "Vault", path: "C:\\Vault" }],
       fields: [{ name: "note", label: "Note", kind: "env" }],
     };
+    modalState.sync = true;
     const onConnected = vi.fn(async () => {});
-    const { rerender } = render(
-      <React.StrictMode>
-        <ConnectorSetupModal item={item} onClose={() => {}} onConnected={onConnected} />
-      </React.StrictMode>,
+    const onClose = vi.fn();
+    let clickedPreEffect = false;
+    render(
+      <LayoutEffectTrigger
+        onLayout={(box) => {
+          const input = box.querySelector<HTMLInputElement>("#popular-field-note");
+          if (input) fireEvent.change(input, { target: { value: "keep-me" } });
+          const btn = box.querySelector<HTMLButtonElement>('[data-testid="popular-use-local-obsidian"]');
+          if (btn) {
+            clickedPreEffect = true;
+            btn.click();
+          }
+        }}
+      >
+        <ConnectorSetupModal item={item} onClose={onClose} onConnected={onConnected} />
+      </LayoutEffectTrigger>,
     );
 
-    // Fill a field and submit local folder; re-rendering with the same item.id must NOT clobber values or lock
-    const noteInput = await screen.findByLabelText("Note");
-    fireEvent.change(noteInput, { target: { value: "keep-me" } });
-    const useLocalBtn = await screen.findByTestId("popular-use-local-obsidian");
-    fireEvent.click(useLocalBtn);
-    fireEvent.click(useLocalBtn);
+    expect(clickedPreEffect).toBe(true);
     expect(posts).toBe(1);
-
-    // Parent re-render with fresh object reference but same item.id must NOT clobber in-flight lock or input value
-    rerender(
-      <React.StrictMode>
-        <ConnectorSetupModal item={{ ...item }} onClose={() => {}} onConnected={onConnected} />
-      </React.StrictMode>,
-    );
+    // After passive mount `useEffect([item.id])` flushed, value & submitting lock MUST survive!
     expect((screen.getByLabelText("Note") as HTMLInputElement).value).toBe("keep-me");
-    fireEvent.click(screen.getByTestId("popular-use-local-obsidian"));
+    const useLocalBtn = screen.getByTestId("popular-use-local-obsidian") as HTMLButtonElement;
+    expect(useLocalBtn.disabled).toBe(true);
+    fireEvent.click(useLocalBtn);
     expect(posts).toBe(1);
 
     await act(async () => {
       postDef.resolve(jsonRes({ ok: true }));
     });
     expect(onConnected).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("SecretPasteNotice retries /settings/schema on daemon epoch after cold-start failure & guards mount save", async () => {
@@ -1408,68 +1509,191 @@ describe("C18-D6: ConnectorSetupModal, SecretPasteNotice, ProjectDetailPage & Se
     expect(schemaCalls).toBe(2);
   });
 
-  it("ProjectDetailPage and SessionDetailPage do not clobber initial-mount state with prevIdRef guards", async () => {
+  it("ProjectDetailPage and SessionDetailPage preserve pre-effect mount clicks and guard SessionDetailPage ABA (A->B->A)", async () => {
+    const activateDef = deferred<Response>();
+    let activatePosts = 0;
+    let projectGets = 0;
+    const cancelDef = deferred<Response>();
+    let cancelPosts = 0;
+    const rerunDef1 = deferred<Response>();
+    const rerunDef2 = deferred<Response>();
+    let rerunPosts = 0;
+
+    const projPayload = {
+      project: {
+        id: "proj-a",
+        name: "Alpha",
+        status: "active",
+        active: false,
+        brief: "Brief A",
+        instructions: "",
+        memory_sources: "[]",
+      },
+      sessions: [],
+      counts: {},
+    };
+    const makeRunPayload = (runId: string, task: string) => ({
+      session: {
+        id: runId,
+        agent_type: "coder",
+        task,
+        status: "running",
+        created_at: "2026-12-28T00:00:00Z",
+      },
+      transcript: { runs: [], tools: [] },
+    });
+
+    // Seed apiCache so both pages render action buttons on the synchronous initial commit
+    // strictly BEFORE passive `useEffect([id])` flushes (falsifiable React 19 mount-clobber probe).
+    cacheSet("/projects/proj-a", projPayload);
+    cacheSet("/sessions/run-a", makeRunPayload("run-a", "Fix A"));
+    cacheSet("/sessions/run-b", makeRunPayload("run-b", "Fix B"));
+
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const u = reqUrl(input);
-        if (u.includes("/projects/proj-a")) {
-          return Promise.resolve(
-            jsonRes({
-              project: {
-                id: "proj-a",
-                name: "Alpha",
-                status: "active",
-                active: false,
-                brief: "Brief A",
-                instructions: "",
-                memory_sources: "[]",
-              },
-              sessions: [],
-              counts: {},
-            }),
-          );
+        const m = (init?.method ?? "GET").toUpperCase();
+        if (u.includes("/projects/proj-a/activate") && m === "POST") {
+          activatePosts += 1;
+          return activateDef.promise;
+        }
+        if (u.includes("/projects/proj-a") && m === "GET") {
+          projectGets += 1;
+          return Promise.resolve(jsonRes(projPayload));
+        }
+        if (u.includes("/sessions/run-a/cancel") && m === "POST") {
+          cancelPosts += 1;
+          return cancelDef.promise;
+        }
+        if (u.includes("/sessions/run-a/rerun") && m === "POST") {
+          rerunPosts += 1;
+          return rerunPosts === 1 ? rerunDef1.promise : rerunDef2.promise;
         }
         if (u.includes("/sessions/run-a")) {
-          return Promise.resolve(
-            jsonRes({
-              session: {
-                id: "run-a",
-                agent_type: "coder",
-                task: "Fix",
-                status: "running",
-                created_at: "2026-12-28T00:00:00Z",
-              },
-              transcript: { runs: [], tools: [] },
-            }),
-          );
+          return Promise.resolve(jsonRes(makeRunPayload("run-a", "Fix A")));
+        }
+        if (u.includes("/sessions/run-b")) {
+          return Promise.resolve(jsonRes(makeRunPayload("run-b", "Fix B")));
         }
         return Promise.resolve(jsonRes({ sources: [], items: [], sessions: [] }));
       }),
     );
 
-    const projParams = Promise.resolve({ id: "proj-a" });
-    await act(async () => {
-      render(
-        <React.Suspense fallback={null}>
+    // 1. ProjectDetailPage: pass an already-fulfilled thenable so React 19 `use(params)`
+    //    resolves synchronously on mount frame 0, then click "Set as focus" in useLayoutEffect
+    //    strictly BEFORE passive useEffect([id]) flushes.
+    const fulfilledParams = <T,>(value: T): Promise<T> =>
+      Object.assign(Promise.resolve(value), { status: "fulfilled", value });
+
+    let clickedFocus = false;
+    const projParams = fulfilledParams({ id: "proj-a" });
+    render(
+      <React.Suspense fallback={null}>
+        <LayoutEffectTrigger
+          onLayout={(box) => {
+            const btn = Array.from(box.querySelectorAll("button")).find((b) =>
+              /Set as focus/i.test(b.textContent || ""),
+            );
+            if (btn) {
+              clickedFocus = true;
+              btn.click();
+            }
+          }}
+        >
           <ProjectDetailPage params={projParams} />
-        </React.Suspense>,
-      );
+        </LayoutEffectTrigger>
+      </React.Suspense>,
+    );
+    expect(clickedFocus).toBe(true);
+    expect(activatePosts).toBe(1);
+    // Passive mount effect MUST NOT clear savingBusyRef or bump projectGenRef
+    const getsBeforeResolve = projectGets;
+    await act(async () => {
+      activateDef.resolve(jsonRes({ ok: true }));
     });
-    expect(await screen.findByText("Alpha")).toBeTruthy();
+    await waitFor(() => expect(projectGets).toBeGreaterThan(getsBeforeResolve));
     cleanup();
 
+    // 2. SessionDetailPage: click "Stop" in useLayoutEffect BEFORE passive useEffect([id])
     navState.params = { id: "run-a" };
     navState.pathname = "/sessions/run-a";
-    const runParams = Promise.resolve({ id: "run-a" });
+    let clickedStop = false;
+    const runAParams1 = fulfilledParams({ id: "run-a" });
+    const renderedRun = render(
+      <React.Suspense fallback={null}>
+        <LayoutEffectTrigger
+          onLayout={(box) => {
+            const btn = Array.from(box.querySelectorAll("button")).find((b) =>
+              /^Stop$/i.test((b.textContent || "").trim()),
+            );
+            if (btn) {
+              clickedStop = true;
+              btn.click();
+            }
+          }}
+        >
+          <SessionDetailPage params={runAParams1} />
+        </LayoutEffectTrigger>
+      </React.Suspense>,
+    );
+    const rerenderRun = renderedRun.rerender;
+    expect(clickedStop).toBe(true);
+    expect(cancelPosts).toBe(1);
+    // After passive mount effect flushed, Stop lock MUST still hold (Rerun stays disabled)
+    const rerunWhileStopping = screen.getByRole("button", { name: /Rerun/i }) as HTMLButtonElement;
+    expect(rerunWhileStopping.disabled).toBe(true);
+    fireEvent.click(rerunWhileStopping);
+    expect(rerunPosts).toBe(0);
     await act(async () => {
-      render(
-        <React.Suspense fallback={null}>
-          <SessionDetailPage params={runParams} />
-        </React.Suspense>,
-      );
+      cancelDef.resolve(jsonRes({ ok: true }));
     });
-    expect((await screen.findByTestId("run-task")).textContent).toBe("Fix");
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: /Rerun/i }) as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    // 3. SessionDetailPage ABA (run-a -> run-b -> run-a):
+    //    Start Rerun #1 on run-a, switch to run-b, switch back to run-a, start Rerun #2.
+    //    Stale Rerun #1 settling MUST NOT navigate AND MUST NOT prematurely unlock actingRef!
+    fireEvent.click(screen.getByRole("button", { name: /Rerun/i }));
+    expect(rerunPosts).toBe(1);
+
+    const runBParams = fulfilledParams({ id: "run-b" });
+    rerenderRun(
+      <React.Suspense fallback={null}>
+        <SessionDetailPage params={runBParams} />
+      </React.Suspense>,
+    );
+    expect((await screen.findByTestId("run-task")).textContent).toBe("Fix B");
+
+    const runAParams2 = fulfilledParams({ id: "run-a" });
+    rerenderRun(
+      <React.Suspense fallback={null}>
+        <SessionDetailPage params={runAParams2} />
+      </React.Suspense>,
+    );
+    expect((await screen.findByTestId("run-task")).textContent).toBe("Fix A");
+
+    fireEvent.click(screen.getByRole("button", { name: /Rerun/i }));
+    expect(rerunPosts).toBe(2);
+
+    // Stale Rerun #1 settles while Rerun #2 is still in flight
+    await act(async () => {
+      rerunDef1.resolve(jsonRes({ id: "stale-run" }));
+    });
+    expect(navState.push).not.toHaveBeenCalled();
+    // Acting lock MUST still be held for Rerun #2 (button disabled, click blocked)
+    const rerunDuringSecond = screen.getByRole("button", { name: /Rerunning/i }) as HTMLButtonElement;
+    expect(rerunDuringSecond.disabled).toBe(true);
+    fireEvent.click(rerunDuringSecond);
+    expect(rerunPosts).toBe(2);
+
+    // Active Rerun #2 settles -> navigates to fresh-run
+    await act(async () => {
+      rerunDef2.resolve(jsonRes({ id: "fresh-run" }));
+    });
+    expect(navState.push).toHaveBeenCalledTimes(1);
+    expect(navState.push).toHaveBeenCalledWith("/sessions/fresh-run");
   });
 });
 
@@ -1513,6 +1737,57 @@ describe("C18-D7: PaletteDoIt and ChatBesidePanel pre-stream Stop cancellation &
     await act(async () => {
       settingsDef.resolve(jsonRes({ settings: { chat_new_local_only: false } }));
     });
+    expect(putCalls).toEqual([]);
+    expect(streamMock.calls).toHaveLength(0);
+    expect(onBusy).toHaveBeenLastCalledWith(false);
+    slot.remove();
+  });
+
+  it("PaletteDoIt clicking Stop before passive mount effect flushes never launches start/queueSave/stream.run", async () => {
+    let settingsCalls = 0;
+    const putCalls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = reqUrl(input);
+        const m = (init?.method ?? "GET").toUpperCase();
+        if (u.includes("/settings")) {
+          settingsCalls += 1;
+          return Promise.resolve(jsonRes({ settings: { chat_new_local_only: false } }));
+        }
+        if (m === "PUT") putCalls.push(u);
+        return Promise.resolve(jsonRes({ id: "th_pre" }));
+      }),
+    );
+
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    const onBusy = vi.fn();
+    let clickedPreEffect = false;
+
+    render(
+      <LayoutEffectTrigger
+        onLayout={() => {
+          const btn = slot.querySelector<HTMLButtonElement>('[data-testid="palette-do-stop"]');
+          if (btn) {
+            clickedPreEffect = true;
+            btn.click();
+          }
+        }}
+      >
+        <PaletteDoIt
+          text="Turn off demo mode"
+          slot={slot}
+          onBusy={onBusy}
+          onOpenChat={() => {}}
+        />
+      </LayoutEffectTrigger>,
+    );
+
+    await act(async () => {});
+    expect(clickedPreEffect).toBe(true);
+    expect(settingsCalls).toBe(0);
     expect(putCalls).toEqual([]);
     expect(streamMock.calls).toHaveLength(0);
     expect(onBusy).toHaveBeenLastCalledWith(false);
@@ -1745,11 +2020,18 @@ describe("C18-D8: HarnessTeam cold-start retry, folder switch clear & concurrent
 /* ========================================================================== */
 
 describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards", () => {
-  it("blocks duplicate open-terminal / archive POSTs and drops stale callbacks after session switch", async () => {
+  it("blocks duplicate open-terminal / archive / restartCli POSTs and drops stale callbacks after session switch", async () => {
     const openDef = deferred<Response>();
+    const archiveDef = deferred<Response>();
+    const restartDef = deferred<Response>();
+    const postRestartLoadDef = deferred<Response>();
     let openCalls = 0;
+    let archiveCalls = 0;
+    let restartCalls = 0;
+    let harnessesCalls = 0;
+    let sessionAGets = 0;
 
-    const makeSess = (id: string) => ({
+    const makeSess = (id: string, extra: Record<string, unknown> = {}) => ({
       id,
       harness: "claude-code",
       folder: "C:\\work",
@@ -1763,6 +2045,7 @@ describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards"
       updated_at: "2026-12-28T00:00:00Z",
       archived_at: null,
       last_error: "",
+      ...extra,
     });
 
     vi.stubGlobal(
@@ -1774,13 +2057,32 @@ describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards"
           openCalls += 1;
           return openDef.promise;
         }
+        if (u.includes("/build/app/sessions/s-a/archive") && m === "POST") {
+          archiveCalls += 1;
+          return archiveDef.promise;
+        }
+        if (u.includes("/build/app/sessions/s-a/restart-cli") && m === "POST") {
+          restartCalls += 1;
+          return restartDef.promise;
+        }
         if (u.includes("/build/app/sessions/s-a")) {
-          return Promise.resolve(jsonRes({ session: makeSess("s-a"), events: [], running: false, pending: [] }));
+          sessionAGets += 1;
+          // Hold the reload GET triggered inside restartCli() after restart POST settles
+          if (restartCalls > 0) return postRestartLoadDef.promise;
+          return Promise.resolve(
+            jsonRes({
+              session: makeSess("s-a", { cli_updated_from: "2.0.0", cli_updated_to: "2.1.0" }),
+              events: [],
+              running: false,
+              pending: [],
+            }),
+          );
         }
         if (u.includes("/build/app/sessions/s-b")) {
           return Promise.resolve(jsonRes({ session: makeSess("s-b"), events: [], running: false, pending: [] }));
         }
         if (u.includes("/build/app/harnesses")) {
+          harnessesCalls += 1;
           return Promise.resolve(
             jsonRes({
               harnesses: [
@@ -1802,7 +2104,14 @@ describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards"
           );
         }
         if (u.includes("/build/app/sessions")) {
-          return Promise.resolve(jsonRes({ sessions: [makeSess("s-a"), makeSess("s-b")] }));
+          return Promise.resolve(
+            jsonRes({
+              sessions: [
+                makeSess("s-a", { cli_updated_from: "2.0.0", cli_updated_to: "2.1.0" }),
+                makeSess("s-b"),
+              ],
+            }),
+          );
         }
         return Promise.resolve(jsonRes({ editors: [], preferred: "", peers: [] }));
       }),
@@ -1813,7 +2122,7 @@ describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards"
       <BuildCodeView initialSession="s-a" onOpenedTerminal={onOpenedTerminal} />,
     );
 
-    // Open the ⋯ menu and click "Open in terminal" twice synchronously
+    // 1. Open the ⋯ menu and click "Open in terminal" twice synchronously -> 1 POST
     const moreBtn = await screen.findByTestId("code-session-more");
     fireEvent.click(moreBtn);
     const openBtn = await screen.findByTestId("code-open-terminal");
@@ -1821,12 +2130,39 @@ describe("C18-D9: BuildCodeView synchronous action locks & cross-session guards"
     fireEvent.click(openBtn);
     expect(openCalls).toBe(1);
 
-    // Switch to session s-b before s-a's open-terminal resolves
+    // 2. Archive double-click synchronously -> 1 POST
+    fireEvent.click(screen.getByTestId("code-session-more"));
+    const archBtn = await screen.findByTestId("code-archive");
+    fireEvent.click(archBtn);
+    fireEvent.click(archBtn);
+    expect(archiveCalls).toBe(1);
+
+    // 3. restartCli double-click synchronously -> 1 POST, then switch to s-b during post-restart load()
+    const restartBtn = await screen.findByTestId("code-cli-restart");
+    fireEvent.click(restartBtn);
+    fireEvent.click(restartBtn);
+    expect(restartCalls).toBe(1);
+
+    // Resolve restart POST -> restartCli now awaits load({ follow: false }) (postRestartLoadDef)
+    const getsBeforeRestartResolve = sessionAGets;
+    await act(async () => {
+      restartDef.resolve(jsonRes({ restarted: true }));
+    });
+    await waitFor(() => expect(sessionAGets).toBeGreaterThan(getsBeforeRestartResolve));
+    const harnessesBeforeSwitch = harnessesCalls;
+
+    // Switch to session s-b BEFORE open-terminal, archive, and restartCli's post-load settle
     rerender(<BuildCodeView initialSession="s-b" onOpenedTerminal={onOpenedTerminal} />);
     await act(async () => {
       openDef.resolve(jsonRes({ terminal_id: "term-a" }));
+      archiveDef.resolve(jsonRes({ ok: true }));
+      postRestartLoadDef.resolve(jsonRes({ session: makeSess("s-a"), events: [], running: false, pending: [] }));
     });
     expect(onOpenedTerminal).not.toHaveBeenCalled();
+    // Stale restartCli MUST NOT call onConfigSaved (rereadModels -> GET /build/app/harnesses) after session switch!
+    expect(harnessesCalls).toBe(harnessesBeforeSwitch);
+    // Stale archive MUST NOT show archived-note toast or clobber s-b
+    expect(screen.queryByTestId("code-archived-note")).toBeNull();
   });
 });
 
@@ -1963,29 +2299,64 @@ describe("C18-D11: ConnectDoors cross-tab clobber, ABA & unmount guard", () => {
   });
 
   it("suppresses rescan and connectOllama callbacks after unmount", async () => {
+    // 1. Rescan now unmount: unconditional getByRole (never dead-branch)
     const rescanDef = deferred<Response>();
+    let rescanCalls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        if (reqUrl(input).includes("/providers/rescan")) return rescanDef.promise;
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = reqUrl(input);
+        const m = (init?.method ?? "GET").toUpperCase();
+        if (u.includes("/providers/rescan") && m === "POST") {
+          rescanCalls += 1;
+          return rescanDef.promise;
+        }
         return Promise.resolve(jsonRes({}));
       }),
     );
     daemonState.health = { default_provider: "demo", providers: [] };
-    const onChanged = vi.fn();
-    const { unmount } = render(<ConnectDoors onChanged={onChanged} />);
-    fireEvent.click(screen.getByRole("button", { name: /Already pay for Claude/i }));
-    const checkBtn = screen.queryByRole("button", { name: /Check again/i });
-    if (checkBtn) {
-      fireEvent.click(checkBtn);
-      unmount();
-      await act(async () => {
-        rescanDef.resolve(jsonRes({ detected: [] }));
-      });
-      expect(onChanged).not.toHaveBeenCalled();
-    } else {
-      unmount();
-    }
+    const onChangedRescan = vi.fn();
+    const r1 = render(<ConnectDoors onChanged={onChangedRescan} />);
+    fireEvent.click(screen.getByRole("button", { name: /I already pay for Claude or ChatGPT/i }));
+    const rescanBtn = screen.getByRole("button", { name: /Rescan now/i });
+    fireEvent.click(rescanBtn);
+    expect(rescanCalls).toBe(1);
+    r1.unmount();
+    await act(async () => {
+      rescanDef.resolve(jsonRes({ detected: [] }));
+    });
+    expect(onChangedRescan).not.toHaveBeenCalled();
+
+    // 2. connectOllama unmount: non-demo health renders "Connect to Ollama on this PC" -> PUT /settings
+    __resetApiCache();
+    const ollamaDef = deferred<Response>();
+    let settingsPuts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = reqUrl(input);
+        const m = (init?.method ?? "GET").toUpperCase();
+        if (u.includes("/settings") && m === "PUT") {
+          settingsPuts += 1;
+          return ollamaDef.promise;
+        }
+        return Promise.resolve(jsonRes({}));
+      }),
+    );
+    daemonState.health = { default_provider: "openai", providers: [] };
+    const onEnabledOllama = vi.fn();
+    const onChangedOllama = vi.fn();
+    const r2 = render(<ConnectDoors onEnabled={onEnabledOllama} onChanged={onChangedOllama} />);
+    fireEvent.click(screen.getByRole("button", { name: /Free & private on this PC/i }));
+    const ollamaBtn = screen.getByRole("button", { name: /Connect to Ollama on this PC/i });
+    fireEvent.click(ollamaBtn);
+    expect(settingsPuts).toBe(1);
+    r2.unmount();
+    await act(async () => {
+      ollamaDef.resolve(jsonRes({ ok: true }));
+    });
+    expect(onEnabledOllama).not.toHaveBeenCalled();
+    expect(onChangedOllama).not.toHaveBeenCalled();
   });
 });
 
