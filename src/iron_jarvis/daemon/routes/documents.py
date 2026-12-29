@@ -135,13 +135,34 @@ def _open_native(path: str) -> None:
     import os
     import subprocess
     import sys
+    import threading
 
     if sys.platform == "win32":
         os.startfile(path)  # noqa: S606 — explicit, user-initiated open
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
+        return
+    from ...core import procs as _procs
+
+    cmd = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
+    proc = _procs.spawn(
+        cmd,
+        outlives_daemon=True,
+        keep_windows=True,
+        no_window=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def _reap() -> None:
+        try:
+            proc.wait(timeout=15)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _procs.release(proc)
+
+    threading.Thread(target=_reap, daemon=True, name="open-native-reap").start()
 
 
 def _batch_egress_check(platform: Any) -> None:
@@ -266,8 +287,10 @@ def register(app: FastAPI, d) -> None:
                 )
             target = Path(into)
             try:
-                target.resolve().relative_to(root.resolve())
-                ours = target.is_dir()
+                t_res = target.resolve()
+                r_res = root.resolve()
+                t_res.relative_to(r_res)
+                ours = t_res != r_res and target.is_dir()
             except (ValueError, OSError):
                 ours = False
             if not ours:
@@ -452,13 +475,23 @@ def register(app: FastAPI, d) -> None:
         if tool is None:
             raise HTTPException(status_code=501, detail="batch_documents is not registered")
         ws = (body.workspace_dir or "").strip()
-        workspace = Path(ws) if ws else folder
+        workspace = folder
         if ws:
+            from ...core.fs_policy import is_protected_path
+
             if _network_spelling(ws):
                 raise HTTPException(status_code=403, detail="network or device folders are not allowed")
-            ok, reason = await asyncio.to_thread(fs_read_ok, ws)
+            ws_path = Path(ws).expanduser()
+            if not ws_path.is_absolute():
+                raise HTTPException(status_code=400, detail="workspace_dir must be an absolute path")
+            if await asyncio.to_thread(is_protected_path, ws_path):
+                raise HTTPException(status_code=403, detail="workspace not allowed")
+            ok, reason = await asyncio.to_thread(fs_read_ok, ws_path)
             if not ok:
                 raise HTTPException(status_code=403, detail=reason or "workspace not allowed")
+            workspace = await asyncio.to_thread(ws_path.resolve)
+            if await asyncio.to_thread(is_protected_path, workspace):
+                raise HTTPException(status_code=403, detail="workspace not allowed")
         ctx = ToolContext(
             workspace=workspace,
             # The progress events carry this, so the page can tell THIS
@@ -1407,7 +1440,10 @@ def register(app: FastAPI, d) -> None:
 
         from ...documents import extract_text
         from ...documents.ocr import ocr_if_unreadable
+        from ...tools.base import _network_spelling
 
+        if _network_spelling(path):
+            raise HTTPException(status_code=403, detail="network or device paths are not allowed")
         ok, reason = await _asyncio.to_thread(fs_read_ok, path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
@@ -1444,6 +1480,10 @@ def register(app: FastAPI, d) -> None:
         import asyncio as _asyncio
         import os as _os
 
+        from ...tools.base import _network_spelling
+
+        if _network_spelling(path):
+            raise HTTPException(status_code=403, detail="network or device paths are not allowed")
         ok, reason = await _asyncio.to_thread(fs_read_ok, path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)

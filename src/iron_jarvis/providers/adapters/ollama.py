@@ -902,7 +902,19 @@ class OllamaAdapter(OpenAIAdapter):
             break
         if status >= 400:
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            from ...detections.redact import mask as redact_mask
+
+            raw_snippet = (getattr(resp, "text", "") or "").strip().replace("\n", " ")[:200]
+            snippet = redact_mask(scrub_sent_credentials(raw_snippet, resp))
+            raise ProviderError(
+                f"{self.provider}: non-JSON HTTP {status} response"
+                + (f": {snippet}" if snippet else ""),
+                status_code=502,
+                transient=True,
+            ) from exc
         if isinstance(data, dict) and data.get("error"):
             detail = scrub_sent_credentials(str(data["error"])[:500], resp)
             raise ProviderError(

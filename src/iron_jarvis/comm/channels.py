@@ -1894,10 +1894,21 @@ class EmailChannel(Channel):
             except Exception as exc:  # noqa: BLE001 — imaplib.IMAP4.error, mostly
                 # A refused LOGIN is a dead credential, not an empty inbox
                 # (v1.231.0, audit AE8): raise so the poller records it and
-                # the loop stops reporting a healthy poll.
+                # the loop stops reporting a healthy poll. Scrub mailbox
+                # password & inline credentials (C19-B10).
+                from ..detections.redact import mask as redact_mask
+
+                raw_exc = str(exc or "")
+                if password:
+                    pw = str(password)
+                    raw_exc = raw_exc.replace(pw, "***")
+                    pw_esc = repr(pw)[1:-1]
+                    if pw_esc and pw_esc != pw:
+                        raw_exc = raw_exc.replace(pw_esc, "***")
+                safe_exc = redact_mask(raw_exc)[:200]
                 raise ChannelAuthError(
                     f"email: IMAP login refused for {username} at {host}: "
-                    f"{str(exc)[:200] or type(exc).__name__}"
+                    f"{safe_exc or type(exc).__name__}"
                 ) from exc
             try:
                 sel_res = conn.select(mailbox, readonly=True)

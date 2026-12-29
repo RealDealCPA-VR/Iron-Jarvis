@@ -194,8 +194,25 @@ class OllamaEmbedder:
                 if self._http is None:
                     import httpx  # lazy: keep the import cost off the offline path
 
-                    self._http = httpx.Client(timeout=self.timeout, trust_env=False)
+                    from ..core import http as _http
+
+                    try:
+                        self._http = _http.client(
+                            timeout=self.timeout,
+                            follow_redirects=False,
+                            trust_env=False,
+                        )
+                    except TypeError:
+                        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
+                            raise
+                        self._http = httpx.Client(timeout=self.timeout)
         return self._http
+
+    @staticmethod
+    def _safe_err(exc: BaseException) -> str:
+        from ..detections.redact import mask as redact_mask
+
+        return redact_mask(str(exc or ""))[:300]
 
     def _check_egress(self) -> None:
         _check_embedder_egress(
@@ -217,7 +234,7 @@ class OllamaEmbedder:
         try:
             resp = self._client().post(url, json=body)
         except Exception as exc:  # connection error / timeout / DNS / etc.
-            raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
+            raise EmbedderError(f"ollama embeddings request failed: {self._safe_err(exc)}") from exc
         status = getattr(resp, "status_code", 0)
         if not use_legacy and status in (404, 405):
             # Only remember legacy when the endpoint itself is absent (not model-not-found).
@@ -228,7 +245,7 @@ class OllamaEmbedder:
                     json={"model": self.model, "prompt": text},
                 )
             except Exception as exc:
-                raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
+                raise EmbedderError(f"ollama embeddings request failed: {self._safe_err(exc)}") from exc
             legacy_status = getattr(legacy_resp, "status_code", 0)
             if legacy_status == 200:
                 _LEGACY_OLLAMA_EMBED_HOSTS.add(self.base_url)
@@ -275,7 +292,7 @@ class OllamaEmbedder:
                     json={"model": self.model, "input": chunk},
                 )
             except Exception as exc:
-                raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
+                raise EmbedderError(f"ollama embeddings request failed: {self._safe_err(exc)}") from exc
             status = getattr(resp, "status_code", 0)
             if status in (404, 405):
                 # Older Ollama without /api/embed: probe first item on legacy endpoint.
@@ -338,11 +355,20 @@ class OpenAICompatEmbedder:
         if self._http is None:
             with self._client_lock:
                 if self._http is None:
+                    import httpx  # lazy: keep the import cost off the offline path
+
                     from ..core import http as _http
 
-                    self._http = _http.client(
-                        timeout=self.timeout, follow_redirects=False, trust_env=False
-                    )
+                    try:
+                        self._http = _http.client(
+                            timeout=self.timeout,
+                            follow_redirects=False,
+                            trust_env=False,
+                        )
+                    except TypeError:
+                        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
+                            raise
+                        self._http = httpx.Client(timeout=self.timeout)
         return self._http
 
     def _check_egress(self) -> None:

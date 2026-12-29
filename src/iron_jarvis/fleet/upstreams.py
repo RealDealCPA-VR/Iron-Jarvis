@@ -441,6 +441,17 @@ def read_routes(
         root = probes.normalize_root(getattr(node, "base_url", "") or "")
         if not root:
             return NOT_A_PROXY
+        # C19-B4 (P0): Refuse IMDS / link-local / DNS-rebound targets BEFORE
+        # sending gateway auth headers to /model/info.
+        host = probes._url_host(root)
+        if not host or probes._is_blocked_probe_host(
+            host,
+            resolve_dns=(
+                probes._probe_dns_is_custom_stub()
+                or not probes._probe_dns_guard_active()
+            ),
+        ):
+            return UNREAD
         if headers is None:
             from .endpoint_auth import auth_headers
 

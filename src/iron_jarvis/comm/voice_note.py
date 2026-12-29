@@ -344,6 +344,26 @@ async def _by_service(deps: Any, voice_routes: Any, path: str, *, who: str, loca
     refuses one off the network under Local only)."""
     from fastapi import HTTPException
 
+    max_bytes = int(
+        getattr(voice_routes, "_VOICE_MAX_BYTES", 25 * 1024 * 1024)
+        or (25 * 1024 * 1024)
+    )
+    try:
+        size = await asyncio.to_thread(lambda: Path(path).stat().st_size)
+    except OSError:
+        return Heard(problem=f"I could not read the recording back. {keep}")
+    if size > max_bytes:
+        limit_label = (
+            f"{max_bytes // (1024 * 1024)} MB"
+            if max_bytes >= 1024 * 1024
+            else f"{max_bytes} bytes"
+        )
+        return Heard(
+            problem=(
+                "I could not turn your voice note into words: "
+                f"the audio file is too large (limit {limit_label}). {keep}"
+            )
+        )
     try:
         data = await asyncio.to_thread(Path(path).read_bytes)
     except OSError:

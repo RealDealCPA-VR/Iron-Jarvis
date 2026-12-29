@@ -3194,6 +3194,111 @@ def _check_xlsx_output(
     )
 
 
+#: C19-B14 (P1): Hard decompression ceilings for XLSX redaction against ZIP bombs.
+_MAX_XLSX_ZIP_ENTRIES = 10_000
+_MAX_XLSX_XML_MEMBER_BYTES = 10 * 1024 * 1024
+_MAX_XLSX_BIN_MEMBER_BYTES = 20 * 1024 * 1024
+_MAX_XLSX_TOTAL_BYTES = 64 * 1024 * 1024
+_MAX_XLSX_EXPANSION_RATIO = 100
+_XLSX_RATIO_FLOOR_BYTES = 1 * 1024 * 1024
+_XLSX_ZIP_CHUNK_BYTES = 64 * 1024
+
+
+def _xlsx_member_cap(filename: str) -> int:
+    low = (filename or "").lower()
+    if low.endswith((".xml", ".rels", ".vml", ".txt", ".csv", ".json")):
+        return _MAX_XLSX_XML_MEMBER_BYTES
+    return _MAX_XLSX_BIN_MEMBER_BYTES
+
+
+def _xlsx_ratio_exceeded(uncompressed: int, compressed: int) -> bool:
+    if uncompressed <= _XLSX_RATIO_FLOOR_BYTES:
+        return False
+    return uncompressed > _MAX_XLSX_EXPANSION_RATIO * max(int(compressed or 0), 1)
+
+
+def _guard_xlsx_zip_bomb(path: Path) -> None:
+    """Stream-verify ACTUAL decompressed bytes of an XLSX archive in O(1) RAM
+    before ``openpyxl.load_workbook`` or ZIP rewriting opens it (C19-B14)."""
+    import zipfile
+    import zlib
+
+    try:
+        zf = zipfile.ZipFile(str(path), "r")
+    except zipfile.BadZipFile:
+        return
+    total = 0
+    try:
+        with zf:
+            infos = zf.infolist()
+            if len(infos) > _MAX_XLSX_ZIP_ENTRIES:
+                raise ValueError(
+                    f"spreadsheet archive has too many entries ({len(infos)} > {_MAX_XLSX_ZIP_ENTRIES})"
+                )
+            for info in infos:
+                cap = _xlsx_member_cap(info.filename)
+                hdr = int(info.file_size or 0)
+                comp = int(info.compress_size or 0)
+                if hdr < 0 or hdr > cap or _xlsx_ratio_exceeded(hdr, comp) or total + hdr > _MAX_XLSX_TOTAL_BYTES:
+                    raise ValueError(
+                        f"spreadsheet archive member {info.filename!r} exceeds safe decompression limits"
+                    )
+                if info.is_dir():
+                    continue
+                read_here = 0
+                with zf.open(info, "r") as fh:
+                    while True:
+                        chunk = fh.read(_XLSX_ZIP_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        n = len(chunk)
+                        read_here += n
+                        total += n
+                        if read_here > cap or total > _MAX_XLSX_TOTAL_BYTES or _xlsx_ratio_exceeded(read_here, comp):
+                            raise ValueError(
+                                f"spreadsheet archive member {info.filename!r} exceeds safe decompression limits"
+                            )
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as exc:
+        raise ValueError(f"spreadsheet archive failed integrity check: {type(exc).__name__}") from exc
+
+
+def _read_xlsx_zip_member(
+    zf: Any,
+    info: Any,
+    *,
+    budget: list[int],
+) -> bytes:
+    """Read one ZIP member inside ``_redact_xlsx`` in bounded chunks verifying
+    actual decompressed size and expansion ratio (C19-B14)."""
+    cap = _xlsx_member_cap(info.filename)
+    comp = int(info.compress_size or 0)
+    hdr = int(info.file_size or 0)
+    if hdr < 0 or hdr > cap or hdr > budget[0] or _xlsx_ratio_exceeded(hdr, comp):
+        raise ValueError(
+            f"spreadsheet archive member {info.filename!r} exceeds safe decompression limits"
+        )
+    if info.is_dir():
+        return b""
+    buf = bytearray()
+    with zf.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(_XLSX_ZIP_CHUNK_BYTES)
+            if not chunk:
+                break
+            n = len(chunk)
+            if len(buf) + n > cap or n > budget[0]:
+                raise ValueError(
+                    f"spreadsheet archive member {info.filename!r} exceeds safe decompression limits"
+                )
+            budget[0] -= n
+            buf += chunk
+            if _xlsx_ratio_exceeded(len(buf), comp):
+                raise ValueError(
+                    f"spreadsheet archive member {info.filename!r} exceeds safe decompression limits"
+                )
+    return bytes(buf)
+
+
 def _redact_xlsx(
     src: Path,
     dst: Path,
@@ -3209,6 +3314,7 @@ def _redact_xlsx(
     from .readers import _guard_office_encrypted
 
     _guard_office_encrypted(src)
+    _guard_xlsx_zip_bomb(src)
 
     def style_black(repl: str) -> bool:
         return bool(repl) and set(repl) == {"█"}
@@ -3752,8 +3858,14 @@ def _redact_xlsx(
             if zc_part:
                 _merge_counts(counts, zc_part)
                 any_xml_changed = True
-            for info in zf.infolist():
-                data = zf.read(info)
+            infos = zf.infolist()
+            if len(infos) > _MAX_XLSX_ZIP_ENTRIES:
+                raise ValueError(
+                    f"spreadsheet archive has too many entries ({len(infos)} > {_MAX_XLSX_ZIP_ENTRIES})"
+                )
+            zip_budget = [_MAX_XLSX_TOTAL_BYTES]
+            for info in infos:
+                data = _read_xlsx_zip_member(zf, info, budget=zip_budget)
                 root = None
                 part_changed = False
                 entry_comment, ec_part = _scrub_zip_comment(info.comment, recording)
@@ -4281,6 +4393,18 @@ def redact_file(
         raw = src.read_bytes()
         text = _decode_bytes(raw)
         txt_spans = spans_for(text)
+        if suffix == ".rtf":
+            # C19-B14 (P1): Keep 7-bit ASCII RTF syntax valid by replacing
+            # raw UTF-8 block chars (█) with ASCII-safe [REDACTED] tokens.
+            txt_spans = [
+                (
+                    s,
+                    e,
+                    cat,
+                    "[REDACTED]" if (repl and not repl.isascii()) else repl,
+                )
+                for s, e, cat, repl in txt_spans
+            ]
         masked, counts = _apply_spans(text, txt_spans)
         # C8-B6: second literal pass in auto-detect mode for unlabeled repeats
         # of context-gated values (ssn_labeled, bank_account, dob).

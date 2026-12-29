@@ -31,6 +31,7 @@ tool ``documents/recording_tools``):
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -150,7 +151,7 @@ def clean_segments(raw: Any, *, start: float, seconds: float) -> "list[dict[str,
             rel = float(seg.get("start") or 0.0)
         except (TypeError, ValueError):
             continue
-        if rel != rel or rel < 0:  # NaN or before the piece
+        if not math.isfinite(rel) or rel < 0:  # NaN/Inf or before the piece
             continue
         text = " ".join(str(seg.get("text") or "").split())
         if not text:
@@ -175,8 +176,14 @@ def valid_recording_id(raw: Any) -> bool:
 # --------------------------------------------------------------------------- #
 def stamp(seconds: float, *, long: bool = False) -> str:
     """``12:31``; ``1:02:03`` past an hour (or for every line of a recording
-    that is an hour or longer, ``long``)."""
-    s = max(0, int(seconds))
+    that is an hour or longer, ``long``). Guards non-finite inputs (C19-B13)."""
+    try:
+        val = float(seconds)
+    except (TypeError, ValueError):
+        val = 0.0
+    if not math.isfinite(val):
+        val = 0.0
+    s = max(0, int(val))
     h, rest = divmod(s, 3600)
     m, sec = divmod(rest, 60)
     if h or long:
@@ -301,14 +308,87 @@ def _service_who(label: str, url: str) -> str:
     return f"the speech server at {host}" if host else "your speech server"
 
 
-def _on_this_network(label: str, url: str) -> bool:
-    if label == "openai":
+def _on_this_network(
+    label: str,
+    url: str,
+    *,
+    model: str = "",
+    fleet: Any = None,
+    platform: Any = None,
+    upstream_place: Any = None,
+    kind: str = "",
+) -> bool:
+    """True only when the speech service stays on the user's own network:
+    private address, not OpenAI, not an Ollama ``:cloud`` model tag, and not a
+    LiteLLM/gateway proxy unless its upstream route is proven local (C19-B13)."""
+    low_label = str(label or "").strip().lower()
+    low_kind = str(kind or "").strip().lower()
+    if low_label == "openai":
         return False
     try:
-        from ..providers.egress import private_host
+        from ..fleet.library import is_cloud_name
+        from ..fleet.upstreams import PLACE_LOCAL
+        from ..providers import egress as _egress
 
-        return bool(private_host(url))
-    except Exception:  # noqa: BLE001 — unreadable: off the network
+        if not _egress.private_host(url):
+            return False
+        m = str(model or "").strip()
+        if m and is_cloud_name(m):
+            return False
+        is_proxy = (
+            low_kind == "litellm"
+            or "litellm" in low_label
+            or "proxy" in low_label
+        )
+        proven_local = False
+        if upstream_place is not None:
+            place = (
+                upstream_place(m)
+                if callable(upstream_place)
+                else str(upstream_place).strip().lower()
+            )
+            if place != PLACE_LOCAL:
+                return False
+            proven_local = True
+        providers = getattr(platform, "providers", None) if platform is not None else None
+        config = getattr(platform, "config", None) if platform is not None else None
+        fleet_obj = fleet if fleet is not None else (getattr(platform, "fleet", None) if platform is not None else None)
+        if providers is not None:
+            by_url = getattr(providers, "upstream_place_for_url", None)
+            if callable(by_url):
+                place_u = by_url(url, m, config)
+                if place_u == PLACE_LOCAL:
+                    proven_local = True
+                elif place_u is not None:
+                    return False
+        if fleet_obj is not None:
+            want_hp = _egress.endpoint_host_port(url)
+            if want_hp is not None:
+                nodes_fn = getattr(fleet_obj, "nodes", None)
+                routes_fn = getattr(fleet_obj, "routes_for", None)
+                if callable(nodes_fn) and callable(routes_fn):
+                    for node in nodes_fn():
+                        ep_hp = _egress.endpoint_host_port(getattr(node, "base_url", ""))
+                        if ep_hp is None or ep_hp != want_hp:
+                            continue
+                        n_kind = str(getattr(node, "kind", "") or "").strip().lower()
+                        table = routes_fn(getattr(node, "id", ""))
+                        if n_kind == "litellm":
+                            is_proxy = True
+                            if table is not None and table.place(m) == PLACE_LOCAL:
+                                proven_local = True
+                            else:
+                                return False
+                        elif table is not None:
+                            t_place = table.place(m)
+                            if t_place == PLACE_LOCAL:
+                                proven_local = True
+                            elif t_place is not None:
+                                return False
+        if is_proxy and not proven_local:
+            return False
+        return True
+    except Exception:  # noqa: BLE001 — unreadable: off the network (fail closed)
         return False
 
 
@@ -325,6 +405,10 @@ PICK_STEP = ("choose \"The speech service chosen for voice\" for Recordings in S
 def choose_transcriber(
     pick: Any, backend: "tuple[str, str, Any] | None", vosk_dir: "str | None", *, local_only: bool,
     large: bool = False,
+    model: str = "",
+    fleet: Any = None,
+    platform: Any = None,
+    upstream_place: Any = None,
 ) -> Transcriber:
     """Who turns the recording into text, from the user's pick. ``backend`` is
     the speech service chosen for voice (``_voice_backend``: label, address,
@@ -351,6 +435,15 @@ def choose_transcriber(
             )
         return here
 
+    on_net = _on_this_network(
+        label,
+        url,
+        model=model,
+        fleet=fleet,
+        platform=platform,
+        upstream_place=upstream_place,
+    )
+
     if pick == PICK_VOICE_SERVICE:
         if not service:
             raise RecordingRefused(
@@ -358,18 +451,18 @@ def choose_transcriber(
                 "is chosen for voice (Settings, Voice). Nothing was sent anywhere."
             )
         who = _service_who(label, url)
-        if local_only and not _on_this_network(label, url):
+        if local_only and not on_net:
             raise RecordingRefused(
                 f"This chat is Local only, so nothing was sent to {who}, which is chosen for recordings. "
                 "Choose \"Only the offline speech model on this PC\" for Recordings in Settings, or turn "
                 "Local only off for this chat."
             )
-        return Transcriber(SPEECH_SERVER if _on_this_network(label, url) else VOICE_SERVICE, who,
+        return Transcriber(SPEECH_SERVER if on_net else VOICE_SERVICE, who,
                            label=label, url=url)
 
     # "Same as voice": the speech server chosen for voice when it is on this
     # network, else the offline model on this PC.
-    if label == "stt" and _on_this_network(label, url):
+    if label == "stt" and on_net:
         return Transcriber(SPEECH_SERVER, _service_who(label, url), label=label, url=url)
     skipped = ""
     if service:
@@ -413,7 +506,7 @@ def clean_lines(raw: Any, *, limit: float = MAX_AUDIO_S + 1) -> "list[Line]":
         except (TypeError, ValueError):
             continue
         text = " ".join(str(item.get("text") or "").split())
-        if not text or start < 0 or start > limit:
+        if not text or not math.isfinite(start) or start < 0 or start > limit:
             continue
         out.append(Line(start=round(start, 2), text=text[:2000]))
     out.sort(key=lambda ln: ln.start)

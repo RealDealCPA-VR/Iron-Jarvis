@@ -483,8 +483,15 @@ def clean_model_name(raw: Any) -> str:
 
 def is_cloud_name(name: str) -> bool:
     """An Ollama CLOUD model (``gpt-oss:120b-cloud``, ``x:cloud``): it runs on
-    Ollama's servers, so the library never downloads one."""
-    tag = str(name or "").rsplit(":", 1)[-1].lower() if ":" in str(name or "") else ""
+    Ollama's servers, so the library never downloads one. Strips surrounding
+    whitespace and any ``@<digest>`` pin and reads only the tag on the final
+    path segment so registry ports like ``localhost:5000/my-cloud`` are not
+    misread as a tag (C19-B3)."""
+    head = str(name or "").strip().split("@", 1)[0].strip()
+    last_seg = head.rsplit("/", 1)[-1]
+    if ":" not in last_seg:
+        return False
+    tag = last_seg.rsplit(":", 1)[-1].strip().lower()
     return tag == "cloud" or tag.endswith("-cloud")
 
 

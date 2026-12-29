@@ -247,7 +247,7 @@ def _hookup(config: dict, key: str = "k-" + "v1455-secret"):
         seen["headers"] = dict(headers or {})
         return {"ok": True, "status_code": 200}
 
-    cfg = {"base_url": "https://api.example.com", "auth_secret": "s", "http_get": fake_get, **config}
+    cfg = {"base_url": "https://api.example.com", "auth_secret": "integration_test_token", "http_get": fake_get, **config}
     return RestApiIntegration(cfg, lambda name: key), seen
 
 

@@ -47,7 +47,7 @@ MAX_DELIVERY_STATUS_ROWS = 256
 MAX_DELIVERY_ERROR_CHARS = 400
 DELIVERY_STATUS_FILENAME = "webhook-delivery-status.json"
 _INLINE_CRED_RX = re.compile(
-    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|sig)\s*[:=]\s*[^\s,&;]+|://[^/\s:@]+:[^/\s@]+@)"
+    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|sig)\s*[:=]\s*[^\s,&;]+|://[^\s/?#\"<>',;()\[\]{}]+@)"
 )
 
 
@@ -455,28 +455,34 @@ class OutboundWebhooks:
             raise ValueError(unknown_event_types_sentence(bad, known))
         assert_safe_webhook_url(url, allow_internal=self.allow_internal)
 
-        # C16-B2 (P0): Belt-and-suspenders scoping of vault secret_name on
-        # outbound registration (preserves already-persisted secret_name on
-        # update of the same slug).
-        if secret_name:
-            from .validate import (
-                WEBHOOK_SECRET_NAME_REFUSED,
-                is_allowed_webhook_secret_name,
-            )
+        # C16-B2 (P0) / C19-B1 (P0): Belt-and-suspenders scoping of vault
+        # secret_name on outbound registration (preserves already-persisted
+        # outbound secret_name on update of the same slug, and never persists
+        # a bare slug as a vault key).
+        from .validate import (
+            WEBHOOK_SECRET_NAME_REFUSED,
+            is_allowed_webhook_secret_name,
+        )
 
+        if secret_name is not None and secret_name != "":
+            persisted_secret_name = secret_name
+        elif secret:
+            persisted_secret_name = f"webhook_{slug}"
+        else:
+            persisted_secret_name = ""
+
+        if persisted_secret_name != "":
             existing_secret = ""
             with session_scope(self.engine) as db:
                 existing_row = db.exec(
                     select(WebhookRecord).where(WebhookRecord.slug == slug)
                 ).first()
-                if existing_row is not None:
+                if existing_row is not None and existing_row.direction == "outbound":
                     existing_secret = str(existing_row.secret_name or "").strip()
             if not is_allowed_webhook_secret_name(
-                secret_name, existing=existing_secret
+                persisted_secret_name, existing=existing_secret
             ):
                 raise ValueError(WEBHOOK_SECRET_NAME_REFUSED)
-
-        persisted_secret_name = secret_name or (slug if secret else "")
 
         types_json = json.dumps(list(event_types))
         from sqlalchemy.exc import IntegrityError
@@ -593,7 +599,7 @@ class OutboundWebhooks:
             )
             return {
                 "slug": rec.slug,
-                "url": rec.target_url,
+                "url": _safe_error_text(rec.target_url),
                 "signed": False,
                 "ok": False,
                 "failed": True,
@@ -622,11 +628,11 @@ class OutboundWebhooks:
             )
             return {
                 "slug": rec.slug,
-                "url": rec.target_url,
+                "url": _safe_error_text(rec.target_url),
                 "signed": bool(secret),
                 "ok": False,
                 "blocked": True,
-                "error": str(exc),
+                "error": err,
             }
 
         try:
@@ -642,7 +648,7 @@ class OutboundWebhooks:
             )
             return {
                 "slug": rec.slug,
-                "url": rec.target_url,
+                "url": _safe_error_text(rec.target_url),
                 "signed": bool(secret),
                 "ok": False,
                 "failed": True,
@@ -660,7 +666,7 @@ class OutboundWebhooks:
         )
         descriptor: dict[str, Any] = {
             "slug": rec.slug,
-            "url": rec.target_url,
+            "url": _safe_error_text(rec.target_url),
             "signed": bool(secret),
             "ok": ok,
             "response": response,

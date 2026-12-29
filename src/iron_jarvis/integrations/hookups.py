@@ -207,7 +207,13 @@ def add_hookup(
     KEY itself is only ever the vault row ``auth_secret`` names. The refusals
     are plain words (they used to say "integration name is required")."""
     from .base import IntegrationSpec
-    from .builtin import REST_SPEC, RestApiIntegration, auth_problem
+    from .builtin import (
+        INTEGRATION_SECRET_REFUSED,
+        REST_SPEC,
+        RestApiIntegration,
+        auth_problem,
+        is_allowed_integration_secret_name,
+    )
 
     shown = str(name or "").strip()
     iid = hookup_id(shown)
@@ -215,6 +221,9 @@ def add_hookup(
         raise ValueError(NAME_REQUIRED)
     if not str(base_url or "").strip():
         raise ValueError(ADDRESS_REQUIRED)
+    if auth_secret is not None and auth_secret != "":
+        if not is_allowed_integration_secret_name(auth_secret, integration_id=iid):
+            raise ValueError(INTEGRATION_SECRET_REFUSED)
     kind = str(auth_kind or "bearer").strip().lower()
     problem = auth_problem(kind, auth_header, auth_user)
     if problem:
@@ -231,7 +240,9 @@ def add_hookup(
             required_secrets=[],
             config_schema=REST_SPEC.config_schema,
         ),
-        lambda cfg, resolver: RestApiIntegration(cfg, resolver),
+        lambda cfg, resolver, _iid=iid: RestApiIntegration(
+            cfg, resolver, integration_id=_iid
+        ),
     )
     config: dict[str, Any] = {"base_url": str(base_url).strip()}
     if auth_secret:

@@ -185,6 +185,7 @@ def check_attachments(paths: Any) -> list[Path]:
     """Every attachment must be a full path to a readable file the file policy
     allows, within the size caps. Refusals name the file and the reason."""
     from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
 
     items = [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
     if len(items) > MAX_ATTACHMENTS:
@@ -192,6 +193,10 @@ def check_attachments(paths: Any) -> list[Path]:
     out: list[Path] = []
     total = 0
     for raw in items:
+        if _network_spelling(raw):
+            raise ComposeError(
+                f"{raw}: network share and device paths cannot be attached"
+            )
         p = Path(raw)
         if not p.is_absolute():
             raise ComposeError(f"{p.name}: an attachment must be a full path")

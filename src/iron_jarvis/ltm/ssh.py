@@ -48,6 +48,8 @@ _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
 _SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 
 
 def _ssh_ip_candidates(
@@ -65,6 +67,7 @@ def _ssh_ip_candidates(
             (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
             or ip in _SIIT_NET
             or ip in _NAT64_WK_NET
+            or ip in _NAT64_LOCAL_NET
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return candidates
@@ -72,9 +75,11 @@ def _ssh_ip_candidates(
 
 def _check_ssh_ip(ip: Any) -> str | None:
     """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_LOCAL_NET:
+        return "NAT64 address is blocked"
     for cand in _ssh_ip_candidates(ip):
         suffix = f" (via {ip})" if cand != ip else ""
-        if cand == _AWS_IPV6_IMDS:
+        if cand == _AWS_IPV6_IMDS or cand == _ALIBABA_IMDS_V4:
             return f"cloud metadata address is blocked{suffix}"
         if cand.is_link_local:
             return f"link-local or cloud metadata address is blocked{suffix}"

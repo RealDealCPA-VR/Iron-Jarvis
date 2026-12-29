@@ -895,6 +895,7 @@ _PROBE_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _PROBE_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
 _PROBE_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _PROBE_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
+_PROBE_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
 _PROBE_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
 
 
@@ -927,8 +928,11 @@ def _is_metadata_or_link_local_ip(
             (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
             or ip in _PROBE_SIIT_NET
             or ip in _PROBE_NAT64_WK
+            or ip in _PROBE_NAT64_LOCAL
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip in _PROBE_NAT64_LOCAL:
+            return True
     for cand in candidates:
         if (
             cand.is_link_local
@@ -1046,7 +1050,10 @@ def _child_on_this_network(url: str) -> bool:
     raises; anything unreadable is not."""
     try:
         host = _url_host(url)
-        if not host or _is_blocked_probe_host(host, resolve_dns=_probe_dns_is_custom_stub()):
+        if not host or _is_blocked_probe_host(
+            host,
+            resolve_dns=(_probe_dns_is_custom_stub() or not _probe_dns_guard_active()),
+        ):
             return False
         from ..providers.egress import private_host
 

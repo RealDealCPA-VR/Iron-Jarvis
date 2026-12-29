@@ -154,12 +154,12 @@ def test_secret_resolver_binding_supplies_token(tmp_path, monkeypatch):
         return {"ok": True, "status_code": 200}
 
     def resolver(name):
-        return "FAKE-TOKEN-123" if name == "example_api_key" else None
+        return "FAKE-TOKEN-123" if name == "integration_example_api_key" else None
 
     integ = RestApiIntegration(
         {
             "base_url": "https://api.example.com",
-            "auth_secret": "example_api_key",
+            "auth_secret": "integration_example_api_key",
             "http_get": fake_get,
         },
         resolver,
