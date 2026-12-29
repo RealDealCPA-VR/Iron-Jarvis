@@ -230,10 +230,11 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         return None
     if key in PHONE_REFUSED_KEYS:
         return PHONE_REFUSED_WORDS.format(label=_label(key))
-    if d.destination:
+    if d.destination or getattr(d, "pc_only", False):
         cur = getattr(cfg, d.field_name, None)
         if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
-            return PHONE_PLACE_WORDS.format(label=_label(key))
+            words = PHONE_PLACE_WORDS if d.destination else PHONE_SECURITY_WORDS
+            return words.format(label=_label(key))
     if key == "autonomy_kill_switch" and not value:
         return PHONE_STOP_WORDS
     if key == "device.approval_mode" and str(value or "").strip().lower() == "accept_edits":
@@ -246,7 +247,6 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         d.tier == "ask-floor"
         or d.tier_for(value) == "ask-floor"
         or not d.put
-        or getattr(d, "pc_only", False)
         or key in PHONE_PC_ONLY_KEYS
         or key.startswith(("sandbox.", "permissions."))
     ):

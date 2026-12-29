@@ -572,7 +572,7 @@ def validate_channel_webhook_url(
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_in):
         return f"A {label} webhook URL cannot contain control characters."
     raw = raw_in.strip()
-    if not raw:
+    if not raw or not raw.lower().startswith("https://"):
         return f"A {label} webhook URL must start with https://."
     if "\\" in raw or any(ch.isspace() for ch in raw):
         return f"A {label} webhook URL contains invalid characters."

@@ -107,7 +107,7 @@ def test_the_microsoft_365_card_links_its_admin_steps_and_names_its_github_link(
     # steps AND the four own-app guides; ADMIN_GUIDES is spread into it.
     assert "SETUP_GUIDES[c.id]" in directory
     assert "...ADMIN_GUIDES," in _src(DASH / "lib" / "directoryLinks.ts")
-    assert "docsLinkLabel(c.docs_url)" in directory
+    assert "docsLinkLabel(safeExternalUrl(c.docs_url))" in directory
     ts = _src(DASH / "lib" / "directoryLinks.ts")
     assert "microsoft_365:" in ts and '"How your admin sets this up"' in ts
 

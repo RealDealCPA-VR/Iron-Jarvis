@@ -121,13 +121,14 @@ class ApprovalQueue:
         return req
 
     def _set_status(
-        self, request_id: str, status: str, *, expected_from: str
+        self, request_id: str, status: str, *, expected_from: str | tuple[str, ...]
     ) -> ApprovalRequest | None:
+        allowed = (expected_from,) if isinstance(expected_from, str) else tuple(expected_from)
         with session_scope(self.engine) as db:
             res = db.exec(
                 update(ApprovalRequest)
                 .where(ApprovalRequest.id == request_id)
-                .where(ApprovalRequest.status == expected_from)
+                .where(ApprovalRequest.status.in_(allowed))  # type: ignore[attr-defined]
                 .values(status=status)
             )
             if (res.rowcount or 0) == 0:
@@ -145,7 +146,9 @@ class ApprovalQueue:
         return self._set_status(request_id, "approved", expected_from="pending")
 
     def deny(self, request_id: str) -> ApprovalRequest | None:
-        return self._set_status(request_id, "denied", expected_from="pending")
+        """Deny a pending request or revoke an unconsumed approved request
+        (never a consumed or already-denied one)."""
+        return self._set_status(request_id, "denied", expected_from=("pending", "approved"))
 
     def consume(self, request_id: str) -> ApprovalRequest | None:
         """Mark an approval as *consumed* (spent on one action; not replayable)."""

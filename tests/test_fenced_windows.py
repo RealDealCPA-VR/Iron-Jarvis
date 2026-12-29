@@ -1209,6 +1209,7 @@ async def test_a_coding_session_whose_setup_cannot_be_read_runs_nothing_plainly(
     command is refused in words (never run plainly), and the next read is
     tried again (an unread answer is not remembered)."""
     from iron_jarvis.harness import sessions as S
+    from iron_jarvis.sandbox import room as R
 
     work = tmp_path / "work"
     work.mkdir()
@@ -1217,6 +1218,10 @@ async def test_a_coding_session_whose_setup_cannot_be_read_runs_nothing_plainly(
     def _broken(*a, **k):
         raise RuntimeError("database is locked")
 
+    # C17-A1 made sealed_spec_or_refuse fail closed ahead of fenced_spec; keep
+    # this test pinned on the fenced_spec unread branch (e.g. sealed cache hit
+    # returning None while fenced_spec misses and hits a DB error).
+    monkeypatch.setattr(R, "sealed_spec_or_refuse", lambda *_a, **_k: None)
     monkeypatch.setattr(S, "get_row", _broken)
     ctx = _ctx(platform, work, thread)
     args = {"command": _py("open('made.txt','w').write('x')")}

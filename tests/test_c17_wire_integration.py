@@ -362,18 +362,32 @@ def test_c17_wire_confinement_trust_and_approvals_seam(
         assert approved is not None and approved.status == "approved"
         with pytest.raises(ApprovalStateError):
             q.approve(req1.id)  # cannot approve twice
-        with pytest.raises(ApprovalStateError):
-            q.deny(req1.id)  # cannot deny after approve
         consumed = q.consume(req1.id)
         assert consumed is not None and consumed.status == "consumed"
         with pytest.raises(ApprovalStateError):
             q.consume(req1.id)  # cannot replay consumed approval
+        with pytest.raises(ApprovalStateError):
+            q.deny(req1.id)  # consumed is terminal
+        with pytest.raises(ApprovalStateError):
+            q.approve(req1.id)  # consumed is terminal
+
+        # Unconsumed approved row CAN be revoked to denied, after which denied is terminal.
+        req_rev = q.create_request("run-rev", act, "Revocable approval")
+        assert q.approve(req_rev.id) is not None
+        revoked = q.deny(req_rev.id)
+        assert revoked is not None and revoked.status == "denied"
+        with pytest.raises(ApprovalStateError):
+            q.consume(req_rev.id)
+        with pytest.raises(ApprovalStateError):
+            q.approve(req_rev.id)
 
         req2 = q.create_request("run-2", act, "Confirm delete")
         denied = q.deny(req2.id)
         assert denied is not None and denied.status == "denied"
         with pytest.raises(ApprovalStateError):
             q.approve(req2.id)  # cannot flip denied -> approved
+        with pytest.raises(ApprovalStateError):
+            q.deny(req2.id)  # cannot deny twice
     finally:
         eng.dispose()
 
