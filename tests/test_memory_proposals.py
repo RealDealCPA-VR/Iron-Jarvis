@@ -605,15 +605,21 @@ def test_every_review_route_resolves_to_its_own_handler(client):
     assert client.get("/memory/session/whatever").status_code == 404
 
 
-def test_a_half_applied_approve_reaches_the_user_through_the_route(client, monkeypatch):
+def test_a_half_applied_approve_reaches_the_user_through_the_route(
+    client, tmp_path, monkeypatch
+):
     """The 409 has to carry what already happened, not just what failed."""
+    brain = (Path(tmp_path) / ".ironjarvis" / "brain").resolve()
     real_unlink = Path.unlink
     calls = {"n": 0}
 
     def _flaky(self, *args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise OSError("locked by another process")
+        # Scope to notes in this test's brain dir so background daemon tasks
+        # (e.g. carry_on's atomic .tmp cleanup) never shift the fault counter.
+        if self.suffix == ".md" and self.parent.resolve() == brain:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("locked by another process")
         return real_unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", _flaky)
@@ -913,13 +919,15 @@ def test_a_half_applied_approve_says_so_instead_of_reading_as_untouched(
 ):
     """A removal that fails PART-WAY leaves real changes on disk. Reporting a
     bare "could not remove X" would let the user believe nothing happened."""
+    notes_dir = Path(notes).resolve()
     calls = {"n": 0}
     real_unlink = Path.unlink
 
     def _flaky(self, *args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise OSError("locked by another process")
+        if self.suffix == ".md" and self.parent.resolve() == notes_dir:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("locked by another process")
         return real_unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", _flaky)
