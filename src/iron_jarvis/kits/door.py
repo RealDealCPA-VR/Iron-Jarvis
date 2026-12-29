@@ -41,11 +41,27 @@ from .scope import clear_all_scopes_for_item
 
 _IMDS_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "metadata.local",
+    "metadata.internal",
+    "instance-data.local",
     "metadata",
     "instance-data",
     "169.254.169.254",
     "100.100.100.200",
     "fd00:ec2::254",
+})
+_BLOCKED_HOST_ALIASES: frozenset[str] = frozenset({
+    "host.docker.internal",
+    "gateway.docker.internal",
+    "host.containers.internal",
+})
+_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "localhost.localdomain",
 })
 _EMBEDDED_V4_NETS: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("::/96"),
@@ -57,7 +73,13 @@ _EMBEDDED_V4_NETS: tuple[ipaddress.IPv6Network, ...] = (
 
 def _control_plane_ports() -> frozenset[int]:
     ports = {8787, 8788, 8765}
-    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+    for key in (
+        "IRONJARVIS_PORT",
+        "IRONJARVIS_DASHBOARD_PORT",
+        "IRON_PROXY_PORT",
+        "IJ_DAEMON_PORT",
+        "IJ_DASHBOARD_PORT",
+    ):
         raw = str(os.environ.get(key) or "").strip()
         if raw.isdigit():
             val = int(raw)
@@ -128,7 +150,7 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
             "unsafe_base_url",
             f"'{svc_name}' must use an http:// or https:// server URL with a host name.",
         )
-    if parts.username or parts.password:
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
         raise KitLifecycleError(
             "unsafe_base_url",
             f"'{svc_name}' cannot embed credentials inside its server URL.",
@@ -142,13 +164,24 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
         ) from exc
     eff_port = port or (443 if parts.scheme.lower() == "https" else 80)
     host = (parts.hostname or "").strip().lower().rstrip(".")
-    if "%" in host and ":" not in host:
+    if "%" in host:
         raise KitLifecycleError(
             "unsafe_base_url",
-            f"'{svc_name}' has an invalid percent-encoded host name.",
+            f"'{svc_name}' has an invalid percent-encoded or zoned host name.",
         )
-    bare_host = host.split("%", 1)[0]
-    if bare_host in _IMDS_HOSTS:
+    bare_host = host
+    if bare_host == "ipv6-literal.net" or bare_host.endswith(".ipv6-literal.net"):
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' cannot use an ipv6-literal.net host name.",
+        )
+    if bare_host in _BLOCKED_HOST_ALIASES or bare_host.endswith(".docker.internal"):
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' points at a blocked container host alias.",
+        )
+    first_label = bare_host.split(".", 1)[0]
+    if bare_host in _IMDS_HOSTS or first_label in ("metadata", "instance-data"):
         raise KitLifecycleError(
             "unsafe_base_url",
             f"'{svc_name}' points at a blocked cloud metadata host.",
@@ -195,7 +228,11 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
                 "unsafe_base_url",
                 f"'{svc_name}' cannot target Iron Jarvis's own local service port.",
             )
-    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _control_plane_ports():
+    elif (
+        bare_host in _LOOPBACK_HOSTNAMES
+        or bare_host.endswith(".localhost")
+        or bare_host.endswith(".local")
+    ) and eff_port in _control_plane_ports():
         raise KitLifecycleError(
             "unsafe_base_url",
             f"'{svc_name}' cannot target Iron Jarvis's own local service port.",

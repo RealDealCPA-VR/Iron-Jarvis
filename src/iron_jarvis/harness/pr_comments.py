@@ -552,8 +552,55 @@ def forget_session(engine: Any, thread_id: str) -> int:
 # the pull request's address
 # --------------------------------------------------------------------------- #
 
-_PR_RX = re.compile(r"^https?://(?P<host>[A-Za-z0-9.-]+)(?::\d+)?/(?P<owner>[A-Za-z0-9._-]+)/"
-                    r"(?P<repo>[A-Za-z0-9._-]+)/pull/(?P<n>\d{1,9})/?$")
+_PR_RX = re.compile(
+    r"^https://(?P<host>[A-Za-z0-9.-]+)/(?P<owner>[A-Za-z0-9._-]+)/"
+    r"(?P<repo>[A-Za-z0-9._-]+)/pull/(?P<n>\d{1,9})/?$"
+)
+_RFC_HOST_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_SAFE_API_PATH_RX = re.compile(
+    r"^repos/[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*/"
+    r"(?:pulls/\d{1,9}(?:/[A-Za-z0-9._/?=&-]+)?|collaborators/[A-Za-z0-9][A-Za-z0-9._-]*/permission)$"
+)
+
+
+def _valid_owner_repo(part: str) -> bool:
+    s = str(part or "")
+    return bool(s) and s not in (".", "..") and not s.startswith(("-", "."))
+
+
+def _configured_ghe_hosts() -> frozenset[str]:
+    import os as _os
+
+    raw = str(_os.environ.get("IRONJARVIS_GHE_HOSTS") or "")
+    out: set[str] = set()
+    for part in raw.split(","):
+        h = part.strip().lower().rstrip(".")
+        if h and _RFC_HOST_RX.fullmatch(h):
+            out.add(h)
+    return frozenset(out)
+
+
+def _valid_github_host(host: str) -> bool:
+    """C18-A2 (P0): Strictly validate a GitHub / GitHub Enterprise hostname.
+    Never matches arbitrary substrings like ``evil-github.attacker.com`` or
+    leading-hyphen flag-like hosts like ``-github``."""
+    h = str(host or "").strip().lower()
+    if not h or h.startswith("-") or not _RFC_HOST_RX.fullmatch(h):
+        return False
+    if h == "github.com":
+        return True
+    if h.endswith(".ghe.com"):
+        return True
+    if h in _configured_ghe_hosts():
+        return True
+    # Standard GitHub Enterprise Server hostname (github.<org>.<tld>), never
+    # lookalike ``github.com.<attacker>`` or 2-label ``github.<attacker>``.
+    labels = h.split(".")
+    if len(labels) >= 3 and labels[0] == "github" and labels[1] != "com":
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -575,10 +622,15 @@ def pr_ref(pr_url: Any) -> "PrRef | None":
     if not m:
         return None
     host = m.group("host").lower()
-    if "github" not in host:
+    if not _valid_github_host(host):
         return None
     owner, repo = m.group("owner"), m.group("repo")
-    if owner in (".", "..") or repo in (".", ".."):
+    if (
+        owner in (".", "..")
+        or repo in (".", "..")
+        or owner.startswith(("-", "."))
+        or repo.startswith(("-", "."))
+    ):
         return None
     return PrRef(host=host, owner=owner, repo=repo, number=str(int(m.group("n"))))
 
@@ -627,6 +679,17 @@ def _items(text: str) -> list[dict[str, Any]]:
 
 
 def _api(ref: PrRef, path: str, wt: Path, *, paginate: bool = False) -> str:
+    if (
+        ref is None
+        or not _valid_github_host(ref.host)
+        or not _valid_owner_repo(ref.owner)
+        or not _valid_owner_repo(ref.repo)
+        or not str(path or "")
+        or str(path).startswith("-")
+        or ".." in str(path).split("/")
+        or not _SAFE_API_PATH_RX.fullmatch(str(path))
+    ):
+        raise B.GitRefused(NOT_A_PR, 409)
     args = ["api"]
     if ref.host != "github.com":
         args += ["--hostname", ref.host]

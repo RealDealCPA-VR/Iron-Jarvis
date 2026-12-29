@@ -158,6 +158,45 @@ def _system32(name: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+_FENCE_POSIX_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """C18-A8: True if *path* is a symlink or Windows NTFS junction (fail closed)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor(path: Path) -> bool:
+    """C18-A8: True if *path* or any ancestor is a symlink or NTFS junction."""
+    try:
+        cur = Path(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return True
+    if _is_link_or_junction(cur):
+        return True
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if os.name != "nt" and str(cur) in _FENCE_POSIX_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
 def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:
     """Label ``path`` (a folder) Low, with inheritance: its files now, and the
     ones made in it later, can be written by a fenced program. ``icacls``
@@ -167,11 +206,18 @@ def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:
     if not _windows():
         raise FenceRefused(ONLY_WINDOWS)
     target = str(path or "")
-    if not target or not os.path.isdir(target):
+    if not target:
+        raise FenceRefused("its copy of the folder could not be found")
+    target_p = Path(target)
+    if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
+        raise FenceRefused("its copy of the folder cannot be a link or junction")
+    if not os.path.isdir(target):
         raise FenceRefused("its copy of the folder could not be found")
     try:
-        r = procs.run([_system32("icacls.exe"), target, "/setintegritylevel", "(OI)(CI)L", "/q"],
-                      timeout=timeout)
+        r = procs.run(
+            [_system32("icacls.exe"), target, "/setintegritylevel", "(OI)(CI)L", "/L", "/q"],
+            timeout=timeout,
+        )
     except OSError as exc:
         raise FenceRefused(f"Windows' icacls could not be started ({type(exc).__name__})") from None
     if r.timed_out:
@@ -186,11 +232,13 @@ def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:
 
 
 def fenced_env(env: "dict[str, str] | None", tmp: str) -> dict[str, str]:
-    """``env`` (None: this process's own) with TEMP, TMP, TMPDIR and the
-    package caches pointed at the session's own Low folder ``tmp``, and git's
-    optional locks off (a fenced git cannot write the history's records).
-    PURE."""
-    out = dict(os.environ if env is None else env)
+    """``env`` (None: scrubbed :func:`sandbox.native.build_env`, never raw
+    ``os.environ``) with TEMP, TMP, TMPDIR and the package caches pointed at
+    the session's own Low folder ``tmp``, and git's optional locks off (a
+    fenced git cannot write the history's records). PURE."""
+    from .native import build_env
+
+    out = build_env() if env is None else dict(env)
     for key in [k for k in out if k.upper() in ("TEMP", "TMP", "TMPDIR")]:
         out.pop(key, None)
     out["TEMP"] = out["TMP"] = out["TMPDIR"] = tmp
@@ -269,11 +317,41 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
         return _FENCED[thread]
 
 
-def tmp_for(home: Any, thread_id: str) -> Path:
-    """The session's own temporary folder (under ``<home>/fence/``)."""
-    from .room import _SAFE
+_RESERVED_WIN_NAMES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
 
-    return Path(str(home)) / FENCE_DIR / "tmp" / _SAFE.sub("_", str(thread_id))[:80]
+
+def tmp_for(home: Any, thread_id: str) -> Path:
+    """The session's own temporary folder (under ``<home>/fence/tmp/``).
+    C18-A8: dot-free sanitization, Windows reserved device name guard,
+    symlink/junction rejection, and containment check so ``"."``, ``".."``,
+    device names, or junctioned roots can never escape ``<home>/fence/tmp``."""
+    import hashlib
+    import re as _re
+
+    from ..core import pathcase
+
+    raw = str(thread_id or "")
+    cleaned = _re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:64]
+    if not cleaned or raw.strip() in (".", "..") or cleaned.lower() in _RESERVED_WIN_NAMES:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
+        cleaned = f"t_{digest}"
+    fence_root = Path(str(home)) / FENCE_DIR
+    base = fence_root / "tmp"
+    out = base / cleaned
+    if (
+        _is_link_or_junction(fence_root)
+        or _is_link_or_junction(base)
+        or _has_link_or_junction_ancestor(base)
+        or _is_link_or_junction(out)
+    ):
+        raise FenceRefused("the session's temporary folder cannot be or traverse a link or junction")
+    if not pathcase.within(out.resolve(), base.resolve()):
+        raise FenceRefused("the session's temporary folder escaped its fence root")
+    return out
 
 
 def prepare_session(home: Any, thread_id: str, copy: Any) -> dict[str, Any]:
@@ -304,11 +382,18 @@ def unlabel_quietly(path: Any) -> bool:
     """Put a copy's label back to Windows' ordinary level (its folder was
     labelled for a trial that did not let it be fenced): no fenced program
     can write it any more. Never raises; True when it took."""
-    if not _windows() or not path or not os.path.isdir(str(path)):
+    if not _windows() or not path:
+        return False
+    target_p = Path(str(path))
+    if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
+        return False
+    if not os.path.isdir(str(path)):
         return False
     try:
-        r = procs.run([_system32("icacls.exe"), str(path), "/setintegritylevel", "(OI)(CI)M", "/q"],
-                      timeout=LABEL_TIMEOUT_S)
+        r = procs.run(
+            [_system32("icacls.exe"), str(path), "/setintegritylevel", "(OI)(CI)M", "/L", "/q"],
+            timeout=LABEL_TIMEOUT_S,
+        )
         return r.returncode == 0 and not r.timed_out
     except Exception:  # noqa: BLE001
         log.warning("a copy's label could not be put back", exc_info=True)
@@ -320,7 +405,18 @@ def forget_tmp(spec: "dict[str, Any] | None") -> None:
     fence's own scratch, never the user's files; made again if a command
     comes after). Never raises."""
     tmp = str((spec or {}).get("tmp") or "")
-    if tmp and os.path.basename(os.path.dirname(tmp)) == "tmp":
+    if not tmp:
+        return
+    p = Path(tmp)
+    if (
+        p.name in ("", ".", "..")
+        or _is_link_or_junction(p)
+        or _is_link_or_junction(p.parent)
+        or _is_link_or_junction(p.parent.parent)
+        or _has_link_or_junction_ancestor(p)
+    ):
+        return
+    if os.path.basename(os.path.dirname(tmp)) == "tmp":
         shutil.rmtree(tmp, ignore_errors=True)
 
 

@@ -251,13 +251,14 @@ def fitting_skills(registry: Any, text: str, home: Any = None, k: int = OFFER_MA
         if not said:
             return []
         from .client_only import may_offer
+        from .framework import skill_local_only_allowed
 
-        # Next leaps 19-c: a client's skill only inside that client's own
-        # folders (the turn's wall).
+        # Next leaps 19-c + C18-A1: a client's skill only inside that client's
+        # own folders, and a Local-only skill only inside a Local-only turn.
         skills = [
             s for s in registry.list()
             if getattr(s, "model_invocable", True) and not getattr(s, "archived_at", "")
-            and may_offer(s)
+            and may_offer(s) and skill_local_only_allowed(s)
         ]
         if not skills:
             return []
@@ -304,12 +305,13 @@ def offer_block(skills: Iterable[Any]) -> str:
     """The lines a model reads for *skills*, or "". BLOCKING: a skill that
     did not come from the user is scanned first (``native.shown_entry``)."""
     from .client_only import may_offer
+    from .framework import skill_local_only_allowed
     from .native import shown_entry
 
     lines: list[str] = []
     for skill in skills:
-        if not may_offer(skill):
-            continue  # next leaps 19-c: a client's skill, outside its folders
+        if not may_offer(skill) or not skill_local_only_allowed(skill):
+            continue  # next leaps 19-c + C18-A1: client or Local-only skill withheld
         try:
             shown = shown_entry(skill)
         except Exception:  # noqa: BLE001 — one unreadable skill is left out

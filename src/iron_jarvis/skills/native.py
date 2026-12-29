@@ -453,11 +453,15 @@ def session_skills(registry: Any, folder: Any) -> list[Skill]:
         base = []
     names = {s.name.lower() for s in base}
     from .client_only import offered
+    from .framework import skill_local_only_allowed
 
-    # Next leaps 19-c: a client's skill is listed only inside that client's
-    # own folders (the turn's wall). Its name still shadows a folder skill of
-    # the same name, as a skill of the registry's always has.
-    return offered(base + [s for s in project_skills(folder) if s.name.lower() not in names])
+    # Next leaps 19-c + C18-A1: a client's skill is listed only inside that
+    # client's own folders, and a Local-only skill only inside a Local-only
+    # turn. Its name still shadows a folder skill of the same name.
+    return [
+        s for s in offered(base + [s for s in project_skills(folder) if s.name.lower() not in names])
+        if skill_local_only_allowed(s)
+    ]
 
 
 def find(registry: Any, name: str, folder: Any = "") -> "Skill | None":
@@ -471,6 +475,7 @@ def find(registry: Any, name: str, folder: Any = "") -> "Skill | None":
     if ":" in wanted:
         candidates.append(wanted.rsplit(":", 1)[1].strip())
     from .client_only import may_offer
+    from .framework import skill_local_only_allowed
 
     for cand in candidates:
         try:
@@ -478,14 +483,14 @@ def find(registry: Any, name: str, folder: Any = "") -> "Skill | None":
         except Exception:  # noqa: BLE001
             got = None
         if got is not None:
-            # Next leaps 19-c: a client's skill outside that client's own
-            # folders is not found (as if it did not exist).
-            return got if may_offer(got) else None
+            # Next leaps 19-c + C18-A1: a client's skill outside that client's
+            # own folders or a Local-only skill on a cloud turn is not found.
+            return got if (may_offer(got) and skill_local_only_allowed(got)) else None
     if str(folder or "").strip():
         lowered = {c.lower() for c in candidates}
         for skill in project_skills(folder):
             if skill.name.lower() in lowered:
-                return skill if may_offer(skill) else None
+                return skill if (may_offer(skill) and skill_local_only_allowed(skill)) else None
     return None
 
 
@@ -630,8 +635,17 @@ def shown_entry(skill: Skill, extra: str = "") -> "tuple[str, str] | None":
 
 
 def listable(skills: Iterable[Skill]) -> list[Skill]:
-    """The skills a model may be told about: model-invocable ones."""
-    return [s for s in skills if getattr(s, "model_invocable", True)]
+    """The skills a model may be told about: model-invocable, client-wall and
+    Local-only allowed."""
+    from .client_only import may_offer
+    from .framework import skill_local_only_allowed
+
+    return [
+        s for s in skills
+        if getattr(s, "model_invocable", True)
+        and may_offer(s)
+        and skill_local_only_allowed(s)
+    ]
 
 
 def _fit(entries: list[tuple[str, str]], budget: int) -> list[str]:

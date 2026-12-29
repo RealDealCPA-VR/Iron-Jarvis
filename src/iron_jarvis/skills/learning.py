@@ -888,24 +888,31 @@ class SkillLearningEngine:
                 "note": "skill learning is disabled",
             }
         want = max(1, int(limit))
-        with session_scope(self.engine) as db:
-            # v1.502.0: a window past ``limit`` — a Local only run's candidate
-            # held back (below) must not starve the ones after it.
-            stmt = select(SkillCandidateRecord).where(SkillCandidateRecord.status == "pending")
-            if ids is not None:
-                stmt = stmt.where(SkillCandidateRecord.id.in_([str(i) for i in ids]))  # type: ignore[attr-defined]
-            else:
-                # 19-a: a chat candidate is drafted ONLY by the night review
-                # (``ids``), pinned to its own chats' model; the sweep after a
-                # run and "Distill now" use whatever model is the default.
-                # Release 10: so is a repeat of runs.
-                stmt = stmt.where(_not_repeat(SkillCandidateRecord.evidence_json))
-            candidates = list(
-                db.exec(
-                    stmt.order_by(SkillCandidateRecord.created_at.asc())
-                    .limit(want + _HELD_WINDOW)
+
+        def _load_pending_candidates() -> list[SkillCandidateRecord]:
+            with session_scope(self.engine) as db:
+                # v1.502.0: a window past ``limit`` — a Local only run's candidate
+                # held back (below) must not starve the ones after it.
+                stmt = select(SkillCandidateRecord).where(SkillCandidateRecord.status == "pending")
+                if ids is not None:
+                    stmt = stmt.where(SkillCandidateRecord.id.in_([str(i) for i in ids]))  # type: ignore[attr-defined]
+                else:
+                    # 19-a: a chat candidate is drafted ONLY by the night review
+                    # (``ids``), pinned to its own chats' model; the sweep after a
+                    # run and "Distill now" use whatever model is the default.
+                    # Release 10: so is a repeat of runs.
+                    stmt = stmt.where(_not_repeat(SkillCandidateRecord.evidence_json))
+                rows = list(
+                    db.exec(
+                        stmt.order_by(SkillCandidateRecord.created_at.asc())
+                        .limit(want + _HELD_WINDOW)
+                    )
                 )
-            )
+                for row in rows:
+                    db.expunge(row)
+                return rows
+
+        candidates = await asyncio.to_thread(_load_pending_candidates)
         from ..providers import egress as _egress
 
         proposal_ids: list[str] = []
@@ -921,7 +928,7 @@ class SkillLearningEngine:
                 # Release 10: a new skill from ONE run, noted before the
                 # three-times bar. It is never drafted: the run still counts
                 # toward a repeat if it is one. No request is spent.
-                self._set_candidate_status(cand.id, "dismissed")
+                await asyncio.to_thread(self._set_candidate_status, cand.id, "dismissed")
                 dismissed += 1
                 continue
             # LOW TRUST (the intelligence plan, release 2): a candidate noted
@@ -929,17 +936,14 @@ class SkillLearningEngine:
             # is dropped HERE, before any request is built. It spends no
             # request, so it does not count toward ``want``. A row that
             # cannot be read is left for the next sweep (fail closed).
-            chat = _is_repeat(cand)
-            # 19-a: a chat candidate's checks read its chats again (bounded,
-            # but not small): off the event loop. Release 10: a run repeat's
-            # read its runs again.
-            trusted = (await asyncio.to_thread(self._candidate_trusted, cand) if chat
-                       else self._candidate_trusted(cand))
+            # C18-A15: ALWAYS offload candidate trust & local-only DB reads off
+            # the event loop (for both repeat and non-repeat candidates).
+            trusted = await asyncio.to_thread(self._candidate_trusted, cand)
             if trusted is None:
                 unread += 1
                 continue
             if not trusted:
-                self._set_candidate_status(cand.id, "dismissed")
+                await asyncio.to_thread(self._set_candidate_status, cand.id, "dismissed")
                 dismissed += 1
                 continue
             # LOCAL ONLY (v1.502.0, north-star 2.3): a Local only run's task,
@@ -947,8 +951,7 @@ class SkillLearningEngine:
             # one-shot gate refuses a model that leaves this network. Held
             # pending (not dismissed, no attempt spent) until the model that
             # writes skill drafts is one on this network.
-            local = (await asyncio.to_thread(self._candidate_local_only, cand) if chat
-                     else self._candidate_local_only(cand))
+            local = await asyncio.to_thread(self._candidate_local_only, cand)
             try:
                 with _egress.local_only_scope(local):
                     if cand.kind == "refine":
@@ -965,11 +968,11 @@ class SkillLearningEngine:
                 # 19-a: the draft named a client. It is never shown; it waits
                 # for client-only skills (19-c). Release 10: whatever its
                 # source (``_checked_mint``).
-                self._set_candidate_status(cand.id, HELD)
+                await asyncio.to_thread(self._set_candidate_status, cand.id, HELD)
                 held_client += 1
                 continue
             if isinstance(outcome, SkillProposalRecord):
-                self._set_candidate_status(cand.id, "distilled")
+                await asyncio.to_thread(self._set_candidate_status, cand.id, "distilled")
                 if not local and not _is_chat(cand) and not _is_work(cand):
                     # A draft written from a Local only run is never added
                     # unasked: once kept, a skill reaches every later prompt,
@@ -979,15 +982,15 @@ class SkillLearningEngine:
                     # Release 10: a draft from repeated RUNS follows that
                     # setting, as every run's draft did: the owner chose it.
                     # 19-c: nor a draft from the work record's coding sessions.
-                    outcome = self._maybe_auto_approve(outcome)
+                    outcome = await asyncio.to_thread(self._maybe_auto_approve, outcome)
                 proposal_ids.append(outcome.id)
                 if announce:
                     self._notify(outcome)
             elif outcome == "dismiss":  # unfixable (e.g. the skill vanished)
-                self._set_candidate_status(cand.id, "dismissed")
+                await asyncio.to_thread(self._set_candidate_status, cand.id, "dismissed")
                 dismissed += 1
             else:  # unusable reply — bounded retry
-                dismissed += self._bump_attempts(cand.id)
+                dismissed += await asyncio.to_thread(self._bump_attempts, cand.id)
         out: dict[str, Any] = {
             "reviewed": reviewed,
             "proposals": proposal_ids,
@@ -1148,7 +1151,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
         client = await asyncio.to_thread(self._client_of_repeat, evidence)
@@ -1217,7 +1220,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         body_md = _compose_skill_md(name, description, body)
         # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
@@ -1312,7 +1315,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         client = await asyncio.to_thread(self._client_of_repeat, evidence)
         return await self._checked_mint(
@@ -1407,7 +1410,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         return await self._checked_mint(
             raw,
@@ -1456,8 +1459,8 @@ class SkillLearningEngine:
         skill = registry.get(cand.skill_name) if registry is not None else None
         if skill is None:
             return "dismiss"  # the skill is gone — nothing left to refine
-        prev_body = self._read_skill_md(skill)
-        evidence = self._refine_evidence(cand)
+        prev_body = await asyncio.to_thread(self._read_skill_md, skill)
+        evidence = await asyncio.to_thread(self._refine_evidence, cand)
         prompt = (
             f"Current SKILL.md for '{skill.name}':\n\n{prev_body[:_MAX_BODY]}\n\n"
             "Evidence of underperformance, from one session's record.\n"
@@ -1684,7 +1687,7 @@ class SkillLearningEngine:
             # everyone.
             fields["body_md"] = _with_client(body, client)
             fields["evidence_json"] = _evidence_with_client(fields["evidence_json"], client)
-        return self._mint_proposal(**fields)
+        return await asyncio.to_thread(self._mint_proposal, **fields)
 
     def _mint_proposal(
         self,

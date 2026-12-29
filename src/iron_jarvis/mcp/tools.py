@@ -2443,7 +2443,7 @@ def _load_one_server(
     # would run that program unlocked. Its load record says how to set it up.
     from ..connectors.locked_pack import locked_elsewhere_words, unlocked_copy
 
-    _app = unlocked_copy(cfg)
+    _app = unlocked_copy(cfg, home=home, require_home=True)
     if _app:
         words = (
             locked_elsewhere_words(_app)

@@ -38,18 +38,42 @@ MAX_ADDRESS_CHARS = 2000
 #: that neither the Browser pane nor the agent browser may ever target.
 _IMDS_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "metadata.local",
+    "metadata.internal",
+    "instance-data.local",
     "metadata",
     "instance-data",
     "169.254.169.254",
     "100.100.100.200",
     "fd00:ec2::254",
 })
+_BLOCKED_ALIAS_HOSTS: frozenset[str] = frozenset({
+    "ip6-localhost",
+    "ip6-loopback",
+    "host.docker.internal",
+    "gateway.docker.internal",
+    "host.containers.internal",
+})
+_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+})
 _CONTROL_PLANE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
 
 
 def _reserved_control_ports() -> frozenset[int]:
     ports = set(_CONTROL_PLANE_PORTS)
-    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+    for key in (
+        "IRONJARVIS_PORT",
+        "IRONJARVIS_DASHBOARD_PORT",
+        "IRON_PROXY_PORT",
+        "IJ_DAEMON_PORT",
+        "IJ_DASHBOARD_PORT",
+    ):
         raw = str(os.environ.get(key) or "").strip()
         if raw.isdigit():
             val = int(raw)
@@ -125,7 +149,17 @@ def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = T
     if has_zone and ":" not in host:
         return True
     bare_host = host.split("%", 1)[0]
-    if bare_host in _IMDS_HOSTS:
+    if bare_host in _IMDS_HOSTS or bare_host in _BLOCKED_ALIAS_HOSTS:
+        return True
+    if (
+        bare_host == "ipv6-literal.net"
+        or bare_host.endswith(".ipv6-literal.net")
+        or bare_host.endswith(".local")
+        or bare_host.endswith(".docker.internal")
+    ):
+        return True
+    first_label = bare_host.split(".", 1)[0]
+    if first_label in ("metadata", "instance-data"):
         return True
     try:
         port = parts.port
@@ -163,9 +197,11 @@ def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = T
         if isinstance(ip, ipaddress.IPv6Address) and ip.is_link_local:
             if not allow_ipv6_zone_link_local or not has_zone:
                 return True
+            if eff_port in _reserved_control_ports():
+                return True
         if ip.is_loopback and eff_port in _reserved_control_ports():
             return True
-    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
+    elif (bare_host in _LOOPBACK_HOSTNAMES or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
         return True
     return False
 
@@ -182,7 +218,7 @@ def local_address(url: str, *, allow_ipv6_zone_link_local: bool = True) -> str:
         parts = urlsplit(raw)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             return ""
-        if parts.username or parts.password:
+        if parts.username or parts.password or "@" in (parts.netloc or ""):
             return ""
         if parts.hostname == "0.0.0.0":
             # A dev server that listens on every address prints

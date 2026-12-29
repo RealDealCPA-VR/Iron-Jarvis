@@ -87,15 +87,35 @@ def _validate_kit_id(kit_id: Any) -> str:
     return kit_id
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symlink or Windows NTFS junction; fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
     """Resolve ``<home>/kits/<kit_id>`` and prove it stays strictly inside
     ``<home>/kits`` (no path traversal, no symlink or Windows junction escape)."""
     clean_id = _validate_kit_id(kit_id)
     root = _kits_root(home)
+    if _is_link_or_junction(root):
+        raise KitLifecycleError(
+            "path_traversal",
+            "Refused: kits root directory is a symbolic link or junction.",
+        )
     root_resolved = root.resolve()
     target = root / clean_id
-    is_junc = getattr(target, "is_junction", None)
-    if target.is_symlink() or (callable(is_junc) and is_junc()):
+    if _is_link_or_junction(target):
         raise KitLifecycleError(
             "path_traversal",
             f"Refused: kit directory for {clean_id!r} is a symbolic link or junction.",
@@ -300,8 +320,19 @@ def _read_installed(home: Path | str, kit_id: str, *, revalidate: bool = True) -
     kit_dir = _safe_kit_dir(home, kit_id)
     manifest_path = kit_dir / MANIFEST_FILE
     state_path = kit_dir / STATE_FILE
+    if _is_link_or_junction(kit_dir) or _is_link_or_junction(manifest_path):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: manifest or kit directory for {kit_id!r} is a symbolic link or junction.",
+        )
     if not kit_dir.is_dir() or not manifest_path.is_file():
         raise KitLifecycleError("not_found", f"Kit {kit_id!r} is not installed.")
+    kit_resolved = kit_dir.resolve()
+    if not pathcase.within(manifest_path.resolve(), kit_resolved):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: manifest for {kit_id!r} resolves outside its kit directory.",
+        )
     try:
         raw_manifest = manifest_path.read_bytes()
     except OSError as exc:
@@ -319,7 +350,17 @@ def _read_installed(home: Path | str, kit_id: str, *, revalidate: bool = True) -
             raise KitLifecycleError("corrupt_state", f"Stored manifest for {kit_id!r} is unreadable.")
         manifest = parsed
     state: dict[str, Any] = {"id": kit_id, "enabled": False, "installed_at": "", "updated_at": ""}
+    if _is_link_or_junction(state_path):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: state file for {kit_id!r} is a symbolic link or junction.",
+        )
     if state_path.is_file():
+        if not pathcase.within(state_path.resolve(), kit_resolved):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused: state file for {kit_id!r} resolves outside its kit directory.",
+            )
         try:
             loaded = json.loads(state_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -465,7 +506,7 @@ def install_kit(
     installed_at = now
     if kit_dir.exists() and replace:
         prev_state_path = kit_dir / STATE_FILE
-        if prev_state_path.is_file():
+        if not _is_link_or_junction(prev_state_path) and prev_state_path.is_file():
             try:
                 prev = json.loads(prev_state_path.read_text(encoding="utf-8"))
                 if isinstance(prev, dict) and prev.get("installed_at"):
@@ -474,17 +515,79 @@ def install_kit(
                 pass
 
     # Stage into a sibling directory and swap atomically when fresh, or write
-    # cleanly inside kit_dir after verifying every resolved file path.
+    # cleanly inside kit_dir after verifying every parent segment and resolved
+    # path BEFORE creating any directory or writing any bytes (C18-A10).
     root = _kits_root(home)
+    if _is_link_or_junction(root):
+        raise KitLifecycleError(
+            "path_traversal",
+            "Refused: kits root directory is a symbolic link or junction.",
+        )
     root.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(kit_dir):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: kit directory for {kit_id!r} is a symbolic link or junction.",
+        )
     kit_dir.mkdir(parents=True, exist_ok=True)
     kit_resolved = kit_dir.resolve()
 
-    for rel, raw_bytes in staged_files:
-        dest = kit_dir / Path(*rel.split("/"))
-        dest.parent.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(kit_dir / MANIFEST_FILE) or _is_link_or_junction(kit_dir / STATE_FILE):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: manifest or state path for {kit_id!r} is a symbolic link or junction.",
+        )
+
+    # Pre-validate EVERY staged file's parent segments and final target BEFORE
+    # creating any directory or writing any file.
+    for rel, _raw_bytes in staged_files:
+        segments = rel.split("/")
+        cur = kit_dir
+        for seg in segments[:-1]:
+            cur = cur / seg
+            if _is_link_or_junction(cur):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused file {rel!r}: parent directory is a symbolic link or junction.",
+                )
+            cur_resolved = cur.resolve()
+            if not pathcase.within(cur_resolved, kit_resolved):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused file {rel!r}: parent directory escapes kit directory.",
+                )
+        dest = cur / segments[-1]
+        if _is_link_or_junction(dest):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused file {rel!r}: destination is a symbolic link or junction.",
+            )
         dest_resolved = dest.resolve()
         if not pathcase.within(dest_resolved, kit_resolved):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused file {rel!r}: resolved destination escapes kit directory.",
+            )
+
+    for rel, raw_bytes in staged_files:
+        segments = rel.split("/")
+        cur = kit_dir
+        for seg in segments[:-1]:
+            cur = cur / seg
+            if _is_link_or_junction(cur):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused file {rel!r}: parent directory is a symbolic link or junction.",
+                )
+            if not cur.exists():
+                cur.mkdir(exist_ok=True)
+            if _is_link_or_junction(cur) or not pathcase.within(cur.resolve(), kit_resolved):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused file {rel!r}: parent directory escapes kit directory.",
+                )
+        dest = cur / segments[-1]
+        if _is_link_or_junction(dest) or not pathcase.within(dest.resolve(), kit_resolved):
             raise KitLifecycleError(
                 "path_traversal",
                 f"Refused file {rel!r}: resolved destination escapes kit directory.",

@@ -309,7 +309,9 @@ class CommandTool(Tool):
 #: that name would put a plan's consent card in front of a command. Both
 #: creation doors (``tool_create`` and ``POST /tools/custom``) end in
 #: :meth:`DynamicToolRegistry.register`, which refuses these.
-RESERVED_TOOL_NAMES: frozenset[str] = frozenset({"approve_plan"})
+RESERVED_TOOL_NAMES: frozenset[str] = frozenset(
+    {"approve_plan", "exit_plan_mode", "ask_user", "plan_update"}
+)
 
 
 class DynamicToolRegistry:
@@ -451,11 +453,23 @@ class ToolCreateTool(Tool):
                 ok=False,
                 error="name must be a valid identifier (letter, then letters/digits/_)",
             )
-        reg = self.p.registry
-        if reg.get(name) is not None and name not in set(reg.custom_names()):
+        if name in RESERVED_TOOL_NAMES:
             return ToolResult(
-                ok=False, error=f"'{name}' is a built-in tool; choose another name"
+                ok=False,
+                error=f"'{name}' is a name Iron Jarvis keeps for its own approvals; choose another name",
             )
+        reg = self.p.registry
+        if reg.get(name) is not None:
+            owned = await asyncio.to_thread(self.p.tools_registry.get, name)
+            if owned is None:
+                if name in set(reg.custom_names()):
+                    return ToolResult(
+                        ok=False,
+                        error=f"'{name}' belongs to another installed tool; choose another name",
+                    )
+                return ToolResult(
+                    ok=False, error=f"'{name}' is a built-in tool; choose another name"
+                )
         command = args.get("command")
         if not isinstance(command, list) or not [c for c in command if str(c).strip()]:
             return ToolResult(ok=False, error="command must be a non-empty argv array")
@@ -596,9 +610,12 @@ class ToolDeleteTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         name = str(args.get("name", "")).strip()
-        if name not in set(self.p.registry.custom_names()):
+        owned = await asyncio.to_thread(self.p.tools_registry.get, name) if name else None
+        if owned is None:
             return ToolResult(ok=False, error=f"no custom tool '{name}'")
-        await asyncio.to_thread(self.p.tools_registry.remove, name)
+        removed = await asyncio.to_thread(self.p.tools_registry.remove, name)
+        if not removed:
+            return ToolResult(ok=False, error=f"no custom tool '{name}'")
         self.p.registry.unregister(name)
         return ToolResult(ok=True, output=f"deleted custom tool '{name}'")
 

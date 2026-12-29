@@ -1203,6 +1203,23 @@ def _memory_record(platform, connector_id: str):
         return None
 
 
+_URL_USERINFO_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@")
+_URL_QUERY_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+")
+
+
+def _mask_error_text(text: Any) -> str:
+    """C18-A14: Mask credentials, tokens, URL userinfo, and URL query strings
+    before surfacing an exception string to API callers."""
+    from ..detections.redact import mask as _redact_mask
+
+    raw = str(text or "")
+    if not raw:
+        return ""
+    scrubbed = _URL_USERINFO_RX.sub(r"\1***@", raw)
+    scrubbed = _URL_QUERY_RX.sub(r"\1?***", scrubbed)
+    return str(_redact_mask(scrubbed))
+
+
 def _probe_mcp(platform, cfg: dict[str, Any]) -> dict[str, Any]:
     """Connect to ONE MCP server config right now and report (v1.342.0).
 
@@ -1213,14 +1230,21 @@ def _probe_mcp(platform, cfg: dict[str, Any]) -> dict[str, Any]:
     """
     name = str(cfg.get("name") or "")
     errors: dict[str, dict[str, Any]] = {}
+    home = getattr(getattr(platform, "config", None), "home", None)
     try:
-        tools = mcp_tools([cfg], secret_resolver=platform.secrets.get, record=False, errors=errors)
+        tools = mcp_tools(
+            [cfg],
+            secret_resolver=platform.secrets.get,
+            record=False,
+            home=home,
+            errors=errors,
+        )
     except Exception as exc:  # noqa: BLE001
         return {
             "ok": False,
             "count": 0,
             "tools": [],
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": _mask_error_text(f"{type(exc).__name__}: {exc}"),
             "reason": "",
             "fix": "",
             "stderr_tail": "",
@@ -1231,10 +1255,10 @@ def _probe_mcp(platform, cfg: dict[str, Any]) -> dict[str, Any]:
             "ok": False,
             "count": 0,
             "tools": [],
-            "error": failure.get("error") or "the extension did not start",
-            "reason": failure.get("reason") or "",
+            "error": _mask_error_text(failure.get("error")) or "the extension did not start",
+            "reason": _mask_error_text(failure.get("reason") or ""),
             "fix": failure.get("fix") or "",
-            "stderr_tail": failure.get("stderr_tail") or "",
+            "stderr_tail": _mask_error_text(failure.get("stderr_tail") or ""),
         }
     names = [t.name.split("__", 2)[-1] for t in tools]
     return {
@@ -1266,7 +1290,7 @@ def test(platform, connector_id: str) -> dict[str, Any]:
             try:
                 conn.search("memory", k=1)
             except Exception as exc:  # noqa: BLE001
-                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                return {"ok": False, "error": _mask_error_text(f"{type(exc).__name__}: {exc}")}
             return {"ok": True, "kind": "memory"}
         raise KeyError(connector_id)
     if connector.connect_via == "mcp":

@@ -45,19 +45,36 @@ def is_link_or_junction(path: Path) -> bool:
         is_junc = getattr(path, "is_junction", None)
         if callable(is_junc) and is_junc():
             return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
     except OSError:
         return True
     return False
 
 
 def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """C5-A15: True if *path* itself or any ancestor up to *stop_at* (or root)
-    is a symbolic link or Windows NTFS directory junction."""
-    cur = Path(os.path.abspath(str(path)))
+    """C5-A15 + C18-A6: True if *path* itself or any ancestor up to *stop_at*
+    (or root) is a symbolic link or Windows NTFS directory junction."""
+    try:
+        cur = Path(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return True
     if is_link_or_junction(cur):
         return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    stop_abs: Path | None = None
+    stop_resolved: Path | None = None
+    if stop_at is not None:
+        try:
+            stop_abs = Path(os.path.abspath(str(stop_at)))
+        except (OSError, ValueError):
+            return True
+        if is_link_or_junction(stop_abs):
+            return True
+        try:
+            stop_resolved = stop_abs.resolve()
+        except (OSError, ValueError):
+            return True
     while True:
         parent = cur.parent
         if parent == cur:
@@ -259,6 +276,13 @@ def any_saved_script(home: Any, names: Any) -> bool:
             if not str(n).strip():
                 continue
             sdir = root / slugify(str(n))
+            if (
+                is_link_or_junction(root)
+                or is_link_or_junction(sdir)
+                or has_link_or_junction_ancestor(sdir, stop_at=root)
+                or is_link_or_junction(sdir / SKILL_FILE)
+            ):
+                continue
             if hidden_dir(sdir) or _skill_dir_hidden_local_only(sdir):
                 continue
             if has_script(sdir):
@@ -280,6 +304,18 @@ def read_script(home: Any, name: str, *, ctx: Any = None) -> "tuple[str, str]":
         root = Path(home) / "skills"
         skill_dir = root / slugify(label)
         path = skill_dir / SCRIPT_DIR / SCRIPT_FILE
+        # C18-A6 (P0): Refuse symlinks/junctions BEFORE any is_file(),
+        # hidden_dir(), _skill_dir_hidden_local_only(), or read_skill_md().
+        if (
+            is_link_or_junction(root)
+            or is_link_or_junction(skill_dir)
+            or has_link_or_junction_ancestor(skill_dir, stop_at=root)
+            or is_link_or_junction(skill_dir / SKILL_FILE)
+            or is_link_or_junction(skill_dir / SCRIPT_DIR)
+            or is_link_or_junction(path)
+            or not pathcase.within(path.resolve(), root.resolve())
+        ):
+            return "", f"the skill `{label}` is a link, so its script was not run"
         if not (skill_dir / SKILL_FILE).is_file():
             return "", f"there is no skill named `{label}` in your skills"
         from .client_only import hidden_dir
@@ -298,14 +334,6 @@ def read_script(home: Any, name: str, *, ctx: Any = None) -> "tuple[str, str]":
                 is_local = True
             if is_local:
                 return "", f"there is no skill named `{label}` in your skills"
-        if (
-            is_link_or_junction(skill_dir)
-            or has_link_or_junction_ancestor(skill_dir, stop_at=root)
-            or is_link_or_junction(skill_dir / SCRIPT_DIR)
-            or is_link_or_junction(path)
-            or not pathcase.within(path.resolve(), root.resolve())
-        ):
-            return "", f"the skill `{label}` is a link, so its script was not run"
         if not path.is_file():
             return "", (
                 f"the skill `{label}` has no saved script. Write the script as "

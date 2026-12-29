@@ -403,6 +403,9 @@ def _is_link_or_junction(path: Path) -> bool:
         is_junc = getattr(path, "is_junction", None)
         if callable(is_junc) and is_junc():
             return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
     except OSError:
         return True
     return False
@@ -410,11 +413,25 @@ def _is_link_or_junction(path: Path) -> bool:
 
 def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
     """True if *path* or any ancestor up to *stop_at* is a symlink or NTFS junction."""
-    cur = Path(os.path.abspath(str(path)))
+    try:
+        cur = Path(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return True
     if _is_link_or_junction(cur):
         return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    stop_abs: Path | None = None
+    stop_resolved: Path | None = None
+    if stop_at is not None:
+        try:
+            stop_abs = Path(os.path.abspath(str(stop_at)))
+        except (OSError, ValueError):
+            return True
+        if _is_link_or_junction(stop_abs):
+            return True
+        try:
+            stop_resolved = stop_abs.resolve()
+        except (OSError, ValueError):
+            return True
     while True:
         parent = cur.parent
         if parent == cur:
@@ -442,6 +459,7 @@ def _tryout_path_allowed(
     engine: Any = None,
     wall_ctx: Any = None,
     cmap_cache: "list[Any] | None" = None,
+    require_inside_base: bool = False,
 ) -> "Path | None":
     """C13-A12: Guard every candidate input path BEFORE any ``is_file()``,
     ``stat()``, or ``copy2()`` call: reject UNC/unsafe spellings, reject
@@ -499,6 +517,9 @@ def _tryout_path_allowed(
     ok_res, _why_res = fs_read_ok(str(resolved))
     if not ok_res:
         return None
+    if require_inside_base:
+        if base is None or base_res is None or not pathcase.within(resolved, base_res):
+            return None
     if base_res is not None:
         try:
             p.relative_to(base)
@@ -616,11 +637,18 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
             return "nothing"
         if sum(Path(p).stat().st_size for p in inputs) > COPY_MAX_BYTES:
             return "too_big"
+        outputs: list[str] = []
+        for p in wrote:
+            safe_out = _tryout_path_allowed(
+                p, base=base_p, engine=engine, cmap_cache=cmap_cache, require_inside_base=True
+            )
+            if safe_out is not None:
+                outputs.append(str(safe_out))
         raw = [str(unit.words or ""), reply] + [
             f"{getattr(r, 'args_json', '') or ''}\n{getattr(r, 'output', '') or ''}" for r in rows]
         return Reference(
             commands=commands, check=check_command(_commands_of(rows, ok_only=True)) if commands else "",
-            words=str(unit.words or ""), folder=folder, inputs=inputs, outputs=wrote, reply=reply,
+            words=str(unit.words or ""), folder=folder, inputs=inputs, outputs=outputs, reply=reply,
             provider=str(newest.get("provider") or ""), model=str(newest.get("model") or ""),
             account=str(newest.get("account") or ""),
             local_only=any(bool(u.get("local_only", True)) for u in units),
@@ -671,10 +699,17 @@ def _outside_reference(
         return "nothing"
     if sum(Path(p).stat().st_size for p in inputs) > COPY_MAX_BYTES:
         return "too_big"
+    outputs: list[str] = []
+    for p in wrote:
+        safe_out = _tryout_path_allowed(
+            p, base=base_p, engine=engine, cmap_cache=cmap_cache, require_inside_base=True
+        )
+        if safe_out is not None:
+            outputs.append(str(safe_out))
     words = TT.request_words(events)
     reply = TT.final_reply(events)
     return Reference(
-        words=words, folder=str(summary.get("project") or ""), inputs=inputs, outputs=wrote, reply=reply,
+        words=words, folder=str(summary.get("project") or ""), inputs=inputs, outputs=outputs, reply=reply,
         provider=str(newest.get("provider") or ""), model=str(newest.get("model") or ""), account="",
         local_only=any(bool(u.get("local_only", True)) for u in units),
         agent_type="", tools=TT.tools_of(events), trace=TT.trace(events), raw=TT.raw_of(events),
@@ -748,12 +783,36 @@ def _chat_folder(engine: Any, thread_id: str) -> str:
 # --------------------------------------------------------------------------- #
 # the practice copy (BLOCKING)
 # --------------------------------------------------------------------------- #
+_PROPOSAL_ID_RX = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def _safe_proposal_id(proposal_id: str) -> str:
+    pid = str(proposal_id or "")
+    if not _PROPOSAL_ID_RX.fullmatch(pid):
+        raise ValueError(f"invalid tryout proposal_id: {pid!r}")
+    return pid
+
+
 def root(home: Any) -> Path:
     return Path(home) / FOLDER
 
 
 def attempt_folder(home: Any, proposal_id: str, n: int) -> Path:
-    return root(home) / str(proposal_id) / str(int(n))
+    from ..core import pathcase
+
+    pid = _safe_proposal_id(proposal_id)
+    n_int = int(n)
+    if n_int < 0:
+        raise ValueError("attempt number must be non-negative")
+    base = root(home)
+    if _is_link_or_junction(base):
+        raise ValueError("tryout root cannot be a symbolic link or junction")
+    out = base / pid / str(n_int)
+    if _has_link_or_junction_ancestor(out, stop_at=base):
+        raise ValueError("tryout attempt folder cannot traverse a symbolic link or junction")
+    if not pathcase.within(out.resolve(), base.resolve()):
+        raise ValueError("tryout attempt folder escapes tryout root")
+    return out
 
 
 def rehearsal_id(proposal_id: str, n: int) -> str:
@@ -781,6 +840,17 @@ def practice_copy(
     {original path: copy path})``. Every input is verified against UNC/unsafe
     spellings, symlinks/junctions, ``fs_read_ok``, and the Client Wall before
     any stat or copy (C13-A12)."""
+    from ..tools.base import _network_spelling
+
+    folder_str = str(folder)
+    if (
+        _network_spelling(folder_str)
+        or _is_unsafe_path_spelling(folder_str)
+        or ".." in Path(folder).parts
+        or _is_link_or_junction(folder)
+        or _has_link_or_junction_ancestor(folder)
+    ):
+        raise ValueError("refusing unsafe practice_copy destination folder")
     if folder.exists():
         shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
@@ -833,18 +903,46 @@ def changed_files(folder: Path, before: dict[str, tuple[int, int]]) -> list[str]
 
 def remove(home: Any, proposal_id: str, n: "int | None" = None) -> None:
     """Remove one attempt's copy, or every copy of the draft. Never raises."""
-    target = attempt_folder(home, proposal_id, n) if n is not None else root(home) / str(proposal_id)
-    shutil.rmtree(target, ignore_errors=True)
+    from ..core import pathcase
+
+    try:
+        pid = _safe_proposal_id(proposal_id)
+        base = root(home)
+        if _is_link_or_junction(base):
+            return
+        target = attempt_folder(home, pid, n) if n is not None else base / pid
+        if _is_link_or_junction(target) or _has_link_or_junction_ancestor(target, stop_at=base):
+            return
+        if not pathcase.within(target.resolve(), base.resolve()):
+            return
+        shutil.rmtree(target, ignore_errors=True)
+    except (ValueError, OSError):
+        return
 
 
 def sweep(home: Any, keep: set[str]) -> None:
     """Remove the copies of every draft not in ``keep`` (one answered or
     gone while its tryout was cut off). Never raises."""
+    from ..core import pathcase
+
     base = root(home)
     try:
-        for child in base.iterdir() if base.is_dir() else []:
-            if child.name not in keep:
-                shutil.rmtree(child, ignore_errors=True)
+        if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
+            return
+        if not base.is_dir():
+            return
+        base_res = base.resolve()
+        for child in base.iterdir():
+            if child.name in keep:
+                continue
+            if _is_link_or_junction(child):
+                continue
+            try:
+                if not pathcase.within(child.resolve(), base_res):
+                    continue
+            except OSError:
+                continue
+            shutil.rmtree(child, ignore_errors=True)
     except OSError:
         pass
 
@@ -1070,7 +1168,13 @@ def code_checks(ref: Reference, *, finished: bool, written: list[str]) -> tuple[
     is not asked of the attempt (a check the reference fails is dropped)."""
     if not finished:
         return False, "it did not finish."
-    ref_kinds = {k for k in (_kind(p) for p in ref.outputs if Path(p).is_file()) if k}
+    ref_base = Path(ref.folder) if ref.folder else None
+    safe_outputs = [
+        str(safe)
+        for p in ref.outputs
+        if (safe := _tryout_path_allowed(p, base=ref_base, require_inside_base=True)) is not None
+    ]
+    ref_kinds = {k for k in (_kind(p) for p in safe_outputs) if k}
     got = {k for k in (_kind(p) for p in written) if k}
     missing = sorted(ref_kinds - got)
     if missing:
@@ -1105,18 +1209,24 @@ def held_inside(engine: Any, session_id: str, folder: Path) -> bool:
     its target out its own way)? Then the copy cannot show whether the skill
     works. A held write aimed OUTSIDE the copy is the try going astray, and
     counts against it. BLOCKING; never raises."""
+    from ..tools.base import _network_spelling
+
     for raw in held_writes(engine, session_id):
+        if _network_spelling(raw):
+            continue
         target = Path(raw) if Path(raw).is_absolute() else Path(folder) / raw
         if _inside(target, Path(folder)):
             return True
     return False
 
 
-def _head(path: str) -> str:
+def _head(path: str, *, base: "Path | None" = None, require_inside_base: bool = False) -> str:
     """The first characters of a result file a judge may read; "" for a kind
     it cannot. Never raises."""
-    p = Path(path)
-    kind = _kind(path)
+    p = _tryout_path_allowed(path, base=base, require_inside_base=require_inside_base)
+    if p is None:
+        return ""
+    kind = _kind(str(p))
     try:
         if kind in _TEXT_KINDS:
             return p.read_text(encoding="utf-8", errors="replace")[:JUDGE_FILE_CHARS]
@@ -1146,12 +1256,19 @@ def _result_block(reply: str, files: list[str], base: "Path | None") -> str:
     from ..detections.redact import mask
 
     parts = [f"Final reply:\n{mask(str(reply or ''))[:JUDGE_REPLY_CHARS]}"]
-    for f in [x for x in files if Path(x).is_file()][:JUDGE_FILES]:
-        name = Path(f).name
-        if base is not None and _inside(Path(f), base):
-            name = str(Path(f).resolve().relative_to(base.resolve()))
-        head = mask(_head(f))
-        parts.append(f"File {name} ({Path(f).stat().st_size} bytes):\n{head}" if head else f"File {name}")
+    safe_files: list[Path] = []
+    for x in files:
+        safe = _tryout_path_allowed(x, base=base, require_inside_base=True)
+        if safe is not None:
+            safe_files.append(safe)
+            if len(safe_files) >= JUDGE_FILES:
+                break
+    for fp in safe_files:
+        name = fp.name
+        if base is not None and _inside(fp, base):
+            name = str(fp.resolve().relative_to(base.resolve()))
+        head = mask(_head(str(fp), base=base, require_inside_base=True))
+        parts.append(f"File {name} ({fp.stat().st_size} bytes):\n{head}" if head else f"File {name}")
     return "\n\n".join(parts)
 
 
@@ -1327,7 +1444,12 @@ def leaks_result(added: str, ref: Reference) -> bool:
         have = _norm(added)
         if not have:
             return False
-        sources = [ref.reply] + [_head(p) for p in ref.outputs if Path(p).is_file()]
+        ref_base = Path(ref.folder) if ref.folder else None
+        sources = [ref.reply]
+        for p in ref.outputs:
+            safe = _tryout_path_allowed(p, base=ref_base, require_inside_base=True)
+            if safe is not None:
+                sources.append(_head(str(safe), base=ref_base, require_inside_base=True))
         for src in sources:
             for ln in str(src or "").splitlines():
                 n = _norm(ln)

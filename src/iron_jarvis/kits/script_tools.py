@@ -67,7 +67,8 @@ MAX_SIDECAR_BYTES = 64 * 1024
 
 _TOOL_NAME_RX = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{1,63}$")
 _DRIVE_SEG_RX = re.compile(r"^[A-Za-z]:$")
-_URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_URL_RX = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
+_INVALID_URL_HOST = "<invalid-url>"
 _DECORATOR_NAMES: frozenset[str] = frozenset({"jarvis_tool", "tool"})
 #: Reserved/built-in orchestration tool names that a custom script may never claim.
 RESERVED_TOOL_NAMES: frozenset[str] = frozenset(
@@ -1192,13 +1193,23 @@ def _extract_arg_hosts(args: dict[str, Any] | None) -> list[str]:
     def _walk(val: Any) -> None:
         if isinstance(val, str):
             for match in _URL_RX.findall(val):
-                h = urlparse(match).hostname
+                try:
+                    parsed = urlparse(match)
+                    scheme = (parsed.scheme or "").lower()
+                    h = parsed.hostname
+                except ValueError:
+                    hosts.append(_INVALID_URL_HOST)
+                    continue
                 if h:
+                    if scheme == "file" and h.lower() == "localhost":
+                        continue
                     hosts.append(h.lower())
+                elif scheme != "file":
+                    hosts.append(_INVALID_URL_HOST)
         elif isinstance(val, dict):
             for item in val.values():
                 _walk(item)
-        elif isinstance(val, list):
+        elif isinstance(val, (list, tuple)):
             for item in val:
                 _walk(item)
 
@@ -1259,11 +1270,33 @@ def _venv_python_for(script_path: Path | None) -> str | None:
     venv_dir = script_path.parent / ".venv"
     if is_link_or_junction(venv_dir) or not venv_dir.is_dir():
         return None
+    try:
+        venv_res = venv_dir.resolve()
+    except OSError:
+        return None
     for rel in (("Scripts", "python.exe"), ("bin", "python"), ("bin", "python3")):
-        cand = venv_dir.joinpath(*rel)
+        # C18-A7 (P0): Check every intermediate segment (Scripts / bin) and the
+        # executable itself for symlink/junction, and assert resolution stays
+        # strictly inside venv_dir.
+        cur = venv_dir
+        linked = False
+        for seg in rel:
+            cur = cur / seg
+            if is_link_or_junction(cur):
+                linked = True
+                break
+        if linked:
+            continue
+        cand = cur
         try:
-            if cand.is_file() and not is_link_or_junction(cand):
-                return str(cand)
+            if not cand.is_file():
+                continue
+            cand_res = cand.resolve()
+            if is_link_or_junction(cand_res):
+                continue
+            if not pathcase.within(cand_res, venv_res):
+                continue
+            return str(cand)
         except OSError:
             continue
     return None
@@ -1518,19 +1551,27 @@ class ScriptTool(Tool):
                         ),
                     )
 
-        # 3b. C7-A10 (P1): When a kit has a P6 bound folder (sealed / may_reach),
-        # confine cwd and injected `workspace` to the bound folder if
-        # ctx.workspace sits outside it (relative path args were already refused
-        # by check_script_tool_policy in step 1b).
+        # 3b. C7-A10 + C18-A7 (P0): Confine cwd and injected `workspace` for
+        # sealed / may_reach kits — fail closed on corrupt reach.json, fall back
+        # to fallback_kit_reach() when no reach.json entry exists, and when no
+        # allowed folder is configured NEVER expose ctx.workspace (confine to
+        # the kit's own directory or script directory).
         effective_workspace = Path(ctx.workspace)
         if _home:
             def _kit_bound_cwd() -> tuple[str | None, Path | None]:
                 kit_id = kit_id_for_script_tool(_home, self)
                 if not kit_id:
                     return None, None
-                from .reach import get_reach
+                from .reach import _store_corrupt, fallback_kit_reach, get_reach
 
+                if _store_corrupt(_home):
+                    return (
+                        f"'{kit_id}' has an unreadable reach policy, so `{self.name}` was stopped.",
+                        None,
+                    )
                 pol = get_reach(_home, "kit", kit_id)
+                if pol is None:
+                    pol = fallback_kit_reach(_home, kit_id)
                 if pol and str(pol.get("level") or "sealed") in ("sealed", "may_reach"):
                     bf = str(pol.get("folder") or "").strip()
                     if bf:
@@ -1550,6 +1591,21 @@ class ScriptTool(Tool):
                             return None, bp
                         if not (pathcase.same(ws_r, bp) or pathcase.within(ws_r, bp)):
                             return None, bp
+                    else:
+                        kits_root = Path(_home) / "kits"
+                        kit_dir = kits_root / kit_id
+                        confined = resolved.parent
+                        if (
+                            kit_dir.is_dir()
+                            and not is_link_or_junction(kits_root)
+                            and not is_link_or_junction(kit_dir)
+                            and not has_link_or_junction_ancestor(kit_dir, stop_at=kits_root)
+                        ):
+                            try:
+                                confined = kit_dir.resolve()
+                            except OSError:
+                                confined = resolved.parent
+                        return None, confined
                 return None, None
 
             pol_deny, confined_ws = await asyncio.to_thread(_kit_bound_cwd)

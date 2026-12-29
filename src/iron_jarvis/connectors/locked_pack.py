@@ -285,6 +285,9 @@ def _is_link_or_junction(path: Path) -> bool:
         is_junc = getattr(path, "is_junction", None)
         if callable(is_junc) and is_junc():
             return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
     except OSError:
         return True
     return False
@@ -294,12 +297,16 @@ def is_valid_locked_row(
     cfg: Any,
     *,
     home: "str | os.PathLike[str] | None" = None,
+    require_home: bool = False,
 ) -> bool:
     """True ONLY when *cfg* is a genuine locked-package row matching its
     shipped :class:`LockedPackage` shape (exact ``node <entry>`` launch,
     canonical managed ``cwd``, ``local_only=True``, no symlink/junction or
-    unsafe path spelling; C13-A1)."""
+    unsafe path spelling; C13-A1 + C18-A4)."""
     from ..core import pathcase
+
+    if require_home and (home is None or not str(home).strip()):
+        return False
 
     get = cfg.get if isinstance(cfg, dict) else (lambda k, d=None: getattr(cfg, k, d))
     key = str(get("locked") or "").strip()
@@ -349,8 +356,10 @@ def is_valid_locked_row(
     if cwd.name != expected_dir_name or cwd.parent.name != FOLDER:
         return False
     if home is not None:
+        if not str(home).strip():
+            return False
         expected_dir = install_dir(pkg, home)
-        if _is_link_or_junction(expected_dir):
+        if _is_link_or_junction(expected_dir.parent) or _is_link_or_junction(expected_dir):
             return False
         try:
             expected_res = expected_dir.resolve()
@@ -377,16 +386,21 @@ def is_valid_locked_row(
     return True
 
 
-def unlocked_copy(cfg: Any, *, home: "str | os.PathLike[str] | None" = None) -> str:
+def unlocked_copy(
+    cfg: Any,
+    *,
+    home: "str | os.PathLike[str] | None" = None,
+    require_home: bool = False,
+) -> str:
     """The app's name when a pack row (or an add body, read the same way) runs
     a LOCKED app's program without being a valid locked row — "" otherwise.
     Verifies command/args/cwd/local_only rather than trusting a bare truthy
-    ``locked`` field (C13-A1)."""
+    ``locked`` field (C13-A1 + C18-A4)."""
     get = cfg.get if isinstance(cfg, dict) else (lambda k, d=None: getattr(cfg, k, d))
     name = str(get("name") or "").strip().lower()
     locked_val = str(get("locked") or "").strip()
     if locked_val:
-        if is_valid_locked_row(cfg, home=home):
+        if is_valid_locked_row(cfg, home=home, require_home=require_home):
             return ""
         # In-memory unit-test FakeTransport doubles (never persisted or HTTP-supplied)
         # carry `transport_obj` with no command/args/url/package and a synthetic name.

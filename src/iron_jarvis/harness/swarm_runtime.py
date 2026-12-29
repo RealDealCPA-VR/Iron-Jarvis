@@ -1673,18 +1673,37 @@ def start_turn_swarm(
 
     swarm_holder: list[SwarmSession] = []
 
-    def _on_event(ev_type: str, payload: dict[str, Any]) -> None:
+    async def _emit_snapshot_async(ev_type: str, payload: dict[str, Any]) -> None:
         if emit is None or not swarm_holder:
             return
         sw = swarm_holder[0]
         try:
-            snap = sw.board.read_snapshot(after=0)
+            await sw._drain_pending_board_writes()
+            snap = await asyncio.to_thread(sw.board.read_snapshot, after=0)
             snap["thread_id"] = thread_id or safe_tid
             snap["turn_id"] = sw.turn_id
             snap["event"] = ev_type
             emit("swarm", snap)
         except Exception:  # noqa: BLE001 — telemetry never crashes a turn
             log.debug("swarm SSE emit failed", exc_info=True)
+
+    def _on_event(ev_type: str, payload: dict[str, Any]) -> Any:
+        if emit is None or not swarm_holder:
+            return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            sw = swarm_holder[0]
+            try:
+                snap = sw.board.read_snapshot(after=0)
+                snap["thread_id"] = thread_id or safe_tid
+                snap["turn_id"] = sw.turn_id
+                snap["event"] = ev_type
+                emit("swarm", snap)
+            except Exception:  # noqa: BLE001 — telemetry never crashes a turn
+                log.debug("swarm SSE emit failed", exc_info=True)
+            return None
+        return _emit_snapshot_async(ev_type, payload)
 
     swarm = SwarmSession(
         home=platform.config.home,
@@ -1706,7 +1725,7 @@ def start_turn_swarm(
     swarm_tok = set_swarm(swarm)
     actor_tok = set_actor("coordinator")
     if emit is not None:
-        _on_event("swarm_started", {"turn_id": safe_turn})
+        swarm._emit("swarm_started", {"turn_id": safe_turn})
     return swarm, (thread_id or safe_tid), swarm_tok, actor_tok
 
 
@@ -1720,6 +1739,7 @@ def _schedule_swarm_walkaway_notice(
     swarm: SwarmSession,
     *,
     local_only: bool | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> "asyncio.Task[bool] | None":
     """Fire-and-forget, fail-safe walk-away completion notice for a finished
     Swarm turn. Respects Local only, quiet hours, and secret masking; never
@@ -1727,23 +1747,23 @@ def _schedule_swarm_walkaway_notice(
     if platform is None or swarm is None:
         return None
     try:
-        summary = swarm.finish_summary()
-        if int(summary.get("workers_total") or 0) <= 0:
-            return None
-        from ..comm.notifier import format_swarm_finish_notice, notify_walkaway_event
-
-        notice = format_swarm_finish_notice(
-            str(summary.get("title") or ""),
-            workers_done=int(summary.get("workers_done") or 0),
-            workers_total=int(summary.get("workers_total") or 0),
-            merged_files=list(summary.get("merged_files") or []),
-            verdict=str(summary.get("verdict") or ""),
-            thread_id=str(summary.get("thread_id") or ""),
-        )
         scope = _egress.current_scope()
         effective_local = bool(local_only or swarm.local_only or scope.on or scope.unread)
-        task = asyncio.create_task(
-            notify_walkaway_event(
+        if snapshot is not None:
+            summary = swarm.finish_summary(snapshot=snapshot)
+            if int(summary.get("workers_total") or 0) <= 0:
+                return None
+            from ..comm.notifier import format_swarm_finish_notice, notify_walkaway_event
+
+            notice = format_swarm_finish_notice(
+                str(summary.get("title") or ""),
+                workers_done=int(summary.get("workers_done") or 0),
+                workers_total=int(summary.get("workers_total") or 0),
+                merged_files=list(summary.get("merged_files") or []),
+                verdict=str(summary.get("verdict") or ""),
+                thread_id=str(summary.get("thread_id") or ""),
+            )
+            coro: Any = notify_walkaway_event(
                 platform,
                 kind=notice["kind"],
                 title=notice["title"],
@@ -1751,7 +1771,36 @@ def _schedule_swarm_walkaway_notice(
                 thread_id=notice["thread_id"],
                 local_only=effective_local,
             )
-        )
+        else:
+            if not swarm.workers:
+                return None
+
+            async def _send_after_summary() -> bool:
+                summary = await asyncio.to_thread(swarm.finish_summary)
+                if int(summary.get("workers_total") or 0) <= 0:
+                    return False
+                from ..comm.notifier import format_swarm_finish_notice, notify_walkaway_event
+
+                notice = format_swarm_finish_notice(
+                    str(summary.get("title") or ""),
+                    workers_done=int(summary.get("workers_done") or 0),
+                    workers_total=int(summary.get("workers_total") or 0),
+                    merged_files=list(summary.get("merged_files") or []),
+                    verdict=str(summary.get("verdict") or ""),
+                    thread_id=str(summary.get("thread_id") or ""),
+                )
+                return await notify_walkaway_event(
+                    platform,
+                    kind=notice["kind"],
+                    title=notice["title"],
+                    body=notice["body"],
+                    thread_id=notice["thread_id"],
+                    local_only=effective_local,
+                )
+
+            coro = _send_after_summary()
+
+        task = asyncio.create_task(coro)
         _SWARM_WALKAWAY_TASKS.add(task)
 
         def _swallow(t: "asyncio.Task[Any]") -> None:
@@ -1785,9 +1834,11 @@ async def close_turn_swarm(
     try:
         if swarm is not None:
             try:
-                await swarm.close()
+                final_snap = await swarm.close()
                 if notify and platform is not None:
-                    _schedule_swarm_walkaway_notice(platform, swarm, local_only=local_only)
+                    _schedule_swarm_walkaway_notice(
+                        platform, swarm, local_only=local_only, snapshot=final_snap
+                    )
             finally:
                 unregister_active_swarm(reg_key, swarm)
                 unregister_active_swarm(swarm.thread_id, swarm)

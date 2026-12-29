@@ -3369,15 +3369,21 @@ def register(app: FastAPI, d) -> None:
         )
         from ...detections.redact import mask as _redact_mask
 
+        def _mask_exc_text(err: BaseException) -> str:
+            raw_err = str(err)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw_err)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+", r"\1?***", scrubbed)
+            return str(_redact_mask(scrubbed))
+
         note_title = str(_redact_mask(f"Chat: {title}"))
         content = str(_redact_mask(header + content_body + f"\n\n---\nthread: {thread_id}"))
         try:
             ref = await asyncio.to_thread(ltm.append, note_title, content, source=src)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=_mask_exc_text(exc))
         except Exception as exc:  # noqa: BLE001 — surface an append failure honestly
             raise HTTPException(
-                status_code=422, detail=f"could not write to '{src}': {exc}"
+                status_code=422, detail=f"could not write to '{src}': {_mask_exc_text(exc)}"
             )
         out: dict[str, Any] = {
             "ok": True, "ref": ref, "source": src, "distilled": distilled,
@@ -3486,7 +3492,14 @@ def register(app: FastAPI, d) -> None:
             # local-only refusal keeps its own 409 shape (v1.332.0).
             raise
         except Exception as exc:  # noqa: BLE001 — honest failure, no fabrication
-            raise HTTPException(status_code=502, detail=f"the model failed: {exc}")
+            from ...detections.redact import mask as _redact_mask
+
+            raw_err = str(exc)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw_err)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+", r"\1?***", scrubbed)
+            raise HTTPException(
+                status_code=502, detail=f"the model failed: {_redact_mask(scrubbed)}"
+            )
         from ..app import _extract_workflow_json
 
         try:
