@@ -195,7 +195,15 @@ class _RecBackend(FakeBackend):
 
 
 @pytest.fixture()
-def plat(tmp_path):
+def plat(tmp_path, monkeypatch):
+    from iron_jarvis.terminals import shells as _shells
+
+    base = list(_shells.available_shells())
+    known = {s["name"] for s in base}
+    for name, argv in (("cmd", ["cmd.exe"]), ("powershell", ["powershell.exe", "-NoLogo"])):
+        if name not in known:
+            base.append({"name": name, "argv": argv, "label": name})
+    monkeypatch.setattr(_shells, "available_shells", lambda: list(base))
     p = build_platform(str(tmp_path / "home"))
     yield p
     try:

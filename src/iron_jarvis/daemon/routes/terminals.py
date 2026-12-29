@@ -178,10 +178,11 @@ def _sniff_snippet_mime(data: bytes) -> str | None:
     return f"image/{kind}" if kind else None
 
 
-#: A shell prompt that names its folder: PowerShell ("PS C:\x> "), cmd
-#: ("C:\x>"), bash ("user@host:/x$ "), Git Bash ("user@host MINGW64 /c/x").
+#: A shell prompt that names its folder: PowerShell ("PS C:\x> " or Linux
+#: pwsh "PS /x> "), cmd ("C:\x>"), bash ("user@host:/x$ "), Git Bash
+#: ("user@host MINGW64 /c/x").
 _PROMPT_RXS = (
-    _re.compile(r"^PS ((?:[A-Za-z]:\\|\\\\)[^>\r\n]*)>"),
+    _re.compile(r"^PS ((?:[A-Za-z]:\\|\\\\|[~/])[^>\r\n]*)>"),
     _re.compile(r"^([A-Za-z]:\\[^>\r\n]*)>"),
     _re.compile(r"^[^\s@]+@[^\s:]+:([~/][^\r\n$#]*?)[$#](?:\s|$)"),
     _re.compile(r"^[^\s@]+@\S+ MINGW(?:32|64) ([~/][^\r\n]*?)\s*$"),
