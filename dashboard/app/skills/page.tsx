@@ -22,11 +22,32 @@ interface SkillApplyResult {
 /** Small copy-to-clipboard button with a transient "Copied" state. */
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const mountedRef = useRef(true);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1500);
     } catch {
       /* clipboard unavailable (permissions / insecure context) — quiet no-op */
     }
@@ -128,10 +149,29 @@ export default function SkillsPage() {
   // pin/archive actions — the routes they POST to do not exist there.
   const curator = useApi<SkillCuratorView>("/skills/curator");
   const curated = curator.data != null;
+  const mountedRef = useRef(true);
+  const applyGenRef = useRef(0);
+  const revealTimerRef = useRef<number | null>(null);
   const cardBusyRef = useRef(false);
   const [cardBusy, setCardBusy] = useState<string | null>(null);
   const [archiveArmed, setArchiveArmed] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      applyGenRef.current += 1;
+      applyBusyRef.current = false;
+      cardBusyRef.current = false;
+      rescanningRef.current = false;
+      createBusyRef.current = false;
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!archiveArmed) return;
@@ -147,13 +187,14 @@ export default function SkillsPage() {
     setCardError(null);
     try {
       await post(`/skills/curator/${encodeURIComponent(s.name)}/${s.pinned ? "unpin" : "pin"}`);
+      if (!mountedRef.current) return;
       reload();
       curator.reload();
     } catch (err) {
-      setCardError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setCardError(err instanceof ApiError ? err.message : String(err));
     } finally {
       cardBusyRef.current = false;
-      setCardBusy(null);
+      if (mountedRef.current) setCardBusy(null);
     }
   }
 
@@ -163,26 +204,38 @@ export default function SkillsPage() {
       setArchiveArmed(s.name);
       return;
     }
+    const targetName = s.name;
     cardBusyRef.current = true;
-    setCardBusy(`archive:${s.name}`);
+    setCardBusy(`archive:${targetName}`);
     setArchiveArmed(null);
     setCardError(null);
     try {
-      await post(`/skills/curator/${encodeURIComponent(s.name)}/archive`);
-      if (selected === s.name) setSelected(null);
+      await post(`/skills/curator/${encodeURIComponent(targetName)}/archive`);
+      if (!mountedRef.current) return;
+      if (selectedRef.current === targetName) {
+        applyGenRef.current += 1;
+        applyBusyRef.current = false;
+        selectedRef.current = null;
+        setApplyBusy(false);
+        setApplyReq("");
+        setApplyError(null);
+        setApplyResult(null);
+        setSelected(null);
+      }
       reload();
       curator.reload();
     } catch (err) {
-      setCardError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setCardError(err instanceof ApiError ? err.message : String(err));
     } finally {
       cardBusyRef.current = false;
-      setCardBusy(null);
+      if (mountedRef.current) setCardBusy(null);
     }
   }
 
   // --- "Use this skill" bubble state -----------------------------------------
-  // Cleared whenever a different skill is selected; the ref lets an in-flight
-  // run detect that the user switched away so a stale reply never leaks in.
+  // Cleared whenever a different skill is selected; the monotonic gen ref lets
+  // an in-flight run detect any switch (including A -> B -> A) so a stale reply
+  // or finally never leaks into the fresh view.
   const [applyReq, setApplyReq] = useState("");
   const [applyBusy, setApplyBusy] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -190,7 +243,10 @@ export default function SkillsPage() {
   const selectedRef = useRef<string | null>(null);
 
   function selectSkill(name: string) {
-    if (name !== selected) {
+    if (name !== selectedRef.current || name !== selected) {
+      applyGenRef.current += 1;
+      applyBusyRef.current = false;
+      setApplyBusy(false);
       setApplyReq("");
       setApplyError(null);
       setApplyResult(null);
@@ -203,8 +259,14 @@ export default function SkillsPage() {
     try {
       if (window.matchMedia?.("(max-width: 1023px)")?.matches) {
         revealPending.current = true;
+        if (revealTimerRef.current !== null) {
+          window.clearTimeout(revealTimerRef.current);
+        }
         // After this render, so the column already shows the chosen skill.
-        window.setTimeout(revealInstructions, 0);
+        revealTimerRef.current = window.setTimeout(() => {
+          revealTimerRef.current = null;
+          if (mountedRef.current) revealInstructions();
+        }, 0);
       }
     } catch {
       /* no matchMedia (old engine) — nothing to scroll */
@@ -232,6 +294,7 @@ export default function SkillsPage() {
     const target = selected;
     const request = applyReq.trim();
     if (!target || !request || applyBusy || applyBusyRef.current) return;
+    const gen = ++applyGenRef.current;
     applyBusyRef.current = true;
     setApplyBusy(true);
     setApplyError(null);
@@ -241,14 +304,16 @@ export default function SkillsPage() {
         `/skills/${encodeURIComponent(target)}/apply`,
         { request },
       );
-      if (selectedRef.current !== target) return; // switched skills mid-run
+      if (!mountedRef.current || gen !== applyGenRef.current || selectedRef.current !== target) return;
       setApplyResult(res);
     } catch (err) {
-      if (selectedRef.current !== target) return;
+      if (!mountedRef.current || gen !== applyGenRef.current || selectedRef.current !== target) return;
       setApplyError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      applyBusyRef.current = false;
-      setApplyBusy(false);
+      if (gen === applyGenRef.current) {
+        applyBusyRef.current = false;
+        if (mountedRef.current) setApplyBusy(false);
+      }
     }
   }
 
@@ -268,12 +333,13 @@ export default function SkillsPage() {
     setRescanError(null);
     try {
       await post("/skills/rescan");
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
-      setRescanError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setRescanError(err instanceof ApiError ? err.message : String(err));
     } finally {
       rescanningRef.current = false;
-      setRescanning(false);
+      if (mountedRef.current) setRescanning(false);
     }
   }
 
@@ -326,25 +392,27 @@ export default function SkillsPage() {
   async function createSkill(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit || createBusyRef.current) return;
+    const trimmedName = name.trim();
     createBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     setCreated(null);
     try {
       await post("/skills", {
-        name: name.trim(),
+        name: trimmedName,
         description: description.trim(),
         instructions: instructions.trim(),
       });
-      setCreated(name.trim());
+      if (!mountedRef.current) return;
+      setCreated(trimmedName);
       setShowForm(false);
       resetForm();
       reload();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       createBusyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 

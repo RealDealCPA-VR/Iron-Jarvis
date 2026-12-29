@@ -26,6 +26,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { hasOpenModal } from "@/components/Modal";
 import { ContextBreakdown } from "@/components/harness/ContextBreakdown";
 import {
@@ -78,41 +79,62 @@ export function ChatFilling({
     if (wasRunning.current && !replyRunning) setEnded((n) => n + 1);
     wasRunning.current = replyRunning;
   }, [replyRunning]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const loadedRef = useRef(!threadId);
+  const [retrySeq, setRetrySeq] = useState(0);
   // The chat whose list is on screen: a read for the SAME chat keeps it
   // there until the new answer lands (no "Reading…" flash under a reader).
   const shownFor = useRef<string | null>(null);
 
   useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (threadId && !loadedRef.current) setRetrySeq((n) => n + 1);
+  }, [epoch, threadId]);
+
+  useEffect(() => {
     if (!threadId) {
       shownFor.current = null;
+      loadedRef.current = true;
       setLoad({ state: "ready", filling: NOTHING });
       return;
     }
     let live = true;
-    if (shownFor.current !== threadId) setLoad({ state: "loading" });
-    get<unknown>(fillingPath(threadId))
+    const ac = retrySeq > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (shownFor.current !== threadId) {
+      loadedRef.current = false;
+      setLoad({ state: "loading" });
+    }
+    const req = ac
+      ? get<unknown>(fillingPath(threadId), { signal: ac.signal })
+      : get<unknown>(fillingPath(threadId));
+    req
       .then((raw) => {
         if (!live) return;
         const filling = decodeChatFilling(raw);
         shownFor.current = filling ? threadId : null;
+        loadedRef.current = Boolean(filling);
         setLoad(filling ? { state: "ready", filling } : { state: "failed" });
       })
       .catch(() => {
         if (!live) return;
         shownFor.current = null;
+        loadedRef.current = false;
         setLoad({ state: "failed" });
       });
     return () => {
       live = false;
+      ac?.abort();
     };
-  }, [threadId, ended]);
+  }, [threadId, ended, retrySeq]);
 
   // ESCAPE: caught first (capture) and kept, so the same key never also
   // stops a running reply (the message box's own Escape) or closes anything
   // else on the page.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       e.preventDefault();
       e.stopPropagation();
@@ -155,6 +177,7 @@ export function ChatFilling({
     <div
       ref={panelRef}
       role="dialog"
+      aria-modal="true"
       aria-label={FILLING_TITLE}
       tabIndex={-1}
       data-testid="chat-filling"

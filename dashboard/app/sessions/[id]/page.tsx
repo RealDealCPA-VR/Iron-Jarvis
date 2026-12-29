@@ -428,6 +428,8 @@ export default function SessionDetailPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [followup, setFollowup] = useState("");
   const actingRef = useRef(false);
+  const interruptedLookupRef = useRef(false);
+  const interruptedGenRef = useRef(0);
   const mountedRef = useRef(true);
   const idRef = useRef(id);
   idRef.current = id;
@@ -437,6 +439,8 @@ export default function SessionDetailPage({
     return () => {
       mountedRef.current = false;
       actingRef.current = false;
+      interruptedLookupRef.current = false;
+      interruptedGenRef.current += 1;
     };
   }, []);
 
@@ -450,6 +454,8 @@ export default function SessionDetailPage({
   // C7-D5: clear per-run local drafts & UI state whenever the route `id` changes.
   useEffect(() => {
     actingRef.current = false;
+    interruptedLookupRef.current = false;
+    interruptedGenRef.current += 1;
     setActing(null);
     setActionError(null);
     setFollowup("");
@@ -572,18 +578,30 @@ export default function SessionDetailPage({
       detail.reload();
       return;
     }
+    if (interruptedLookupRef.current) return;
+    interruptedLookupRef.current = true;
+    const startedId = idRef.current;
+    const gen = ++interruptedGenRef.current;
     const since = interruptedPressRef.current || Date.now();
     const workspace = session.workspace_path;
     void (async () => {
       let next: string | null = null;
       try {
-        const res = await get<{ sessions?: ContinuationRow[] }>("/sessions?limit=10");
-        next = findContinuation(res?.sessions, { id, workspace, since });
-      } catch {
-        next = null;
+        try {
+          const res = await get<{ sessions?: ContinuationRow[] }>("/sessions?limit=10");
+          if (!mountedRef.current || idRef.current !== startedId || interruptedGenRef.current !== gen) return;
+          next = findContinuation(res?.sessions, { id: startedId, workspace, since });
+        } catch {
+          next = null;
+        }
+        if (!mountedRef.current || idRef.current !== startedId || interruptedGenRef.current !== gen) return;
+        if (next) router.push(`/sessions/${encodeURIComponent(next)}`);
+        else detail.reload();
+      } finally {
+        if (interruptedGenRef.current === gen) {
+          interruptedLookupRef.current = false;
+        }
       }
-      if (next) router.push(`/sessions/${encodeURIComponent(next)}`);
-      else detail.reload();
     })();
   }
 

@@ -204,6 +204,7 @@ export function PluginsList() {
   /** The rows whose press is still on its way: a press on another row never
    *  frees one of these. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const busyKeysRef = useRef<Set<string>>(new Set());
   /** C7-D13: per-kit action lock so double-clicks cannot fire duplicate mutations. */
   const [kitBusy, setKitBusy] = useState<ReadonlySet<string>>(() => new Set());
   const kitBusyRef = useRef<Set<string>>(new Set());
@@ -214,9 +215,15 @@ export function PluginsList() {
   errorRef.current = error;
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
   const [undoBanner, setUndoBanner] = useState<{ undoId: string; name: string } | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const undoBusyRef = useRef(false);
+  const dismissBusyRef = useRef<Set<string>>(new Set());
   const [openScreen, setOpenScreen] = useState<PluginScreenInfo | null>(null);
   const [reachModal, setReachModal] = useState<ReachModalState | null>(null);
+  const reachModalRef = useRef<ReachModalState | null>(reachModal);
+  reachModalRef.current = reachModal;
   const [reachBusy, setReachBusy] = useState(false);
+  const reachBusyRef = useRef(false);
   const [reachErr, setReachErr] = useState<string | null>(null);
   const [updateChecks, setUpdateChecks] = useState<Record<string, UpdateCheckState>>({});
   const [exportOpen, setExportOpen] = useState(false);
@@ -232,7 +239,8 @@ export function PluginsList() {
   const [prefillTarget, setPrefillTarget] = useState<string>("");
   const [autoInspectSeq, setAutoInspectSeq] = useState(0);
   const [exportPickerOpen, setExportPickerOpen] = useState(false);
-  const [retryingExt, setRetryingExt] = useState<string | null>(null);
+  const [retryingExt, setRetryingExt] = useState<ReadonlySet<string>>(() => new Set());
+  const retryingExtRef = useRef<Set<string>>(new Set());
   const [importOpen, setImportOpen] = useState(false);
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
@@ -244,6 +252,11 @@ export function PluginsList() {
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      busyKeysRef.current.clear();
+      retryingExtRef.current.clear();
+      dismissBusyRef.current.clear();
+      reachBusyRef.current = false;
+      undoBusyRef.current = false;
     };
   }, []);
 
@@ -314,7 +327,9 @@ export function PluginsList() {
   /** The kind's OWN door (or per-project scope when a project is selected). */
   async function flip(row: PluginRow, next: boolean) {
     const key = rowKey(row);
-    setBusy((prev) => new Set(prev).add(key));
+    if (busyKeysRef.current.has(key)) return;
+    busyKeysRef.current.add(key);
+    setBusy(new Set(busyKeysRef.current));
     setNote(null);
     let said: { text: string; warn: boolean } | null = null;
     try {
@@ -339,18 +354,17 @@ export function PluginsList() {
     } catch (err) {
       // A refusal is said in the door's own words; the list is still read
       // again below (the door may have applied it).
-      setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+      if (mountedRef.current) {
+        setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+      }
     }
     try {
       // Only a list read after the press may carry its note: a failed
       // re-read is said by the refresh line instead.
-      if ((await load()) && said) setNote(said);
+      if (mountedRef.current && (await load()) && mountedRef.current && said) setNote(said);
     } finally {
-      setBusy((prev) => {
-        const out = new Set(prev);
-        out.delete(key);
-        return out;
-      });
+      busyKeysRef.current.delete(key);
+      if (mountedRef.current) setBusy(new Set(busyKeysRef.current));
     }
   }
 
@@ -359,27 +373,40 @@ export function PluginsList() {
       setNote(null);
       try {
         const res = await post<{ undo_id?: string }>(`/plugins/${encodeURIComponent(kit.id)}/remove`, {});
+        if (!mountedRef.current) return;
         if (res?.undo_id) {
           setUndoBanner({ undoId: res.undo_id, name: kit.name });
         }
         notifyCustomToolsReloaded();
         await load();
       } catch (err) {
-        setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
+        if (mountedRef.current) {
+          setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
+        }
       }
     });
   }
 
   async function undoRemovedKit() {
-    if (!undoBanner) return;
+    const banner = undoBanner;
+    if (!banner || undoBusyRef.current) return;
+    undoBusyRef.current = true;
+    setUndoBusy(true);
     try {
-      await post(`/plugins/undo/${encodeURIComponent(undoBanner.undoId)}`, {});
+      await post(`/plugins/undo/${encodeURIComponent(banner.undoId)}`, {});
+      if (!mountedRef.current) return;
       setUndoBanner(null);
       notifyCustomToolsReloaded();
       await load();
-      setNote({ text: `Put "${undoBanner.name}" back.`, warn: false });
+      if (!mountedRef.current) return;
+      setNote({ text: `Put "${banner.name}" back.`, warn: false });
     } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not undo removal.", warn: true });
+      if (mountedRef.current) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not undo removal.", warn: true });
+      }
+    } finally {
+      undoBusyRef.current = false;
+      if (mountedRef.current) setUndoBusy(false);
     }
   }
 
@@ -387,59 +414,81 @@ export function PluginsList() {
     await runKitAction(kit.id, async () => {
       try {
         const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/rollback`, {});
+        if (!mountedRef.current) return;
         notifyCustomToolsReloaded();
         await load();
+        if (!mountedRef.current) return;
         setNote({ text: `Put "${kit.name}" back to version ${res?.version || "before"}.`, warn: false });
       } catch (err) {
-        setNote({ text: err instanceof ApiError ? err.message : "Could not restore previous version.", warn: true });
+        if (mountedRef.current) {
+          setNote({ text: err instanceof ApiError ? err.message : "Could not restore previous version.", warn: true });
+        }
       }
     });
   }
 
   async function dismissNotice(n: PluginNoticeRow) {
+    const key = `notice:${n.kind}:${n.id}`;
+    if (dismissBusyRef.current.has(key)) return;
+    dismissBusyRef.current.add(key);
     setNote(null);
     try {
       await post("/plugins/notices/dismiss", { kind: n.kind, id: n.id });
+      if (!mountedRef.current) return;
       await load();
     } catch (err) {
-      setNote({
-        text: err instanceof ApiError ? err.message : "Could not dismiss notice.",
-        warn: true,
-      });
+      if (mountedRef.current) {
+        setNote({
+          text: err instanceof ApiError ? err.message : "Could not dismiss notice.",
+          warn: true,
+        });
+      }
+    } finally {
+      dismissBusyRef.current.delete(key);
     }
   }
 
   async function dismissSuggestion(s: PluginSuggestionRow) {
+    const key = `suggestion:${s.id}`;
+    if (dismissBusyRef.current.has(key)) return;
+    dismissBusyRef.current.add(key);
     setNote(null);
     try {
       await post("/plugins/suggestions/dismiss", { id: s.id });
+      if (!mountedRef.current) return;
       await load();
     } catch (err) {
-      setNote({
-        text: err instanceof ApiError ? err.message : "Could not dismiss suggestion.",
-        warn: true,
-      });
+      if (mountedRef.current) {
+        setNote({
+          text: err instanceof ApiError ? err.message : "Could not dismiss suggestion.",
+          warn: true,
+        });
+      }
+    } finally {
+      dismissBusyRef.current.delete(key);
     }
   }
 
   async function resetRowScope(row: PluginRow) {
     if (!project) return;
     const key = rowKey(row);
-    setBusy((prev) => new Set(prev).add(key));
+    if (busyKeysRef.current.has(key)) return;
+    busyKeysRef.current.add(key);
+    setBusy(new Set(busyKeysRef.current));
     setNote(null);
     try {
       await patch("/plugins/scope", { kind: row.kind, id: row.id, scope: project, enabled: null });
-      if (await load()) {
+      if (!mountedRef.current) return;
+      if ((await load()) && mountedRef.current) {
         setNote({ text: `"${row.name}" now follows your global setting in this project.`, warn: false });
       }
     } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+      if (mountedRef.current) {
+        setNote({ text: err instanceof ApiError ? err.message : String(err), warn: true });
+      }
     } finally {
-      setBusy((prev) => {
-        const out = new Set(prev);
-        out.delete(key);
-        return out;
-      });
+      busyKeysRef.current.delete(key);
+      if (mountedRef.current) setBusy(new Set(busyKeysRef.current));
     }
   }
 
@@ -452,6 +501,8 @@ export function PluginsList() {
     hosts: string[],
     approved: boolean,
   ) {
+    if (reachBusyRef.current) return;
+    reachBusyRef.current = true;
     setNote(null);
     setReachErr(null);
     setReachBusy(true);
@@ -464,6 +515,7 @@ export function PluginsList() {
           approved,
         },
       );
+      if (!mountedRef.current) return;
       if (res?.needs_approval) {
         setReachModal({
           kind,
@@ -478,18 +530,20 @@ export function PluginsList() {
         return;
       }
       setReachModal(null);
-      if (await load()) {
+      if ((await load()) && mountedRef.current) {
         setNote({ text: `"${name}" reach updated to ${REACH_LABELS[nextLevel] ?? nextLevel}.`, warn: false });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof ApiError ? err.message : "Could not change reach.";
-      if (reachModal) {
+      if (reachModalRef.current) {
         setReachErr(msg);
       } else {
         setNote({ text: msg, warn: true });
       }
     } finally {
-      setReachBusy(false);
+      reachBusyRef.current = false;
+      if (mountedRef.current) setReachBusy(false);
     }
   }
 
@@ -594,14 +648,17 @@ export function PluginsList() {
   }
 
   async function retryExtension(row: PluginRow) {
-    setRetryingExt(row.id);
+    if (retryingExtRef.current.has(row.id)) return;
+    retryingExtRef.current.add(row.id);
+    setRetryingExt(new Set(retryingExtRef.current));
     setNote(null);
     try {
       const res = await post<{ ok?: boolean; tools_loaded?: number; last_error?: string; reason?: string; fix?: string }>(
         `/mcp/servers/${encodeURIComponent(row.id)}/reload?detail=1`,
         {},
       );
-      if (await load()) {
+      if (!mountedRef.current) return;
+      if ((await load()) && mountedRef.current) {
         if (res && res.ok === false) {
           const detail = (res.reason || res.last_error || "").trim();
           const fix = (res.fix || "").trim();
@@ -615,9 +672,12 @@ export function PluginsList() {
         }
       }
     } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : `Could not retry "${row.name}".`, warn: true });
+      if (mountedRef.current) {
+        setNote({ text: err instanceof ApiError ? err.message : `Could not retry "${row.name}".`, warn: true });
+      }
     } finally {
-      setRetryingExt(null);
+      retryingExtRef.current.delete(row.id);
+      if (mountedRef.current) setRetryingExt(new Set(retryingExtRef.current));
     }
   }
 
@@ -844,9 +904,10 @@ export function PluginsList() {
           <span>Removed &ldquo;{undoBanner.name}&rdquo;.</span>
           <button
             type="button"
+            disabled={undoBusy}
             onClick={() => void undoRemovedKit()}
             data-testid="plugins-undo-btn"
-            className="inline-flex items-center gap-1 font-medium text-accent-soft hover:underline"
+            className="inline-flex items-center gap-1 font-medium text-accent-soft hover:underline disabled:opacity-50"
           >
             <Undo2 size={13} aria-hidden />
             {UNDO_REMOVE_BUTTON}
@@ -934,12 +995,12 @@ export function PluginsList() {
                       {reasonText && <span className="text-zinc-400">· {reasonText}</span>}
                       <button
                         type="button"
-                        disabled={retryingExt === r.id}
+                        disabled={retryingExt.has(r.id)}
                         onClick={() => void retryExtension(r)}
                         data-testid={`plugin-ext-retry-${r.id}`}
                         className="text-accent-soft underline-offset-2 hover:underline disabled:opacity-50"
                       >
-                        {retryingExt === r.id ? "Retrying…" : "Retry"}
+                        {retryingExt.has(r.id) ? "Retrying…" : "Retry"}
                       </button>
                       {needsAuth && (
                         <Link

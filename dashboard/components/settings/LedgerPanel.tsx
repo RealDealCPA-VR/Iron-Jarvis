@@ -37,7 +37,8 @@ export function LedgerPanel({
   const epoch = useDaemonEpoch();
   const [rows, setRows] = useState<LedgerRow[] | null>(null);
   const [loadErr, setLoadErr] = useState<FailureLike | null>(null);
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const busyRef = useRef<Set<string>>(new Set());
   const [error, setError] = useState("");
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -67,7 +68,9 @@ export function LedgerPanel({
   }, [load, refreshKey, epoch]);
 
   async function undo(id: string) {
-    setBusy(id);
+    if (busyRef.current.has(id)) return;
+    busyRef.current.add(id);
+    setBusy(new Set(busyRef.current));
     setError("");
     try {
       await post(`/undo/${encodeURIComponent(id)}`, {});
@@ -79,7 +82,8 @@ export function LedgerPanel({
         setError((e as { message?: string })?.message || "Couldn't undo that.");
       }
     } finally {
-      if (mountedRef.current) setBusy("");
+      busyRef.current.delete(id);
+      if (mountedRef.current) setBusy(new Set(busyRef.current));
     }
   }
 
@@ -114,7 +118,7 @@ export function LedgerPanel({
                 <button
                   type="button"
                   onClick={() => void undo(r.action_id)}
-                  disabled={busy === r.action_id}
+                  disabled={busy.has(r.action_id)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[12px] text-zinc-300 hover:border-white/20 disabled:opacity-50"
                 >
                   <RotateCcw size={11} aria-hidden /> Undo

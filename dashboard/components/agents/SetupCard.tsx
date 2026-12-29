@@ -1726,6 +1726,15 @@ export function YourAgentsSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const createBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      createBusyRef.current = false;
+    };
+  }, []);
   // Employee details (v1.295.0), behind a collapsed disclosure: the four
   // fields above are still the whole form for someone who wants an agent in
   // ten seconds; the job card is there for someone hiring an employee.
@@ -1738,14 +1747,16 @@ export function YourAgentsSection({
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !prompt.trim()) return;
+    if (createBusyRef.current || busy || !name.trim() || !prompt.trim()) return;
+    const trimmedName = name.trim();
+    createBusyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
     const [provider, modelName] = model ? model.split("|") : ["", ""];
     try {
       await post("/agents", {
-        name: name.trim(),
+        name: trimmedName,
         system_prompt: prompt.trim(),
         // `[]` is "not specified", NOT "no tools" — since v1.178.0 the daemon
         // resolves an empty stored list to the base type's roster, so a new
@@ -1763,8 +1774,9 @@ export function YourAgentsSection({
         // blank step budget sends no key at all (its default is not 0).
         ...createEmployeeFields(draft, defaultBase, skills),
       });
+      if (!mountedRef.current) return;
       setOk(
-        `"${name.trim()}" is ready. It inherits its base type's tools; open it to narrow them.`,
+        `"${trimmedName}" is ready. It inherits its base type's tools; open it to narrow them.`,
       );
       setName("");
       setPrompt("");
@@ -1774,9 +1786,10 @@ export function YourAgentsSection({
       setSkills([]);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      createBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -1962,10 +1975,21 @@ function RemoteEditForm({
   const [enabled, setEnabled] = useState(agent.enabled !== false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const saveBusyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      saveBusyRef.current = false;
+    };
+  }, []);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (!baseUrl.trim()) return;
+    if (saveBusyRef.current || busy || !baseUrl.trim()) return;
+    saveBusyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -1980,11 +2004,13 @@ function RemoteEditForm({
       if (clearToken) body.clear_token = true;
       else if (secret.trim()) body.token = secret.trim();
       await patch(`/agents/remote/${encodeURIComponent(agent.name)}`, body);
+      if (!mountedRef.current) return;
       onDone();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      saveBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -2109,10 +2135,27 @@ function RemoteRow({
   // MESSAGE BACK (v1.285.0): the inbound token is shown ONCE, right here,
   // right after it is minted — the daemon never returns it again.
   const [inboundBusy, setInboundBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [minted, setMinted] = useState<{ token: string; url: string; note: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const mountedRef = useRef(true);
+  const inboundBusyRef = useRef(false);
+  const testingRef = useRef(false);
+  const removingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inboundBusyRef.current = false;
+      testingRef.current = false;
+      removingRef.current = false;
+    };
+  }, []);
 
   async function enableInbound() {
+    if (inboundBusyRef.current || inboundBusy) return;
+    inboundBusyRef.current = true;
     setInboundBusy(true);
     setError(null);
     setCopied(false);
@@ -2122,6 +2165,7 @@ function RemoteRow({
         url?: string;
         reachable?: { host_allowed?: boolean; note?: string };
       }>(`/agents/remote/${encodeURIComponent(agent.name)}/inbound/enable`, {});
+      if (!mountedRef.current) return;
       setMinted({
         token: r.token ?? "",
         url: r.url ?? "",
@@ -2131,23 +2175,28 @@ function RemoteRow({
       });
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setInboundBusy(false);
+      inboundBusyRef.current = false;
+      if (mountedRef.current) setInboundBusy(false);
     }
   }
 
   async function disableInbound() {
+    if (inboundBusyRef.current || inboundBusy) return;
+    inboundBusyRef.current = true;
     setInboundBusy(true);
     setError(null);
     try {
       await post(`/agents/remote/${encodeURIComponent(agent.name)}/inbound/disable`);
+      if (!mountedRef.current) return;
       setMinted(null);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setInboundBusy(false);
+      inboundBusyRef.current = false;
+      if (mountedRef.current) setInboundBusy(false);
     }
   }
 
@@ -2155,13 +2204,15 @@ function RemoteRow({
     if (!minted?.token) return;
     try {
       await navigator.clipboard.writeText(minted.token);
-      setCopied(true); // only when writeText resolved — never a fake check
+      if (mountedRef.current) setCopied(true); // only when writeText resolved — never a fake check
     } catch {
-      setCopied(false);
+      if (mountedRef.current) setCopied(false);
     }
   }
 
   async function runTest() {
+    if (testingRef.current || testing) return;
+    testingRef.current = true;
     setTesting(true);
     setError(null);
     setTest(null);
@@ -2169,6 +2220,7 @@ function RemoteRow({
       const r = await post<{ ok?: boolean; detail?: string; title?: string; fix?: string; technical?: string }>(
         `/agents/remote/${encodeURIComponent(agent.name)}/test`,
       );
+      if (!mountedRef.current) return;
       setTest({
         ok: r.ok !== false,
         detail: r.detail ?? (r.ok !== false ? "Reachable." : "Unreachable."),
@@ -2177,18 +2229,27 @@ function RemoteRow({
         technical: typeof r.technical === "string" ? r.technical : undefined,
       });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setTesting(false);
+      testingRef.current = false;
+      if (mountedRef.current) setTesting(false);
     }
   }
 
   async function remove() {
+    if (removingRef.current || removing) return;
+    removingRef.current = true;
+    setRemoving(true);
+    setError(null);
     try {
       await del(`/agents/remote/${encodeURIComponent(agent.name)}`);
+      if (!mountedRef.current) return;
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingRef.current = false;
+      if (mountedRef.current) setRemoving(false);
     }
   }
 
@@ -2282,8 +2343,9 @@ function RemoteRow({
               </button>
               <ConfirmButton
                 variant="calm"
+                disabled={removing}
                 onConfirm={remove}
-                label="Delete"
+                label={removing ? "…" : "Delete"}
                 title={`Remove remote agent "${agent.name}"`}
               />
             </>
@@ -2446,6 +2508,15 @@ export function RemoteAgentsSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const connectBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      connectBusyRef.current = false;
+    };
+  }, []);
   // v1.357.0 (G61): when the remote is another computer running Iron Jarvis,
   // ITS answers come back through this computer — the daemon says whether
   // that computer could reach this one yet (the same sentence as everywhere).
@@ -2458,7 +2529,9 @@ export function RemoteAgentsSection({
 
   async function connect(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !baseUrl.trim()) return;
+    if (connectBusyRef.current || busy || !name.trim() || !baseUrl.trim()) return;
+    const trimmedName = name.trim();
+    connectBusyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -2468,23 +2541,24 @@ export function RemoteAgentsSection({
         another_jarvis?: boolean;
         reachable?: { host_allowed?: boolean; note?: string };
       }>("/agents/remote", {
-        name: name.trim(),
+        name: trimmedName,
         base_url: baseUrl.trim(),
         kind: sendKind,
         model: OPENAI_KINDS.includes(sendKind) ? model.trim() : "",
         token: secret.trim(), // stored encrypted in the vault, never returned
         enabled: true,
       });
+      if (!mountedRef.current) return;
       if (r && r.another_jarvis) {
         setOk(
-          `"${name.trim()}" is connected. It is another computer running Iron Jarvis: ` +
-            `"@${name.trim()}" in a chat hands it a task, and its answer comes back to that chat.`,
+          `"${trimmedName}" is connected. It is another computer running Iron Jarvis: ` +
+            `"@${trimmedName}" in a chat hands it a task, and its answer comes back to that chat.`,
         );
         setReachNote(
           r.reachable && r.reachable.host_allowed === false ? r.reachable.note ?? "" : null,
         );
       } else {
-        setOk(`"${name.trim()}" is connected. Jarvis can hand it work now.`);
+        setOk(`"${trimmedName}" is connected. Jarvis can hand it work now.`);
       }
       setName("");
       setBaseUrl("");
@@ -2493,9 +2567,10 @@ export function RemoteAgentsSection({
       setKind("http-task");
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      connectBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

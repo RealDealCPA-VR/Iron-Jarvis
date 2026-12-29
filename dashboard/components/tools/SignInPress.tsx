@@ -32,6 +32,8 @@
 import { useEffect, useRef, useState } from "react";
 import { LogIn } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { LoaderInline } from "@/components/ui";
 import {
@@ -107,6 +109,13 @@ export function SignInPress({
   signedIn.current = onSignedIn;
   const opened = useRef(onOpened);
   opened.current = onOpened;
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const checkLoadedRef = useRef(!checkFirst);
+  const [checkRetrySeq, setCheckRetrySeq] = useState(0);
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  const mountedRef = useRef(true);
   const openedOnce = useRef(false);
   const busyRef = useRef(false);
   const genRef = useRef(0);
@@ -114,11 +123,21 @@ export function SignInPress({
   const path = `/mcp/servers/${encodeURIComponent(name)}/sign-in`;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (prevNameRef.current === name) return;
     prevNameRef.current = name;
     genRef.current += 1;
     busyRef.current = false;
     openedOnce.current = false;
+    checkLoadedRef.current = !checkFirst;
     setState({
       forName: name,
       phase: "idle",
@@ -129,6 +148,14 @@ export function SignInPress({
       names: [],
     });
   }, [name, company]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (checkFirst && !checkLoadedRef.current && phaseRef.current === "idle") {
+      setCheckRetrySeq((n) => n + 1);
+    }
+  }, [epoch, checkFirst]);
 
   function takeDone(st: SignInWhere) {
     setState((cur) => ({
@@ -153,35 +180,57 @@ export function SignInPress({
     const mine = genRef.current;
     if (autoOpen && startAddress && !openedOnce.current) {
       openedOnce.current = true;
+      const safeStart = safeExternalUrl(startAddress);
+      if (!safeStart) {
+        setState((cur) => ({
+          ...(cur.forName === name
+            ? cur
+            : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+          words: "Sign-in link was not a valid web address.",
+          phase: "failed",
+        }));
+        return () => {
+          live = false;
+        };
+      }
       setState((cur) => ({
         ...(cur.forName === name
           ? cur
           : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
-        address: startAddress,
+        address: safeStart,
         phase: "waiting",
       }));
-      window.open(startAddress, "_blank", "noopener,noreferrer");
+      window.open(safeStart, "_blank", "noopener,noreferrer");
       opened.current?.();
       return () => {
         live = false;
       };
     }
+    let ac: AbortController | null = null;
     if (checkFirst) {
+      checkLoadedRef.current = false;
+      ac = checkRetrySeq > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+      const req = ac ? get<SignInWhere>(path, { signal: ac.signal }) : get<SignInWhere>(path);
       void (async () => {
         try {
-          const st = await get<SignInWhere>(path);
-          if (live && genRef.current === mine && st.state === "signed_in") takeDone(st);
+          const st = await req;
+          if (!live || !mountedRef.current || genRef.current !== mine) return;
+          checkLoadedRef.current = true;
+          if (st.state === "signed_in") takeDone(st);
         } catch {
-          // Not known: the press stays offered.
+          if (live && mountedRef.current && genRef.current === mine) {
+            checkLoadedRef.current = false;
+          }
         }
       })();
     }
     return () => {
       live = false;
+      ac?.abort();
     };
-    // Read once per card: a new address is a new card.
+    // Read once per card: a new address is a new card (and retry on daemon reconnect if checkFirst failed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, startAddress]);
+  }, [path, startAddress, checkRetrySeq]);
 
   async function press() {
     if (busyRef.current || phase === "starting") return;
@@ -196,18 +245,29 @@ export function SignInPress({
     }));
     try {
       const res = await post<SignInStart>(path);
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
+      const safeUrl = safeExternalUrl(res?.address);
+      if (!safeUrl) {
+        setState((cur) => ({
+          ...(cur.forName === name
+            ? cur
+            : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+          words: "Sign-in link was not a valid web address.",
+          phase: "failed",
+        }));
+        return;
+      }
       setState((cur) => ({
         ...(cur.forName === name
           ? cur
           : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
-        address: res.address,
+        address: safeUrl,
         who: res.company || (cur.forName === name ? cur.who : company),
         phase: "waiting",
       }));
-      window.open(res.address, "_blank", "noopener,noreferrer");
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     } catch (err) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setState((cur) => ({
         ...(cur.forName === name
           ? cur
@@ -313,9 +373,9 @@ export function SignInPress({
           <span role="status" data-testid={`sign-in-waiting-${name}`} className="text-[12px] text-zinc-300">
             {waitingWords(who)}
           </span>
-          {address && (
+          {safeExternalUrl(address) && (
             <a
-              href={address}
+              href={safeExternalUrl(address)}
               target="_blank"
               rel="noopener noreferrer"
               data-testid={`sign-in-open-again-${name}`}

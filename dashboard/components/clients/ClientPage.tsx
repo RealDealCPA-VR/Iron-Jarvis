@@ -898,23 +898,46 @@ function Decisions({ decisions }: { decisions: ClientDecision[] }) {
  * question cannot be answered.
  */
 export function ClientOfFolder({ folder }: { folder: string }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const loadedRef = useRef(!folder.trim());
+  const [retrySeq, setRetrySeq] = useState(0);
   const [client, setClient] = useState<ClientRef | null>(null);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (folder.trim() && !loadedRef.current) setRetrySeq((n) => n + 1);
+  }, [epoch, folder]);
+
   useEffect(() => {
     let live = true;
     setClient(null);
-    if (!folder.trim()) return;
-    Promise.resolve()
-      .then(() => get<unknown>(clientOfPath(folder)))
+    if (!folder.trim()) {
+      loadedRef.current = true;
+      return;
+    }
+    loadedRef.current = false;
+    const ac = retrySeq > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+    const req = ac
+      ? get<unknown>(clientOfPath(folder), { signal: ac.signal })
+      : get<unknown>(clientOfPath(folder));
+    req
       .then((raw) => {
-        if (live) setClient(decodeClientOf(raw));
+        if (!live) return;
+        loadedRef.current = true;
+        setClient(decodeClientOf(raw));
       })
       .catch(() => {
-        // Quiet: an older Iron Jarvis, or nothing to say.
+        if (!live) return;
+        // Quiet: an older Iron Jarvis, or offline cold start (retries on next daemon epoch).
+        loadedRef.current = false;
       });
     return () => {
       live = false;
+      ac?.abort();
     };
-  }, [folder]);
+  }, [folder, retrySeq]);
   if (!client) return null;
   return (
     <Link

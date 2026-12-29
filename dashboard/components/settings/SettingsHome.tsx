@@ -466,6 +466,9 @@ export function SettingsHome() {
   const [loadError, setLoadError] = useState("");
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const undoBusyRef = useRef(false);
   const groupsRef = useRef<Group[] | null>(null);
   groupsRef.current = groups;
   const loadErrorRef = useRef("");
@@ -475,6 +478,9 @@ export function SettingsHome() {
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      refreshSeqRef.current += 1;
+      savingRef.current = false;
+      undoBusyRef.current = false;
     };
   }, []);
   const [original, setOriginal] = useState<Record<string, unknown>>({});
@@ -486,17 +492,21 @@ export function SettingsHome() {
   const originalRef = useRef(original);
   originalRef.current = original;
   const refreshValues = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
       const v = await get<{ values?: Record<string, unknown> }>(
         `/settings/values?device_id=${encodeURIComponent(deviceId.current || getDeviceId())}`,
       );
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       const fresh = v.values ?? {};
       setForm(mergeFresh(formRef.current, originalRef.current, fresh));
       setOriginal(fresh);
     } catch {
       /* keep current form on transient read error */
     }
-    setLedgerKey((k) => k + 1);
+    if (mountedRef.current && seq === refreshSeqRef.current) {
+      setLedgerKey((k) => k + 1);
+    }
   }, []);
 
   useRecordChanged("setting", () => {
@@ -511,6 +521,7 @@ export function SettingsHome() {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [saving, setSaving] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [saved, setSaved] = useState<{ action_id: string; count: number } | null>(null);
   const [error, setError] = useState("");
   const [ledgerKey, setLedgerKey] = useState(0);
@@ -562,6 +573,7 @@ export function SettingsHome() {
         ),
       ]);
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      refreshSeqRef.current += 1;
       const list = (schema.settings ?? []).filter((d) => !d.pattern);
       setGroups(schema.groups ?? []);
       setDefs(list);
@@ -722,36 +734,53 @@ export function SettingsHome() {
   );
 
   async function save() {
+    if (savingRef.current || saving || changedKeys.length === 0) return;
+    savingRef.current = true;
+    refreshSeqRef.current += 1;
     setSaving(true);
     setError("");
     setSaved(null);
     const values = Object.fromEntries(changedKeys.map((k) => [k, form[k]]));
+    const changeCount = changedKeys.length;
     try {
       const res = await put<{ updated?: string[]; action_id?: string }>("/settings/values", {
         values,
         device_id: deviceId.current,
       });
+      refreshSeqRef.current += 1;
+      if (!mountedRef.current) return;
       setOriginal((o) => ({ ...o, ...values }));
-      setSaved({ action_id: res.action_id ?? "", count: (res.updated ?? []).length || changedKeys.length });
+      setSaved({ action_id: res.action_id ?? "", count: (res.updated ?? []).length || changeCount });
       setLedgerKey((k) => k + 1);
       refresh();
     } catch (e) {
-      setError((e as { message?: string })?.message || "Couldn't save.");
+      if (mountedRef.current) setError((e as { message?: string })?.message || "Couldn't save.");
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
   async function undoSave() {
-    if (!saved?.action_id) return;
+    const actionId = saved?.action_id;
+    if (!actionId || undoBusyRef.current) return;
+    undoBusyRef.current = true;
+    refreshSeqRef.current += 1;
+    setUndoing(true);
+    setError("");
     try {
-      await post(`/undo/${encodeURIComponent(saved.action_id)}`, {});
+      await post(`/undo/${encodeURIComponent(actionId)}`, {});
+      if (!mountedRef.current) return;
       setSaved(null);
       setLedgerKey((k) => k + 1);
       await load();
+      if (!mountedRef.current) return;
       refresh();
     } catch (e) {
-      setError((e as { message?: string })?.message || "Couldn't undo.");
+      if (mountedRef.current) setError((e as { message?: string })?.message || "Couldn't undo.");
+    } finally {
+      undoBusyRef.current = false;
+      if (mountedRef.current) setUndoing(false);
     }
   }
 
@@ -1058,7 +1087,12 @@ export function SettingsHome() {
                         Saved {saved.count} setting{saved.count === 1 ? "" : "s"}.
                       </SuccessNote>
                       {saved.action_id && (
-                        <button type="button" onClick={() => void undoSave()} className="btn-ghost btn-sm inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void undoSave()}
+                          disabled={undoing}
+                          className="btn-ghost btn-sm inline-flex items-center gap-1"
+                        >
                           <RotateCcw size={12} aria-hidden /> Undo
                         </button>
                       )}

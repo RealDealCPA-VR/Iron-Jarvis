@@ -572,6 +572,7 @@ export function DocPreview({
   const saveGenRef = useRef(0);
   const openBusyRef = useRef(false);
   const openTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -581,8 +582,40 @@ export function DocPreview({
         window.clearTimeout(openTimerRef.current);
         openTimerRef.current = null;
       }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+  }, [path]);
+
+  async function copyPath() {
+    const targetPath = pathRef.current;
+    const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clip || typeof clip.writeText !== "function") return;
+    try {
+      await clip.writeText(targetPath);
+    } catch {
+      return;
+    }
+    if (!mountedRef.current || pathRef.current !== targetPath) return;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    setCopied(true);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current) setCopied(false);
+    }, 1400);
+  }
 
   // The folder's other documents, asked for once per file. A failure here is
   // simply "no candidates" — the panel's own job is unaffected.
@@ -886,11 +919,7 @@ export function DocPreview({
           </a>
           <button
             type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(path);
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1400);
-            }}
+            onClick={() => void copyPath()}
             title={`Copy the full path\n${path}`}
             aria-label="Copy the full file path"
             className="grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"

@@ -24,7 +24,7 @@
  * nothing is said when none is paired (there is nothing to set up for Build).
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, Globe, MousePointerClick, RefreshCw } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
@@ -201,6 +201,16 @@ export function BrowserPreview({
   const [problem, setProblem] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [browser, setBrowser] = useState<PairedBrowser | null>(null);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const statusLoadedRef = useRef(false);
+  const [statusRetrySeq, setStatusRetrySeq] = useState(0);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!statusLoadedRef.current) setStatusRetrySeq((n) => n + 1);
+  }, [epoch]);
 
   useEffect(() => {
     const saved = readAddress(threadId);
@@ -211,19 +221,32 @@ export function BrowserPreview({
 
   useEffect(() => {
     let live = true;
-    get<{ paired?: unknown; connected?: unknown; browser_name?: unknown; browser_version?: unknown }>("/browser/status")
+    const ac = statusRetrySeq > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+    const req = ac
+      ? get<{ paired?: unknown; connected?: unknown; browser_name?: unknown; browser_version?: unknown }>(
+          "/browser/status",
+          { signal: ac.signal },
+        )
+      : get<{ paired?: unknown; connected?: unknown; browser_name?: unknown; browser_version?: unknown }>(
+          "/browser/status",
+        );
+    req
       .then((s) => {
         if (!live) return;
+        statusLoadedRef.current = true;
         const name = [s.browser_name, s.browser_version].filter((x) => typeof x === "string" && x).join(" ");
         setBrowser({ paired: s.paired === true, name });
       })
       .catch(() => {
-        if (live) setBrowser(null); // unknown: say nothing rather than guess
+        if (!live) return;
+        statusLoadedRef.current = false;
+        setBrowser(null); // unknown: say nothing rather than guess
       });
     return () => {
       live = false;
+      ac?.abort();
     };
-  }, []);
+  }, [statusRetrySeq]);
 
   function open(url: string) {
     const clean = url.trim();
