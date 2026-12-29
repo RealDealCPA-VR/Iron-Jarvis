@@ -389,8 +389,9 @@ var TypedEmitter = class {
 
 // ../core/src/manager.ts
 import { homedir as homedir2 } from "os";
-import { dirname as dirnameC13, isAbsolute, join as join6, relative, resolve, sep } from "path";
+import { basename as basenameC18, dirname as dirnameC13, isAbsolute, join as join6, relative, resolve, sep } from "path";
 import { lstat as lstatC13, realpath as realpathC13, rm as rm2, stat as stat2 } from "fs/promises";
+import { isIP as isIPC18 } from "net";
 import { realpathSync as realpathSyncC13 } from "fs";
 
 // ../core/src/adapters/types.ts
@@ -1595,6 +1596,7 @@ async function postJson(provider, call, ctx) {
         ...call.headers
       },
       body: JSON.stringify(call.body),
+      redirect: "error",
       signal: ctx.signal
     });
   } catch (err) {
@@ -1705,6 +1707,7 @@ var AnthropicApiLane = class {
     const key = await requireKey(ctx);
     const res = await ctx.fetch(joinUrl(this.base(profile), "/models?limit=100"), {
       headers: this.headers(profile, key),
+      redirect: "error",
       signal: ctx.signal
     });
     if (!res.ok) return [];
@@ -1980,6 +1983,7 @@ var GoogleApiLane = class {
     const key = await requireKey(ctx);
     const res = await ctx.fetch(joinUrl(this.base(profile), "/models?pageSize=200"), {
       headers: this.headers(profile, key),
+      redirect: "error",
       signal: ctx.signal
     });
     if (!res.ok) return [];
@@ -2091,6 +2095,7 @@ var OpenAIChatLane = class {
     const key = await requireKey(ctx);
     const res = await ctx.fetch(joinUrl(this.base(profile), "/models"), {
       headers: this.headers(profile, key),
+      redirect: "error",
       signal: ctx.signal
     });
     if (!res.ok) return [];
@@ -2468,6 +2473,197 @@ function validateCliMutation(cliPatch) {
   }
   const { binary: _binary, home: _home, env: _env, ...rest } = cliPatch;
   return { ...rest, ...cleanEnv !== void 0 ? { env: cleanEnv } : {} };
+}
+var ADOPT_INTERNAL_SYM = Symbol("ironProxyAdoptInternal");
+function expandIpv6C18(raw) {
+  const addr = raw.toLowerCase();
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+  const parseSide = (side) => {
+    if (!side) return [];
+    const out = [];
+    for (const part of side.split(":")) {
+      if (part.includes(".")) {
+        const octs = part.split(".").map((n) => Number(n));
+        if (octs.length !== 4 || octs.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        out.push((octs[0] << 8) | octs[1], (octs[2] << 8) | octs[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        out.push(parseInt(part, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+function ipv4OctetsFromHostC18(host) {
+  if (isIPC18(host) === 4) {
+    const octs = host.split(".").map((n) => Number(n));
+    return octs.length === 4 && octs.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) ? octs : null;
+  }
+  if (isIPC18(host) === 6) {
+    const g = expandIpv6C18(host);
+    if (g && g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 65535 || g[5] === 0)) {
+      if (g[5] === 65535) {
+        return [(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255];
+      }
+    }
+  }
+  return null;
+}
+function isLoopbackHostC18(host) {
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const v4 = ipv4OctetsFromHostC18(host);
+  if (v4) return v4[0] === 127;
+  if (isIPC18(host) === 6) {
+    const g = expandIpv6C18(host);
+    if (g && g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) {
+      return true;
+    }
+  }
+  return false;
+}
+function isBlockedMetadataOrLinkLocalC18(host) {
+  if (
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host === "metadata" ||
+    host === "instance-data" ||
+    host.endsWith(".metadata.google.internal") ||
+    host.endsWith(".ipv6-literal.net") ||
+    host === "ipv6-literal.net"
+  ) {
+    return true;
+  }
+  const v4 = ipv4OctetsFromHostC18(host);
+  if (v4) {
+    if (v4[0] === 169 && v4[1] === 254) return true;
+    if (v4[0] === 0) return true;
+    if (v4[0] === 100 && v4[1] === 100 && v4[2] === 100 && v4[3] === 200) return true;
+  }
+  if (isIPC18(host) === 6) {
+    const g = expandIpv6C18(host);
+    if (!g) return true;
+    if ((g[0] & 65472) === 65152) return true;
+    if (g[0] === 64768 && g[1] === 3778 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 596) {
+      return true;
+    }
+    if (g.every((x) => x === 0)) return true;
+  }
+  return false;
+}
+function validateApiKeyBaseUrlC18(rawUrl, provider) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must be a non-empty URL string.");
+  }
+  const trimmed = rawUrl.trim();
+  if (/[\x00-\x1f\x7f\s]/.test(trimmed)) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must not contain whitespace or control characters.");
+  }
+  let u;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` is not a valid URL.");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must use http:// or https://.");
+  }
+  if (u.username || u.password) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must not include credentials.");
+  }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0].replace(/\.$/, "");
+  if (!host) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must include a host.");
+  }
+  if (isBlockedMetadataOrLinkLocalC18(host)) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` targets a blocked link-local or metadata address.");
+  }
+  const loopback = isLoopbackHostC18(host);
+  if (provider === "openai-compatible") {
+    if (u.protocol === "http:" && !loopback) {
+      throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` may use http:// only for loopback addresses; use https:// for remote servers.");
+    }
+  } else {
+    if (u.protocol !== "https:") {
+      throw new IronProxyError("INVALID_REQUEST", `Profile \`apiKey.baseUrl\` for "${provider}" must use https://.`);
+    }
+    if (loopback) {
+      throw new IronProxyError("INVALID_REQUEST", `Profile \`apiKey.baseUrl\` for "${provider}" cannot target a loopback address.`);
+    }
+  }
+  return trimmed;
+}
+function validateApiKeyMutationC18(apiKeyPatch, provider, { isUpdate = false } = {}) {
+  if (!apiKeyPatch || typeof apiKeyPatch !== "object" || Array.isArray(apiKeyPatch)) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey` settings must be an object.");
+  }
+  if (Object.prototype.hasOwnProperty.call(apiKeyPatch, "secretRef") && apiKeyPatch.secretRef !== void 0) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.secretRef` cannot be set or changed via profile mutations.");
+  }
+  const out = {};
+  if (Object.prototype.hasOwnProperty.call(apiKeyPatch, "baseUrl")) {
+    if (apiKeyPatch.baseUrl === null || apiKeyPatch.baseUrl === "") {
+      if (provider === "openai-compatible") {
+        throw new IronProxyError("INVALID_REQUEST", "An openai-compatible profile needs apiKey.baseUrl.");
+      }
+      if (isUpdate) out.baseUrl = void 0;
+    } else if (apiKeyPatch.baseUrl !== void 0) {
+      out.baseUrl = validateApiKeyBaseUrlC18(apiKeyPatch.baseUrl, provider);
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(apiKeyPatch, "headers") && apiKeyPatch.headers !== void 0) {
+    if (!apiKeyPatch.headers || typeof apiKeyPatch.headers !== "object" || Array.isArray(apiKeyPatch.headers)) {
+      throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.headers` must be an object of strings.");
+    }
+    const cleanHeaders = {};
+    for (const [k, v] of Object.entries(apiKeyPatch.headers)) {
+      if (typeof v !== "string") {
+        throw new IronProxyError("INVALID_REQUEST", `Header "${k}" must be a string.`);
+      }
+      cleanHeaders[k] = v;
+    }
+    out.headers = cleanHeaders;
+  }
+  return out;
+}
+function validateOAuthMutationC18(oauthPatch) {
+  if (!oauthPatch || typeof oauthPatch !== "object" || Array.isArray(oauthPatch)) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `oauth` settings must be an object.");
+  }
+  if (Object.prototype.hasOwnProperty.call(oauthPatch, "secretRef") && oauthPatch.secretRef !== void 0) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `oauth.secretRef` cannot be set or changed via profile mutations.");
+  }
+  const { secretRef: _sr, ...rest } = oauthPatch;
+  return rest;
+}
+function isUncOrDevicePathC18(raw) {
+  const norm = String(raw || "").trim().replace(/\//g, "\\");
+  return norm.startsWith("\\\\") || norm.startsWith("\\??\\");
+}
+async function isSafeExistingLocalDirC18(dirPath) {
+  if (isUncOrDevicePathC18(dirPath)) return false;
+  try {
+    const lst = await lstatC13(dirPath);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+    const parent = dirnameC13(dirPath);
+    if (parent !== dirPath) {
+      const realDir = await canonicalPathC13(dirPath);
+      const realParent = await canonicalPathC13(parent);
+      const expected = join6(realParent, basenameC18(dirPath));
+      if (!samePath(realDir, expected)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 var CliLane = class {
   constructor(spec) {
@@ -4781,7 +4977,7 @@ var IronProxy = class {
   createProfile(input) {
     return this.insertProfile(input, true);
   }
-  async insertProfile(input, refresh) {
+  async insertProfile(input, refresh, internalOpts = null) {
     if (!PROVIDER_IDS.includes(input.provider)) {
       throw new IronProxyError("INVALID_REQUEST", `Unknown provider "${input.provider}".`, {
         hint: `Use one of: ${PROVIDER_IDS.join(", ")}.`
@@ -4820,17 +5016,25 @@ var IronProxy = class {
     };
     if (input.defaultModel) profile.defaultModel = input.defaultModel;
     if (input.lane === "cli") {
+      const isTrustedAdopt = !!(
+        internalOpts &&
+        internalOpts[ADOPT_INTERNAL_SYM] === true &&
+        typeof internalOpts.home === "string" &&
+        internalOpts.adopted === true
+      );
       const cleanCli = input.cli !== void 0 ? validateCliMutation(input.cli) : {};
       const { adopted: _adopted, home: _home, ...safeCli } = cleanCli;
-      profile.cli = {
-        home: join6(this.dataDir, "cli-homes", input.provider, id),
-        ...safeCli
-      };
+      profile.cli = isTrustedAdopt
+        ? { home: internalOpts.home, adopted: true, ...safeCli }
+        : { home: join6(this.dataDir, "cli-homes", input.provider, id), ...safeCli };
       const lane = this.registry.laneFor(profile);
       if (lane instanceof CliLane) await lane.ensureHome(profile);
     } else if (input.lane === "api-key") {
-      const secretRef = input.apiKey?.secretRef || `apikey:${id}`;
-      profile.apiKey = { ...input.apiKey ?? {}, secretRef };
+      const cleanApiKey = input.apiKey !== void 0
+        ? validateApiKeyMutationC18(input.apiKey, input.provider, { isUpdate: false })
+        : {};
+      const secretRef = `apikey:${id}`;
+      profile.apiKey = { ...cleanApiKey, secretRef };
       if (input.provider === "openai-compatible" && !profile.apiKey.baseUrl) {
         throw new IronProxyError(
           "INVALID_REQUEST",
@@ -4842,8 +5046,10 @@ var IronProxy = class {
     } else if (input.lane === "oauth") {
       if (!input.oauth?.extension)
         throw new IronProxyError("INVALID_REQUEST", "An oauth profile needs oauth.extension.");
+      const cleanOAuth = validateOAuthMutationC18(input.oauth);
       profile.oauth = {
-        secretRef: input.oauth.secretRef ?? `oauth:${id}`,
+        ...cleanOAuth,
+        secretRef: `oauth:${id}`,
         extension: input.oauth.extension
       };
     }
@@ -4871,8 +5077,18 @@ var IronProxy = class {
       const { adopted: _adopted, home: _home, ...rest } = cleanCli;
       p.cli = { ...p.cli, ...rest };
     }
-    if (patch.apiKey && p.apiKey) p.apiKey = { ...p.apiKey, ...patch.apiKey };
-    if (patch.oauth && p.oauth) p.oauth = { ...p.oauth, ...patch.oauth };
+    if (patch.apiKey !== void 0 && p.apiKey) {
+      const cleanApiKey = validateApiKeyMutationC18(patch.apiKey, p.provider, { isUpdate: true });
+      const nextApiKey = { ...p.apiKey, ...cleanApiKey, secretRef: p.apiKey.secretRef };
+      if (Object.prototype.hasOwnProperty.call(cleanApiKey, "baseUrl") && cleanApiKey.baseUrl === void 0) {
+        delete nextApiKey.baseUrl;
+      }
+      p.apiKey = nextApiKey;
+    }
+    if (patch.oauth !== void 0 && p.oauth) {
+      const cleanOAuth = validateOAuthMutationC18(patch.oauth);
+      p.oauth = { ...p.oauth, ...cleanOAuth, secretRef: p.oauth.secretRef };
+    }
     p.updatedAt = isoNow(this.clock);
     await this.profiles.put(p);
     this.events.emit({ type: "profile.updated", profile: p });
@@ -4894,15 +5110,29 @@ var IronProxy = class {
   async deleteProfile(id, opts = {}) {
     const p = await this.getProfile(id);
     this.logins.get(id)?.cancel();
-    if (p.apiKey?.secretRef) await this.vault.delete(p.apiKey.secretRef).catch(() => {
-    });
-    if (p.oauth?.secretRef) await this.vault.delete(p.oauth.secretRef).catch(() => {
-    });
+    const allProfiles = await this.profiles.list();
+    const otherProfiles = allProfiles.filter((o) => o.id !== id);
+    const ownedApiKeyRef = `apikey:${id}`;
+    if (
+      p.apiKey?.secretRef === ownedApiKeyRef &&
+      !otherProfiles.some((o) => o.apiKey?.secretRef === ownedApiKeyRef || o.oauth?.secretRef === ownedApiKeyRef)
+    ) {
+      await this.vault.delete(ownedApiKeyRef).catch(() => {
+      });
+    }
+    const ownedOAuthRef = `oauth:${id}`;
+    if (
+      p.oauth?.secretRef === ownedOAuthRef &&
+      !otherProfiles.some((o) => o.oauth?.secretRef === ownedOAuthRef || o.apiKey?.secretRef === ownedOAuthRef)
+    ) {
+      await this.vault.delete(ownedOAuthRef).catch(() => {
+      });
+    }
     const home = p.cli?.home;
     const cliHomesRoot = join6(this.dataDir, "cli-homes");
     if (home && !p.cli?.adopted && !opts.keepFiles && await isSafeCliHomeToDeleteC13(cliHomesRoot, home)) {
       const realHome = await canonicalPathC13(home).catch(() => resolve(home));
-      const others = (await this.profiles.list()).filter((o) => o.id !== id && !!o.cli?.home);
+      const others = otherProfiles.filter((o) => !!o.cli?.home);
       let shared = false;
       for (const o of others) {
         const oh = o.cli.home;
@@ -5041,12 +5271,16 @@ var IronProxy = class {
       throw new IronProxyError("INVALID_REQUEST", "Adopting a login needs its home directory.", {
         hint: "Run iron-proxy profiles discover to see the logins found on this computer."
       });
+    if (isUncOrDevicePathC18(input.home))
+      throw new IronProxyError("INVALID_REQUEST", "Adopting a login requires a local directory path.");
     const home = resolve(input.home.trim());
     if (!await isDirectory(home))
       throw new IronProxyError("INVALID_REQUEST", `No CLI home directory at "${home}".`, {
         details: { home },
         hint: `Sign in with ${lane.spec.displayName} itself first, or pass the directory it uses with --home.`
       });
+    if (!await isSafeExistingLocalDirC18(home))
+      throw new IronProxyError("INVALID_REQUEST", "CLI home directory cannot be a symlink or junction.");
     const existing = await this.profiles.list();
     const owner = existing.find((p) => !!p.cli?.home && samePath(p.cli.home, home));
     if (owner)
@@ -5063,8 +5297,9 @@ var IronProxy = class {
       new Set(existing.map((p) => p.title))
     );
     const profile = await this.insertProfile(
-      { title, provider: input.provider, lane: "cli", cli: { home, adopted: true } },
-      false
+      { title, provider: input.provider, lane: "cli" },
+      false,
+      { [ADOPT_INTERNAL_SYM]: true, home, adopted: true }
     );
     await this.refreshStatus(profile.id).catch(() => []);
     return profile;
@@ -6696,7 +6931,7 @@ async function profiles(iron, io, rest, v, json) {
         provider,
         lane,
         ...typeof v.model === "string" ? { defaultModel: v.model } : {},
-        ...lane === "api-key" && typeof v["base-url"] === "string" ? { apiKey: { secretRef: "", baseUrl: v["base-url"] } } : {},
+        ...lane === "api-key" && typeof v["base-url"] === "string" ? { apiKey: { baseUrl: v["base-url"] } } : {},
         ...apiKeySecret ? { apiKeySecret } : {}
       });
       if (created.apiKey && created.apiKey.secretRef === "") {
@@ -7153,7 +7388,7 @@ async function addAccount(iron, ask, out, errLine) {
       provider,
       lane,
       apiKeySecret: key,
-      ...baseUrl ? { apiKey: { secretRef: "", baseUrl } } : {}
+      ...baseUrl ? { apiKey: { baseUrl } } : {}
     });
     out(`  Added "${p2.title}" (${p2.provider}, API key stored in the vault).`);
     return;

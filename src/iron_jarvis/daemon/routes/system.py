@@ -298,6 +298,13 @@ def register(app: FastAPI, d) -> None:
         from fastapi.responses import JSONResponse
 
         from ...core import update_channel as U
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Updates and quitting are done on your PC. Open this on your PC: Updates.",
+            )
 
         try:
             return U.request_hold(
@@ -313,6 +320,13 @@ def register(app: FastAPI, d) -> None:
     def update_apply(body: UpdateBody) -> dict[str, Any]:
         from ...core.self_dev import iron_jarvis_repo_root
         from ...core.updates import apply_update
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Updates and quitting are done on your PC. Open this on your PC: Updates.",
+            )
 
         repo = iron_jarvis_repo_root(d.platform.config)
         if repo is None:
@@ -362,6 +376,14 @@ def register(app: FastAPI, d) -> None:
     @app.post("/shutdown")
     def shutdown_daemon(body: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         import threading as _threading
+
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Updates and quitting are done on your PC. Open this on your PC: Updates.",
+            )
 
         if isinstance(body, dict) and body.get("restart") is True:
             d.platform.code_host_keep = True

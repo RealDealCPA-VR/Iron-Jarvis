@@ -63,6 +63,13 @@ LABELS = {
 STORE_LABEL = "PowerShell 7 (Microsoft Store copy)"
 
 
+def _is_unc_or_device(raw: str) -> bool:
+    """True when *raw* spells a UNC share or Windows device/NT path (including
+    mixed-slash variants ``\\/host\\share`` or ``/\\host/share``; C18-C4)."""
+    norm = str(raw or "").strip().strip('"').replace("/", "\\")
+    return norm.startswith(("\\\\", "\\??\\"))
+
+
 def _pwsh_candidates() -> list[str]:
     """Every ``pwsh.exe`` this PC offers, in the order a user would expect:
     each absolute, local ``PATH`` folder's (``shutil.which`` stops at the
@@ -83,10 +90,11 @@ def _pwsh_candidates() -> list[str]:
         # RELATIVE one (".", "bin"): it would be read against the daemon's
         # current folder, and a pwsh.exe dropped there must never become
         # every new terminal's shell.
-        if folder and os.path.isabs(folder) and not folder.startswith(("\\\\", "//")):
+        if folder and os.path.isabs(folder) and not _is_unc_or_device(folder):
             add(os.path.join(folder, "pwsh.exe"))
-    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432")):
-        if base:
+    for raw_base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432")):
+        base = (raw_base or "").strip().strip('"')
+        if base and os.path.isabs(base) and not _is_unc_or_device(base):
             for sub in ("7", "7-preview"):
                 add(os.path.join(base, "PowerShell", sub, "pwsh.exe"))
     # v1.422.0 review: no ``shutil.which("pwsh")`` after the walk above. It

@@ -352,12 +352,16 @@ def _extra_bin_dirs() -> list[Path]:
         home / ".grok" / "bin",
         home / ".xai" / "bin",
     ]
+    def _is_unc_or_device(raw: str) -> bool:
+        norm = str(raw or "").strip().strip('"').replace("/", "\\")
+        return norm.startswith(("\\\\", "\\??\\"))
+
     if os.name == "nt":
-        appdata = os.environ.get("APPDATA")
-        if appdata:
+        appdata = (os.environ.get("APPDATA") or "").strip().strip('"')
+        if appdata and not _is_unc_or_device(appdata):
             dirs.append(Path(appdata) / "npm")  # npm global shims (*.cmd)
-        local = os.environ.get("LOCALAPPDATA")
-        if local:
+        local = (os.environ.get("LOCALAPPDATA") or "").strip().strip('"')
+        if local and not _is_unc_or_device(local):
             dirs.append(Path(local) / "Programs")
             # Pi's installer ships a bundled Node runtime and drops pi.cmd in
             # %LOCALAPPDATA%\pi-node\current, prepending it to the USER PATH —
@@ -375,12 +379,12 @@ def _extra_bin_dirs() -> list[Path]:
             # daemon started before "Install Codex for me" never sees.
             dirs.append(Path(local) / "Programs" / "OpenAI" / "Codex" / "bin")
         # The same script lets $env:CODEX_INSTALL_DIR replace that folder.
-        codex_dir = (os.environ.get("CODEX_INSTALL_DIR") or "").strip()
+        codex_dir = (os.environ.get("CODEX_INSTALL_DIR") or "").strip().strip('"')
         # A network spelling is never looked at (``is_dir`` on it would be an
-        # SMB connection — the v1.379.0 rule).
-        if codex_dir and not codex_dir.startswith(("\\\\", "//")):
+        # SMB connection — the v1.379.0 rule; C18-C4 mixed-slash UNC guard).
+        if codex_dir and not _is_unc_or_device(codex_dir):
             dirs.append(Path(codex_dir))
-    return [d for d in dirs if d.is_dir()]
+    return [d for d in dirs if not _is_unc_or_device(str(d)) and d.is_dir()]
 
 
 def _find(command: str) -> str | None:

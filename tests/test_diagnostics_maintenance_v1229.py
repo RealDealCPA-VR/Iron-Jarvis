@@ -163,7 +163,7 @@ def test_diagnostics_reports_liveness_and_keeps_the_integrity_alias(tmp_path, mo
 
         monkeypatch.setattr(app.state.platform, "engine", _Dead())
         d2 = c.get("/diagnostics").json()
-        assert d2["db_liveness"] == "error: no db"
+        assert d2["db_liveness"] == "error: database unavailable"
         assert d2["db_integrity"] == d2["db_liveness"]  # the alias never disagrees
 
     route = next(r for r in app.routes if getattr(r, "path", "") == "/diagnostics")

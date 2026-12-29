@@ -80,6 +80,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -449,21 +450,85 @@ def _confined(cwd: str, *parts: str) -> Path:
     return target
 
 
-def _write_config(path: Path, text: str) -> str:
-    """Write ``text`` to ``path`` and return the absolute path, as a string.
-
-    The file may hold a pane token, so it is narrowed to 0600 where the platform
-    has POSIX modes. On Windows ``chmod`` is close to a no-op and this is said
-    plainly rather than claimed: the file lives under the user's own account
-    (Iron Jarvis's own folder, :func:`terminal_files_dir`),
-    and what it references dies with the pane and with the process.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point (C18-C12)."""
     try:
-        os.chmod(path, 0o600)
-    except Exception:  # pragma: no cover - platform dependent, never fatal
-        pass
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(str(path)):
+                return True
+        except OSError:
+            return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    return False
+
+
+def _write_config(path: Path, text: str) -> str:
+    """Write ``text`` to ``path`` atomically and return the absolute path, as a string.
+
+    Refuses symlinks and Windows NTFS junctions on ``path.parent`` and ``path``
+    (C18-C12). The file may hold a pane token, so it is narrowed to 0600 before
+    replacing into place where the platform has POSIX modes. On Windows
+    ``chmod`` is close to a no-op and this is said plainly rather than claimed:
+    the file lives under the user's own account (Iron Jarvis's own folder,
+    :func:`terminal_files_dir`), and what it references dies with the pane and
+    with the process.
+    """
+    path = Path(path)
+    parent = path.parent
+    if _is_link_or_junction(parent):
+        raise ConfigWriteRefused("terminal config folder cannot be a symbolic link or junction")
+    parent.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(parent):
+        raise ConfigWriteRefused("terminal config folder cannot be a symbolic link or junction")
+    parent_resolved = parent.resolve(strict=True)
+    if _is_link_or_junction(path):
+        raise ConfigWriteRefused("terminal config file cannot be a symbolic link or junction")
+    tmp = parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    if _is_link_or_junction(tmp):
+        raise ConfigWriteRefused("temporary terminal config path cannot be a symbolic link or junction")
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if nofollow:
+            flags |= nofollow
+        fd = os.open(str(tmp), flags, 0o600)
+        try:
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(text)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:  # pragma: no cover - platform dependent, never fatal
+            pass
+        if (
+            _is_link_or_junction(path)
+            or _is_link_or_junction(parent)
+            or parent.resolve(strict=True) != parent_resolved
+        ):
+            raise ConfigWriteRefused("terminal config destination escaped its folder")
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return str(path)
 
 
@@ -488,11 +553,21 @@ def remove_terminal_files(home: Any, terminal_id: str) -> None:
     Never raises: a close path that could fail on a locked file would cost the
     user the close. Nothing here is a credential (the files hold a reference to
     the terminal's environment variable), so this is tidiness, not security."""
+    folder = terminal_files_dir(home) if home else None
+    if folder is None or _is_link_or_junction(folder) or not folder.is_dir():
+        return
+    try:
+        folder_resolved = folder.resolve(strict=True)
+    except OSError:
+        return
     for suffix in _TERMINAL_FILE_SUFFIXES:
         try:
             path = _terminal_file(home, terminal_id, suffix)
-            if path is not None:
-                path.unlink(missing_ok=True)
+            if path is None or _is_link_or_junction(path):
+                continue
+            if path.parent.resolve(strict=True) != folder_resolved:
+                continue
+            path.unlink(missing_ok=True)
         except Exception:  # noqa: BLE001 - a close path never raises
             logger.warning("could not remove a terminal's own file", exc_info=True)
 
@@ -511,13 +586,18 @@ def sweep_terminal_files(
     removed = 0
     try:
         folder = terminal_files_dir(home) if home else None
-        if folder is None or not folder.is_dir():
+        if folder is None or _is_link_or_junction(folder) or not folder.is_dir():
             return 0
+        folder_resolved = folder.resolve(strict=True)
         for path in list(folder.iterdir()):
             try:
+                if _is_link_or_junction(path):
+                    continue
                 if path.suffix not in _TERMINAL_FILE_SUFFIXES or not path.is_file():
                     continue
                 if not _FILE_SAFE_ID.match(path.stem) or path.stem in keep:
+                    continue
+                if path.resolve(strict=True).parent != folder_resolved:
                     continue
                 if older_than is not None and path.stat().st_mtime >= older_than:
                     continue

@@ -347,7 +347,8 @@ def diagnostics_snapshot(d_or_platform) -> dict[str, Any]:
             conn.execute(text("SELECT 1")).scalar()
         out["db_liveness"] = "ok"
     except Exception as exc:  # noqa: BLE001
-        out["db_liveness"] = f"error: {exc}"
+        log.warning("diagnostics db liveness probe failed (%s)", type(exc).__name__)
+        out["db_liveness"] = "error: database unavailable"
     out["db_integrity"] = out["db_liveness"]  # compat alias; see docstring
     try:
         db_path = cfg.db_path
@@ -871,6 +872,14 @@ def register(app: FastAPI, d) -> None:
         - A database held open is still retried, then refused (v1.341.1)."""
         import threading as _threading
 
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="A backup is restored on your PC. Open this on your PC: Settings › System.",
+            )
+
         from .system import _replies_running, activity_snapshot
         from ...maintenance import (
             BACKUP_DIRNAME,
@@ -1028,6 +1037,13 @@ def register(app: FastAPI, d) -> None:
         itself leaves the marker unanswered."""
         from ...core.db import answer_set_aside_marker
         from ...maintenance import set_aside_status
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="A backup is restored on your PC. Open this on your PC: Settings › System.",
+            )
 
         home = d.platform.config.home
         status = set_aside_status(home)
@@ -1048,6 +1064,13 @@ def register(app: FastAPI, d) -> None:
         """The owner keeps the fresh start: the marker is answered (kept on
         disk with the answer) and backups are pruned as usual again."""
         from ...core.db import answer_set_aside_marker
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="A backup is restored on your PC. Open this on your PC: Settings › System.",
+            )
 
         return {"answered": answer_set_aside_marker(d.platform.config.home, "kept_fresh")}
 

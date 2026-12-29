@@ -45,7 +45,9 @@ reading tools, and the acting ones visible but asking.
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,6 +107,61 @@ _SENSITIVE_CSS_SUBSTRINGS = (
     "onetimecode",
 )
 _SENSITIVE_CSS_EXACT_TOKENS = frozenset({"cvv", "cvc", "csc", "otp", "totp", "ssn", "pwd"})
+_SENSITIVE_LABEL_SUBSTRINGS = (
+    "password",
+    "passwd",
+    "passcode",
+    "passphrase",
+    "security code",
+    "security-code",
+    "securitycode",
+    "card number",
+    "card-number",
+    "cardnumber",
+    "credit card",
+    "credit-card",
+    "creditcard",
+    "debit card",
+    "debit-card",
+    "debitcard",
+    "social security",
+    "social-security",
+    "one-time code",
+    "one-time-code",
+    "onetimecode",
+    "verification code",
+    "auth code",
+    "api key",
+    "api-key",
+    "apikey",
+    "access key",
+    "secret key",
+    "private key",
+    "routing number",
+    "routing-number",
+    "account number",
+    "account-number",
+    "bank account",
+    "tax id",
+)
+_SENSITIVE_LABEL_EXACT_TOKENS = frozenset({
+    "cvv",
+    "cvc",
+    "csc",
+    "ssn",
+    "pin",
+    "otp",
+    "totp",
+    "mfa",
+    "2fa",
+    "pwd",
+    "secret",
+    "token",
+    "passcode",
+    "routing",
+    "ein",
+    "itin",
+})
 
 _ROLE_RX = re.compile(r"^[a-z][a-z-]{0,39}$")
 _TAG_RX = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
@@ -230,6 +287,45 @@ def _css_looks_sensitive(css: str) -> bool:
     return bool(words & _SENSITIVE_CSS_EXACT_TOKENS)
 
 
+def _label_looks_sensitive(text: Any) -> bool:
+    """Detect credential/payment/PII field labels even on ``type="text"``
+    inputs with non-descriptive CSS selectors (C18-C9)."""
+    raw = str(text or "").strip().lower()
+    if not raw:
+        return False
+    norm = " ".join(raw.replace("_", " ").split())
+    if any(sub in norm for sub in _SENSITIVE_LABEL_SUBSTRINGS):
+        return True
+    words = set(re.findall(r"[a-z0-9]+", raw))
+    return bool(words & _SENSITIVE_LABEL_EXACT_TOKENS)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(str(path)):
+                return True
+        except OSError:
+            return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    return False
+
+
 def _sensitive(
     step: dict[str, Any],
     target: dict[str, Any],
@@ -251,6 +347,13 @@ def _sensitive(
     raw_css = raw_target.get("css") if isinstance(raw_target, dict) else ""
     if _css_looks_sensitive(target.get("css") or "") or _css_looks_sensitive(str(raw_css or "")):
         return True
+    label_candidates = [target.get("name"), target.get("text")]
+    if isinstance(raw_target, dict):
+        for field_name in ("name", "text", "label", "placeholder"):
+            label_candidates.append(raw_target.get(field_name))
+    for candidate in label_candidates:
+        if _label_looks_sensitive(candidate) or _css_looks_sensitive(str(candidate or "")):
+            return True
     return False
 
 
@@ -610,13 +713,20 @@ def save_recording(
         meta["arguments"] = list(values)
         meta["argument-hint"] = " ".join(f"[{v}]" for v in values)
     body = compose_body(name, steps, recorded_on=when.date().isoformat())
-    path = write_skill_md(skill_dir, meta, body)
-    # 07-b: the steps a schedule replays BY CODE, beside SKILL.md: the cleaned
-    # steps (never a value the user typed: ``clean_steps`` keeps only the
-    # review's "Always type" text) and the proof checks. Its hash is part of
-    # the standing OK a schedule runs it under, so an edited recording asks
-    # again (``browser/replay.py``).
-    write_steps(skill_dir, name, steps, proof)
+    try:
+        path = write_skill_md(skill_dir, meta, body)
+        # 07-b: the steps a schedule replays BY CODE, beside SKILL.md: the cleaned
+        # steps (never a value the user typed: ``clean_steps`` keeps only the
+        # review's "Always type" text) and the proof checks. Its hash is part of
+        # the standing OK a schedule runs it under, so an edited recording asks
+        # again (``browser/replay.py``).
+        write_steps(skill_dir, name, steps, proof)
+    except RecordingRefused:
+        raise
+    except (ValueError, OSError) as exc:
+        raise RecordingRefused(
+            "That recording could not be saved safely to the skills folder."
+        ) from exc
     if reg is not None:
         try:
             reg.repopulate(home, getattr(config, "extra_skill_paths", None))
@@ -631,10 +741,34 @@ STEPS_VERSION = 1
 
 
 def write_steps(skill_dir: Path, name: str, steps: list[dict[str, Any]], proof: list[dict[str, str]]) -> Path:
-    """Write ``steps.json`` (BLOCKING). Only the cleaned steps and checks."""
+    """Write ``steps.json`` atomically (BLOCKING), refusing symlinks/NTFS junctions (C18-C9)."""
     doc = {"version": STEPS_VERSION, "name": name, "steps": steps, "proof": proof}
-    path = Path(skill_dir) / STEPS_FILE
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    folder = Path(skill_dir)
+    if _is_link_or_junction(folder):
+        raise RecordingRefused("That skill folder cannot be a symbolic link or junction.")
+    folder.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(folder):
+        raise RecordingRefused("That skill folder cannot be a symbolic link or junction.")
+    folder_resolved = folder.resolve(strict=True)
+    path = folder / STEPS_FILE
+    if _is_link_or_junction(path):
+        raise RecordingRefused("The recording steps file cannot be a symbolic link or junction.")
+    payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    tmp = folder / f".{STEPS_FILE}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    if _is_link_or_junction(tmp):
+        raise RecordingRefused("Temporary steps path cannot be a symbolic link or junction.")
+    try:
+        if tmp.parent.resolve(strict=True) != folder_resolved:
+            raise RecordingRefused("Recording destination escaped the skill folder.")
+        tmp.write_text(payload, encoding="utf-8")
+        if _is_link_or_junction(path) or path.parent.resolve(strict=True) != folder_resolved:
+            raise RecordingRefused("Recording destination escaped the skill folder.")
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return path
 
 

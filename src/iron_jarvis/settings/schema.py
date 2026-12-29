@@ -273,6 +273,80 @@ def _browsing_preferences_text(value: Any) -> None:
             )
 
 
+def _profile_about_text(value: Any) -> None:
+    """C18-C6: cap and strict-promptguard-scan ``profile.about`` (injected into
+    every system prompt under '# Who you are working with'), fail-closed."""
+    from ..core.promptguard import scan_context
+    from ..profile.store import _LIMITS
+
+    text = str("" if value is None else value)
+    cap = _LIMITS["about"]
+    if len(text) > cap:
+        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
+    if text.strip():
+        try:
+            blocked = bool(
+                scan_context(text, source="profile about", cap=None, strict=True).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
+            raise ValueError(
+                "read like an instruction planted for the assistant, so they were not saved; "
+                "write them in your own words"
+            )
+
+
+def _profile_preset_or_text(field: str, source_label: str, preset_attr: str):
+    """C18-C6: cap and strict-promptguard-scan profile style/tone fields that
+    accept either a known preset key or short custom text (rendered verbatim in
+    every system prompt via ``profile.presets.instruction``)."""
+
+    def _check(value: Any) -> None:
+        from ..core.promptguard import scan_context
+        from ..profile import presets as _presets
+        from ..profile.store import _LIMITS
+
+        text = str("" if value is None else value)
+        cap = _LIMITS[field]
+        if len(text) > cap:
+            raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        known = getattr(_presets, preset_attr, {})
+        if cleaned in known:
+            return
+        try:
+            blocked = bool(
+                scan_context(cleaned, source=source_label, cap=None, strict=True).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
+            raise ValueError(
+                "read like an instruction planted for the assistant, so they were not saved; "
+                "write them in your own words"
+            )
+
+    return _check
+
+
+def _profile_accessibility_value(value: Any) -> None:
+    """C18-C6: allow empty string or a known accessibility preset key."""
+    from ..profile.presets import ACCESSIBILITY
+    from ..profile.store import _LIMITS
+
+    text = str("" if value is None else value)
+    cap = _LIMITS["accessibility"]
+    if len(text) > cap:
+        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
+    cleaned = text.strip()
+    if cleaned and cleaned not in ACCESSIBILITY:
+        allowed = ", ".join(sorted(ACCESSIBILITY))
+        raise ValueError(f"must be empty or one of: {allowed}")
+
+
 def _profile_rules_text(value: Any) -> None:
     """v1.438.0 (Wave 4 group C): "Formatting rules" reach EVERY prompt (the
     profile block), and from chat a model writes them — so they are capped in
@@ -1244,13 +1318,16 @@ SETTINGS: tuple[SettingDef, ...] = (
     # ------------------------------------------------------------------ memory
     S("profile.about", "About you", "memory", "string",
       "A few lines every model reads about you.", tier="allow", store="profile", attr="about",
-      section="Profile", aliases=("about me", "my profile")),
+      section="Profile", check=_profile_about_text, aliases=("about me", "my profile")),
     S("profile.tone", "Tone", "memory", "string", "How answers should sound.", tier="allow",
-      store="profile", attr="tone", section="Profile"),
+      store="profile", attr="tone", section="Profile",
+      check=_profile_preset_or_text("tone", "profile tone", "TONES")),
     S("profile.writing_style", "Writing style", "memory", "string", "Your own writing style.",
-      tier="allow", store="profile", attr="writing_style", section="Profile"),
+      tier="allow", store="profile", attr="writing_style", section="Profile",
+      check=_profile_preset_or_text("writing_style", "profile writing style", "WRITING_STYLES")),
     S("profile.formatting", "Formatting", "memory", "string", "Lists, headings, tables…", tier="allow",
-      store="profile", attr="formatting", section="Profile"),
+      store="profile", attr="formatting", section="Profile",
+      check=_profile_preset_or_text("formatting", "profile formatting", "FORMATTING")),
     # v1.438.0 (chat-first plan Wave 4 group C): the profile's language and
     # formatting rules were on the profile page only, so "answer me in
     # Spanish from now on" had no setting to reach. Each reaches every prompt
@@ -1276,12 +1353,15 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("stick to the language", "stick to that language", "enforce language",
                "keep to that language")),
     S("profile.reading_level", "Reading level", "memory", "string", "How plain the words should be.",
-      tier="allow", store="profile", attr="reading_level", section="Profile"),
+      tier="allow", store="profile", attr="reading_level", section="Profile",
+      check=_profile_preset_or_text("reading_level", "profile reading level", "READING_LEVELS")),
     S("profile.response_length", "Answer length", "memory", "string", "Short, medium or detailed.",
       tier="allow", store="profile", attr="response_length", section="Profile",
+      check=_profile_preset_or_text("response_length", "profile answer length", "RESPONSE_LENGTHS"),
       aliases=("shorter answers", "longer answers")),
     S("profile.accessibility", "Accessibility", "memory", "string", "Anything that makes answers easier for you.",
-      tier="allow", store="profile", attr="accessibility", section="Profile"),
+      tier="allow", store="profile", attr="accessibility", section="Profile",
+      check=_profile_accessibility_value),
     S("profile.enabled", "Use my profile", "memory", "bool", "Send the profile with every prompt.",
       tier="allow", store="profile", attr="enabled", section="Profile"),
     S("profile.voice_card", "Writing voice summary", "memory", "string",

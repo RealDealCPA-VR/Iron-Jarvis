@@ -1872,32 +1872,64 @@ function fileLogger(label) {
   let stream = null;
   let size = 0;
   let logPath = null;
+  const safeLabel = path.basename(String(label || "app")).replace(/[^A-Za-z0-9._-]/g, "_") || "app";
+  const isLink = (p) => {
+    try {
+      return fs.lstatSync(p).isSymbolicLink();
+    } catch (e) {
+      return e && e.code !== "ENOENT";
+    }
+  };
+  const redactLine = (chunk) => {
+    const raw = String(chunk == null ? "" : chunk);
+    const secrets = typeof authToken === "string" && authToken ? [authToken] : [];
+    if (typeof redactSecrets === "function") return redactSecrets(raw, secrets);
+    let out = raw
+      .replace(/([?&]token=)[^&\s'"]+/gi, "$1***")
+      .replace(/(\bBearer\s+)[^\s'",;]+/gi, "$1***");
+    for (const sec of secrets) {
+      if (sec.length >= 16) out = out.split(sec).join("***");
+    }
+    return out;
+  };
   const write = (chunk) => {
     // Logging must never break the app — swallow every fs error.
     try {
       if (!stream) {
         const dir = path.join(userDataDir, "logs");
-        fs.mkdirSync(dir, { recursive: true });
-        logPath = path.join(dir, `${label}.log`);
+        if (isLink(dir)) return;
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (isLink(dir)) return;
+        logPath = path.join(dir, `${safeLabel}.log`);
+        if (isLink(logPath)) return;
         try {
-          size = fs.statSync(logPath).size;
+          size = fs.lstatSync(logPath).size;
         } catch {
           size = 0;
         }
-        stream = fs.createWriteStream(logPath, { flags: "a" });
+        stream = fs.createWriteStream(logPath, { flags: "a", mode: 0o600 });
       }
       if (size > LOG_MAX_BYTES) {
         try {
           stream.end();
-          fs.rmSync(`${logPath}.1`, { force: true });
-          fs.renameSync(logPath, `${logPath}.1`);
+          const rotated = `${logPath}.1`;
+          if (isLink(logPath) || isLink(rotated)) {
+            stream = null;
+            return;
+          }
+          fs.rmSync(rotated, { force: true });
+          fs.renameSync(logPath, rotated);
         } catch {
           /* rotation is best-effort */
         }
         size = 0;
-        stream = fs.createWriteStream(logPath, { flags: "a" });
+        if (isLink(logPath)) {
+          stream = null;
+          return;
+        }
+        stream = fs.createWriteStream(logPath, { flags: "a", mode: 0o600 });
       }
-      const s = String(chunk);
+      const s = redactLine(chunk);
       size += Buffer.byteLength(s);
       stream.write(s);
     } catch {
@@ -2515,35 +2547,49 @@ function spawnChild(label, command, args, cwd, extraEnv, useShell = true) {
   });
 
   const toFile = fileLogger(label);
+  const safeLog = (raw) => {
+    const str = String(raw == null ? "" : raw);
+    const secrets = typeof authToken === "string" && authToken ? [authToken] : [];
+    if (typeof redactSecrets === "function") return redactSecrets(str, secrets);
+    let out = str
+      .replace(/([?&]token=)[^&\s'"]+/gi, "$1***")
+      .replace(/(\bBearer\s+)[^\s'",;]+/gi, "$1***");
+    for (const sec of secrets) {
+      if (sec.length >= 16) out = out.split(sec).join("***");
+    }
+    return out;
+  };
   // Every chunk carries an ISO time (v1.229.0, audit D5): a crash at 2am and
   // a kill at 9am used to be indistinguishable in the file — neither the
   // child's lines nor the supervisor's exit line said WHEN.
-  const stamped = (d) => `${new Date().toISOString()} ${d}`;
+  const stamped = (d) => `${new Date().toISOString()} ${safeLog(d)}`;
   if (child.stdout) {
     child.stdout.on("data", (d) => {
-      process.stdout.write(`[${label}] ${d}`);
+      process.stdout.write(`[${label}] ${safeLog(d)}`);
       toFile(stamped(d));
     });
   }
   if (child.stderr) {
     child.stderr.on("data", (d) => {
-      process.stderr.write(`[${label}] ${d}`);
+      process.stderr.write(`[${label}] ${safeLog(d)}`);
       toFile(stamped(d));
     });
   }
   child.on("error", (err) => {
     // With shell:true the inner command (uv/pnpm) won't raise ENOENT here —
     // that's covered by the preflight check below. This catches shell failures.
-    desktopLog("error", `[${label}] spawn error:`, err.message);
-    toFile(`[main] spawn error: ${err.message}\n`);
+    const msg = safeLog(err && err.message);
+    desktopLog("error", `[${label}] spawn error:`, msg);
+    toFile(`[main] spawn error: ${msg}\n`);
   });
   child.on("exit", (code, signal) => {
     console.log(`[${label}] exited (code=${code}, signal=${signal}, pid=${child.pid})`);
     toFile(`[main] ${new Date().toISOString()} exited (code=${code}, signal=${signal}, pid=${child.pid})\n`);
   });
 
-  console.log(`[${label}] started pid=${child.pid}: ${command} ${args.join(" ")} (cwd=${cwd})`);
-  toFile(`[main] ${new Date().toISOString()} started pid=${child.pid}: ${command} ${args.join(" ")}\n`);
+  const startedCmd = safeLog(`${command} ${args.join(" ")}`);
+  console.log(`[${label}] started pid=${child.pid}: ${startedCmd} (cwd=${cwd})`);
+  toFile(`[main] ${new Date().toISOString()} started pid=${child.pid}: ${startedCmd}\n`);
   return child;
 }
 
@@ -5668,6 +5714,7 @@ function openDesktopOverlay(payload) {
   win.setIgnoreMouseEvents(true);
   win.setAlwaysOnTop(true, "screen-saver");
   win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.on("will-redirect", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const program = String(p.program || "").slice(0, 80);
   win.loadFile(path.join(__dirname, "reading-border.html"), { query: { program } }).catch(() => {});
@@ -5843,6 +5890,7 @@ function openActingStop(near, id) {
   });
   win.setAlwaysOnTop(true, "screen-saver");
   win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.on("will-redirect", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const key = actingStop.accel ? String(actingStop.accel).replace("Control", "Ctrl").replace("Escape", "Esc") : "";
   win.loadFile(path.join(__dirname, "acting-stop.html"), { query: { key } }).catch(() => {});
@@ -5944,6 +5992,7 @@ function openDesktopActing(payload) {
   win.setIgnoreMouseEvents(true);
   win.setAlwaysOnTop(true, "screen-saver");
   win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.on("will-redirect", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const query = {
     program: String(p.program || "").slice(0, 80),
@@ -7642,6 +7691,7 @@ function ensureWakeWindow() {
   });
   wakeWin = win;
   win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.on("will-redirect", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("did-finish-load", () => {
     if (wakeWin !== win) return;

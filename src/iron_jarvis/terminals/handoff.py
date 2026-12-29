@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import time
 from datetime import datetime
@@ -188,21 +189,62 @@ KEEP_DAYS = 30
 _SESSION_ID = re.compile(r"[0-9A-Za-z\-]{1,64}")
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point (C18-C12)."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(str(path)):
+                return True
+        except OSError:
+            return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    return False
+
+
 def _prune(root: Path, keep: str, now: float) -> None:
     """Remove handoff folders (session-id names only) whose handoff is older
     than :data:`KEEP_DAYS`. They are Iron Jarvis's own derived files — the
     conversation itself stays in each account's home. Never raises."""
     cutoff = now - KEEP_DAYS * 86400.0
+    if _is_link_or_junction(root):
+        return
     try:
+        root_resolved = root.resolve(strict=True)
         entries = list(root.iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name == keep or not _SESSION_ID.fullmatch(entry.name) or not entry.is_dir():
+        if (
+            entry.name == keep
+            or not _SESSION_ID.fullmatch(entry.name)
+            or _is_link_or_junction(entry)
+            or not entry.is_dir()
+        ):
             continue
         try:
-            newest = max((f.stat().st_mtime for f in entry.iterdir()), default=entry.stat().st_mtime)
-            if newest < cutoff:
+            if not entry.resolve(strict=True).is_relative_to(root_resolved):
+                continue
+            mtimes = [
+                f.stat().st_mtime
+                for f in entry.iterdir()
+                if not _is_link_or_junction(f)
+            ]
+            newest = max(mtimes, default=entry.stat().st_mtime)
+            if newest < cutoff and not _is_link_or_junction(entry):
                 shutil.rmtree(entry)
         except OSError:
             continue
@@ -217,14 +259,29 @@ def write_handoff(text: str, root: Path | str, session_id: str) -> Path:
     if not _SESSION_ID.fullmatch(str(session_id or "")):
         raise ValueError("not a session id")
     root = Path(root)
+    if _is_link_or_junction(root):
+        raise ValueError("handoff root cannot be a symbolic link or junction")
     root.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(root):
+        raise ValueError("handoff root cannot be a symbolic link or junction")
+    root_resolved = root.resolve(strict=True)
     _prune(root, str(session_id), time.time())
     folder = root / str(session_id)
+    if _is_link_or_junction(folder):
+        raise ValueError("handoff folder cannot be a symbolic link or junction")
     folder.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(folder) or not folder.resolve(strict=True).is_relative_to(root_resolved):
+        raise ValueError("handoff folder escapes root")
     target = folder / HANDOFF_NAME
-    tmp = folder / f".{HANDOFF_NAME}.{os.getpid()}.tmp"
+    if _is_link_or_junction(target):
+        raise ValueError("handoff target cannot be a symbolic link or junction")
+    tmp = folder / f".{HANDOFF_NAME}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    if _is_link_or_junction(tmp):
+        raise ValueError("handoff temp file cannot be a symbolic link or junction")
     try:
         tmp.write_text(text, encoding="utf-8")
+        if _is_link_or_junction(target) or not folder.resolve(strict=True).is_relative_to(root_resolved):
+            raise ValueError("handoff target escaped root")
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)

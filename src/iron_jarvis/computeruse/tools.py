@@ -640,6 +640,11 @@ class WebLookTool(_GatedTool):
                     "vision; switch the default to an Anthropic/Google model"
                 ),
             )
+        # C18-C8: scan vision output for prompt injection before returning,
+        # matching BrowseTool and WebExtractTool.
+        injection = detect_injection(text)
+        if injection["flagged"]:
+            return ToolResult(ok=False, error=f"stopped: {injection['reason']}")
         return ToolResult(ok=True, output=wrap_untrusted(text), data={"question": question})
 
 

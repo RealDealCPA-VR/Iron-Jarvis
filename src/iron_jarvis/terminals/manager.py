@@ -365,7 +365,8 @@ def _same_shell_executable(saved_exe: str, canonical_exe: str) -> bool:
     for val in (saved_exe, canonical_exe):
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
             return False
-        if val.startswith(("\\\\", "//", "\\??\\", "/??/", "\\\\.\\", "//./")):
+        norm = val.strip().replace("/", "\\")
+        if norm.startswith(("\\\\", "\\??\\")):
             return False
     if saved_exe == canonical_exe:
         return True

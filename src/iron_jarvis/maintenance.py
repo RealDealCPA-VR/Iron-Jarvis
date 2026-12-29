@@ -766,6 +766,27 @@ def mirror_media(
     copied_bytes = 0
     errors: list[str] = []
     truncated = False
+    if dest_root.is_symlink() or _is_link_or_junction(str(dest_root)):
+        return {
+            "copied": 0,
+            "unchanged": 0,
+            "bytes": 0,
+            "failed": 1,
+            "errors": ["mirror destination is a disallowed link"],
+            "truncated": False,
+        }
+    try:
+        dest_root.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest_root.resolve()
+    except OSError as exc:
+        return {
+            "copied": 0,
+            "unchanged": 0,
+            "bytes": 0,
+            "failed": 1,
+            "errors": [f"mirror destination unavailable: {type(exc).__name__}"],
+            "truncated": False,
+        }
     for name in _MEDIA_DIRS:
         src_root = home / name
         if _is_link_or_junction(str(src_root)) or not src_root.is_dir():
@@ -799,6 +820,17 @@ def mirror_media(
                 dst = dest_root / rel
                 tmp = dst.with_name(dst.name + ".ij-tmp")
                 try:
+                    # C18-C11: refuse symlinks/NTFS junctions anywhere under dest_root
+                    # (including dst and tmp) and confirm dst.parent stays inside dest_resolved.
+                    cur_dst = dest_root
+                    for part in rel.parts:
+                        cur_dst = cur_dst / part
+                        if cur_dst.is_symlink() or _is_link_or_junction(str(cur_dst)):
+                            raise OSError(f"mirror destination traverses a disallowed link: {rel}")
+                    if tmp.is_symlink() or _is_link_or_junction(str(tmp)):
+                        raise OSError(f"mirror temp path is a disallowed link: {rel}")
+                    if not dst.parent.resolve().is_relative_to(dest_resolved):
+                        raise OSError(f"mirror destination escapes root: {rel}")
                     st = src.stat()
                     try:
                         dt = dst.stat()
@@ -811,6 +843,16 @@ def mirror_media(
                     except FileNotFoundError:
                         pass
                     dst.parent.mkdir(parents=True, exist_ok=True)
+                    if (
+                        dst.parent.is_symlink()
+                        or _is_link_or_junction(str(dst.parent))
+                        or not dst.parent.resolve().is_relative_to(dest_resolved)
+                    ):
+                        raise OSError(f"mirror destination escapes root: {rel}")
+                    if dst.is_symlink() or _is_link_or_junction(str(dst)):
+                        raise OSError(f"mirror target is a disallowed link: {rel}")
+                    if tmp.is_symlink() or _is_link_or_junction(str(tmp)):
+                        raise OSError(f"mirror temp path is a disallowed link: {rel}")
                     shutil.copy2(src, tmp)
                     os.replace(tmp, dst)
                     copied += 1
@@ -1071,6 +1113,10 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             try:
                 for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
                     live_side = home / side
+                    if live_side.is_symlink() or _is_link_or_junction(str(live_side)):
+                        raise ValueError(f"restore destination database sidecar is a disallowed link: {side}")
+                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
+                    live_side = home / side
                     backup_side = sidecar_backup / side
                     try:
                         os.replace(live_side, backup_side)
@@ -1173,11 +1219,18 @@ def write_safety_backup(home: Path, *, engine=None) -> Path:
     written — the caller then changes nothing."""
     home = Path(home)
     backups_dir = home / BACKUP_DIRNAME
+    if (
+        home.is_symlink()
+        or _is_link_or_junction(str(home))
+        or backups_dir.is_symlink()
+        or _is_link_or_junction(str(backups_dir))
+    ):
+        raise ValueError("backups directory is a disallowed link")
     stamp = utcnow().strftime("%Y%m%d-%H%M%S")
     base = f"ironjarvis-backup-{stamp}-{SAFETY_TAG}"
     out = backups_dir / f"{base}.tar.gz"
     n = 2
-    while out.exists():
+    while os.path.lexists(out):
         out = backups_dir / f"{base}-{n}.tar.gz"
         n += 1
     create_backup(home, out, engine=engine, include_keys=True)
