@@ -36,7 +36,8 @@ REACH_REL = Path("kits") / "reach.json"
 REACH_LEVELS: tuple[str, ...] = ("sealed", "may_reach", "this_pc")
 REACH_KINDS: frozenset[str] = frozenset({"extension", "web_service", "kit"})
 _LEVEL_RANK: dict[str, int] = {"sealed": 0, "may_reach": 1, "this_pc": 2}
-_URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_URL_RX = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
+_INVALID_URL_HOST = "<invalid-url>"
 _PATH_ARG_KEYS = frozenset(
     {
         "path",
@@ -434,9 +435,19 @@ def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
     def _walk(val: Any) -> None:
         if isinstance(val, str):
             for match in _URL_RX.findall(val):
-                parsed = urlparse(match)
-                if parsed.hostname:
-                    hosts.append(parsed.hostname.lower())
+                try:
+                    parsed = urlparse(match)
+                    scheme = (parsed.scheme or "").lower()
+                    host = parsed.hostname
+                except ValueError:
+                    hosts.append(_INVALID_URL_HOST)
+                    continue
+                if host:
+                    if scheme == "file" and host.lower() == "localhost":
+                        continue
+                    hosts.append(host.lower())
+                elif scheme != "file":
+                    hosts.append(_INVALID_URL_HOST)
         elif isinstance(val, dict):
             for v in val.values():
                 _walk(v)

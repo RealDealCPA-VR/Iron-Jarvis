@@ -72,20 +72,26 @@ def _skill_local_only_allowed(sk: Any, ctx: Any = None, *, turn: Any = None) -> 
         cur_turn = _wall.current()
         if bool(getattr(cur_turn, "outside", False)) or not bool(getattr(cur_turn, "ok", True)):
             return False
+        sc = _egress.current_scope()
+        if bool(getattr(sc, "unread", False)):
+            return False
         return bool(_egress.may_recall_local_only_chats())
     except Exception:  # noqa: BLE001 — fail closed
         return False
 
 
 def _skill_dir_hidden_local_only(skill_dir: Any) -> bool:
-    """C7-A9 + C8-A3 (P0): True when ``<skill_dir>/SKILL.md`` is marked
+    """C7-A9 + C8-A3 + C18-A6 (P0): True when ``<skill_dir>/SKILL.md`` is marked
     ``local_only: true`` and the active turn is cloud-bound or outside."""
     try:
         from pathlib import Path
 
         from .loader import SKILL_FILE, _flag, read_skill_md
+        from .saved_scripts import is_link_or_junction
 
         p = Path(skill_dir)
+        if is_link_or_junction(p) or is_link_or_junction(p / SKILL_FILE):
+            return True
         if not (p / SKILL_FILE).is_file():
             return False
         meta, _ = read_skill_md(p)
@@ -98,6 +104,9 @@ def _skill_dir_hidden_local_only(skill_dir: Any) -> bool:
             return False
         turn = _wall.current()
         if bool(getattr(turn, "outside", False)) or not bool(getattr(turn, "ok", True)):
+            return True
+        sc = _egress.current_scope()
+        if bool(getattr(sc, "unread", False)):
             return True
         return not bool(_egress.may_recall_local_only_chats())
     except Exception:  # noqa: BLE001 — fail closed
@@ -715,8 +724,18 @@ class SkillUpdateTool(Tool):
         skill_dir = skills_root / slugify(name)
         from ..providers import egress as _egress
         from ..workmap.clients import CLIENT_ID_RE, wall as _wall
-        from .client_only import hidden_dir
+        from .client_only import hidden_dir, may_offer
         from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
+
+        # C18-A6 (P0): Refuse symlinks/junctions BEFORE hidden_dir(),
+        # _skill_dir_hidden_local_only(), is_file(), or read_skill_md().
+        if (
+            is_link_or_junction(skills_root)
+            or is_link_or_junction(skill_dir)
+            or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root)
+            or is_link_or_junction(skill_dir / SKILL_FILE)
+        ):
+            return "", {}, f"the skill `{name}` is a link, so it was not changed"
 
         if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
             # Next leaps 19-c + C7-A9: a client's skill outside that client's
@@ -726,19 +745,13 @@ class SkillUpdateTool(Tool):
             # existence oracle).
             return "", {}, f"there is no skill named `{name}` in your skills"
 
-        if (
-            is_link_or_junction(skill_dir)
-            or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root)
-            or is_link_or_junction(skill_dir / SKILL_FILE)
-        ):
-            return "", {}, f"the skill `{name}` is a link, so it was not changed"
         if not (skill_dir / SKILL_FILE).is_file():
             known = None
             try:
                 known = self._registry.get(name)
             except Exception:  # noqa: BLE001
                 known = None
-            if known is not None:
+            if known is not None and may_offer(known) and _skill_local_only_allowed(known):
                 return "", {}, (
                     f"`{name}` is not one of your own skills (it is built in, or "
                     "belongs to another program), so it was not changed. Make a "
@@ -852,7 +865,7 @@ class SkillUpdateTool(Tool):
                 meta["local_only"] = True
         except Exception:  # noqa: BLE001 — fail closed
             meta["local_only"] = True
-        write_skill_md(skill_dir, meta, text.strip())
+        write_skill_md(skill_dir, meta, text.strip(), skills_root=skills_root)
         changed = [k for k in ("description", "instructions", "append", "script") if k in given]
         if "script" in given:
             write_script(skills_root, name, given["script"])

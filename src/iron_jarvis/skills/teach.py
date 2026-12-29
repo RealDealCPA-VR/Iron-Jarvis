@@ -161,6 +161,24 @@ def read_outside(events: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _unsafe_teach_path(raw: str) -> bool:
+    """C18-A13: Text-only UNC/device/control-char/unsafe-path guard checked
+    BEFORE ``Path(...).is_absolute()`` or ``is_dir()`` (prevents SMB/NTLMv2)."""
+    from ..tools.base import _network_spelling
+    from .tryout import _is_unsafe_path_spelling
+
+    text = str(raw or "")
+    if not text.strip():
+        return True
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return True
+    if _network_spelling(text):
+        return True
+    if _is_unsafe_path_spelling(text):
+        return True
+    return False
+
+
 def paths(events: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """``(files read, files written)``, absolute, first-seen order; a search
     of a folder is not a file read. Only calls that did not fail."""
@@ -170,7 +188,7 @@ def paths(events: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
         if ev.get("ok") is False:
             continue
         path = str(ev.get("path") or "")
-        if not path or not Path(path).is_absolute():
+        if _unsafe_teach_path(path) or not Path(path).is_absolute():
             continue
         if ev.get("action") == "file.read":
             if Path(path).is_dir() or path in read:
@@ -359,7 +377,7 @@ def room_image_for(folder: str) -> str:
     from ..harness import night_room as NRm
 
     try:
-        if folder and Path(folder).is_dir():
+        if folder and not _unsafe_teach_path(folder) and Path(folder).is_dir():
             return str(NRm.guess(folder).get("image") or NRm.PLAIN_IMAGE)
     except Exception:  # noqa: BLE001
         pass

@@ -434,6 +434,7 @@ class SwarmSession:
         self._nudged_stalls: set[tuple[str, int]] = set()
         self._closed = False
         self._bg_callbacks: set[asyncio.Task[Any]] = set()
+        self._pending_board_tasks: list[asyncio.Task[Any]] = []
 
         # Register Lead ("coordinator") on the board immediately.
         self.board.upsert_member(
@@ -463,7 +464,7 @@ class SwarmSession:
     def merged_files(self) -> list[str]:
         return list(self._merged_files)
 
-    def finish_summary(self) -> dict[str, Any]:
+    def finish_summary(self, *, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         """Pure snapshot of worker counts, merged files, and verdict for
         walk-away completion notices (v1.806.0)."""
         all_workers = list(self._workers.values())
@@ -474,7 +475,7 @@ class SwarmSession:
             if (w.state == "done" or w.step_posted_done or w.merged) and not w.failed
         )
         failed = sum(1 for w in all_workers if w.failed)
-        rev = self.reviewer_summary()
+        rev = self.reviewer_summary(snapshot=snapshot)
         verdict = ""
         if isinstance(rev, dict):
             verdict = str(rev.get("verdict") or "")
@@ -498,7 +499,7 @@ class SwarmSession:
             "thread_id": self.thread_id,
         }
 
-    def reviewer_summary(self) -> dict[str, Any] | None:
+    def reviewer_summary(self, *, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Return reviewer metadata ONLY when a non-failed Swarm ``reviewer``
         worker explicitly posted ``VERDICT: approved`` AFTER the latest
         ``swarm_merge`` and no reviewer posted ``VERDICT: changes needed`` or
@@ -517,7 +518,8 @@ class SwarmSession:
         if any(w.failed or w.state == "stopped" for w in reviewers.values()):
             return None
 
-        messages = self.board.read_snapshot(after=0).get("messages") or []
+        snap = snapshot if snapshot is not None else self.board.read_snapshot(after=0)
+        messages = snap.get("messages") or []
         latest_verdict_by_rev: dict[str, tuple[str, int]] = {}
         for m in messages:
             agent = str(m.get("agent") or "").lower()
@@ -569,25 +571,57 @@ class SwarmSession:
         except Exception:  # noqa: BLE001 — telemetry callback never crashes a swarm
             log.debug("swarm on_event callback failed", exc_info=True)
 
-    def _refresh_streams(self) -> None:
+    def _schedule_bg(self, coro: Any, *, ordered: bool = False) -> bool:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(coro):
+                coro.close()
+            return False
+        task = loop.create_task(coro)
+        self._bg_callbacks.add(task)
+        task.add_done_callback(self._bg_callbacks.discard)
+        if ordered:
+            self._pending_board_tasks.append(task)
+            task.add_done_callback(
+                lambda t: self._pending_board_tasks.remove(t) if t in self._pending_board_tasks else None
+            )
+        return True
+
+    async def _drain_pending_board_writes(self) -> None:
+        pending = [t for t in list(self._pending_board_tasks) if not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _collect_streams(self) -> list[dict[str, Any]] | None:
         sched = self.stream_scheduler
         if sched is None:
-            return
+            return None
         for attr in ("snapshot", "stats"):
             fn = getattr(sched, attr, None)
             if callable(fn):
                 try:
                     raw = fn()
                     if isinstance(raw, list):
-                        self.board.set_streams(raw)
-                    elif isinstance(raw, dict):
-                        self.board.set_streams([raw])
+                        return raw
+                    if isinstance(raw, dict):
+                        return [raw]
                 except Exception:  # noqa: BLE001
                     log.debug("stream_scheduler.%s failed", attr, exc_info=True)
-                return
+                return None
+        return None
 
-    def _update_member(self, name: str, **kwargs: Any) -> dict[str, Any]:
-        rec = self.board.upsert_member(name, **kwargs)
+    def _refresh_streams(self) -> None:
+        streams = self._collect_streams()
+        if streams is not None:
+            self.board.set_streams(streams)
+
+    async def _refresh_streams_async(self) -> None:
+        streams = self._collect_streams()
+        if streams is not None:
+            await asyncio.to_thread(self.board.set_streams, streams)
+
+    def _apply_member_state(self, name: str, rec: dict[str, Any], kwargs: dict[str, Any]) -> None:
         w = self._workers.get(name)
         if w is not None:
             if "state" in kwargs and kwargs["state"] is not None:
@@ -596,8 +630,36 @@ class SwarmSession:
                 w.stream_state = rec["stream_state"]
             if "stream_note" in kwargs and kwargs["stream_note"] is not None:
                 w.stream_note = rec["stream_note"]
+
+    def _update_member(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        rec = self.board.upsert_member(name, **kwargs)
+        self._apply_member_state(name, rec, kwargs)
         self._emit("swarm_member", rec)
         return rec
+
+    async def _update_member_async(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        """C18-A15: Offload blocking SwarmBoard.upsert_member disk I/O off the
+        asyncio event loop."""
+        await self._drain_pending_board_writes()
+        rec = await asyncio.to_thread(self.board.upsert_member, name, **kwargs)
+        self._apply_member_state(name, rec, kwargs)
+        self._emit("swarm_member", rec)
+        return rec
+
+    async def _post_as_async(self, agent: str, text: str) -> dict[str, Any]:
+        """C18-A15: Offload blocking SwarmBoard.post disk I/O off the asyncio
+        event loop."""
+        if self._closed:
+            raise SwarmRefused("This Swarm session is already closed.")
+        await self._drain_pending_board_writes()
+        msg = await asyncio.to_thread(self.board.post, agent, text)
+        w = self._workers.get(agent)
+        if w is not None:
+            w.posts_made += 1
+            if msg.get("done"):
+                w.step_posted_done = True
+        self._emit("swarm_message", msg)
+        return msg
 
     def _resolve_seat(self, *, role: str, model_seat: str = "") -> ModelSeat:
         chosen: ModelSeat | None = None
@@ -760,7 +822,7 @@ class SwarmSession:
                 wt = worktrees_by_name[wname]
                 worker_ws = wt.path if wt is not None else self.workspace
                 child_sid = f"swarm-{self.turn_id}-{wname}"
-                self._update_member(
+                await self._update_member_async(
                     wname,
                     role="worker",
                     swarm_role=clean_role,
@@ -774,7 +836,7 @@ class SwarmSession:
                     stream_note="",
                     child_session_id=child_sid,
                 )
-                brief_msg = self.post_as("coordinator", f"@{wname} {full_brief}")
+                brief_msg = await self._post_as_async("coordinator", f"@{wname} {full_brief}")
                 worker = SwarmWorker(
                     name=wname,
                     swarm_role=clean_role,
@@ -826,15 +888,39 @@ class SwarmSession:
         seat = worker.seat
         acquire = sched.acquire
 
+        async def _bg_stream_update(stream_state: str, stream_note: str) -> None:
+            if self._closed or worker.retired:
+                return
+            rec = await asyncio.to_thread(
+                self.board.upsert_member,
+                worker.name,
+                state="working",
+                stream_state=stream_state,
+                stream_note=stream_note,
+            )
+            self._apply_member_state(
+                worker.name, rec, {"state": "working", "stream_state": stream_state, "stream_note": stream_note}
+            )
+            self._emit("swarm_member", rec)
+            await self._refresh_streams_async()
+
         def _mark_queued(*args: Any, **kw: Any) -> None:
             note = str(args[0]) if args and isinstance(args[0], str) else ""
             msg = note or f"Waiting for stream slot ({seat.provider}/{seat.model})"
-            self._update_member(worker.name, state="working", stream_state="queued", stream_note=msg)
-            self._refresh_streams()
+            worker.state = "working"
+            worker.stream_state = "queued"
+            worker.stream_note = msg
+            if not self._schedule_bg(_bg_stream_update("queued", msg), ordered=True):
+                self._update_member(worker.name, state="working", stream_state="queued", stream_note=msg)
+                self._refresh_streams()
 
         def _mark_acquired(*args: Any, **kw: Any) -> None:
-            self._update_member(worker.name, state="working", stream_state="active", stream_note="")
-            self._refresh_streams()
+            worker.state = "working"
+            worker.stream_state = "active"
+            worker.stream_note = ""
+            if not self._schedule_bg(_bg_stream_update("active", ""), ordered=True):
+                self._update_member(worker.name, state="working", stream_state="active", stream_note="")
+                self._refresh_streams()
 
         first_param = _first_param_name(acquire)
         if first_param == "endpoint_key":
@@ -875,13 +961,13 @@ class SwarmSession:
 
         try:
             async with cm as slot:
-                self._update_member(worker.name, state="working", stream_state="active", stream_note="")
-                self._refresh_streams()
+                await self._update_member_async(worker.name, state="working", stream_state="active", stream_note="")
+                await self._refresh_streams_async()
                 yield slot
         finally:
             if not self._closed and not worker.retired:
-                self._update_member(worker.name, state="working", stream_state="idle", stream_note="")
-            self._refresh_streams()
+                await self._update_member_async(worker.name, state="working", stream_state="idle", stream_note="")
+            await self._refresh_streams_async()
 
     @contextlib.asynccontextmanager
     async def acquire_worker_slot(self, worker_name: str):
@@ -905,7 +991,7 @@ class SwarmSession:
         manages_slot = bool(getattr(self.run_worker_step, "manages_stream_slot", False))
         try:
             if manages_slot:
-                self._update_member(worker.name, state="working", stream_state="idle", stream_note="")
+                await self._update_member_async(worker.name, state="working", stream_state="idle", stream_note="")
                 req = WorkerStepRequest(
                     worker_name=worker.name,
                     swarm_role=worker.swarm_role,
@@ -925,7 +1011,7 @@ class SwarmSession:
             else:
                 async with self._stream_slot(worker) as lease:
                     if self.stream_scheduler is None:
-                        self._update_member(worker.name, state="working", stream_state="active", stream_note="")
+                        await self._update_member_async(worker.name, state="working", stream_state="active", stream_note="")
                     req = WorkerStepRequest(
                         worker_name=worker.name,
                         swarm_role=worker.swarm_role,
@@ -950,8 +1036,8 @@ class SwarmSession:
             worker.step_posted_done = False
             err = clean_text(f"{type(exc).__name__}: {exc}", 500)
             if not self._closed and not worker.retired:
-                self.post_as(worker.name, f"@coordinator Worker {worker.name} stopped on an error: {err}")
-                self._update_member(worker.name, state="stopped", stream_state="idle", stream_note=err)
+                await self._post_as_async(worker.name, f"@coordinator Worker {worker.name} stopped on an error: {err}")
+                await self._update_member_async(worker.name, state="stopped", stream_state="idle", stream_note=err)
             return
         finally:
             reset_actor(actor_tok)
@@ -971,10 +1057,10 @@ class SwarmSession:
 
         posted_msg: dict[str, Any] | None = None
         if not res.posted_directly and str(res.post_text or "").strip():
-            posted_msg = self.post_as(worker.name, res.post_text)
+            posted_msg = await self._post_as_async(worker.name, res.post_text)
         elif not res.ok and worker.posts_made == posts_before:
             err = clean_text(res.error or "Worker step failed.", 500)
-            posted_msg = self.post_as(worker.name, f"@coordinator Worker {worker.name} failed: {err}")
+            posted_msg = await self._post_as_async(worker.name, f"@coordinator Worker {worker.name} failed: {err}")
 
         if not res.ok:
             worker.failed = True
@@ -986,7 +1072,7 @@ class SwarmSession:
             if is_done:
                 worker.step_posted_done = True
         next_state = "stopped" if not res.ok else ("done" if is_done else "waiting")
-        self._update_member(
+        await self._update_member_async(
             worker.name,
             state=next_state,
             stream_state="idle",
@@ -1013,12 +1099,12 @@ class SwarmSession:
                 if worker.step_count >= self.max_worker_wakeups:
                     worker.failed = True
                     worker.step_posted_done = False
-                    self.post_as(
+                    await self._post_as_async(
                         worker.name,
                         f"@coordinator Worker {worker.name} stopped after reaching the "
                         f"{self.max_worker_wakeups}-wakeup limit; intervene or spawn a fresh worker if needed.",
                     )
-                    self._update_member(
+                    await self._update_member_async(
                         worker.name,
                         state="stopped",
                         stream_state="idle",
@@ -1031,17 +1117,9 @@ class SwarmSession:
 
     # -- Deterministic zero-LLM stall watcher ------------------------------- #
 
-    def _find_unanswered_mention(self) -> tuple[str, int] | None:
-        """Pure deterministic check: if all live workers are parked (none
-        ``working``), find the newest unanswered ``@mention`` on the board."""
-        live_workers = [w for w in self._workers.values() if not w.retired]
-        if not live_workers:
-            return None
-        if any(w.state == "working" for w in live_workers):
-            return None
-
-        snap = self.board.read_snapshot(after=0)
-        messages = snap.get("messages") or []
+    def _find_unanswered_mention_from_messages(
+        self, messages: list[dict[str, Any]], live_workers: list[SwarmWorker]
+    ) -> tuple[str, int] | None:
         if not messages:
             return None
 
@@ -1081,6 +1159,26 @@ class SwarmSession:
                             return (w.name, seq)
         return None
 
+    def _find_unanswered_mention(self) -> tuple[str, int] | None:
+        """Pure deterministic check: if all live workers are parked (none
+        ``working``), find the newest unanswered ``@mention`` on the board."""
+        live_workers = [w for w in self._workers.values() if not w.retired]
+        if not live_workers:
+            return None
+        if any(w.state == "working" for w in live_workers):
+            return None
+        snap = self.board.read_snapshot(after=0)
+        return self._find_unanswered_mention_from_messages(snap.get("messages") or [], live_workers)
+
+    async def _find_unanswered_mention_async(self) -> tuple[str, int] | None:
+        live_workers = [w for w in self._workers.values() if not w.retired]
+        if not live_workers:
+            return None
+        if any(w.state == "working" for w in live_workers):
+            return None
+        snap = await asyncio.to_thread(self.board.read_snapshot, after=0)
+        return self._find_unanswered_mention_from_messages(snap.get("messages") or [], live_workers)
+
     def _check_and_nudge_stall(self) -> dict[str, Any] | None:
         if self._closed:
             return None
@@ -1094,6 +1192,19 @@ class SwarmSession:
             f"[stall] @{target} has an unanswered mention from #{seq}; please respond or hand back to @coordinator.",
         )
 
+    async def _check_and_nudge_stall_async(self) -> dict[str, Any] | None:
+        if self._closed:
+            return None
+        found = await self._find_unanswered_mention_async()
+        if found is None or found in self._nudged_stalls:
+            return None
+        target, seq = found
+        self._nudged_stalls.add(found)
+        return await self._post_as_async(
+            "monitor",
+            f"[stall] @{target} has an unanswered mention from #{seq}; please respond or hand back to @coordinator.",
+        )
+
     async def _stall_watcher_loop(self) -> None:
         try:
             while not self._closed:
@@ -1102,7 +1213,7 @@ class SwarmSession:
                     return
                 if woke:
                     continue
-                self._check_and_nudge_stall()
+                await self._check_and_nudge_stall_async()
         except asyncio.CancelledError:
             raise
 
@@ -1182,7 +1293,7 @@ class SwarmSession:
             worker.worktree = None
             with contextlib.suppress(GitRefused, OSError):
                 await asyncio.to_thread(cleanup_worker_worktree, self.workspace, wt, delete_branch=True)
-        self._update_member(
+        await self._update_member_async(
             worker.name,
             state="killed",
             killed=True,
@@ -1196,7 +1307,7 @@ class SwarmSession:
         """Cancel all workers and the stall watcher, clean up temporary
         worktrees, set ``live=False``, and flush the final board snapshot."""
         if self._closed:
-            return self.board.read_snapshot(after=0)
+            return await asyncio.to_thread(self.board.read_snapshot, after=0)
         self._closed = True
 
         # Cancel stall watcher first.
@@ -1216,6 +1327,8 @@ class SwarmSession:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+        await self._drain_pending_board_writes()
+
         # Clean up any remaining temporary ij/swarm/... worktrees.
         for w in self._workers.values():
             if w.worktree is not None:
@@ -1226,11 +1339,15 @@ class SwarmSession:
                 except Exception:  # noqa: BLE001 — never fail teardown on one locked copy
                     log.warning("could not clean up swarm worktree %s", wt.path, exc_info=True)
             if not w.retired and w.state != "done":
-                self.board.upsert_member(w.name, state="stopped", stream_state="idle", stream_note="")
+                await asyncio.to_thread(
+                    self.board.upsert_member, w.name, state="stopped", stream_state="idle", stream_note=""
+                )
 
         # Mark coordinator settled and flush final snapshot with live=False.
-        self.board.upsert_member("coordinator", state="done", stream_state="idle", stream_note="")
-        final_snap = self.board.close()
+        await asyncio.to_thread(
+            self.board.upsert_member, "coordinator", state="done", stream_state="idle", stream_note=""
+        )
+        final_snap = await asyncio.to_thread(self.board.close)
         self._emit("swarm_closed", {"head": final_snap["head"], "live": False})
 
         if self._bg_callbacks:

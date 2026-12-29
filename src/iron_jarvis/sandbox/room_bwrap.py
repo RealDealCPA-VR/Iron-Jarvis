@@ -110,6 +110,39 @@ PRIVATE_TOPS = frozenset({
     ".netrc", ".git-credentials", ".ironjarvis", "Documents", "Desktop", "Downloads", "Pictures", "Music",
     "Videos", "snap",
 })
+#: C18-A9 (P1): Explicit allowlist of known runtime-manager roots under a
+#: user's home folder from which a borrowed tool prefix may be read-only bound
+#: into bubblewrap's sealed room. Arbitrary user directories (Clients, Work,
+#: other repos) are never bind-mounted.
+ALLOWED_HOME_TOOL_ROOTS: tuple[tuple[str, ...], ...] = (
+    (".pyenv",),
+    (".local", "share", "uv"),
+    (".local", "share", "mise"),
+    (".local", "share", "fnm"),
+    (".local", "share", "rtx"),
+    (".nvm",),
+    (".fnm",),
+    (".volta",),
+    (".asdf",),
+    (".mise",),
+    (".conda",),
+    ("miniconda3",),
+    ("anaconda3",),
+    ("miniforge3",),
+    ("mambaforge",),
+    (".rye",),
+    (".cargo",),
+    (".rustup",),
+    (".sdkman",),
+    (".rbenv",),
+    (".nodenv",),
+)
+#: Known non-home runtime roots outside ``SYSTEM_DIRS`` allowed for borrowed tools.
+ALLOWED_SYSTEM_TOOL_ROOTS: tuple[str, ...] = (
+    "/usr/local",
+    "/opt/homebrew",
+    "/home/linuxbrew",
+)
 
 #: Why there is no room (each the start of a sentence that says why).
 NOT_LINUX = "bubblewrap's sealed room is for Linux only."
@@ -594,6 +627,21 @@ def fix_words(reason: str) -> str:
     return ""
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def _make_place(worktree: str, rel: str, name: str) -> None:
     """Make the empty folder ``rel`` ("/" separated) inside the session's copy,
     where a borrowed folder is shown, ONE part at a time and NEVER through a
@@ -604,9 +652,24 @@ def _make_place(worktree: str, rel: str, name: str) -> None:
     between; elsewhere (the test suite on Windows) each part is looked at
     with ``lstat`` first. A part that cannot be made is left to bubblewrap,
     as before. Raises ``RoomRefused``."""
-    parts = [p for p in str(rel).split("/") if p]
-    if not parts or any(p in (".", "..") for p in parts):
+    from ..core import pathcase
+
+    rel_str = str(rel or "")
+    if (
+        not rel_str
+        or "\x00" in rel_str
+        or "\\" in rel_str
+        or ":" in rel_str
+        or rel_str.startswith("/")
+        or os.path.isabs(rel_str)
+    ):
         raise R.RoomRefused(LINK_IN_COPY.format(name=name, place=rel))
+    parts = [p for p in rel_str.split("/") if p]
+    if not parts or any(p in (".", "..") or "\\" in p or ":" in p or os.path.isabs(p) for p in parts):
+        raise R.RoomRefused(LINK_IN_COPY.format(name=name, place=rel))
+    wt_path = Path(str(worktree))
+    if _is_link_or_junction(wt_path):
+        raise R.RoomRefused("its copy of the folder cannot be a link or junction")
     refused = R.RoomRefused(LINK_IN_COPY.format(name=name, place="/".join(parts)))
     nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
     if nofollow and directory and os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd:
@@ -634,15 +697,26 @@ def _make_place(worktree: str, rel: str, name: str) -> None:
         return
     from ..harness.main_env import _real_dir
 
-    cur = Path(str(worktree))
+    if not _real_dir(wt_path):
+        raise R.RoomRefused("its copy of the folder could not be opened")
+    wt_resolved = wt_path.resolve()
+    cur = wt_path
     for part in parts:
         cur = cur / part
+        if _is_link_or_junction(cur):
+            raise refused
+        try:
+            cur_res = cur.resolve()
+        except OSError:
+            raise refused from None
+        if not pathcase.within(cur_res, wt_resolved):
+            raise refused
         if not os.path.lexists(cur):
             try:
                 os.mkdir(cur)  # one part: never ``parents=True``, which follows links
             except OSError:
                 return
-        if not _real_dir(cur):
+        if not _real_dir(cur) or not pathcase.within(cur.resolve(), wt_resolved):
             raise refused
 
 
@@ -650,11 +724,11 @@ def tool_prefix(program: Any, *, home: Any, keep_out: "list[str]") -> str:
     """The folder of ONE program of the PC's that lives outside the system
     folders (``<prefix>/bin/<program>``: a Python of pyenv's or uv's, nvm's
     Node) and may be put in the room READ-ONLY; "" when it may not or need
-    not. Never the home folder or a folder above it, never one that holds a
-    folder of ``keep_out`` (the session's copy, the main folder, Iron
-    Jarvis's home), never a top folder of the home that holds the user's own
-    things (:data:`PRIVATE_TOPS`), and in the home only two folders down at
-    least. PURE but for resolving links."""
+    not. C18-A9: Enforces an explicit allowlist of known runtime-manager roots
+    (:data:`ALLOWED_HOME_TOOL_ROOTS` / :data:`ALLOWED_SYSTEM_TOOL_ROOTS`)
+    rather than a denylist alone, so arbitrary user/client directories can
+    never be bind-mounted via untrusted ``pyvenv.cfg``. PURE but for resolving
+    links."""
     try:
         real = _norm(program)
     except (OSError, ValueError):
@@ -680,11 +754,22 @@ def tool_prefix(program: Any, *, home: Any, keep_out: "list[str]") -> str:
             rel = os.path.relpath(prefix, home_s).split(os.sep)
             if len(rel) < 2 or rel[0] in PRIVATE_TOPS:
                 return ""
-    return prefix
+            matched_home_root = any(
+                len(rel) > len(root_parts) and tuple(rel[: len(root_parts)]) == root_parts
+                for root_parts in ALLOWED_HOME_TOOL_ROOTS
+            )
+            if not matched_home_root:
+                return ""
+            return prefix
+    if any(_under(prefix, root) for root in ALLOWED_SYSTEM_TOOL_ROOTS):
+        return prefix
+    return ""
 
 
 def _venv_base(venv: str) -> str:
-    """The Python a ``.venv`` was made from (its ``pyvenv.cfg`` ``home``)."""
+    """The Python a ``.venv`` was made from (its ``pyvenv.cfg`` ``home``).
+    C18-A9: Must point to a real non-empty executable file (never an arbitrary
+    empty placeholder or directory)."""
     try:
         text = (Path(venv) / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")[:4000]
     except OSError:
@@ -693,10 +778,22 @@ def _venv_base(venv: str) -> str:
         key, sep, value = line.partition("=")
         if sep and key.strip().lower() == "home":
             base = value.strip()
+            if not base or base.startswith(("\\\\", "//")) or "\x00" in base:
+                return ""
+            if not os.path.isabs(base):
+                return ""
             for name in ("python3", "python"):
                 cand = os.path.join(base, name)
-                if os.path.exists(cand):
+                try:
+                    if not os.path.isfile(cand):
+                        continue
+                    if os.path.getsize(cand) <= 0:
+                        continue
+                    if os.name != "nt" and not os.access(cand, os.X_OK):
+                        continue
                     return cand
+                except OSError:
+                    continue
     return ""
 
 

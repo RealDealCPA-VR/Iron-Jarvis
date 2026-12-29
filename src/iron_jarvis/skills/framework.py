@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .loader import SKILL_FILE, Skill, load_skill
 
@@ -474,10 +474,10 @@ class SkillRegistry:
         for skill in selected:
             if skill is None:
                 continue
-            if not may_offer(skill):
-                # Next leaps 19-c: a skill made for ONE client rides a run's
-                # prompt only inside that client's own folders (the run's
-                # wall), even when it is a default or an agent's own skill.
+            if not may_offer(skill) or not skill_local_only_allowed(skill):
+                # Next leaps 19-c + C18-A1: a client's skill rides a prompt
+                # only inside that client's folders, and a Local-only skill
+                # only inside a Local-only turn.
                 continue
             instructions = guarded_instructions(
                 skill, event_bus=event_bus, session_id=session_id
@@ -492,3 +492,23 @@ class SkillRegistry:
             except Exception:  # noqa: BLE001 — counting must never break a prompt
                 pass
         return system_prompt + "\n\n# Skills\n" + "\n\n".join(blocks)
+
+
+def skill_local_only_allowed(skill: Any) -> bool:
+    """C18-A1 (P0): Gate ``local_only`` skills on Local-only egress across
+    prompt-injection seams (fail closed when unreadable or outside)."""
+    if not bool(getattr(skill, "local_only", False)):
+        return True
+    try:
+        from ..providers import egress as _egress
+        from ..workmap.clients import wall as _wall
+
+        cur_turn = _wall.current()
+        if bool(getattr(cur_turn, "outside", False)) or not bool(getattr(cur_turn, "ok", True)):
+            return False
+        sc = _egress.current_scope()
+        if bool(getattr(sc, "unread", False)):
+            return False
+        return bool(_egress.may_recall_local_only_chats())
+    except Exception:  # noqa: BLE001 — fail closed
+        return False

@@ -41,11 +41,19 @@ from .scope import clear_all_scopes_for_item
 
 _IMDS_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
     "metadata",
     "instance-data",
     "169.254.169.254",
     "100.100.100.200",
     "fd00:ec2::254",
+})
+_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "localhost.localdomain",
 })
 _EMBEDDED_V4_NETS: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("::/96"),
@@ -128,7 +136,7 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
             "unsafe_base_url",
             f"'{svc_name}' must use an http:// or https:// server URL with a host name.",
         )
-    if parts.username or parts.password:
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
         raise KitLifecycleError(
             "unsafe_base_url",
             f"'{svc_name}' cannot embed credentials inside its server URL.",
@@ -142,12 +150,17 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
         ) from exc
     eff_port = port or (443 if parts.scheme.lower() == "https" else 80)
     host = (parts.hostname or "").strip().lower().rstrip(".")
-    if "%" in host and ":" not in host:
+    if "%" in host:
         raise KitLifecycleError(
             "unsafe_base_url",
-            f"'{svc_name}' has an invalid percent-encoded host name.",
+            f"'{svc_name}' has an invalid percent-encoded or zoned host name.",
         )
-    bare_host = host.split("%", 1)[0]
+    bare_host = host
+    if bare_host == "ipv6-literal.net" or bare_host.endswith(".ipv6-literal.net"):
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' cannot use an ipv6-literal.net host name.",
+        )
     if bare_host in _IMDS_HOSTS:
         raise KitLifecycleError(
             "unsafe_base_url",
@@ -195,7 +208,7 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
                 "unsafe_base_url",
                 f"'{svc_name}' cannot target Iron Jarvis's own local service port.",
             )
-    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _control_plane_ports():
+    elif (bare_host in _LOOPBACK_HOSTNAMES or bare_host.endswith(".localhost")) and eff_port in _control_plane_ports():
         raise KitLifecycleError(
             "unsafe_base_url",
             f"'{svc_name}' cannot target Iron Jarvis's own local service port.",

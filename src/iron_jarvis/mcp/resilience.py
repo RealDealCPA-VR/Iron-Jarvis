@@ -237,7 +237,8 @@ def _try_start_pack(platform: Any, name: str, cfg: dict[str, Any]) -> bool:
         pack_enabled,
     )
 
-    if unlocked_copy(cfg):
+    _home = getattr(getattr(platform, "config", None), "home", None)
+    if unlocked_copy(cfg, home=_home, require_home=True):
         return False
     try:
         client, specs = _connect_with_timeout(
