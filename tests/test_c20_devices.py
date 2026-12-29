@@ -414,7 +414,39 @@ def test_c20_c10_computeruse_browser_type_fails_closed_and_reads_labels() -> Non
     asyncio.run(browser.type(Selector(css="#pwd"), "approved-val", allow_sensitive=True))
     assert filled == ["Austin", "approved-val"]
 
-    # 4. Verify _LIVE_FIELD_ATTRS_JS and _FIELD_NODES_JS actually extract <label>, closest('label'),
+    # 4. ComputerUsePolicy.classify(), check(), and escalate_browser() flag neutral aria-label
+    #    when snapshot node carries sensitive `label` or `title` (from _FIELD_NODES_JS).
+    from iron_jarvis.computeruse.base import Action, Page
+    from iron_jarvis.computeruse.policy import ComputerUsePolicy, escalate_browser
+    from iron_jarvis.tools.base import RiskClass
+
+    pol = ComputerUsePolicy(enabled=True, domain_allowlist=["example.com"], action_allowlist=["type"])
+    for field_row in (
+        {"role": "textbox", "name": "Enter here", "type": "text", "label": "Password", "title": "", "css": "#f1", "field": True},
+        {"role": "textbox", "name": "Enter here", "type": "text", "label": "", "title": "Credit_Card", "css": "#f1", "field": True},
+        {"role": "textbox", "name": "Enter here", "type": "text", "label": "", "title": "Social Security Number", "css": "#f1", "field": True},
+    ):
+        pg = Page(url="https://example.com/form", a11y_tree=[field_row])
+        act = Action(kind="type", selector=Selector(css="#f1"), value="abc")
+        verdict = pol.classify(act, pg)
+        assert verdict["sensitive"] is True, (field_row, verdict)
+        dec = pol.check(act, pg)
+        assert dec.allowed is True and dec.requires_approval is True, (field_row, dec)
+        esc = escalate_browser(RiskClass.PAGE_ACTION, act, pg, target_label="Enter here", policy=pol)
+        assert esc.requires_approval is True, (field_row, esc)
+
+    benign_pg = Page(
+        url="https://example.com/form",
+        a11y_tree=[
+            {"role": "textbox", "name": "Enter here", "type": "text", "label": "City", "title": "Home city", "css": "#city", "field": True}
+        ],
+    )
+    benign_act = Action(kind="type", selector=Selector(css="#city"), value="Austin")
+    assert pol.classify(benign_act, benign_pg)["sensitive"] is False
+    benign_dec = pol.check(benign_act, benign_pg)
+    assert benign_dec.allowed is True and benign_dec.requires_approval is False
+
+    # 5. Verify _LIVE_FIELD_ATTRS_JS and _FIELD_NODES_JS actually extract <label>, closest('label'),
     #    aria-labelledby, and title under Node.
     if shutil.which("node") is not None:
         probe_js = (

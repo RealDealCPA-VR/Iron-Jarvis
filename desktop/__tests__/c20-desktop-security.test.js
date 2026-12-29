@@ -663,7 +663,43 @@ test("C20-C7: findCachedInstaller blocks scripts and symlinks; openLogsFolder an
       assert.equal(opened.length, 0, "shell.openPath must not be called on linked custom-tools dir");
     }
 
-    // 6. Positive control: genuine non-linked logs and custom-tools dirs open cleanly.
+    // 6. Ancestor junction/symlink above base: junctioned userDataDir with nonexistent .ironjarvis
+    //    must be refused BEFORE fs.mkdirSync creates anything inside outside/, and junctioned
+    //    LOCALAPPDATA must be refused by findCachedInstaller().
+    const udJunc = path.join(root, "ud-junc");
+    const madeUdJunc = makeDirLink(udJunc, outside);
+    if (madeUdJunc) {
+      try {
+        const ctxJunc = evalInContext(code, {
+          shell: fakeShell,
+          userDataDir: udJunc,
+          codeHostHome: () => "",
+        });
+        const resJuncCustom = await ctxJunc.openCustomToolsFolder();
+        assert.equal(resJuncCustom.ok, false, `openCustomToolsFolder must refuse junctioned userDataDir: ${JSON.stringify(resJuncCustom)}`);
+        assert.equal(fs.existsSync(path.join(outside, ".ironjarvis")), false, "must NOT create .ironjarvis inside junction target");
+        const resJuncLogs = await ctxJunc.openLogsFolder();
+        assert.equal(resJuncLogs.ok, false, `openLogsFolder must refuse junctioned userDataDir: ${JSON.stringify(resJuncLogs)}`);
+        assert.equal(fs.existsSync(path.join(outside, "logs")), false, "must NOT create logs inside junction target");
+        assert.equal(opened.length, 0, "shell.openPath must never run for junctioned ancestor");
+
+        // Junctioned LOCALAPPDATA pointing to valid localApp tree must also be rejected by findCachedInstaller().
+        const laJunc = path.join(root, "la-junc");
+        const madeLaJunc = makeDirLink(laJunc, localApp);
+        if (madeLaJunc) {
+          try {
+            process.env.LOCALAPPDATA = laJunc;
+            assert.equal(ctx.findCachedInstaller(), null, "findCachedInstaller must reject junctioned LOCALAPPDATA ancestor");
+          } finally {
+            removeDirLink(laJunc);
+          }
+        }
+      } finally {
+        removeDirLink(udJunc);
+      }
+    }
+
+    // 7. Positive control: genuine non-linked logs and custom-tools dirs open cleanly.
     if (madeLogsLink) {
       removeDirLink(logsLink);
       madeLogsLink = false;
@@ -863,5 +899,106 @@ test("C20-C15: desktop/wake-page.js cleans up mic stream and resets st.want on A
     assert.equal(listener.state.want, false);
     assert.equal(listener.state.mic, false);
     assert.deepEqual(states[states.length - 1], { mic: false, why: wake.WHY.noMic });
+  }
+
+  // Case 3: Stale-generation post-resume resolution AND stale-generation catch must NEVER tear down
+  // a newer active mic session or leave st.want=true / st.mic=false lockout.
+  {
+    // 3a: Stale post-resume resolution while Call 2 is live.
+    let seq = 0;
+    const stopped = [];
+    const closed = [];
+    let releaseResume1 = null;
+    const env = {
+      now: () => 10000,
+      bridge: { state: () => {}, frame: () => {} },
+      getUserMedia: async () => {
+        const id = ++seq;
+        return { _id: id, getTracks: () => [{ stop: () => stopped.push(id) }] };
+      },
+      AudioContext: function FakeAudioCtx() {
+        const id = seq;
+        this._id = id;
+        this.sampleRate = 16000;
+        this.destination = {};
+        this.resume = () =>
+          id === 1
+            ? new Promise((resolve) => {
+                releaseResume1 = () => resolve();
+              })
+            : Promise.resolve();
+        this.close = () => {
+          closed.push(id);
+          return Promise.resolve();
+        };
+        this.createMediaStreamSource = () => ({ connect: () => {}, disconnect: () => {} });
+        this.createScriptProcessor = () => ({ connect: () => {}, disconnect: () => {}, onaudioprocess: null });
+      },
+    };
+    const listener = wake.createListener(env);
+    const p1 = listener.start();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(typeof releaseResume1, "function", "Call 1 must be awaiting ctx1.resume()");
+
+    listener.stop("");
+    await listener.start();
+    assert.equal(listener.state.mic, true);
+    assert.equal(listener.state.want, true);
+    assert.deepEqual(stopped, [1]);
+    assert.deepEqual(closed, [1]);
+
+    releaseResume1();
+    await p1;
+    assert.equal(listener.state.mic, true, "stale post-resume: Call 2 mic must stay live");
+    assert.equal(listener.state.want, true, "stale post-resume: Call 2 want must stay true");
+    assert.deepEqual(stopped, [1], "stale post-resume: Call 2 track must NOT be stopped");
+    assert.deepEqual(closed, [1], "stale post-resume: Call 2 AudioContext must NOT be closed");
+    listener.stop("");
+  }
+  {
+    // 3b: Stale catch branch (generation superseded before synchronous throw in node setup).
+    let seq = 0;
+    const stopped = [];
+    const closed = [];
+    let listener = null;
+    let p2 = null;
+    const env = {
+      now: () => 20000,
+      bridge: { state: () => {}, frame: () => {} },
+      getUserMedia: async () => {
+        const id = ++seq;
+        return { _id: id, getTracks: () => [{ stop: () => stopped.push(id) }] };
+      },
+      AudioContext: function FakeAudioCtx() {
+        const id = seq;
+        this._id = id;
+        this.sampleRate = 16000;
+        this.destination = {};
+        this.resume = () => Promise.resolve();
+        this.close = () => {
+          closed.push(id);
+          return Promise.resolve();
+        };
+        this.createMediaStreamSource = () => {
+          if (id === 1) {
+            // Supersede Call 1 with stop + Call 2 start, then throw into Call 1's catch!
+            listener.stop("");
+            p2 = listener.start();
+            throw new Error("stale-gen node setup failure");
+          }
+          return { connect: () => {}, disconnect: () => {} };
+        };
+        this.createScriptProcessor = () => ({ connect: () => {}, disconnect: () => {}, onaudioprocess: null });
+      },
+    };
+    listener = wake.createListener(env);
+    await listener.start();
+    assert.ok(p2, "Call 2 must have started");
+    await p2;
+    assert.equal(listener.state.mic, true, "stale catch: Call 2 mic must stay live");
+    assert.equal(listener.state.want, true, "stale catch: Call 2 want must stay true");
+    assert.deepEqual(stopped, [1], "stale catch: Call 2 track must NOT be stopped");
+    assert.deepEqual(closed, [1], "stale catch: Call 2 AudioContext must NOT be closed");
+    listener.stop("");
   }
 });

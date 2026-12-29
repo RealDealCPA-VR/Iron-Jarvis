@@ -56,6 +56,7 @@
   function createListener(env) {
     const now = typeof env.now === "function" ? env.now : () => Date.now();
     const st = { want: false, stream: null, ctx: null, src: null, proc: null, mic: false, said: null, gen: 0, retryAt: 0 };
+    const closed = new WeakSet();
 
     function report(mic, why) {
       const key = `${mic}|${why || ""}`;
@@ -91,14 +92,16 @@
           /* already gone */
         }
       }
-      if (stream) {
+      if (stream && !closed.has(stream)) {
+        closed.add(stream);
         try {
           stream.getTracks().forEach((t) => t.stop());
         } catch {
           /* already stopped */
         }
       }
-      if (ctx) {
+      if (ctx && !closed.has(ctx)) {
+        closed.add(ctx);
         try {
           const c = ctx.close();
           if (c && typeof c.catch === "function") c.catch(() => {});
@@ -137,9 +140,45 @@
         }
         return;
       }
+      let ctx = null;
+      let src = null;
+      let proc = null;
+      const cleanupLocal = () => {
+        if (proc && st.proc !== proc) {
+          try {
+            proc.onaudioprocess = null;
+            proc.disconnect();
+          } catch {
+            /* already gone */
+          }
+        }
+        if (src && st.src !== src) {
+          try {
+            src.disconnect();
+          } catch {
+            /* already gone */
+          }
+        }
+        if (stream && st.stream !== stream && !closed.has(stream)) {
+          closed.add(stream);
+          try {
+            stream.getTracks().forEach((t) => t.stop());
+          } catch {
+            /* already stopped */
+          }
+        }
+        if (ctx && st.ctx !== ctx && !closed.has(ctx)) {
+          closed.add(ctx);
+          try {
+            const c = ctx.close();
+            if (c && typeof c.catch === "function") c.catch(() => {});
+          } catch {
+            /* already closed */
+          }
+        }
+      };
       try {
         st.stream = stream;
-        let ctx;
         try {
           ctx = new env.AudioContext({ sampleRate: SAMPLE_RATE });
         } catch {
@@ -152,12 +191,15 @@
           /* it runs or it does not: the frames say */
         }
         if (gen !== st.gen || !st.want) {
-          closeMic();
+          cleanupLocal();
+          if (gen === st.gen || st.stream === stream || st.ctx === ctx) {
+            closeMic();
+          }
           return;
         }
-        const src = ctx.createMediaStreamSource(stream);
+        src = ctx.createMediaStreamSource(stream);
         st.src = src;
-        const proc = ctx.createScriptProcessor(FRAME, 1, 1);
+        proc = ctx.createScriptProcessor(FRAME, 1, 1);
         st.proc = proc;
         proc.onaudioprocess = (e) => {
           if (gen !== st.gen) return;
@@ -175,16 +217,10 @@
         st.mic = true;
         report(true, "");
       } catch {
-        if (st.stream !== stream) {
-          try {
-            stream.getTracks().forEach((t) => t.stop());
-          } catch {
-            /* already stopped */
-          }
-        }
+        cleanupLocal();
         if (gen === st.gen) {
           stop(WHY.noMic, true);
-        } else {
+        } else if (st.stream === stream || st.ctx === ctx) {
           closeMic();
         }
       }

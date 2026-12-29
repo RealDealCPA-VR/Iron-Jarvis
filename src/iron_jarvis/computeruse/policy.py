@@ -276,9 +276,12 @@ class ComputerUsePolicy:
                     str(field.get("name", "")),
                     str(field.get("type", "")),
                     str(field.get("autocomplete", "")),
+                    str(field.get("label", "")),
+                    str(field.get("title", "")),
                 ]
             )
-        hay = " ".join(hay_parts).lower()
+        raw_hay = " ".join(hay_parts).lower()
+        hay = f"{raw_hay} {raw_hay.replace('_', ' ').replace('-', ' ')}"
         field_type = str(field.get("type", "")).lower() if field else ""
 
         # 1) Typing, clicking, pressing keys, or choosing options on a credential /

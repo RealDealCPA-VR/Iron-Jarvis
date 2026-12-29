@@ -1957,29 +1957,26 @@ function openLogsFolder() {
     return Promise.resolve({ ok: false, path: dir, error: "Refused to open an unsafe folder path." });
   }
   const hasLstat = typeof fs.lstatSync === "function";
-  if (hasLstat) {
-    if (base) {
-      try {
-        const baseSt = fs.lstatSync(base);
-        if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
-          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+  const hasLinkOrNonDirAncestor = (targetPath) => {
+    const osExempt = process.platform !== "win32" ? new Set(["/var", "/tmp", "/etc"]) : null;
+    let cur = path.resolve(targetPath);
+    for (let i = 0; i < 64; i += 1) {
+      if (!osExempt || !osExempt.has(cur)) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink() || !st.isDirectory()) return true;
+        } catch (e) {
+          if (e && e.code !== "ENOENT") return true;
         }
-      } catch (e) {
-        if (e && e.code !== "ENOENT") {
-          return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
-        }
       }
+      const parent = path.dirname(cur);
+      if (parent === cur) return false;
+      cur = parent;
     }
-    try {
-      const preSt = fs.lstatSync(dir);
-      if (preSt.isSymbolicLink() || !preSt.isDirectory()) {
-        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
-      }
-    } catch (e) {
-      if (e && e.code !== "ENOENT") {
-        return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
-      }
-    }
+    return true;
+  };
+  if (hasLstat && hasLinkOrNonDirAncestor(dir)) {
+    return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
   }
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -1988,6 +1985,9 @@ function openLogsFolder() {
   }
   if (hasLstat) {
     try {
+      if (hasLinkOrNonDirAncestor(dir)) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
       const st = fs.lstatSync(dir);
       if (st.isSymbolicLink() || !st.isDirectory()) {
         return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
@@ -2025,29 +2025,26 @@ function openCustomToolsFolder() {
     return Promise.resolve({ ok: false, path: dir, error: "Refused to open an unsafe folder path." });
   }
   const hasLstat = typeof fs.lstatSync === "function";
-  if (hasLstat) {
-    if (base) {
-      try {
-        const baseSt = fs.lstatSync(base);
-        if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
-          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+  const hasLinkOrNonDirAncestor = (targetPath) => {
+    const osExempt = process.platform !== "win32" ? new Set(["/var", "/tmp", "/etc"]) : null;
+    let cur = path.resolve(targetPath);
+    for (let i = 0; i < 64; i += 1) {
+      if (!osExempt || !osExempt.has(cur)) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink() || !st.isDirectory()) return true;
+        } catch (e) {
+          if (e && e.code !== "ENOENT") return true;
         }
-      } catch (e) {
-        if (e && e.code !== "ENOENT") {
-          return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
-        }
       }
+      const parent = path.dirname(cur);
+      if (parent === cur) return false;
+      cur = parent;
     }
-    try {
-      const preSt = fs.lstatSync(dir);
-      if (preSt.isSymbolicLink() || !preSt.isDirectory()) {
-        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
-      }
-    } catch (e) {
-      if (e && e.code !== "ENOENT") {
-        return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
-      }
-    }
+    return true;
+  };
+  if (hasLstat && hasLinkOrNonDirAncestor(dir)) {
+    return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
   }
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -2056,6 +2053,9 @@ function openCustomToolsFolder() {
   }
   if (hasLstat) {
     try {
+      if (hasLinkOrNonDirAncestor(dir)) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
       const st = fs.lstatSync(dir);
       if (st.isSymbolicLink() || !st.isDirectory()) {
         return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
@@ -4836,11 +4836,19 @@ function findCachedInstaller() {
     const normBase = String(base).trim().replace(/\//g, "\\");
     if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\")) return null;
     const updaterDir = path.resolve(base, "iron-jarvis-desktop-updater");
-    const updaterStat = fs.lstatSync(updaterDir);
-    if (updaterStat.isSymbolicLink() || !updaterStat.isDirectory()) return null;
     const pending = path.resolve(updaterDir, "pending");
-    const pendingStat = fs.lstatSync(pending);
-    if (pendingStat.isSymbolicLink() || !pendingStat.isDirectory()) return null;
+    const osExempt = process.platform !== "win32" ? new Set(["/var", "/tmp", "/etc"]) : null;
+    let cur = pending;
+    for (let i = 0; i < 64; i += 1) {
+      if (!osExempt || !osExempt.has(cur)) {
+        const ancStat = fs.lstatSync(cur);
+        if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) return null;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      if (i === 63) return null;
+      cur = parent;
+    }
     const infoPath = path.join(pending, "update-info.json");
     const infoStat = fs.lstatSync(infoPath);
     if (infoStat.isSymbolicLink() || !infoStat.isFile()) return null;
