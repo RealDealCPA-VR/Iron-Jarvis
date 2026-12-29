@@ -21,6 +21,7 @@ chain of steps is worked out once, in order, with nothing retyped.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -41,6 +42,8 @@ def shown(value: Any) -> str:
         return "TRUE" if value else "FALSE"
     if isinstance(value, (int, float)):
         v = float(value)
+        if not math.isfinite(v):
+            return "#NUM!"
         if v == int(v) and abs(v) < 1e15:
             return f"{int(v):,}"
         if round(v, 2) == round(v, 10):
@@ -81,9 +84,12 @@ def run(items: list[Any]) -> list[dict[str, Any]]:
         except Exception as exc:  # noqa: BLE001 - one odd expression never fails the call
             row["error"] = type(exc).__name__
         else:
-            row["value"] = value
-            if label and _LABEL_RX.match(label):
-                grid.variables[label.lower()] = value
+            if isinstance(value, complex) or (isinstance(value, float) and not math.isfinite(value)):
+                row["error"] = "#NUM!"
+            else:
+                row["value"] = value
+                if label and _LABEL_RX.match(label):
+                    grid.variables[label.lower()] = value
         out.append(row)
     return out
 

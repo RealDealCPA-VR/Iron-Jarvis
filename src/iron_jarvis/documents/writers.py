@@ -1682,6 +1682,24 @@ def _pdf_table_fallback(
 # --- csv / text ------------------------------------------------------------------
 
 
+def _csv_check_cell(val: Any) -> Any:
+    """C20-B4: refuse dangerous external/DDE/workbook-link formulas in CSV cells,
+    mirroring ``_write_xlsx`` without mangling negative numbers or benign text."""
+    if not isinstance(val, str):
+        return val
+    stripped = val.lstrip()
+    if stripped[:1] not in ("=", "+", "-", "@"):
+        return val
+    from .excel_formula import OutsideFormula, link_reason, outside_reason
+
+    why = outside_reason(val) or link_reason(val)
+    if why:
+        raise OutsideFormula(
+            f"that formula is not written from chat: {why}. The user can type it in Excel themselves."
+        )
+    return val
+
+
 def _write_csv(p: Path, content: Any) -> None:
     # Same recovery as .xlsx (v1.244.0 — _spreadsheet_content): a table sent
     # as JSON or markdown text is written as rows. A CSV holds one sheet, so a
@@ -1706,15 +1724,15 @@ def _write_csv(p: Path, content: Any) -> None:
             if isinstance(content, (list, tuple)):
                 for row in content:
                     if isinstance(row, (list, tuple)):
-                        writer.writerow(list(row))
+                        writer.writerow([_csv_check_cell(c) for c in row])
                     else:
-                        writer.writerow([row])
+                        writer.writerow([_csv_check_cell(row)])
             else:
                 lines = _as_lines(content)
                 if len(lines) > 1 and lines[-1] == "":
                     lines.pop()  # the text's final line break, not an empty row
                 for line in lines:
-                    writer.writerow([line])
+                    writer.writerow([_csv_check_cell(line)])
 
 
 def _write_text(p: Path, content: Any) -> None:

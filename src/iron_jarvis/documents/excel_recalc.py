@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import posixpath
 import re
 import time
 import zipfile
@@ -529,11 +530,31 @@ def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     pkg = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-    targets = {}
+    members = z.namelist()
+    member_set = set(members)
+    member_by_norm: dict[str, str] = {}
+    for m in members:
+        norm_m = posixpath.normpath(m.replace("\\", "/").lstrip("/"))
+        member_by_norm.setdefault(norm_m.lower(), m)
+
+    targets: dict[str, str] = {}
     rels_bytes = _read_zip_bounded(z, "xl/_rels/workbook.xml.rels", MAX_XML_BYTES)
     for node in ET.fromstring(rels_bytes).iter(f"{pkg}Relationship"):
-        target = node.get("Target", "")
-        targets[node.get("Id", "")] = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        if (node.get("TargetMode") or "").strip().lower() == "external":
+            continue
+        rid = node.get("Id", "")
+        raw_target = (node.get("Target") or "").strip().replace("\\", "/")
+        if not rid or not raw_target:
+            continue
+        joined = raw_target.lstrip("/") if raw_target.startswith("/") else "xl/" + raw_target
+        normed = posixpath.normpath(joined)
+        if normed in (".", "..") or normed.startswith("../"):
+            continue
+        if normed in member_set:
+            targets[rid] = normed
+        else:
+            matched = member_by_norm.get(normed.lower())
+            targets[rid] = matched if matched is not None else normed
     out = {}
     wb_bytes = _read_zip_bounded(z, "xl/workbook.xml", MAX_XML_BYTES)
     for node in ET.fromstring(wb_bytes).iter(f"{main}sheet"):

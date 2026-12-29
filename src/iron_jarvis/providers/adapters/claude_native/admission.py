@@ -210,6 +210,8 @@ class Capture:
         self.pending = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")()
         self.arguments: dict[int, str] = {}
+        self.cut_blocks: list[int] = []
+        self.error: dict[str, str] | None = None
 
     def feed(self, chunk: bytes) -> None:
         self.pending += self.decoder.decode(chunk)
@@ -220,6 +222,8 @@ class Capture:
                 self.event(json.loads(data))
 
     def event(self, event: dict) -> None:
+        if not isinstance(event, dict):
+            return
         handler = {
             "message_start": self._start,
             "content_block_start": self._block_start,
@@ -227,7 +231,8 @@ class Capture:
             "content_block_stop": self._block_stop,
             "message_delta": self._delta,
             "message_stop": self._stop,
-        }.get(event["type"])
+            "error": self._error,
+        }.get(event.get("type"))
         if handler:
             handler(event)
 
@@ -254,14 +259,40 @@ class Capture:
         if index in self.arguments:
             # A no-argument tool call streams one input_json_delta with an empty partial_json.
             raw = self.arguments.pop(index)
-            self.message["content"][index]["input"] = json.loads(raw) if raw.strip() else {}
+            if not raw.strip():
+                self.message["content"][index]["input"] = {}
+                return
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                self.message["content"][index]["input"] = {}
+                self.cut_blocks.append(index)
+                return
+            if isinstance(parsed, dict):
+                self.message["content"][index]["input"] = parsed
+            else:
+                self.message["content"][index]["input"] = {}
+                self.cut_blocks.append(index)
 
     def _delta(self, event: dict) -> None:
         self.message.update(event.get("delta", {}))
         self.message["usage"].update(event.get("usage", {}))
 
+    def _error(self, event: dict) -> None:
+        err = event.get("error") if isinstance(event.get("error"), dict) else {}
+        self.error = {
+            "type": str(err.get("type") or "")[:100],
+            "message": str(err.get("message") or "")[:1000],
+        }
+        self.complete = False
+
     def _stop(self, event: dict) -> None:
-        self.complete = bool(self.message and self.message.get("stop_reason") and not self.arguments)
+        self.complete = bool(
+            self.message
+            and self.message.get("stop_reason")
+            and not self.arguments
+            and self.error is None
+        )
 
 
 # --------------------------------------------------------------------------- shared parts
@@ -481,7 +512,9 @@ class RequestRecord:
         self.capture = Capture()
 
     def error_text(self) -> str:
-        """The upstream's own message for a non-200 answer, '' when none was captured."""
+        """The upstream's own message for a non-200 answer (or SSE error event), '' when none was captured."""
+        if not self.error_body and isinstance(self.capture.error, dict):
+            return str(self.capture.error.get("message") or "")
         text = self.error_body.decode("utf-8", errors="replace")
         try:
             message = json.loads(text)["error"]["message"]
@@ -491,6 +524,8 @@ class RequestRecord:
 
     def error_type(self) -> str:
         """The upstream's error ``type`` ('authentication_error', ...), '' when none."""
+        if not self.error_body and isinstance(self.capture.error, dict):
+            return str(self.capture.error.get("type") or "")
         try:
             kind = json.loads(self.error_body.decode("utf-8", errors="replace"))["error"]["type"]
         except (ValueError, KeyError, TypeError):
@@ -791,21 +826,42 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 rec.stamps["last_byte"] = time.perf_counter()
             else:
-                # A refusal is small: read ALL of it, record it (the reason, bounded)
-                # and mark it answered BEFORE the CLI sees a byte — the CLI may retry
-                # the instant it has read the body, and the sign-in retry is decided
-                # from this record (``_reauth_allowed``).
-                data = b""
+                # A refusal is normally small: buffer at most 65,536 bytes so we
+                # record the reason and mark ``answered`` BEFORE the CLI sees a
+                # byte on normal refusals (preserving sign-in retry ordering),
+                # then stream any remainder directly without unbounded RAM use.
+                head = bytearray()
+                recorded = False
                 while True:
                     chunk = response.read1(65536)
                     if not chunk:
                         break
-                    data += chunk
-                with gate.lock:
-                    rec.error_body = data[:65536]
-                    rec.answered = True
-                self.wfile.write(data)
-                self.wfile.flush()
+                    if not recorded:
+                        room = 65536 - len(head)
+                        if len(chunk) < room:
+                            head.extend(chunk)
+                            continue
+                        head.extend(chunk[:room])
+                        rest = chunk[room:]
+                        with gate.lock:
+                            rec.error_body = bytes(head)
+                            rec.answered = True
+                        recorded = True
+                        self.wfile.write(head)
+                        if rest:
+                            self.wfile.write(rest)
+                        self.wfile.flush()
+                        head.clear()
+                    else:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                if not recorded:
+                    with gate.lock:
+                        rec.error_body = bytes(head)
+                        rec.answered = True
+                    if head:
+                        self.wfile.write(head)
+                        self.wfile.flush()
             with gate.lock:
                 rec.answered = True
                 gate.sockets.discard(upstream_socket)

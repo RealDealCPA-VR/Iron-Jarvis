@@ -335,7 +335,7 @@ class SubprocessCliAdapter(LLMAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
     ) -> LLMResponse:
-        exe = self._which(self._binary)
+        exe = await asyncio.to_thread(self._which, self._binary)
         if not exe:
             raise RuntimeError(
                 f"{self.provider}: the '{self._binary}' CLI is not installed/on PATH"
@@ -390,8 +390,12 @@ class SubprocessCliAdapter(LLMAdapter):
             argv = argv[:-1] + list(self._reasoning_argv(reasoning)) + argv[-1:]
         out_path: str | None = None
         if self._out_flag:
-            fd, out_path = tempfile.mkstemp(prefix="ij-cli-reply-", suffix=".txt")
-            os.close(fd)
+            def _make_out_file() -> str:
+                fd, path = tempfile.mkstemp(prefix="ij-cli-reply-", suffix=".txt")
+                os.close(fd)
+                return path
+
+            out_path = await asyncio.to_thread(_make_out_file)
             # Flags must precede the positional prompt (the builder's last arg).
             argv = argv[:-1] + [self._out_flag, out_path, argv[-1]]
         try:
@@ -429,8 +433,12 @@ class SubprocessCliAdapter(LLMAdapter):
             text = ""
             if out_path is not None:
                 try:
-                    text = Path(out_path).read_text(
-                        encoding="utf-8", errors="replace"
+                    text = (
+                        await asyncio.to_thread(
+                            Path(out_path).read_text,
+                            encoding="utf-8",
+                            errors="replace",
+                        )
                     ).strip()
                 except OSError:
                     text = ""
@@ -439,9 +447,15 @@ class SubprocessCliAdapter(LLMAdapter):
         finally:
             if out_path is not None:
                 try:
-                    os.unlink(out_path)
+                    await asyncio.to_thread(os.unlink, out_path)
                 except OSError:
                     pass
+                except asyncio.CancelledError:
+                    try:
+                        os.unlink(out_path)
+                    except OSError:
+                        pass
+                    raise
         if not text:
             raise RuntimeError(f"{self.provider}: CLI returned no output")
         return LLMResponse(text=text, tool_calls=[], usage={})
@@ -713,7 +727,12 @@ def _codex_parse(stdout: str) -> str:
 def _codex_reasoning_argv(level: str) -> list[str]:
     """Codex's spelling of the reasoning level (v1.263.0): a config override
     on the command line — the same key `~/.codex/config.toml` takes."""
-    return ["-c", f"model_reasoning_effort={level}"]
+    from ..reasoning import ALL_LEVELS, normalize_level
+
+    norm = normalize_level(level)
+    if norm not in ALL_LEVELS:
+        return []
+    return ["-c", f"model_reasoning_effort={norm}"]
 
 
 def make_codex_cli(*, mcp_probe: bool = False, **kw: Any) -> SubprocessCliAdapter:

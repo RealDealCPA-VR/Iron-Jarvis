@@ -51,6 +51,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 import urllib.request
 import zipfile
@@ -296,19 +297,43 @@ class Mismatch(Exception):
 
 def check_zip(path: Path) -> list[zipfile.ZipInfo]:
     """The zip's table of contents, checked against the pins: every entry
-    under :data:`NAME`, none leaving it, :data:`FILE_COUNT` files and
-    :data:`UNPACKED_BYTES` in all. Raises :class:`Mismatch`."""
+    under :data:`NAME`, none leaving it, no symlinks/special files/control
+    bytes/duplicates, :data:`FILE_COUNT` files and :data:`UNPACKED_BYTES` in
+    all. Raises :class:`Mismatch`."""
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
     except (zipfile.BadZipFile, OSError) as exc:
         raise Mismatch("it is not a readable zip") from exc
-    files = [i for i in infos if not i.is_dir()]
+    files: list[zipfile.ZipInfo] = []
+    seen: set[str] = set()
     for info in infos:
-        name = info.filename.replace("\\", "/")
-        parts = name.split("/")
-        if not name.startswith(NAME + "/") or name.startswith("/") or ".." in parts or ":" in name:
+        raw_name = info.filename
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_name):
             raise Mismatch("it holds a file outside the model's folder")
+        name = raw_name.replace("\\", "/")
+        parts = name.split("/")
+        if (
+            not name.startswith(NAME + "/")
+            or name.startswith("/")
+            or ".." in parts
+            or "." in parts
+            or ":" in name
+        ):
+            raise Mismatch("it holds a file outside the model's folder")
+        unix_mode = info.external_attr >> 16
+        ftype = stat.S_IFMT(unix_mode)
+        if ftype and ftype not in (stat.S_IFREG, stat.S_IFDIR):
+            raise Mismatch("it holds a link or special file")
+        if info.is_dir():
+            if ftype == stat.S_IFREG:
+                raise Mismatch("it holds a link or special file")
+            continue
+        norm_key = name.rstrip("/").casefold()
+        if not norm_key or norm_key in seen:
+            raise Mismatch("its contents differ from the publisher's")
+        seen.add(norm_key)
+        files.append(info)
     if len(files) != FILE_COUNT or sum(i.file_size for i in files) != UNPACKED_BYTES:
         raise Mismatch("its contents differ from the publisher's")
     return infos
@@ -588,13 +613,36 @@ class Download:
         if unpack.exists():
             shutil.rmtree(unpack, ignore_errors=True)
         unpack.mkdir(parents=True)
-        # Each file is checked against its own checksum as it is unpacked
-        # (zipfile raises on a mismatch).
+        # Each file is checked against its own checksum and actual decompressed
+        # byte count as it is unpacked (stopping spoofed central-directory sizes).
+        unpack_real = unpack.resolve()
+        actual_bytes = 0
         try:
             with zipfile.ZipFile(part) as zf:
-                zf.extractall(unpack, members=infos)
-        except zipfile.BadZipFile as exc:
+                for info in infos:
+                    rel = info.filename.replace("\\", "/")
+                    dest = (unpack / rel).resolve()
+                    try:
+                        dest.relative_to(unpack_real)
+                    except ValueError as exc:
+                        raise Mismatch("it holds a file outside the model's folder") from exc
+                    if info.is_dir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, open(dest, "wb") as dst:
+                        while True:
+                            chunk = src.read(CHUNK)
+                            if not chunk:
+                                break
+                            actual_bytes += len(chunk)
+                            if actual_bytes > UNPACKED_BYTES:
+                                raise Mismatch("its contents differ from the publisher's")
+                            dst.write(chunk)
+        except (zipfile.BadZipFile, RuntimeError) as exc:
             raise Mismatch("a file in it is damaged") from exc
+        if actual_bytes != UNPACKED_BYTES:
+            raise Mismatch("its contents differ from the publisher's")
         inner = unpack / NAME
         if not (inner / "am").is_dir():
             raise Mismatch("it has no speech model in it")

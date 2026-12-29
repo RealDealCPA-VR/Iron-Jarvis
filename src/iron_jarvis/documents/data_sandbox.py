@@ -3453,33 +3453,46 @@ def _sandbox_wall_preflight(
     })
     _MAX_WALL_DEPTH = 6
     _MAX_WALL_DIRS = 2000
+    _is_path_junction = getattr(os.path, "isjunction", None)
+
+    def _entry_is_link(ent: Any) -> bool:
+        if ent.is_symlink():
+            return True
+        ent_is_junc = getattr(ent, "is_junction", None)
+        if callable(ent_is_junc):
+            return bool(ent_is_junc())
+        if callable(_is_path_junction):
+            return bool(_is_path_junction(ent.path))
+        return False
+
     queue: deque[tuple[Path, int]] = deque([(ws_real, 0)])
     visited = 0
     while queue:
         cur, depth = queue.popleft()
         if depth >= _MAX_WALL_DEPTH:
+            extra_deny.append(str(cur))
             continue
         try:
             with os.scandir(cur) as it:
                 entries = list(it)
         except OSError:
+            extra_deny.append(str(cur))
             continue
-        for entry in entries:
+        for entry_idx, entry in enumerate(entries):
             name = entry.name
-            if not name or name.startswith(".") or name in _SKIP_WALL_DIRS:
-                continue
-            try:
-                is_link = entry.is_symlink()
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
+            if not name:
                 continue
             ep = Path(entry.path)
+            try:
+                is_link = _entry_is_link(entry)
+                is_dir = False if is_link else entry.is_dir(follow_symlinks=False)
+            except OSError:
+                extra_deny.append(str(ep))
+                continue
             if is_link:
                 try:
-                    resolved_ep = ep.resolve()
+                    resolved_ep = Path(os.path.realpath(os.path.abspath(str(ep))))
                 except OSError:
-                    resolved_ep = ep
-                if not wall.may_tell(turn, cmap, folder=str(resolved_ep), title=resolved_ep.name):
                     return (
                         False,
                         [],
@@ -3487,8 +3500,26 @@ def _sandbox_wall_preflight(
                         turn,
                         cmap,
                     )
+                if (
+                    not wall.may_tell(turn, cmap, folder=str(resolved_ep), title=resolved_ep.name)
+                    or not wall.may_tell(turn, cmap, folder=str(resolved_ep / "probe"), title="probe")
+                ):
+                    return (
+                        False,
+                        [],
+                        "This folder contains a linked client folder that cannot be accessed by a data script here.",
+                        turn,
+                        cmap,
+                    )
+                if name.startswith(".") or name in _SKIP_WALL_DIRS or not _is_under_ws(str(resolved_ep)):
+                    extra_deny.append(str(ep))
+                    if str(resolved_ep) != str(ep):
+                        extra_deny.append(str(resolved_ep))
                 continue
             if not is_dir:
+                continue
+            if name.startswith(".") or name in _SKIP_WALL_DIRS:
+                extra_deny.append(str(ep))
                 continue
             visited += 1
             if not wall.may_tell(turn, cmap, folder=str(ep), title=ep.name):
@@ -3509,9 +3540,20 @@ def _sandbox_wall_preflight(
                     cmap,
                 )
             if visited >= _MAX_WALL_DIRS:
+                extra_deny.append(str(ep))
+                for rem_entry in entries[entry_idx + 1:]:
+                    rem_p = Path(rem_entry.path)
+                    try:
+                        if _entry_is_link(rem_entry) or rem_entry.is_dir(follow_symlinks=False):
+                            extra_deny.append(str(rem_p))
+                    except OSError:
+                        extra_deny.append(str(rem_p))
                 break
             queue.append((ep, depth + 1))
         if visited >= _MAX_WALL_DIRS:
+            while queue:
+                rem_cur, _ = queue.popleft()
+                extra_deny.append(str(rem_cur))
             break
 
     return True, extra_deny, "", turn, cmap

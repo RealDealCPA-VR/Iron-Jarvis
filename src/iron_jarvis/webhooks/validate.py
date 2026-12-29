@@ -87,6 +87,7 @@ _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
 _SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
 _THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
 _CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
 
@@ -109,6 +110,7 @@ def _ip_candidates(
             (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
             or ip in _SIIT_NET
             or ip in _NAT64_WK_NET
+            or ip in _NAT64_LOCAL_NET
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return candidates
@@ -148,6 +150,8 @@ def _is_always_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
             cand.is_link_local
             or cand.is_multicast
             or cand.is_unspecified
+            or (cand.is_reserved and not cand.is_loopback)
+            or (isinstance(cand, ipaddress.IPv6Address) and cand in _NAT64_LOCAL_NET)
             or cand == _IMDS_V6
             or cand == _ALIBABA_IMDS_V4
             or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4)

@@ -405,9 +405,16 @@ async def transcribe_clip(
                     body: Any = None
                     try:
                         body = resp.json()
-                        text = str(body.get("text", "")).strip()
                     except Exception:  # noqa: BLE001 - some servers reply text/plain
                         text = resp.text.strip()
+                    else:
+                        if isinstance(body, dict):
+                            raw_text = body.get("text")
+                            text = "" if raw_text is None else str(raw_text).strip()
+                        elif isinstance(body, str):
+                            text = body.strip()
+                        else:
+                            text = ""
                     out: dict[str, Any] = {"text": text, "backend": label, "model": model}
                     segments = _segments_of(body)
                     if segments:
@@ -586,7 +593,9 @@ def register(app: FastAPI, d) -> None:
     @app.post("/voice/speak/stop")
     async def voice_speak_stop(body: _SpeakStopBody | None = None) -> dict[str, Any]:
         """Drop the sentences in hand: the named reading's, or every one."""
-        return _vs.service_for(_home()).stop((body.reply if body else "") or "")
+        return await asyncio.to_thread(
+            _vs.service_for(_home()).stop, (body.reply if body else "") or ""
+        )
 
     @app.post("/voice/speak/download")
     def voice_speak_download() -> dict[str, Any]:

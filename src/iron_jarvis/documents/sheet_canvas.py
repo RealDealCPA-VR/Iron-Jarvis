@@ -66,6 +66,7 @@ CELL_MAX_CHARS = 32_767
 #: second and 25 MB here (a 100,000-cell sheet took 2.3 s and 39 MB).
 CANVAS_MAX_FILE_BYTES = 10_000_000
 CANVAS_MAX_CELL_BYTES = 2_500_000
+CANVAS_MAX_UNPACKED_BYTES = 50_000_000
 TOO_BIG = (
     "This workbook is too big to change on the canvas, so it is shown here as it is. "
     "Ask in the chat about it, or change it in Excel."
@@ -122,7 +123,13 @@ _REWRITTEN = re.compile(
     r"^(?:\[Content_Types\]\.xml|_rels/|docProps/|xl/workbook\.xml|xl/_rels/|xl/worksheets/"
     r"|xl/sharedStrings\.xml|xl/styles\.xml|xl/theme/|xl/calcChain\.xml|xl/printerSettings/"
     r"|xl/comments|xl/drawings/(?:_rels/)?(?:vmlDrawing|commentsDrawing)|xl/tables/)",
+    re.IGNORECASE,
 )
+
+
+def _norm_zip_name(name: str) -> str:
+    """Normalize an OOXML ZIP member name for case-insensitive matching."""
+    return str(name or "").replace("\\", "/").lstrip("/").lower()
 
 
 class SheetRefused(ValueError):
@@ -229,9 +236,11 @@ def sheet_lock(path: "str | Path", said: "list[str] | None" = None) -> str:
             names = z.namelist()
     except (OSError, zipfile.BadZipFile):
         return "This workbook could not be read, so it can't be changed here."
+    norm_names = [_norm_zip_name(name) for name in names]
     what: list[str] = []
     for prefix, words in _LOCK_PARTS:
-        if words not in what and any(name.startswith(prefix) for name in names):
+        low_prefix = prefix.lower()
+        if words not in what and any(name.startswith(low_prefix) for name in norm_names):
             what.append(words)
     if "a picture or a shape" in what and ("a chart" in what or "a picture" in what):
         # A chart and a picture sit on a drawing of their own: said once.
@@ -254,29 +263,64 @@ def parts_lost(before: Path, after: Path) -> "list[str]":
     """Parts of *before* that *after* no longer holds, besides the parts the
     editor writes anew (``_REWRITTEN``)."""
     with zipfile.ZipFile(before) as a, zipfile.ZipFile(after) as b:
-        kept = set(b.namelist())
-        return [n for n in a.namelist() if n not in kept and not _REWRITTEN.match(n) and not n.endswith("/")]
+        kept = {_norm_zip_name(n) for n in b.namelist()}
+        return [
+            n
+            for n in a.namelist()
+            if not n.endswith(("/", "\\"))
+            and _norm_zip_name(n) not in kept
+            and not _REWRITTEN.match(_norm_zip_name(n))
+        ]
 
 
 def too_big(path: "str | Path") -> str:
     """:data:`TOO_BIG` when *path* is past the canvas's bound (the file over
-    :data:`CANVAS_MAX_FILE_BYTES`, or its sheets' and shared words' parts
-    over :data:`CANVAS_MAX_CELL_BYTES` unpacked), else "". Reads only the
-    zip's directory: no sheet is opened. A file that is not a zip is ""
-    (the reader says it could not be read)."""
+    :data:`CANVAS_MAX_FILE_BYTES`, its sheets' and shared words' parts over
+    :data:`CANVAS_MAX_CELL_BYTES` unpacked, or the total unpacked archive over
+    :data:`CANVAS_MAX_UNPACKED_BYTES`), else "". Checks both central-directory
+    sizes and actual decompressed byte counts so spoofed headers cannot bypass
+    the cap. A file that is not a zip is "" (the reader says it could not be
+    read)."""
     p = Path(str(path))
     try:
         if p.stat().st_size > CANVAS_MAX_FILE_BYTES:
             return TOO_BIG
         with zipfile.ZipFile(p) as z:
-            cells = sum(
-                i.file_size for i in z.infolist()
-                if (i.filename.startswith("xl/worksheets/") and not i.filename.startswith("xl/worksheets/_rels/"))
-                or i.filename == "xl/sharedStrings.xml"
-            )
-    except (OSError, zipfile.BadZipFile):
+            infos = z.infolist()
+            declared_cells = 0
+            declared_total = 0
+            cell_flags: list[tuple[zipfile.ZipInfo, bool]] = []
+            for info in infos:
+                low = _norm_zip_name(info.filename)
+                is_cell_part = (
+                    (low.startswith("xl/worksheets/") and not low.startswith("xl/worksheets/_rels/"))
+                    or low == "xl/sharedstrings.xml"
+                )
+                sz = max(0, int(info.file_size or 0))
+                declared_total += sz
+                if is_cell_part:
+                    declared_cells += sz
+                if declared_cells > CANVAS_MAX_CELL_BYTES or declared_total > CANVAS_MAX_UNPACKED_BYTES:
+                    return TOO_BIG
+                if not info.is_dir():
+                    cell_flags.append((info, is_cell_part))
+            actual_cells = 0
+            actual_total = 0
+            for info, is_cell_part in cell_flags:
+                with z.open(info, "r") as stream:
+                    while True:
+                        chunk = stream.read(65536)
+                        if not chunk:
+                            break
+                        n = len(chunk)
+                        actual_total += n
+                        if is_cell_part:
+                            actual_cells += n
+                        if actual_cells > CANVAS_MAX_CELL_BYTES or actual_total > CANVAS_MAX_UNPACKED_BYTES:
+                            return TOO_BIG
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError):
         return ""
-    return TOO_BIG if cells > CANVAS_MAX_CELL_BYTES else ""
+    return ""
 
 
 # ------------------------------------------------------------------- read ---
