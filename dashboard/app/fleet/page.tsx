@@ -574,11 +574,10 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
     if (removingRef.current) return;
     removingRef.current = true;
     const mine = genRef.current;
-    const targetId = node.id;
     setErr(null);
     try {
       const res = await del<{ ok: boolean; cleared_settings?: string[] }>(
-        `/fleet/nodes/${encodeURIComponent(targetId)}`,
+        `/fleet/nodes/${encodeURIComponent(node.id)}`,
       );
       if (!mountedRef.current || genRef.current !== mine) return;
       // Removing a config-seeded endpoint clears its Settings keys and retires

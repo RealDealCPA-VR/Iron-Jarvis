@@ -746,9 +746,9 @@ def test_a_window_learned_on_one_endpoint_is_never_used_for_another():
 def test_claude_clis_relay_never_hands_on_a_cut_call(closed):
     """Evidence for the report (not red-first: nothing changed here). A
     claude-cli answer cut inside a tool call's streamed input: the relay's
-    Capture either cannot parse the block it closes (a ValueError — the
-    relay's handler records it as a failure) or never sees it close
-    (``complete`` False) — `transport.assemble` then raises
+    Capture never marks the message ``complete`` whether the truncated block
+    closed (``cut_blocks`` recorded without tearing down the relay socket —
+    C20-B7) or never closed — `transport.assemble` then raises
     `upstream_failure`: the turn fails honestly; the half call is never
     run. (The CLI keeps its own output limit; the reply budget does not
     reach it.)"""
@@ -766,12 +766,10 @@ def test_claude_clis_relay_never_hands_on_a_cut_call(closed):
     ]
     data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
     capture = Capture()
+    capture.feed(data)
+    assert capture.complete is False
     if closed:
-        with pytest.raises(ValueError):
-            capture.feed(data)
-    else:
-        capture.feed(data)
-        assert capture.complete is False
+        assert capture.cut_blocks == [0]
 
 
 # --------------------------------------------------------------------------- #
