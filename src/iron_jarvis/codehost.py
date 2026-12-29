@@ -699,7 +699,10 @@ class Host:
                 conn.close()
                 return
             hello = first[0]
-            if not hmac.compare_digest(str(hello.get("token") or ""), self.token):
+            if not hmac.compare_digest(
+                str(hello.get("token") or "").encode("utf-8"),
+                str(self.token).encode("utf-8"),
+            ):
                 self.log("a connection without the token was refused")
                 conn.send({"t": "refused", "why": "token"})
                 conn.flush(1.0)

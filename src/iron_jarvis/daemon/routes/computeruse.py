@@ -20,6 +20,13 @@ def register(app: FastAPI, d) -> None:
         """The LIVE VIEW: the most recent browser screenshot (b64 + url + time),
         refreshed after every page-changing action — lets the dashboard show
         what the agent's browser sees in near-real-time."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
+            )
         screen = getattr(d.platform.computeruse, "last_screen", None)
         return {"screen": screen, "enabled": d.platform.computeruse.policy.enabled}
 

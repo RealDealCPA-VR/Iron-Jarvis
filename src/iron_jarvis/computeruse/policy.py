@@ -279,26 +279,40 @@ class ComputerUsePolicy:
         hay = " ".join(hay_parts).lower()
         field_type = str(field.get("type", "")).lower() if field else ""
 
-        # 1) Typing into a credential / payment / PII field. The real
-        # ``PlaywrightBrowser`` snapshot now carries the control's DOM ``type``
-        # and ``autocomplete``, so these branches fire even when the agent
-        # selected the field via a css selector with no credential keywords.
+        # 1) Typing, clicking, pressing keys, or choosing options on a credential /
+        # payment / OTP control (C15-C7). The real ``PlaywrightBrowser`` /
+        # extension snapshot carries the control's DOM ``type`` and
+        # ``autocomplete``, so these branches fire even when the visible label is
+        # neutral (e.g. "Month", "Verification", "Code").
         autocomplete_tokens = set(autocomplete.split())
-        if kind == "type":
+        if kind in ("type", "click", "screenshot_click"):
             if (
                 field_type in _PASSWORD_FIELD_TYPES
                 or autocomplete in _PASSWORD_AUTOCOMPLETE
                 or bool(autocomplete_tokens & (_PASSWORD_AUTOCOMPLETE | _OTP_AUTOCOMPLETE))
-                or any(w in hay for w in _PASSWORD_WORDS)
             ):
-                return {"sensitive": True, "reason": "typing into a password field"}
+                reason = (
+                    "typing into a password field"
+                    if kind == "type"
+                    else "interacting with a password or verification field"
+                )
+                return {"sensitive": True, "reason": reason}
             if (
                 field_type in _PAYMENT_FIELD_TYPES
                 or autocomplete in _PAYMENT_AUTOCOMPLETE
                 or bool(autocomplete_tokens & _PAYMENT_AUTOCOMPLETE)
                 or any(tok.startswith("cc-") for tok in autocomplete_tokens)
-                or any(w in hay for w in _PAYMENT_WORDS)
             ):
+                reason = (
+                    "typing payment/credit-card data"
+                    if kind == "type"
+                    else "interacting with a payment/credit-card field"
+                )
+                return {"sensitive": True, "reason": reason}
+        if kind == "type":
+            if any(w in hay for w in _PASSWORD_WORDS):
+                return {"sensitive": True, "reason": "typing into a password field"}
+            if any(w in hay for w in _PAYMENT_WORDS):
                 return {"sensitive": True, "reason": "typing payment/credit-card data"}
             if any(w in hay for w in _PII_WORDS):
                 return {"sensitive": True, "reason": "typing personal/PII data"}

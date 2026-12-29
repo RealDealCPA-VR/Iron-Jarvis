@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core._numpy import np  # one-thread BLAS (v1.333.0)
+from ..core.fs_policy import is_protected_path
 from .cache import DEFAULT_CACHE_FILENAME, FileTextCache
 
 #: Directory names pruned from every walk by default.
@@ -54,6 +55,7 @@ DEFAULT_IGNORE: frozenset[str] = frozenset(
         ".venv",
         "venv",
         ".ironjarvis",
+        ".iron-proxy",
         "__pycache__",
         ".next",
         "dist",
@@ -575,6 +577,8 @@ class FileSearchService:
         walk_roots = self.roots if roots is None else roots
         count = 0
         for root in walk_roots:
+            if is_protected_path(root):
+                continue
             if root.is_file():
                 try:
                     st = root.stat()
@@ -592,6 +596,8 @@ class FileSearchService:
             seen_link_dirs: set[str] = set()
             while stack:
                 cur_dir, under_link = stack.pop()
+                if is_protected_path(cur_dir):
+                    continue
                 try:
                     with os.scandir(cur_dir) as it:
                         dir_entries = list(it)
@@ -600,6 +606,8 @@ class FileSearchService:
                 sub_dirs: list[tuple[str, bool]] = []
                 for entry in dir_entries:
                     name = entry.name
+                    if is_protected_path(entry.path):
+                        continue
                     is_link = _is_link_or_junction(entry)
                     try:
                         is_dir = entry.is_dir(follow_symlinks=is_link)
@@ -615,7 +623,10 @@ class FileSearchService:
                             if target_root is None:
                                 continue
                             try:
-                                real_key = os.path.normcase(str(Path(entry.path).resolve()))
+                                resolved_dir = Path(entry.path).resolve()
+                                if is_protected_path(resolved_dir):
+                                    continue
+                                real_key = os.path.normcase(str(resolved_dir))
                             except OSError:
                                 continue
                             if real_key in seen_link_dirs:
@@ -631,6 +642,12 @@ class FileSearchService:
                         continue
                     if not is_file:
                         continue
+                    if is_link:
+                        try:
+                            if is_protected_path(Path(entry.path).resolve()):
+                                continue
+                        except OSError:
+                            continue
                     trusted = not is_link and not under_link
                     st = None
                     if trusted:
@@ -729,6 +746,9 @@ class FileSearchService:
             else self._resolve_under_roots(path, roots)
         )
         if resolved is None:
+            return None
+        # C15-C8: refuse protected paths BEFORE opening, extracting, or caching.
+        if is_protected_path(path) or is_protected_path(resolved):
             return None
         try:
             st = _stat if _stat is not None else resolved.stat()
@@ -955,6 +975,8 @@ class FileSearchService:
                         if notes is not None:
                             notes.timed_out = True
                         return results
+                    if is_protected_path(path):
+                        continue
                     root = self._root_for(path, eff_roots)
                     if root is None:
                         continue

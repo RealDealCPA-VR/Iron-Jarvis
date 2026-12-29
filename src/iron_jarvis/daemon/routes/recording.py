@@ -69,6 +69,13 @@ def register(app: FastAPI, d) -> None:
         """33-b: the transcript's lines with their times, for the panel that
         plays the recording (a pressed time lights its line). Masked, capped,
         and only while the file policy lets the app read the recording."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local files are opened and read directly on your PC only. Open this on your PC: Documents.",
+            )
         if not R.valid_recording_id(recording_id):
             raise HTTPException(status_code=404, detail="There is no such recording.")
         home = d.platform.config.home

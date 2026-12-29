@@ -1332,6 +1332,13 @@ def register(app: FastAPI, d) -> None:
         step cannot be kept (a password value, a page word that looks like an
         instruction, a name already used)."""
         from ...browser.recording import RecordingRefused, save_and_publish
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Recorded browser tasks are saved on your PC only. Open this on your PC: Browser.",
+            )
 
         try:
             saved = await save_and_publish(d.platform, body.model_dump(), replace=body.replace)

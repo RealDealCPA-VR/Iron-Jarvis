@@ -821,6 +821,15 @@ def build_platform(
     register_protected_root(config.home / "terminals-scrollback")
     register_protected_root(config.home / "terminals.json")
     register_protected_root(config.home / "trash")
+    # C15-C4: filesearch cache holds plaintext extracted text from previously
+    # searched documents, phone/ and phone_secure_address.json hold paired
+    # phone credentials/registry, and <home>/token.txt may hold the bearer token.
+    register_protected_root(config.home / "filesearch_cache.db")
+    register_protected_root(config.home / "filesearch_cache.db-wal")
+    register_protected_root(config.home / "filesearch_cache.db-shm")
+    register_protected_root(config.home / "phone")
+    register_protected_root(config.home / "phone_secure_address.json")
+    register_protected_root(config.home / "token.txt")
     register_protected_root(Path.home() / ".iron-proxy")
     _iron_proxy_dir_env = os.environ.get("IRON_PROXY_DATA_DIR", "").strip()
     if _iron_proxy_dir_env:

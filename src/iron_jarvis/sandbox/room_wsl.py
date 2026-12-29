@@ -1320,15 +1320,182 @@ def failure_words(exc: BaseException) -> str:
     import urllib.error  # noqa: PLC0415
 
     log.warning("the sealed room's setup stopped: %s", f"{exc.__class__.__name__}: {exc}"[:500])
-    if isinstance(exc, urllib.error.HTTPError):
+    exc_mod = getattr(type(exc), "__module__", "")
+    exc_name = type(exc).__name__
+    if isinstance(exc, urllib.error.HTTPError) or (
+        exc_mod.startswith("httpx") and "StatusError" in exc_name
+    ):
         return "Alpine Linux's download site did not send the file"
-    if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(getattr(exc, "reason", None), TimeoutError):
+    if (
+        isinstance(exc, (TimeoutError, socket.timeout))
+        or isinstance(getattr(exc, "reason", None), TimeoutError)
+        or (exc_mod.startswith("httpx") and "Timeout" in exc_name)
+    ):
         return "the connection stopped sending"
-    if isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror)):
+    if (
+        isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror))
+        or exc_mod.startswith("httpx")
+    ):
         return "the internet could not be reached"
     if isinstance(exc, OSError):
         return "a file could not be saved on this PC"
     return "something went wrong while setting it up"
+
+
+_MAX_DOWNLOAD_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _is_blocked_download_ip(ip: Any) -> bool:
+    import ipaddress  # noqa: PLC0415
+
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        if _is_blocked_download_ip(ip.ipv4_mapped):
+            return True
+    return (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _assert_safe_download_url(url: str) -> None:
+    """Validate an Alpine base-archive download URL (initial and every redirect
+    hop): HTTPS-only, no userinfo, no local/private/loopback/metadata hosts or
+    resolved IPs (C15-C10)."""
+    import ipaddress  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+    from urllib.parse import urlsplit  # noqa: PLC0415
+
+    from ..core.fs_policy import _is_loopback_or_unspecified_host, _parse_lenient_ipv4  # noqa: PLC0415
+
+    parts = urlsplit(str(url or "").strip())
+    if (parts.scheme or "").lower() != "https":
+        raise SetupRefused("the small Linux download address must use https")
+    if parts.username is not None or parts.password is not None:
+        raise SetupRefused("the small Linux download address must not carry a sign-in")
+    try:
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port or 443
+    except ValueError:
+        raise SetupRefused("the small Linux download address is invalid") from None
+    if not host:
+        raise SetupRefused("the small Linux download address has no host")
+    if (
+        host == "localhost"
+        or host.endswith((".localhost", ".local", ".internal", ".ipv6-literal.net"))
+        or _is_loopback_or_unspecified_host(host)
+    ):
+        raise SetupRefused("the small Linux download address must not point to this PC or private network")
+    lenient_v4 = _parse_lenient_ipv4(host)
+    if lenient_v4 is not None:
+        if _is_blocked_download_ip(lenient_v4):
+            raise SetupRefused("the small Linux download address must not point to this PC or private network")
+        return
+    try:
+        literal_ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if _is_blocked_download_ip(literal_ip):
+            raise SetupRefused("the small Linux download address must not point to this PC or private network")
+        return
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError):
+        raise SetupRefused("Alpine Linux's download host could not be resolved") from None
+    if not infos:
+        raise SetupRefused("Alpine Linux's download host could not be resolved")
+    for info in infos:
+        raw_ip = info[4][0]
+        try:
+            ip = ipaddress.ip_address(str(raw_ip).split("%", 1)[0])
+        except ValueError:
+            raise SetupRefused("Alpine Linux's download host resolved to an invalid address") from None
+        if _is_blocked_download_ip(ip):
+            raise SetupRefused("the small Linux download address must not point to this PC or private network")
+
+
+class _HttpxStreamReader:
+    """Thin context-manager adapter matching ``urlopen(...).read(CHUNK)`` over
+    a pooled-TLS ``core.http.client`` stream (C15-C10)."""
+
+    def __init__(self, client: Any, resp_cm: Any, resp: Any) -> None:
+        self._client = client
+        self._resp_cm = resp_cm
+        self._resp = resp
+        self._iter = resp.iter_bytes(chunk_size=DOWNLOAD_CHUNK)
+        self._buf = bytearray()
+
+    def __enter__(self) -> "_HttpxStreamReader":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        try:
+            self._resp_cm.__exit__(*exc)
+        finally:
+            self._client.close()
+        return False
+
+    def read(self, n: int = DOWNLOAD_CHUNK) -> bytes:
+        if n <= 0:
+            return b""
+        while len(self._buf) < n:
+            try:
+                chunk = next(self._iter)
+            except StopIteration:
+                break
+            if chunk:
+                self._buf.extend(chunk)
+        if not self._buf:
+            return b""
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+
+def _default_open(url: str, timeout: float) -> _HttpxStreamReader:
+    """Open an HTTPS sealed-room base download via ``core.http.client(trust_env=False)``
+    with validated HTTPS-only redirects (C15-C10)."""
+    from urllib.parse import urljoin  # noqa: PLC0415
+
+    from ..core import http as _http  # noqa: PLC0415
+
+    current = str(url or "").strip()
+    client = _http.client(timeout=timeout, trust_env=False, follow_redirects=False)
+    try:
+        for hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            _assert_safe_download_url(current)
+            resp_cm = client.stream("GET", current)
+            resp = resp_cm.__enter__()
+            resp_exited = False
+            try:
+                status = int(resp.status_code)
+                if status in _REDIRECT_STATUSES:
+                    loc = str(resp.headers.get("location") or "").strip()
+                    resp_cm.__exit__(None, None, None)
+                    resp_exited = True
+                    if not loc:
+                        raise SetupRefused("the download redirect had no destination")
+                    if hop >= _MAX_DOWNLOAD_REDIRECTS:
+                        raise SetupRefused("the download redirected too many times")
+                    current = urljoin(current, loc)
+                    continue
+                if status >= 400:
+                    resp.raise_for_status()
+                return _HttpxStreamReader(client, resp_cm, resp)
+            except BaseException:
+                if not resp_exited:
+                    resp_cm.__exit__(None, None, None)
+                raise
+        raise SetupRefused("the download redirected too many times")
+    except BaseException:
+        client.close()
+        raise
 
 
 def _hash_ok(path: Path, spec: dict[str, Any]) -> bool:
@@ -1350,11 +1517,9 @@ class Setup:
 
     def __init__(self, home: Any, *, opener: "Callable[..., Any] | None" = None,
                  machine: "str | None" = None) -> None:
-        import urllib.request
-
         self.home = Path(str(home))
         self.machine = machine
-        self._open = opener or (lambda url, timeout: urllib.request.urlopen(url, timeout=timeout))  # noqa: S310
+        self._open = opener or _default_open
         self._lock = threading.Lock()
         self._state = IDLE
         self._step = ""
@@ -1508,6 +1673,12 @@ class Setup:
                 raise SetupRefused("the small Linux that was downloaded did not match the one Alpine Linux "
                                    "published, so it was not kept")
             os.replace(part, target)
+        except SetupRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 — map HTTP/network errors without raw URLs
+            if getattr(type(exc), "__module__", "").startswith("httpx"):
+                raise SetupRefused(failure_words(exc)) from None
+            raise
         finally:
             try:
                 part.unlink()

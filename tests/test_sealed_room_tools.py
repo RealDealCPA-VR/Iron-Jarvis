@@ -336,10 +336,14 @@ def test_a_copy_that_is_or_holds_a_sign_in_is_never_put_in_a_room(no_sign_ins, m
         monkeypatch.setenv(name, str(ws))
         with pytest.raises(R.RoomRefused):
             R.check_workspace(ws, home)
-        # a folder BELOW a sign-in folder shows none of the files beside it
+        # C15-C5: a folder INSIDE a sign-in directory is also refused so
+        # subfolders like ~/.claude/projects or ~/.iron-proxy/vault never mount
+        # into a sealed room; a non-overlapping sibling still passes.
         monkeypatch.setenv(name, str(ws.parent))
-        assert R.check_workspace(ws, home)
+        with pytest.raises(R.RoomRefused):
+            R.check_workspace(ws, home)
         monkeypatch.setenv(name, str(no_sign_ins / name.lower()))
+        assert R.check_workspace(ws, home)
     # Iron Jarvis's own keys (its folder's ``secrets``)
     app_home = tmp_path / "app"
     app_home.mkdir()
@@ -569,8 +573,12 @@ def test_the_early_checks_read_the_sessions_copy_and_repository_not_only_its_fol
     # the repository IS the sign-in folder, then the copy IS one
     for where, what in ((repo, "its folder"), (wt, "its copy of the folder")):
         monkeypatch.setenv("CODEX_HOME", str(where))
-        # the subfolder alone is clean: only the places can catch it
-        assert R.sign_in_misfit(("its folder", str(sub))) == "", where
+        # C15-C5: a subfolder inside the sign-in folder is refused directly too,
+        # while a sibling outside it remains clean.
+        if where == repo:
+            assert "holds Codex's sign-in" in R.sign_in_misfit(("its folder", str(sub))), where
+        else:
+            assert R.sign_in_misfit(("its folder", str(sub))) == "", where
         with pytest.raises(SS.SealRefused) as refused:
             SS.folder_ready(platform, str(sub), places)
         assert refused.value.code == SS.CODE_NOT_AVAILABLE, where

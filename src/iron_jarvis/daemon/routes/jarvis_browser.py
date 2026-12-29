@@ -173,7 +173,13 @@ def register(app: FastAPI, d: Any) -> None:
     @app.post("/browser/jarvis/precheck")
     async def jarvis_browser_precheck(body: PrecheckBody) -> dict[str, Any]:
         from ...browser.replay import precheck
+        from ...phone.context import from_phone
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="A recorded task in the Jarvis browser is checked on your PC, where its window opens. Open this on your PC: Schedules.",
+            )
         return await precheck(d.platform, body.skill)
 
     @app.get("/browser/jarvis/replays/{schedule}")
@@ -220,6 +226,13 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.get("/browser/jarvis/view")
     async def jarvis_browser_view() -> dict[str, Any]:
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
+            )
         runtime = _jarvis(d)
         if runtime is None:
             return {"running": False, "window_open": False, "site": "", "taken_at": None, "picture": ""}

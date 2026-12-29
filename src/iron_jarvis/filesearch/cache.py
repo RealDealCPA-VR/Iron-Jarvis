@@ -35,6 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from ..core.fs_policy import is_protected_path
 from ..core.logging import get_logger
 
 log = get_logger("filesearch")
@@ -177,11 +178,30 @@ class FileTextCache:
 
     # -- L2 connection & session management ---------------------------------
 
+    def _harden_db_permissions(self) -> None:
+        """Enforce owner-only (0o600) permissions on POSIX for the SQLite cache
+        and its WAL/SHM sidecars (C15-C8)."""
+        if self._db_path is None or os.name == "nt":
+            return
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self._db_path}{suffix}")
+            try:
+                if p.exists():
+                    os.chmod(p, 0o600)
+            except OSError:
+                pass
+
     def _open_conn(self) -> sqlite3.Connection | None:
         if self._db_path is None:
             return None
         try:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt" and not self._db_path.exists():
+                try:
+                    fd = os.open(str(self._db_path), os.O_CREAT | os.O_RDWR, 0o600)
+                    os.close(fd)
+                except OSError:
+                    pass
             conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=2.0,
@@ -196,6 +216,7 @@ class FileTextCache:
                     if not self._schema_ready:
                         conn.executescript(_SCHEMA_SQL)
                         self._schema_ready = True
+            self._harden_db_permissions()
             return conn
         except sqlite3.Error as exc:
             log.debug("filesearch cache open failed (%s): %s", self._db_path, exc)
@@ -269,6 +290,7 @@ class FileTextCache:
         if getattr(self._tls, "in_tx", False):
             conn.execute("COMMIT")
             self._tls.in_tx = False
+            self._harden_db_permissions()
 
     @contextmanager
     def session(self) -> Iterator[None]:
@@ -353,6 +375,8 @@ class FileTextCache:
 
     def get(self, path: Path | str, mtime_ns: int, size: int) -> str | None:
         """Return cached text if ``(path, mtime_ns, size)`` matches, else ``None``."""
+        if is_protected_path(path):
+            return None
         key = normalize_path(path)
         hit = self._l1_get(key, mtime_ns, size)
         if hit is not None:
@@ -403,6 +427,8 @@ class FileTextCache:
 
     def put(self, path: Path | str, mtime_ns: int, size: int, text: str) -> None:
         """Store extracted/decoded text for ``(path, mtime_ns, size)``."""
+        if is_protected_path(path):
+            return
         key = normalize_path(path)
         self._l1_put(key, mtime_ns, size, text)
         if self._db_path is None:
@@ -432,6 +458,7 @@ class FileTextCache:
             )
             if owned:
                 self._prune_if_needed(conn)
+                self._harden_db_permissions()
             else:
                 self._tls.dirty = True
                 writes = int(getattr(self._tls, "writes", 0)) + 1
@@ -439,6 +466,8 @@ class FileTextCache:
                 if writes % _PRUNE_EVERY_WRITES == 0:
                     self._prune_if_needed(conn)
                     self._commit_session_tx(conn)
+                else:
+                    self._harden_db_permissions()
         except sqlite3.Error as exc:
             log.debug("filesearch cache write error for %s: %s", key, exc)
             if _looks_corrupt(exc):

@@ -459,11 +459,12 @@ def _classifier_action(
 ) -> Action:
     """The classifier's view of the call about to be made.
 
-    Shaped by tool, because ``classify`` reads the action KIND: only ``type``
-    runs the credential/payment/PII field arms, and only ``navigate`` consults
-    the domain allowlist. Getting the kind wrong is not a cosmetic error — a
-    ``type`` presented as a ``click`` would let a password reach a field with no
-    card shown.
+    Shaped by tool, because ``classify`` reads the action KIND: ``type`` runs
+    all credential/payment/PII field and keyword arms, ``click`` (including
+    ``press_key`` and ``desktop_choose``) enforces DOM ``type``/``autocomplete``
+    password/OTP/payment escalation (C15-C7), and ``navigate`` consults the
+    domain allowlist. Getting the kind wrong is not a cosmetic error — a
+    ``type`` presented as a ``click`` would skip typed-text keyword checks.
 
     The selector deliberately carries NO accessible name. The name travels
     separately as ``target_label`` so that

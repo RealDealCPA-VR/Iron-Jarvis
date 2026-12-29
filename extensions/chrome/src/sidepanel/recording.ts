@@ -71,7 +71,9 @@ export function stepWords(step: RecordedStepIn): string {
         ? `You type into ${elementWords(step.target)} yourself`
         : `Type into ${elementWords(step.target)}`;
     case "select":
-      return `Choose in ${elementWords(step.target)}`;
+      return step.sensitive
+        ? `You choose in ${elementWords(step.target)} yourself`
+        : `Choose in ${elementWords(step.target)}`;
     case "key":
       return step.target ? `Press ${step.key ?? ""} in ${elementWords(step.target)}` : `Press ${step.key ?? ""}`;
     case "file":
@@ -83,7 +85,7 @@ export function stepWords(step: RecordedStepIn): string {
 
 /** Whether a step carries a value the skill asks for (or a fixed text). */
 export function takesValue(step: RecordedStepIn): boolean {
-  return (step.kind === "type" && !step.sensitive) || step.kind === "select";
+  return !step.sensitive && (step.kind === "type" || step.kind === "select");
 }
 
 /** A value's name from the field's own name: "Customer name" -> "customer_name". */

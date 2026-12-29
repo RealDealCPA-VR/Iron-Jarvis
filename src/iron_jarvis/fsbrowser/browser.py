@@ -26,7 +26,7 @@ import string
 import threading
 import time
 from pathlib import Path
-from typing import TypedDict
+from typing import Callable, TypedDict
 
 #: Hard cap on entries returned for a single directory, so listing a folder
 #: with tens of thousands of children stays responsive.
@@ -282,11 +282,149 @@ def _is_hidden(entry: os.DirEntry) -> bool:
     return False
 
 
+#: Optional process-wide protected-path predicate (wired by ``routes/fsbrowse``
+#: to ``core.fs_policy.is_protected_path`` so ``fsbrowser`` stays stdlib-only
+#: in the dependency graph while enforcing registered protected roots; C15-C9).
+_PROTECTED_CHECKER: Callable[[str | Path], bool] | None = None
+
+#: Protected basenames never surfaced by directory/file listings anywhere (C15-C9).
+_PROTECTED_FILE_PREFIXES: tuple[str, ...] = (
+    ".secrets.key",
+    ".vault.key",
+    "ironjarvis.db",
+    "iron_jarvis.db",
+    "filesearch_cache.db",
+    "phone_secure_address.json",
+    "token.txt",
+)
+
+#: Protected segments always hidden anywhere on disk.
+_PROTECTED_ANYWHERE_DIRS: frozenset[str] = frozenset({".iron-proxy", ".ironjarvis"})
+
+#: Protected state children inside an Iron Jarvis state home (C15-C9).
+_PROTECTED_STATE_CHILDREN: frozenset[str] = frozenset({
+    "secrets",
+    "browser",
+    "jarvis-browser",
+    "undo",
+    "backups",
+    "terminals-mcp",
+    "hosted",
+    "phone",
+    "shell-logs",
+    "terminals-scrollback",
+    "trash",
+    "terminals.json",
+})
+
+#: Markers identifying a directory as an Iron Jarvis state home when ``fsbrowser``
+#: is invoked standalone without a daemon/registered protected-root checker.
+_STATE_HOME_MARKERS: tuple[str, ...] = (
+    "ironjarvis.db",
+    "iron_jarvis.db",
+    "filesearch_cache.db",
+    "phone_secure_address.json",
+    "token.txt",
+)
+
+
+def set_protected_checker(fn: Callable[[str | Path], bool] | None) -> None:
+    """Register the shared ``is_protected_path`` predicate (C15-C9)."""
+    global _PROTECTED_CHECKER
+    _PROTECTED_CHECKER = fn
+
+
+def _clean_leaf(name: str) -> str:
+    leaf = str(name or "")
+    if os.name == "nt":
+        if ":" in leaf:
+            leaf = leaf.split(":", 1)[0]
+        leaf = leaf.rstrip(". ")
+    return leaf.lower()
+
+
+def _looks_like_state_home(dir_path: Path) -> bool:
+    if _clean_leaf(dir_path.name) == ".ironjarvis":
+        return True
+    try:
+        for marker in _STATE_HOME_MARKERS:
+            if (dir_path / marker).exists():
+                return True
+        if (dir_path / "hosted" / "codehost.json").exists():
+            return True
+        if (dir_path / "phone" / "phones.json").exists():
+            return True
+        if (dir_path / "config.toml").exists() and (dir_path / "secrets").is_dir():
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _is_link_or_junction(entry: os.DirEntry) -> bool:
+    try:
+        if entry.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(entry.path):
+            return True
+        if os.name == "nt":
+            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _entry_is_protected(
+    entry_path: str | Path,
+    *,
+    in_state_home: bool = False,
+    checker: Callable[[str | Path], bool] | None = None,
+) -> bool:
+    fn = checker if checker is not None else _PROTECTED_CHECKER
+    if fn is not None:
+        try:
+            if fn(entry_path):
+                return True
+        except Exception:  # noqa: BLE001 — fail closed on predicate error
+            return True
+    p = Path(entry_path)
+    leaf = _clean_leaf(p.name)
+    if any(leaf.startswith(pref) for pref in _PROTECTED_FILE_PREFIXES):
+        return True
+    if leaf in _PROTECTED_ANYWHERE_DIRS:
+        return True
+    if in_state_home and leaf in _PROTECTED_STATE_CHILDREN:
+        return True
+    if leaf.startswith("iron-proxy.log") and _clean_leaf(p.parent.name) == "logs":
+        if _looks_like_state_home(p.parent.parent):
+            return True
+    # Walk ancestors so nested protected paths (e.g. symlink -> <state_home>/secrets/vault.enc)
+    # are refused even when fsbrowser is used standalone with checker=None (C15-C9).
+    # Note: only `.iron-proxy` is unconditionally blocked as an ancestor (never
+    # `.ironjarvis` itself, whose non-secret children like `logs/app.log` remain listable).
+    cur = p
+    for _ in range(32):
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur_leaf = _clean_leaf(cur.name)
+        if cur_leaf == ".iron-proxy":
+            return True
+        if cur_leaf in _PROTECTED_STATE_CHILDREN and _looks_like_state_home(parent):
+            return True
+        cur = parent
+    return False
+
+
 def list_dir(
     path: str | Path,
     *,
     show_hidden: bool = False,
     dirs_only: bool = False,
+    is_protected: Callable[[str | Path], bool] | None = None,
 ) -> dict:
     """List the immediate children of a single directory.
 
@@ -321,14 +459,28 @@ def list_dir(
         return {"path": str(p), "parent": parent_str, "entries": entries, "truncated": False}
 
     detect_deadline = time.monotonic() + _LIST_DIR_DETECT_BUDGET_S
+    in_state_home = _looks_like_state_home(p)
     with scanner:
         for entry in scanner:
             if len(entries) >= MAX_ENTRIES:
                 break
             if not show_hidden and _is_hidden(entry):
                 continue
+            if _entry_is_protected(entry.path, in_state_home=in_state_home, checker=is_protected):
+                continue
+            is_link = _is_link_or_junction(entry)
+            if is_link:
+                try:
+                    resolved_target = Path(entry.path).resolve()
+                    if _entry_is_protected(
+                        resolved_target,
+                        in_state_home=_looks_like_state_home(resolved_target.parent),
+                        checker=is_protected,
+                    ):
+                        continue
+                except OSError:
+                    continue
             try:
-                is_link = entry.is_symlink()
                 is_dir = entry.is_dir(follow_symlinks=is_link)
             except OSError:
                 continue
@@ -392,7 +544,7 @@ def list_dir(
 _WALK_SKIP_DIRS = frozenset({
     "node_modules", ".git", "__pycache__", ".venv", "venv", ".next", "dist",
     "build", ".turbo", ".cache", ".idea", ".vscode", "target", ".pytest_cache",
-    ".mypy_cache", ".gradle", "vendor", ".terraform",
+    ".mypy_cache", ".gradle", "vendor", ".terraform", ".iron-proxy", ".ironjarvis",
 })
 
 
@@ -410,7 +562,12 @@ _DEADLINE_EVERY = 512
 
 
 def list_files_recursive(
-    path: str, *, depth: int = 4, limit: int = 600, show_hidden: bool = False
+    path: str,
+    *,
+    depth: int = 4,
+    limit: int = 600,
+    show_hidden: bool = False,
+    is_protected: Callable[[str | Path], bool] | None = None,
 ) -> dict:
     """Every FILE under ``path`` (bounded), NEWEST FIRST — so files a CLI just
     created surface at the top. Walks at most ``depth`` levels, returns at most
@@ -469,6 +626,7 @@ def list_files_recursive(
             except OSError:
                 continue
             with it:
+                dir_is_state_home = _looks_like_state_home(Path(d))
                 for e in it:
                     if scanned >= budget:
                         cut = True
@@ -479,6 +637,10 @@ def list_files_recursive(
                         break
                     name = e.name
                     if not show_hidden and name.startswith("."):
+                        continue
+                    if _entry_is_protected(e.path, in_state_home=dir_is_state_home, checker=is_protected):
+                        continue
+                    if _is_link_or_junction(e):
                         continue
                     try:
                         if e.is_dir(follow_symlinks=False):

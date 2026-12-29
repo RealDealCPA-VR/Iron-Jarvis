@@ -52,40 +52,57 @@ OWN_KEYS = "Iron Jarvis's own keys"
 GITHUB = "the GitHub CLI's sign-in"
 
 
-#: H-39: ``\\?\C:\…`` and ``\\.\C:\…`` (this PC's own drive written the
-#: long way) and ``\\?\UNC\server\share`` (a share written the long way).
-_DEVICE_PREFIX = re.compile(r"^[\\/]{2}[?.][\\/](UNC[\\/])?", re.I)
+#: H-39 + C15-C5: ``\\?\C:\…``, ``\\.\C:\…``, ``\??\C:\…`` (this PC's own
+#: drive written the long way) and ``\\?\UNC\…``, ``\\.\UNC\…``, ``\??\UNC\…``.
+_DEVICE_PREFIX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](UNC[\\/])?", re.I)
 
 
 #: H-40 part B (the H-39 validator): this PC's own drive through its admin
-#: share, ``\\localhost\C$\…`` (also ``127.0.0.1``, ``::1`` and this PC's
-#: own name), is that drive.
+#: share, ``\\localhost\C$\…`` (also ``127.0.0.1``, ``::1``, lenient IPv4 /
+#: IPv6-literal forms, and this PC's own name), is that drive.
 _ADMIN_SHARE = re.compile(r"^[\\/]{2}([^\\/]+)[\\/]([A-Za-z])\$(?:[\\/]|$)")
 
 
 def _this_pc(host: str) -> bool:
-    low = host.strip("[]").lower()
-    own = str(os.environ.get("COMPUTERNAME") or "").lower()
-    return (low in ("localhost", "::1", "0--1.ipv6-literal.net") or bool(re.fullmatch(r"127(\.\d{1,3}){3}", low))
-            or bool(own and low in (own, own + ".")))
+    import socket
+
+    from ..core.fs_policy import _is_loopback_or_unspecified_host
+
+    low = host.strip().strip("[]").casefold().rstrip(".")
+    if not low:
+        return False
+    if _is_loopback_or_unspecified_host(low):
+        return True
+    own = str(os.environ.get("COMPUTERNAME") or "").strip().casefold().rstrip(".")
+    if own and low == own:
+        return True
+    try:
+        hn = socket.gethostname().strip().casefold().rstrip(".")
+        if hn and low == hn:
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def _plain(text: str) -> str:
     """A Windows path without its long-way prefix (H-39: one spelling of a
-    folder that ``realpath`` keeps as written), and this PC's admin share
-    as its drive (H-40), so it compares with the same folder written
-    plainly. Off Windows the text as written. PURE but for reading this
-    PC's name."""
+    folder that ``realpath`` keeps as written), without NTFS ADS/trailing dots,
+    and with this PC's admin share as its drive (H-40, C15-C5), so it compares
+    with the same folder written plainly. Off Windows the text as written. PURE
+    but for reading this PC's name."""
     if os.name != "nt":
         return text
+    from ..core.fs_policy import _sanitize_win_path_str
+
     m = _DEVICE_PREFIX.match(text)
     if m:
         rest = text[m.end():]
         text = "\\\\" + rest if m.group(1) else rest
     share = _ADMIN_SHARE.match(text)
     if share and _this_pc(share.group(1)):
-        return f"{share.group(2)}:\\" + text[share.end():]
-    return text
+        text = f"{share.group(2)}:\\" + text[share.end():]
+    return _sanitize_win_path_str(text)
 
 
 def _norm(p: Any) -> str:
@@ -95,16 +112,29 @@ def _norm(p: Any) -> str:
     return os.path.normcase(os.path.normpath(os.path.realpath(_plain(str(p)))))
 
 
+def _contains(outer: Any, inner: Any) -> bool:
+    """True when ``outer`` is ``inner`` or an ancestor directory of ``inner``."""
+    try:
+        if not str(outer or "").strip() or not str(inner or "").strip():
+            return False
+        a, b = _norm(outer), _norm(inner)
+    except (OSError, ValueError):
+        return False
+    return a == b or b.startswith(a.rstrip(os.sep) + os.sep)
+
+
 def is_or_holds(path: Any, place: Any) -> bool:
-    """Is ``path`` the place itself, or a folder above it? PURE but for
-    resolving links."""
+    """Is ``path`` the sign-in place itself, a folder above it, OR a subfolder
+    inside it (C15-C5)? PURE but for resolving links."""
     try:
         if not str(path or "").strip() or not str(place or "").strip():
             return False
         a, b = _norm(path), _norm(place)
     except (OSError, ValueError):
         return False
-    return a == b or b.startswith(a.rstrip(os.sep) + os.sep)
+    a_sep = a.rstrip(os.sep) + os.sep
+    b_sep = b.rstrip(os.sep) + os.sep
+    return a == b or b.startswith(a_sep) or a.startswith(b_sep)
 
 
 def _gh_dir() -> str:
@@ -177,7 +207,28 @@ def places(app_home: Any = None) -> "list[tuple[str, str]]":
         except Exception:  # noqa: BLE001
             home = ""
     if home:
-        out.append((OWN_KEYS, os.path.join(home, "secrets")))
+        for rel in (
+            "secrets",
+            "browser",
+            "jarvis-browser",
+            "hosted",
+            "phone",
+            "terminals-mcp",
+            "backups",
+            "undo",
+            "shell-logs",
+            "terminals-scrollback",
+            "trash",
+            "terminals.json",
+            "phone_secure_address.json",
+            "token.txt",
+            "ironjarvis.db",
+            "filesearch_cache.db",
+            os.path.join("logs", "iron-proxy.log"),
+        ):
+            out.append((OWN_KEYS, os.path.join(home, rel)))
+        parent_token = os.path.join(str(Path(home).parent), "token.txt")
+        out.append((OWN_KEYS, parent_token))
     return out
 
 
@@ -209,7 +260,7 @@ def in_system(dirs: "tuple[str, ...] | list[str]", app_home: Any = None) -> str:
     system folders it shows whole (``dirs``), or "". Never raises."""
     for name, place in places(app_home):
         for top in dirs:
-            if is_or_holds(top, place):
+            if _contains(top, place):
                 return IN_SYSTEM.format(sign_in=name[:1].upper() + name[1:], top=top)
     return ""
 

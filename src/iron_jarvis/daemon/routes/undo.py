@@ -758,9 +758,15 @@ def register(app: FastAPI, d) -> None:
     @app.get("/changes/{action_id}/before-after")
     async def change_before_after(action_id: str) -> dict[str, Any]:
         """One change's before and after, read on this PC (D-40.2)."""
+        from ...phone.context import from_phone
         from ...settings import records_day as RD
         from .settings import config_writer
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Before-and-after file details are read on your PC only. Open this on your PC: Settings.",
+            )
         writer = config_writer(d)
         out = await asyncio.to_thread(RD.before_after, d.platform, action_id, current_setting=writer.current)
         if out is None:

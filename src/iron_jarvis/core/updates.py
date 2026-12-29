@@ -71,9 +71,15 @@ def _subprocess_runner(cmd: list[str], cwd: Path) -> RunResult:
                     [_escape_cmd_command(resolved), *(_escape_cmd_argument(a) for a in argv[1:])]
                 )
                 argv = f'"{comspec}" /d /s /c "{line}"'
+        # C15-C12: scrub IRONJARVIS_*, IRON_PROXY_*, vendor keys, and secret-shaped
+        # variables from update child processes (git/uv/pnpm/pytest) using the
+        # single Build environment sanitizer while keeping PATH/HOME/TEMP/SSH/GCM.
+        from ..harness.command_env import command_env
+
+        child_env = command_env("deny", "build:_updates")
         # `procs.run` (v1.333.0): a timeout kills the whole tree (pnpm and uv
         # start children) and the drain after it is bounded.
-        res = procs.run(argv, cwd=cwd, timeout=900).check_timeout()
+        res = procs.run(argv, cwd=cwd, env=child_env, timeout=900).check_timeout()
         return RunResult(res.returncode, procs.text(res.stdout), procs.text(res.stderr))
     except FileNotFoundError as exc:  # e.g. git / uv / pnpm not on PATH
         return RunResult(127, "", str(exc))
