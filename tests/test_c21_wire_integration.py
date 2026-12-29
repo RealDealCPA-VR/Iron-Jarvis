@@ -1029,6 +1029,16 @@ def test_c21_wire_ssrf_path_archive_and_browser_approval_seam(
     # --- 2D. browser/{protocol,tools} + computeruse/{harness,tools,policy} + core/promptguard (21C) ---
     for bad_browser_url in (
         "ms-settings:about",
+        "ms-settings:1234",
+        "tel:911",
+        "sms:12345",
+        "callto:555",
+        "sip:1234",
+        "facetime:12345",
+        "mailto:1234",
+        "evil:80",
+        "localhost:0",
+        "localhost:03000",
         "vscode://file/c:/test.txt",
         "file:///etc/passwd",
         "chrome-untrusted://terminal",
@@ -1039,6 +1049,10 @@ def test_c21_wire_ssrf_path_archive_and_browser_approval_seam(
             bp.navigate_params(bad_browser_url, tab_id=1)
         assert be.value.code == BrowserErrorCode.UNSUPPORTED_PAGE
     assert bp.unsupported_page_scheme("https://example.com/ok") == ""
+    assert bp.unsupported_page_scheme("localhost:3000") == ""
+    assert bp.unsupported_page_scheme("localhost:8788") == ""
+    assert bp.local_page_kind("localhost:3000") == "loopback"
+    assert bp.own_app_page("localhost:8788", {8787, 8788}) is True
 
     plan = ActionTarget(
         tab={"tab_id": 7, "url": "https://bank.example/transfer", "title": "Bank"},
