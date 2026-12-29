@@ -91,8 +91,36 @@ _METADATA_HOSTNAMES = frozenset({
     "fd00:ec2::254",
 })
 _IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
 _THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
 _CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _ip_candidates(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Return *ip* plus any embedded IPv4 address carried in IPv6-transition
+    formats (mapped, 6to4, Teredo, IPv4-compatible ``::/96``, SIIT
+    ``::ffff:0:0/96``, NAT64 ``64:ff9b::/96``)."""
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return candidates
 
 
 def _is_noncanonical_ipv4(host: str) -> bool:
@@ -138,13 +166,23 @@ def _is_allowed_integration_secret(iid: str, name: Any, stored_secret: str = "")
 
 
 def _is_always_blocked_host(host: str) -> bool:
-    """True for cloud metadata, link-local, unspecified, multicast, or
-    non-canonical IPv4 hosts blocked even when ``allow_internal=True``."""
+    """True for cloud metadata, link-local, unspecified, multicast,
+    Windows ``.ipv6-literal.net``, or non-canonical IPv4 hosts blocked even
+    when ``allow_internal=True``."""
     h = host.strip().rstrip(".").lower()
     if not h:
         return True
-    if h in _METADATA_HOSTNAMES or h.endswith(
-        (".metadata.google.internal", ".metadata.goog", ".metadata.azure.internal")
+    if (
+        h in _METADATA_HOSTNAMES
+        or h == "ipv6-literal.net"
+        or h.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
     ):
         return True
     if _is_noncanonical_ipv4(h):
@@ -154,10 +192,7 @@ def _is_always_blocked_host(host: str) -> bool:
         ip = ipaddress.ip_address(bare)
     except ValueError:
         return False
-    candidates = [ip]
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        candidates.append(ip.ipv4_mapped)
-    for cand in candidates:
+    for cand in _ip_candidates(ip):
         if (
             cand.is_link_local
             or cand.is_multicast
@@ -185,6 +220,8 @@ def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str
         return INTEGRATION_URL_INVALID
     if (parts.scheme or "").lower() not in ("http", "https") or not host:
         return INTEGRATION_URL_INVALID
+    if parts.username is not None or parts.password is not None or "@" in (parts.netloc or ""):
+        return INTEGRATION_URL_INVALID
     h = host.strip().rstrip(".").lower()
     if _is_always_blocked_host(h):
         return INTEGRATION_URL_BLOCKED
@@ -197,10 +234,7 @@ def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str
         ip = ipaddress.ip_address(bare)
     except ValueError:
         return ""
-    candidates = [ip]
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        candidates.append(ip.ipv4_mapped)
-    for cand in candidates:
+    for cand in _ip_candidates(ip):
         if (
             not cand.is_global
             or cand.is_private
@@ -424,6 +458,15 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         if d.platform.integrations.get_spec(iid) is None:
             raise HTTPException(status_code=404, detail="unknown integration")
         stored = d.platform.integrations.stored_config(iid) or {}
+        stored_auth_secret = stored.get("auth_secret")
+        if stored_auth_secret is not None and (
+            not isinstance(stored_auth_secret, str)
+            or (
+                stored_auth_secret.strip()
+                and not _is_allowed_integration_secret(iid, stored_auth_secret)
+            )
+        ):
+            return {"ok": False, "detail": AUTH_SECRET_NOT_ALLOWED}
         if stored.get("base_url"):
             url_problem = _integration_base_url_problem(
                 stored.get("base_url"), allow_internal=bool(stored.get("allow_internal"))

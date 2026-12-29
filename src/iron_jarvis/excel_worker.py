@@ -193,7 +193,7 @@ def reaches_out(text: Any) -> str:
     # it may itself be a link. A function may also carry the prefix a file
     # stores it under (_xlfn.WEBSERVICE), which Excel reads as the function.
     bare = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", lambda m: m.group(0) if m.group(0)[0] == "'" else '""', s)
-    bare = re.sub(r"(?i)(?:_xlfn\.|_xlws\.|_xll\.|_xlpm\.)+", "", bare)
+    bare = re.sub(r"(?i)(?:_xlfn\.|_xlws\.|_xll\.|_xlpm\.|_xludf\.)+", "", bare)
     m = _OUTSIDE_FUNCS.search(bare)
     if m:
         return f"{m.group(1).upper()}() makes Excel call outside the workbook"

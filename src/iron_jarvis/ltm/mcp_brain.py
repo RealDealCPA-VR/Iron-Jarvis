@@ -851,7 +851,7 @@ class McpBrainConnector(LTMConnector):
             verdict_lo = box_lo.get("verdict")
             if verdict_lo is None:
                 return self._unknown(
-                    f"could not check in time (waited {budget:g}s) — the server may "
+                    f"could not check in time (waited {budget:g}s): the server may "
                     "be slow or unreachable, so its availability is unknown"
                 )
             return verdict_lo

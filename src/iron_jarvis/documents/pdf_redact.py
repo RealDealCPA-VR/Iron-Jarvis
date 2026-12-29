@@ -2730,7 +2730,7 @@ def _iter_resource_properties(pdf: Any):
             return None
 
     for page in pdf.pages:
-        cur: Any = page
+        cur: Any = getattr(page, "obj", page)
         hop = 0
         seen_parents: set[tuple[int, int]] = set()
         while isinstance(cur, Dictionary) and hop <= _MAX_DEPTH:

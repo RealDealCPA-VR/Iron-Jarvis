@@ -1067,6 +1067,12 @@ def _ole2_embedded_texts(
                         _state=p_state,
                     )
                 )
+            elif not speculative and len(payload) > 2_000_000:
+                if p_state is not None:
+                    p_state["truncated"] = True
+                if not for_scan:
+                    out.append(payload.decode("utf-8", errors="ignore"))
+                    out.append(payload.decode("utf-16-le", errors="ignore"))
             elif len(payload) <= 2_000_000 and b"\x00" not in payload:
                 out.append(payload.decode("utf-8", errors="replace"))
             elif payload[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -1081,7 +1087,7 @@ def _ole2_embedded_texts(
             elif not for_scan and not speculative:
                 out.append(payload.decode("utf-8", errors="ignore"))
                 out.append(payload.decode("utf-16-le", errors="ignore"))
-            elif for_scan and not speculative and len(payload) <= 2_000_000:
+            elif for_scan and not speculative:
                 out.extend(_extract_binary_runs(payload))
     return out
 #: Standard OOXML / OPC / XML namespaces whose structural attributes are not custom data.
@@ -1268,11 +1274,19 @@ def _embedded_zip_scan_texts(
                         )
                     )
                 elif (
+                    (_is_binary_container_path(low) or _is_embedded(low))
+                    and len(part_data) > 2_000_000
+                ):
+                    if _state is not None:
+                        _state["truncated"] = True
+                elif (
                     not _is_picture(low)
                     and len(part_data) <= 2_000_000
                     and b"\x00" not in part_data
                 ):
                     out.append(part_data.decode("utf-8", errors="replace"))
+                elif _is_binary_container_path(low) and len(part_data) <= 2_000_000:
+                    out.extend(_extract_binary_runs(part_data))
     except zipfile.BadZipFile:
         # Fake b"PK" plain-text file (not a real ZIP): decode as text so
         # scan_document() and auto redact_file() still catch PII inside it.
@@ -1333,7 +1347,9 @@ def _is_binary_container_path(name: str) -> bool:
     )
 
 
-def _non_xml_part_scan_texts(name: str, data: bytes) -> list[str]:
+def _non_xml_part_scan_texts(
+    name: str, data: bytes, *, _state: dict[str, bool] | None = None
+) -> list[str]:
     """Extract scannable text from non-XML Office parts: ``*/embeddings/*``,
     ``*/activeX/*.bin``, ``*/vbaProject*.bin``, ``*/printerSettings/*.bin``,
     or ANY non-XML part whose leading magic bytes match OLE2, ZIP, or PDF
@@ -1347,15 +1363,21 @@ def _non_xml_part_scan_texts(name: str, data: bytes) -> list[str]:
         try:
             from . import pdf_redact as _pdf_redact
 
-            return _pdf_redact._pdf_bytes_texts(data, for_scan=True)
+            return _pdf_redact._pdf_bytes_texts(data, for_scan=True, _state=_state)
         except Exception:  # noqa: BLE001
+            if _state is not None:
+                _state["truncated"] = True
             return []
     if data[:4] in _ZIP_LOCAL_MAGICS or (is_emb and data[:2] == b"PK"):
-        return _embedded_zip_scan_texts(data)
+        return _embedded_zip_scan_texts(data, _state=_state)
     if data[:8] == _OLE2_MAGIC:
-        return _ole2_embedded_texts(data, for_scan=True)
+        return _ole2_embedded_texts(data, for_scan=True, _state=_state)
     if is_emb or is_bin:
-        if len(data) <= 2_000_000 and b"\x00" not in data:
+        if len(data) > 2_000_000:
+            if _state is not None:
+                _state["truncated"] = True
+            return []
+        if b"\x00" not in data:
             return [data.decode("utf-8", errors="replace")]
         if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
             try:
@@ -1366,7 +1388,7 @@ def _non_xml_part_scan_texts(name: str, data: bytes) -> list[str]:
                 pass
         if _looks_like_utf16le_text(data):
             return [data.decode("utf-16-le", errors="replace")]
-        if is_bin and len(data) <= 2_000_000:
+        if is_bin:
             return _extract_binary_runs(data)
     return []
 
@@ -2240,6 +2262,8 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
                     state["truncated"] = True
                 if state["truncated"]:
                     truncated_parts.append(name)
+            elif (_is_binary_container_path(low) or _is_embedded(low)) and len(data) > 2_000_000:
+                truncated_parts.append(name)
     return truncated_parts
 
 

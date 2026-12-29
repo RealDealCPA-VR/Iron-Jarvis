@@ -176,9 +176,15 @@ def title_of(chart: "dict[str, Any]") -> str:
 
 
 def _fmt(v: float) -> str:
-    if float(v).is_integer():
-        return f"{int(v):,}"
-    return f"{v:,.4f}".rstrip("0").rstrip(".")
+    fv = float(v)
+    if not math.isfinite(fv):
+        return "0"
+    av = abs(fv)
+    if av >= 1e12 or (0 < av < 1e-4):
+        return f"{fv:.4g}"
+    if fv.is_integer():
+        return f"{int(fv):,}"
+    return f"{fv:,.4f}".rstrip("0").rstrip(".")
 
 
 def chart_compare(path: "str | Path") -> "tuple[list[str], str]":
@@ -348,9 +354,10 @@ def render_png(chart: "dict[str, Any]", width: int = 1200, height: int = 720) ->
     ticks = nice_ticks(lo, hi, 5)
     t0, t1 = ticks[0], ticks[-1]
     tick_words = [_fmt(t) for t in ticks]
-    left = 24 + max(draw.textlength(w, font=small) for w in tick_words)
     right = width - 32
-    plot_w = right - left
+    max_left = max(48.0, right - 120.0)
+    left = min(24 + max(draw.textlength(w, font=small) for w in tick_words), max_left)
+    plot_w = max(1.0, right - left)
 
     def y(v: float) -> float:
         return bottom - (v - t0) / ((t1 - t0) or 1) * (bottom - top)
@@ -394,7 +401,9 @@ def render_png(chart: "dict[str, Any]", width: int = 1200, height: int = 720) ->
                 for i, v in enumerate(s["values"]):
                     x0 = left + i * slot + (slot - inner) / 2 + j * bw
                     yv = y(v)
-                    draw.rectangle([x0 + 1, min(base, yv), x0 + bw - 1, max(base, yv)], fill=col)
+                    bx0 = x0 + 1
+                    bx1 = max(bx0, x0 + bw - 1)
+                    draw.rectangle([bx0, min(base, yv), bx1, max(base, yv)], fill=col)
         if kind == "stacked":
             inner = slot * 0.6
             for i in range(n):
@@ -440,6 +449,8 @@ def render_png(chart: "dict[str, Any]", width: int = 1200, height: int = 720) ->
 def _pie(draw: Any, c: "dict[str, Any]", top: int, bottom: int, width: int, font: Any) -> None:
     vals = c["series"][0]["values"]
     total = float(sum(vals))
+    if not math.isfinite(total) or total <= 0:
+        return
     r = min((bottom - top) / 2, width * 0.22)
     cx, cy = 40 + r, top + (bottom - top) / 2
     angle = -90.0

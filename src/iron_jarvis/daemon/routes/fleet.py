@@ -571,15 +571,25 @@ def _is_noncanonical_ipv4(host: str) -> bool:
 
 def _is_metadata_or_link_local_host(host: str) -> bool:
     """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
-    ``fe80::/10``), ``fd00:ec2::254``, unspecified/multicast, or non-canonical
-    IPv4 literals (C15-B4)."""
+    ``fe80::/10``), ``fd00:ec2::254``, Windows ``.ipv6-literal.net``,
+    IPv6-transition encodings of link-local/IMDS/unspecified IPv4,
+    unspecified/multicast, or non-canonical IPv4 literals (C15-B4)."""
     import ipaddress
 
     h = (host or "").strip().rstrip(".").lower()
     if not h:
         return True
-    if h in _FLEET_METADATA_HOSTS or h.endswith(
-        (".metadata.google.internal", ".metadata.goog", ".metadata.azure.internal")
+    if (
+        h in _FLEET_METADATA_HOSTS
+        or h == "ipv6-literal.net"
+        or h.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
     ):
         return True
     if _is_noncanonical_ipv4(h):
@@ -590,10 +600,26 @@ def _is_metadata_or_link_local_host(host: str) -> bool:
     except ValueError:
         return False
     imds_v6 = ipaddress.IPv6Address("fd00:ec2::254")
+    unspec_v6 = ipaddress.IPv6Address("::")
+    loopback_v6 = ipaddress.IPv6Address("::1")
+    ipv4_compat = ipaddress.IPv6Network("::/96")
+    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
+    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
     this_net = ipaddress.IPv4Network("0.0.0.0/8")
-    candidates = [ip]
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        candidates.append(ip.ipv4_mapped)
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
+            or ip in siit_net
+            or ip in nat64_wk
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     for cand in candidates:
         if (
             cand.is_link_local
