@@ -1644,10 +1644,13 @@ const FORBIDDEN_API_HEADERS_C19 = /* @__PURE__ */ new Set([
   "upgrade",
   "x-forwarded-for",
   "x-forwarded-host",
-  "x-forwarded-proto"
+  "x-forwarded-proto",
+  "__proto__",
+  "constructor",
+  "prototype"
 ]);
 function sanitizeApiHeadersC19(rawHeaders, { strict = false } = {}) {
-  const cleanHeaders = {};
+  const cleanHeaders = Object.create(null);
   if (!rawHeaders || typeof rawHeaders !== "object" || Array.isArray(rawHeaders)) {
     if (strict) {
       throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.headers` must be an object of strings.");
@@ -1673,7 +1676,7 @@ function sanitizeApiHeadersC19(rawHeaders, { strict = false } = {}) {
       }
       continue;
     }
-    if (/[\r\n\0]/.test(v) || v.length > 4096) {
+    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(v) || v.length > 4096) {
       if (strict) {
         throw new IronProxyError("INVALID_REQUEST", `Header "${k}" contains disallowed characters or exceeds max length.`);
       }
@@ -7306,7 +7309,7 @@ function shQuote(v) {
   return `'${v.replace(/'/g, `'\\''`)}'`;
 }
 function psQuote(v) {
-  return `'${v.replace(/'/g, "''")}'`;
+  return `'${v.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`;
 }
 function cmdEnvLineC19(k, v) {
   if (!VALID_CLI_ENV_KEY_RE_C19.test(k) || typeof v !== "string" || /["\r\n\0%!]/.test(v)) return null;

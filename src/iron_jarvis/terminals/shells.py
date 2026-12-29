@@ -176,13 +176,18 @@ def _windows_powershell_argv() -> list[str]:
     return argv
 
 
-def _is_execution_policy_flag(token: str) -> bool:
-    """True for ``-ExecutionPolicy`` and PowerShell's unambiguous aliases/prefixes
-    (``-ep``, ``-ex``, ``-exec``, ...; case-insensitive; C19-C15)."""
+def _split_execution_policy_flag(token: str) -> tuple[bool, str | None]:
+    """Return ``(is_ep_flag, inline_value_or_None)`` for PowerShell
+    ``-ExecutionPolicy`` / ``/ExecutionPolicy`` / ``-ep`` / ``/ep`` and
+    unambiguous prefixes, including ``:value`` syntax (C19-C15)."""
     low = token.lower()
-    if low == "-ep":
-        return True
-    return len(low) >= 3 and "-executionpolicy".startswith(low)
+    if low.startswith("/"):
+        low = "-" + low[1:]
+    flag_part, sep, inline_val = low.partition(":")
+    is_flag = flag_part == "-ep" or (len(flag_part) >= 3 and "-executionpolicy".startswith(flag_part))
+    if not is_flag:
+        return False, None
+    return True, (inline_val if sep else None)
 
 
 def restored_argv(name: str | None, argv: list[str]) -> list[str]:
@@ -194,11 +199,12 @@ def restored_argv(name: str | None, argv: list[str]) -> list[str]:
       RemoteSigned``) the policy flag is decided by today's rule
       (:func:`script_policy_unset`), as for a new terminal.
     - Any restored ``powershell`` argv carrying ``-ExecutionPolicy RemoteSigned``
-      (in any casing, alongside benign flags such as ``-NoProfile``) has that
-      ``-ExecutionPolicy RemoteSigned`` pair stripped whenever a script policy
-      is explicitly set on this PC (``not script_policy_unset()``), so tampered
-      or older ``terminals.json`` entries can never override a CurrentUser /
-      LocalMachine / ``PSExecutionPolicyPreference`` policy.
+      (in any casing, slash prefix, ``:RemoteSigned`` syntax, or alongside
+      benign flags such as ``-NoProfile``) has that ``RemoteSigned`` policy
+      flag stripped whenever a script policy is explicitly set on this PC
+      (``not script_policy_unset()``), so tampered or older ``terminals.json``
+      entries can never override a CurrentUser / LocalMachine /
+      ``PSExecutionPolicyPreference`` policy.
     - Other explicit saved flags (such as ``-NoLogo -NoProfile`` without a
       policy flag, or stricter ``-ExecutionPolicy AllSigned``) stay intact."""
     saved = list(argv)
@@ -208,15 +214,23 @@ def restored_argv(name: str | None, argv: list[str]) -> list[str]:
     exe = saved[0]
     flags = saved[1:]
 
-    # Parse flags case-insensitively to recognise canonical Iron Jarvis argvs
-    # and strip permissive RemoteSigned flags when a policy is set.
+    # Parse flags case-insensitively (handling `-` and `/` prefixes and `:val` syntax).
     other_flags: list[str] = []
     has_remotesigned = False
     has_other_policy = False
     i = 0
     while i < len(flags):
         tok = flags[i]
-        if _is_execution_policy_flag(tok) and i + 1 < len(flags):
+        is_ep, inline_val = _split_execution_policy_flag(tok)
+        if is_ep and inline_val is not None:
+            if inline_val == NEW_TERMINAL_POLICY.lower():
+                has_remotesigned = True
+            else:
+                has_other_policy = True
+                other_flags.append(tok)
+            i += 1
+            continue
+        if is_ep and i + 1 < len(flags):
             val = flags[i + 1]
             if val.lower() == NEW_TERMINAL_POLICY.lower():
                 has_remotesigned = True

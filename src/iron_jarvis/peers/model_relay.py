@@ -487,7 +487,8 @@ _RELAY_INLINE_MEDIA_META_KEYS = frozenset({
     "filename",
 })
 _RELAY_ANY_SCHEME_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.\-]*):", re.IGNORECASE)
-_RELAY_LOCAL_OR_UNC_PATH_RE = re.compile(r"^\s*(?:\\\\|//|[A-Za-z]:[\\/]|/)")
+_RELAY_LOCAL_OR_UNC_PATH_RE = re.compile(r"^\s*(?:[\\/]|[A-Za-z]:[\\/])")
+_RELAY_CTL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RELAY_BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _RELAY_MAX_PART_DEPTH = 16
 _RELAY_REMOTE_REF_MSG = (
@@ -498,6 +499,8 @@ _RELAY_REMOTE_REF_MSG = (
 def _is_strict_base64_media(value: str) -> bool:
     """True only for raw base64 payloads (such as Ollama ``images: [...]``),
     never local/UNC paths, relative filenames, or URI schemes (C19-C12)."""
+    if _RELAY_CTL_RE.search(value):
+        return False
     s = value.strip()
     if len(s) < 8 or len(s) % 4 != 0:
         return False
@@ -515,6 +518,8 @@ def _is_strict_base64_media(value: str) -> bool:
 
 
 def _is_safe_inline_media_str(value: str) -> bool:
+    if _RELAY_CTL_RE.search(value):
+        return False
     s = value.strip()
     if not s:
         return True
@@ -524,8 +529,11 @@ def _is_safe_inline_media_str(value: str) -> bool:
 
 
 def _is_forbidden_ref_str(value: str) -> bool:
-    """True when *value* looks like any non-``data:`` URI scheme, UNC share,
-    Windows drive path, or POSIX root path (except valid JPEG base64)."""
+    """True when *value* carries ASCII control characters or looks like any
+    non-``data:`` URI scheme, UNC/NT share, Windows drive path, or root path
+    (except valid JPEG base64)."""
+    if _RELAY_CTL_RE.search(value):
+        return True
     s = value.lstrip()
     if not s:
         return False
@@ -559,6 +567,8 @@ def _check_inline_media_value(obj: Any, *, depth: int = 0) -> None:
             if key_low in _RELAY_INLINE_MEDIA_META_KEYS and isinstance(v, str):
                 if _is_forbidden_ref_str(v):
                     raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+                if key_low in ("filename", "name") and ("/" in v or "\\" in v or ".." in v):
+                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
                 continue
             _check_inline_media_value(v, depth=depth + 1)
 
@@ -569,6 +579,8 @@ def _check_url_key_value(obj: Any, *, depth: int = 0) -> None:
     if depth > _RELAY_MAX_PART_DEPTH:
         raise BodyRefused(_RELAY_REMOTE_REF_MSG)
     if isinstance(obj, str):
+        if _RELAY_CTL_RE.search(obj):
+            raise BodyRefused(_RELAY_REMOTE_REF_MSG)
         stripped = obj.lstrip()
         if stripped and not stripped.lower().startswith("data:"):
             raise BodyRefused(_RELAY_REMOTE_REF_MSG)

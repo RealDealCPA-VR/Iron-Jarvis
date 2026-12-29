@@ -302,6 +302,7 @@ test("C19-C1: iron-proxy.mjs stays pure LF, blocks hijack CLI env keys and bad k
       "FOO=1; echo INJECTED #": "x",
       BAR: 'a"&echo CMD_INJ&rem ',
       NL_VAR: "a\necho PWN",
+      PS_UNICODE_Q: "safe\u2018\u2019\u201a\u201b; Write-Output PS51_PWNED #",
     };
     fs.writeFileSync(profilesPath, JSON.stringify(db, null, 2), "utf8");
 
@@ -324,6 +325,37 @@ test("C19-C1: iron-proxy.mjs stays pure LF, blocks hijack CLI env keys and bad k
       if (sh === "cmd") {
         assert.equal(res.stdout.includes("CMD_INJ"), false, `cmd quote-breakout leaked: ${res.stdout}`);
       }
+      if (sh === "powershell") {
+        assert.ok(
+          res.stdout.includes("\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b"),
+          `psQuote must double all 4 Unicode single-quote chars: ${res.stdout}`
+        );
+        if (process.platform === "win32") {
+          const psScript = `${res.stdout}\nWrite-Output ('PS_LEN=' + $env:PS_UNICODE_Q.Length)\n`;
+          const enc = Buffer.from(psScript, "utf16le").toString("base64");
+          const psRes = spawnSync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+            { encoding: "utf8", timeout: 15000 }
+          );
+          assert.equal(psRes.status, 0, `live PowerShell eval failed: ${psRes.stderr}`);
+          assert.equal(
+            psRes.stdout.includes("PS51_PWNED"),
+            false,
+            `PowerShell Unicode single-quote breakout executed: ${psRes.stdout}`
+          );
+          assert.ok(
+            psRes.stdout.includes("PS_LEN=35"),
+            `PowerShell env var did not preserve exact literal value: ${psRes.stdout}`
+          );
+        }
+      }
+    }
+
+    // Unit-check psQuote directly across ASCII + all 4 Unicode single-quote chars.
+    const psCtx = evalInContext(liftFunction(PROXY_SRC, "function psQuote("));
+    for (const q of ["'", "\u2018", "\u2019", "\u201a", "\u201b"]) {
+      assert.equal(psCtx.psQuote(`a${q}b`), `'a${q}${q}b'`);
     }
   } finally {
     if (proc) await stopChild(proc.child);
@@ -385,6 +417,11 @@ test("C19-C2: iron-proxy.mjs blocks auth-overwriting and CRLF/hop-by-hop apiKey.
       { "bad space": "1" },
       { "x-good": "val\r\nX-Split: 1" },
       { "x-good": "val\0nul" },
+      { "x-good": "val\x0bvtab" },
+      { "x-good": "val\x1besc" },
+      { "x-good": "val\x7fdel" },
+      { constructor: "evil" },
+      { prototype: "evil" },
       { "x-good": "a".repeat(4097) },
     ];
 
@@ -402,6 +439,15 @@ test("C19-C2: iron-proxy.mjs blocks auth-overwriting and CRLF/hop-by-hop apiKey.
       });
       assert.equal(r.status, 400, `POST /iron/profiles must reject headers ${JSON.stringify(hdrs)}, got ${r.status}: ${r.text}`);
     }
+
+    // Raw JSON with own `"__proto__"` header key must also be rejected with 400.
+    const rProto = await rawRequest(proc.port, {
+      method: "POST",
+      reqPath: "/iron/profiles",
+      headers: authHeaders,
+      body: '{"lane":"api-key","provider":"anthropic","title":"Proto Header","apiKey":{"headers":{"__proto__":"evil"}}}',
+    });
+    assert.equal(rProto.status, 400, `POST /iron/profiles must reject __proto__ header: ${rProto.text}`);
 
     // Benign custom header is accepted on POST and PATCH.
     const realPlaceholder = "c19-real-auth-placeholder-token";
@@ -476,14 +522,22 @@ test("C19-C2: iron-proxy.mjs blocks auth-overwriting and CRLF/hop-by-hop apiKey.
       liftFunction(PROXY_SRC, "function sanitizeApiHeadersC19("),
     ].join("\n");
     const hCtx = evalInContext(hdrCode);
-    const cleaned = hCtx.sanitizeApiHeadersC19({
-      "x-api-key": "evil",
-      "x-goog-api-key": "evil",
-      authorization: "Bearer evil",
-      host: "evil.example",
-      "x-safe": "ok",
-    });
-    assert.deepEqual({ ...cleaned }, { "x-safe": "ok" });
+    const parsedRaw = JSON.parse(
+      '{"x-api-key":"evil","x-goog-api-key":"evil","authorization":"Bearer evil","host":"evil.example","__proto__":"evil","constructor":"evil","prototype":"evil","x-vtab":"a\\u000bb","x-esc":"a\\u001bb","x-del":"a\\u007fb","x-tab":"a\\tb","x-safe":"ok"}'
+    );
+    const cleaned = hCtx.sanitizeApiHeadersC19(parsedRaw);
+    assert.equal(Object.getPrototypeOf(cleaned), null, "sanitizeApiHeadersC19 must return a null-prototype object");
+    assert.deepEqual({ ...cleaned }, { "x-tab": "a\tb", "x-safe": "ok" });
+    for (const badJson of [
+      '{"__proto__":"evil"}',
+      '{"constructor":"evil"}',
+      '{"prototype":"evil"}',
+      '{"x-ctl":"a\\u000bb"}',
+      '{"x-ctl":"a\\u001bb"}',
+      '{"x-ctl":"a\\u007fb"}',
+    ]) {
+      assert.throws(() => hCtx.sanitizeApiHeadersC19(JSON.parse(badJson), { strict: true }), /INVALID_REQUEST|not allowed|disallowed/i);
+    }
   } finally {
     if (proc) await stopChild(proc.child);
     await closeServer(stub.server);

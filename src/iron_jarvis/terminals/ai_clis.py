@@ -397,19 +397,32 @@ def _extra_bin_dirs() -> list[Path]:
 
 def _find_on_safe_path(exe: str) -> str | None:
     """Walk explicit absolute local ``PATH`` directories without ever probing
-    ``os.curdir`` (``.``) or UNC/device shares (C19-C10)."""
+    ``os.curdir`` (``.``), drive-relative paths, or UNC/device shares (C19-C10)."""
     if not exe or _is_unc_or_device(exe) or "/" in exe or "\\" in exe:
         return None
     if os.name == "nt":
         has_ext = bool(Path(exe).suffix)
-        exts = [""] if has_ext else [".exe", ".cmd", ".bat", ".com", ".ps1", ""]
+        # Never include "" on Windows PATH: an extensionless POSIX `sh` shim
+        # (such as npm's `codex` beside `codex.cmd`) cannot run directly on
+        # Windows (WinError 193) and must not shadow a real `.cmd`/`.exe` later on PATH.
+        exts = [""] if has_ext else [".exe", ".cmd", ".bat", ".com", ".ps1"]
     else:
         exts = [""]
     for raw_folder in (os.environ.get("PATH") or "").split(os.pathsep):
         folder = raw_folder.strip().strip('"')
-        # Never search empty, relative (".", "bin", "C:rel"), or UNC/device
+        # Never search empty, relative (".", "bin", "C:rel", "\\foo"), or UNC/device
         # PATH entries (mirrors terminals/shells.py:_pwsh_candidates).
-        if not folder or not os.path.isabs(folder) or _is_unc_or_device(folder):
+        if not folder or _is_unc_or_device(folder):
+            continue
+        if os.name == "nt":
+            if not (
+                len(folder) >= 3
+                and folder[0].isalpha()
+                and folder[1] == ":"
+                and folder[2] in ("\\", "/")
+            ):
+                continue
+        elif not os.path.isabs(folder):
             continue
         base = Path(folder)
         for ext in exts:

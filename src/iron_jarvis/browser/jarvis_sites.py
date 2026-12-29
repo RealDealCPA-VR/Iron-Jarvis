@@ -23,6 +23,7 @@ Every method here is BLOCKING (SQLite): call it through ``asyncio.to_thread``.
 from __future__ import annotations
 
 import ipaddress
+import re
 import threading
 from datetime import datetime
 from typing import Any
@@ -151,6 +152,16 @@ def clean_host(raw: str) -> str:
         and not any(ch.isspace() for ch in cleaned)
     ):
         return _canonical_ipv6(cleaned)
+    # Reject non-http(s) scheme prefixes (e.g. `javascript:user@bank.example`,
+    # `mailto:user@bank.example`, `ftp:user@bank.example`) BEFORE prepending
+    # `http://`, which would otherwise reinterpret `scheme:user@host` as HTTP
+    # userinfo (C19-C13). Only allow `host:port` where the suffix is a valid port.
+    scheme_m = re.match(r"^[a-z][a-z0-9+.\-]*:", cleaned)
+    if scheme_m is not None:
+        rest = cleaned[scheme_m.end() :]
+        port_m = re.match(r"^(\d{1,5})(?:[/?#\\]|$)", rest)
+        if port_m is None or int(port_m.group(1)) > 65535:
+            return ""
     found = url_host.parse(f"http://{cleaned}")
     if found.scheme not in ("http", "https") or found.bad_port:
         return ""

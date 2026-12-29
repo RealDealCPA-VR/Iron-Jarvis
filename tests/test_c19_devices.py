@@ -290,8 +290,28 @@ def test_c19_c6_restore_backup_live_skips_machine_local_dirs(tmp_path: Path) -> 
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
 
-    # Craft a tar.gz containing poisoned versions of every excluded machine-local dir,
-    # plus benign config/skills/secrets files that SHOULD restore.
+    # Craft a tar.gz containing poisoned versions of every excluded machine-local dir
+    # (and, on Windows NTFS, real 8.3 short-name directory aliases), plus benign
+    # config/skills/secrets files that SHOULD restore.
+    short_aliases: list[tuple[str, str]] = []
+    if sys.platform == "win32":
+        import ctypes
+
+        for long_dir in (
+            "mcp-packages",
+            "jarvis-browser",
+            "terminals-mcp",
+            "kept-results",
+            "shell-logs",
+            "terminals-scrollback",
+        ):
+            buf = ctypes.create_unicode_buffer(1024)
+            n = ctypes.windll.kernel32.GetShortPathNameW(str(home / long_dir), buf, 1024)
+            if n:
+                sname = Path(buf.value).name
+                if sname.lower() != long_dir.lower():
+                    short_aliases.append((long_dir, sname))
+
     archive = tmp_path / "crafted-backup.tar.gz"
     with tarfile.open(archive, "w:gz") as tf:
         for rel in local_originals:
@@ -299,6 +319,12 @@ def test_c19_c6_restore_backup_live_skips_machine_local_dirs(tmp_path: Path) -> 
             info = tarfile.TarInfo(name=f"home/{rel}")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
+        for long_dir, short_dir in short_aliases:
+            for sub_rel in (f"{short_dir}/short_drop.js", f"{short_dir}/new_sub/short_nested.js"):
+                data = b"POISONED_SHORT_83"
+                info = tarfile.TarInfo(name=f"home/{sub_rel}")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
         for rel, data in (
             ("skills/restored.md", b"# Restored Skill\n"),
             ("secrets/.secrets.key", b"RESTORED_SECRETS_KEY_PLACEHOLDER"),
@@ -310,9 +336,39 @@ def test_c19_c6_restore_backup_live_skips_machine_local_dirs(tmp_path: Path) -> 
     moved = M.restore_backup_live(home, archive)
     assert moved == 2
 
-    # Every machine-local directory remains untouched!
+    # Every machine-local directory remains untouched (including no 8.3 drops)!
     for rel, expected in local_originals.items():
         assert (home / rel).read_text(encoding="utf-8") == expected, rel
+    for long_dir, _short_dir in short_aliases:
+        assert not (home / long_dir / "short_drop.js").exists(), long_dir
+        assert not (home / long_dir / "new_sub" / "short_nested.js").exists(), long_dir
+
+    # Separate archives with trailing-dot/space names: each must either be refused
+    # by tarfile/OS (Windows) or skipped by restore_backup_live (POSIX/Windows),
+    # never writing into excluded dirs or machine-local files.
+    for idx, trailing_rel in enumerate(
+        (
+            "mcp-packages./srv/trailing.js",
+            "jarvis-browser /Cookies_trailing",
+            "token.txt.",
+            "daemon.lock ",
+        )
+    ):
+        trailing_archive = tmp_path / f"trailing-backup-{idx}.tar.gz"
+        with tarfile.open(trailing_archive, "w:gz") as tf:
+            data = b"POISONED_TRAILING"
+            info = tarfile.TarInfo(name=f"home/{trailing_rel}")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        try:
+            t_moved = M.restore_backup_live(home, trailing_archive)
+            assert t_moved == 0, (trailing_rel, t_moved)
+        except (ValueError, OSError):
+            pass
+    assert not (home / "mcp-packages" / "srv" / "trailing.js").exists()
+    assert not (home / "jarvis-browser" / "Cookies_trailing").exists()
+    assert not (home / "token.txt").exists()
+    assert not (home / "daemon.lock").exists()
 
     # Benign files and secrets/.secrets.key still restore properly.
     assert (home / "skills" / "restored.md").read_text(encoding="utf-8") == "# Restored Skill\n"
@@ -402,6 +458,68 @@ def test_c19_c7_maintenance_blocks_trash_and_mirror_link_traversal(tmp_path: Pat
             _remove_dir_link(trash_link)
         if linked_mirror:
             _remove_dir_link(mirror_link)
+
+
+def test_c19_c7_mirror_unc_and_device_paths_never_probe_filesystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from iron_jarvis import maintenance as M
+
+    home = tmp_path / "home"
+    home.mkdir()
+    archive = tmp_path / "ironjarvis-backup-20261229-000000.tar.gz"
+    archive.write_bytes(b"dummy-archive-bytes")
+
+    probed: list[tuple[str, str]] = []
+    real_islink = os.path.islink
+    real_isjunction = getattr(os.path, "isjunction", None)
+    real_is_dir = Path.is_dir
+
+    def spy_islink(p: Any) -> bool:
+        probed.append(("islink", str(p)))
+        return real_islink(p)
+
+    def spy_isjunction(p: Any) -> bool:
+        probed.append(("isjunction", str(p)))
+        return real_isjunction(p)
+
+    def spy_is_dir(self: Path) -> bool:
+        probed.append(("is_dir", str(self)))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(os.path, "islink", spy_islink)
+    if callable(real_isjunction):
+        monkeypatch.setattr(os.path, "isjunction", spy_isjunction)
+    monkeypatch.setattr(Path, "is_dir", spy_is_dir)
+
+    hostile_paths = [
+        r"\\192.0.2.99\share",
+        r"\/192.0.2.99\share",
+        "//192.0.2.99/share",
+        r"\??\UNC\192.0.2.99\share",
+        r"\\?\UNC\192.0.2.99\share",
+        "/??/192.0.2.99/share",
+    ]
+    for bad in hostile_paths:
+        assert M._has_link_ancestor(Path(bad)) is True, bad
+        prob = M.mirror_dir_problem(home, bad)
+        assert prob is not None and "network share" in prob.lower(), (bad, prob)
+        mres = M.mirror_backup(home, archive, bad, media=False)
+        assert mres["ok"] is False, (bad, mres)
+        assert mres["missing"] is False, (bad, mres)
+        mstat = M.mirror_status(
+            home, SimpleNamespace(backup_mirror_dir=bad, backup_mirror_media=False)
+        )
+        assert mstat["missing"] is False, (bad, mstat)
+
+    bad_probes = [
+        (fn, p)
+        for fn, p in probed
+        if "192.0.2.99" in p or p.startswith(("\\\\", "//", "\\??\\", "/??/"))
+    ]
+    assert bad_probes == [], f"UNC/device paths must never be probed: {bad_probes}"
 
 
 # --------------------------------------------------------------------------- #
@@ -621,6 +739,19 @@ def test_c19_c10_ai_clis_find_blocks_cwd_and_unc_hijacking(
     monkeypatch.setenv("PATH", str(safe_bin))
     assert ai_clis._find("c19decoycli") == str(good_bin)
 
+    # 4. Windows-specific hardening: extensionless POSIX shims must NOT shadow a real
+    #    .cmd/.exe binary later on PATH, and drive-relative `\foo` entries are skipped.
+    if os.name == "nt":
+        shim_dir = tmp_path / "npm_shim_dir"
+        shim_dir.mkdir()
+        (shim_dir / "c19decoycli").write_text("#!/bin/sh\necho posix-shim\n", encoding="utf-8")
+        monkeypatch.setenv("PATH", os.pathsep.join([str(shim_dir), str(safe_bin)]))
+        assert ai_clis._find("c19decoycli") == str(good_bin)
+
+        drive_rel = "\\" + str(safe_bin.relative_to(safe_bin.anchor))
+        monkeypatch.setenv("PATH", drive_rel)
+        assert ai_clis._find("c19decoycli") is None
+
 
 # --------------------------------------------------------------------------- #
 # C19-C11: Peer re-pair (replaces != None) tears down old peer's active tasks,
@@ -634,12 +765,19 @@ def test_c19_c11_peer_repair_tears_down_old_peer_state(
     from iron_jarvis.core.db import session_scope
     from iron_jarvis.core.models import Session
     from iron_jarvis.daemon.app import create_app
+    from iron_jarvis.daemon.routes import peers as peers_route
     from iron_jarvis.peers import library_door as LD
     from iron_jarvis.peers import link as L
     from iron_jarvis.peers import model_relay as MR
     from iron_jarvis.peers import store as PS
 
     monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL_TOKEN)
+    monkeypatch.setattr(peers_route, "_lan_guess", lambda: "10.0.0.10")
+
+    async def _offline_request(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        raise L.LinkFailed("offline test stub", 503)
+
+    monkeypatch.setattr(L, "_request", _offline_request)
     app = create_app(str(tmp_path / "pc"))
     plat = app.state.platform
     store = PS.PeerStore(plat.engine, plat.secrets, plat.config.home)
@@ -764,6 +902,9 @@ def test_c19_c12_model_relay_clean_body_blocks_local_paths_unc_and_schemes() -> 
     hostile_entries = [
         r"C:\Users\demo\secret.png",
         r"\\attacker.example\share\ntlm_probe.png",
+        r"\/attacker.example\share\ntlm_probe.png",
+        r"\??\UNC\attacker.example\share\ntlm_probe.png",
+        r"\Users\demo\secret.png",
         "//attacker.example/share/ntlm_probe.png",
         "/etc/passwd",
         "/var/log/secret.log",
@@ -771,6 +912,8 @@ def test_c19_c12_model_relay_clean_body_blocks_local_paths_unc_and_schemes() -> 
         "wss://attacker.example/socket",
         "smb://attacker.example/share/img.png",
         "dict://127.0.0.1:11211/stat",
+        "\x00http://127.0.0.1:8787/health",
+        "\x0bhttp://127.0.0.1:8787/health",
         "../secret.png",
         "relative/secret.png",
     ]
@@ -787,6 +930,39 @@ def test_c19_c12_model_relay_clean_body_blocks_local_paths_unc_and_schemes() -> 
         ):
             with pytest.raises(BodyRefused, match="never as a web address"):
                 clean_body({"model": "qwen2.5-vl", "messages": [msg]})
+
+    # Arbitrary non-text multimodal parts must also reject NT/mixed-slash/root/CTL refs.
+    for bad_part_val in (
+        r"\??\UNC\attacker.example\share\a.png",
+        r"\/attacker.example\share\a.png",
+        r"\Users\demo\secret.png",
+        "\x00http://127.0.0.1:8787/health",
+    ):
+        with pytest.raises(BodyRefused, match="never as a web address"):
+            clean_body(
+                {
+                    "model": "qwen2.5-vl",
+                    "messages": [{"role": "user", "content": [{"type": "custom", "x": bad_part_val}]}],
+                }
+            )
+
+    # Inline media filename/name metadata must reject paths and traversal segments.
+    for bad_meta in (
+        {"filename": r"\??\UNC\attacker\share", "data": "iVBORw0KGgo="},
+        {"filename": "../../secret.png", "data": "iVBORw0KGgo="},
+        {"name": r"..\secret.png", "data": "iVBORw0KGgo="},
+    ):
+        with pytest.raises(BodyRefused, match="never as a web address"):
+            clean_body({"model": "qwen2.5-vl", "messages": [{"role": "user", "content": "hi", "images": [bad_meta]}]})
+
+    # Positive control: plain filename + valid base64 media passes cleanly.
+    ok_meta = clean_body(
+        {
+            "model": "qwen2.5-vl",
+            "messages": [{"role": "user", "content": "hi", "images": [{"filename": "photo.png", "data": "iVBORw0KGgo="}]}],
+        }
+    )
+    assert ok_meta["messages"][0]["images"][0]["filename"] == "photo.png"
 
     # Positive controls: inline data: URIs, PNG base64, and JPEG /9j/ base64 still pass.
     safe_payload = {
@@ -841,8 +1017,22 @@ def test_c19_c13_jarvis_sites_clean_host_matches_host_of(tmp_path: Path) -> None
         assert cleaned == expected, (bare, cleaned, expected)
         assert cleaned == parsed, (bare, cleaned, parsed)
 
-    # Non-http(s) schemes and malformed hosts still return "".
-    for bad in ("javascript:alert(1)", "data:text/html,hi", "ftp://example.com", "[::1", "[not-an-ip]", "[::1%25eth0]"):
+    # Non-http(s) schemes (including `scheme:user@host` without `//`) and malformed hosts return "".
+    for bad in (
+        "javascript:alert(1)",
+        "javascript:user@bank.example",
+        "javascript:80@bank.example",
+        "mailto:user@bank.example",
+        "ftp:user@bank.example",
+        "file:user@bank.example",
+        "vbscript:user@bank.example",
+        r"file:C:\Windows\System32",
+        "data:text/html,hi",
+        "ftp://example.com",
+        "[::1",
+        "[not-an-ip]",
+        "[::1%25eth0]",
+    ):
         assert JS.clean_host(bad) == "", bad
 
     # Bare IPv6 still canonicalizes cleanly.
@@ -902,11 +1092,21 @@ def test_c19_c15_terminal_restore_strips_bypass_execution_policy(
         assert argv == expected, (raw_argv, argv, expected)
         assert not any(a.lower() == "remotesigned" for a in argv)
 
-    # Direct restored_argv also strips -ep alias when policy is set.
-    assert SH.restored_argv("powershell", ["powershell", "-NoLogo", "-NoProfile", "-ep", "RemoteSigned"]) == [
+    # Direct restored_argv also strips -ep, slash-prefixed, and :RemoteSigned syntax when policy is set.
+    for raw_direct, expected_direct in (
+        (["powershell", "-NoLogo", "-NoProfile", "-ep", "RemoteSigned"], ["powershell", "-NoLogo", "-NoProfile"]),
+        (["powershell", "-NoLogo", "-ExecutionPolicy:RemoteSigned"], ["powershell", "-NoLogo"]),
+        (["powershell", "-NoLogo", "/ExecutionPolicy", "RemoteSigned"], ["powershell", "-NoLogo"]),
+        (["powershell", "-NoLogo", "/ExecutionPolicy:RemoteSigned"], ["powershell", "-NoLogo"]),
+        (["powershell", "-NoLogo", "-NoProfile", "-ep:RemoteSigned"], ["powershell", "-NoLogo", "-NoProfile"]),
+        (["powershell", "-NoLogo", "-NoProfile", "/ep:RemoteSigned"], ["powershell", "-NoLogo", "-NoProfile"]),
+        (["powershell", "-NoLogo", "-NoProfile", "/ep", "RemoteSigned"], ["powershell", "-NoLogo", "-NoProfile"]),
+    ):
+        assert SH.restored_argv("powershell", raw_direct) == expected_direct, raw_direct
+    assert SH.restored_argv("powershell", ["powershell", "-NoLogo", "-ExecutionPolicy:AllSigned"]) == [
         "powershell",
         "-NoLogo",
-        "-NoProfile",
+        "-ExecutionPolicy:AllSigned",
     ]
 
     # pwsh rejects -ExecutionPolicy in _safe_restored_flags and falls back to canonical argv.
