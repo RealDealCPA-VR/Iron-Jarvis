@@ -189,6 +189,33 @@ _NO_CHAT_TEMPLATE_KWARGS_MODELS: set[tuple[str, str]] = set()
 _NO_MIN_P_MODELS: set[tuple[str, str]] = set()
 _NO_SLOT_MODELS: set[tuple[str, str]] = set()
 _NO_RESPONSE_FORMAT_MODELS: set[tuple[str, str]] = set()
+_NO_REPLAY_REASONING_MODELS: set[tuple[str, str]] = set()
+
+#: Raw-block marker carrying DeepSeek's ``reasoning_content`` across rounds of
+#: the SAME tool-calling turn (matching Anthropic's ``raw_blocks`` contract:
+#: replayed only inside an active tool loop, never persisted to chat history).
+_OPENAI_REASONING_BLOCK = "openai_reasoning_content"
+
+
+def _is_deepseek_model(model: str) -> bool:
+    return "deepseek" in str(model or "").lower()
+
+
+def _rejects_reasoning_content(detail: str) -> bool:
+    return "reasoning_content" in (detail or "").lower()
+
+
+def _strip_message_reasoning_content(body: dict[str, Any]) -> dict[str, Any]:
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return body
+    cleaned = [
+        {k: v for k, v in m.items() if k != "reasoning_content"}
+        if isinstance(m, dict) and "reasoning_content" in m
+        else m
+        for m in msgs
+    ]
+    return {**body, "messages": cleaned}
 
 #: Sampling parameters forwarded when a caller supplies ``sampling={...}``.
 _SAMPLING_KEYS: frozenset[str] = frozenset({
@@ -1095,7 +1122,10 @@ class OpenAIAdapter(LLMAdapter):
     # -- request shaping ----------------------------------------------------
     @staticmethod
     def _to_openai_messages(
-        system: str, messages: list[LLMMessage]
+        system: str,
+        messages: list[LLMMessage],
+        *,
+        replay_reasoning: bool = False,
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         if system:
@@ -1110,23 +1140,32 @@ class OpenAIAdapter(LLMAdapter):
                     }
                 )
             elif m.role == "assistant" and m.tool_calls:
-                out.append(
-                    {
-                        "role": "assistant",
-                        "content": m.content or None,
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": json.dumps(tc.arguments),
-                                },
-                            }
-                            for tc in m.tool_calls
-                        ],
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": m.content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments),
+                            },
+                        }
+                        for tc in m.tool_calls
+                    ],
+                }
+                if replay_reasoning and getattr(m, "raw_blocks", None):
+                    for blk in m.raw_blocks:
+                        if (
+                            isinstance(blk, dict)
+                            and blk.get("type") == _OPENAI_REASONING_BLOCK
+                            and isinstance(blk.get("reasoning_content"), str)
+                            and blk["reasoning_content"]
+                        ):
+                            entry["reasoning_content"] = blk["reasoning_content"]
+                            break
+                out.append(entry)
             elif m.role == "user" and m.images:
                 # Multimodal user turn: a text part followed by one image_url
                 # part per attached image (base64 data: URL).
@@ -1166,7 +1205,7 @@ class OpenAIAdapter(LLMAdapter):
 
     # -- response parsing ---------------------------------------------------
     @staticmethod
-    def _parse(data: dict[str, Any]) -> LLMResponse:
+    def _parse(data: dict[str, Any], *, model: str = "") -> LLMResponse:
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         text = message.get("content") or ""
@@ -1240,12 +1279,19 @@ class OpenAIAdapter(LLMAdapter):
         engine_timings = _extract_engine_timings(data)
         if engine_timings:
             extra["timings"] = engine_timings
+        thinking = _reasoning_of(message)
+        raw_blocks: list[dict[str, Any]] = (
+            [{"type": _OPENAI_REASONING_BLOCK, "reasoning_content": thinking}]
+            if (thinking and tool_calls and _is_deepseek_model(model))
+            else []
+        )
         return LLMResponse(
             text=text,
             tool_calls=tool_calls,
             finish_reason=finish,
             usage=usage_dict,
-            thinking=_reasoning_of(message),
+            raw_blocks=raw_blocks,
+            thinking=thinking,
             cut_calls=cut_calls,
             form_repaired=repaired,
             extra=extra,
@@ -1702,7 +1748,14 @@ class OpenAIAdapter(LLMAdapter):
             raise RuntimeError(
                 "OpenAIAdapter: no API key (set api_key= or wire a credential())"
             )
-        wire = self._to_openai_messages(system, messages)
+        replay_rc = (
+            _is_deepseek_model(self.model)
+            and (self._endpoint, self.model) not in _NO_REPLAY_REASONING_MODELS
+        )
+        wire = self._to_openai_messages(system, messages, replay_reasoning=replay_rc)
+        has_msg_rc = replay_rc and any(
+            isinstance(m, dict) and "reasoning_content" in m for m in wire
+        )
         tools_wire = self._to_openai_tools(tools) if tools else None
         # v1.387.0: a local endpoint's reply budget (the fixed max_tokens for
         # a hosted provider — byte-identical); `raw_prompt` is what a
@@ -1748,6 +1801,7 @@ class OpenAIAdapter(LLMAdapter):
         stripped_ctk = False
         stripped_min_p = False
         stripped_slot = False
+        stripped_msg_rc = False
         rf_retries = 0
         budget_retried = False
         resp: Any = None
@@ -1826,6 +1880,16 @@ class OpenAIAdapter(LLMAdapter):
                 if removed and self._should_memo_compat():
                     _NO_RESPONSE_FORMAT_MODELS.add((self._endpoint, self.model))
                 continue
+            if (
+                not stripped_msg_rc
+                and has_msg_rc
+                and _rejects_reasoning_content(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_REPLAY_REASONING_MODELS.add((self._endpoint, self.model))
+                body = _strip_message_reasoning_content(body)
+                stripped_msg_rc = True
+                continue
             if not budget_retried:
                 smaller = self._budget_retry_body(
                     body, _error_detail(resp, _BUDGET_DETAIL_CHARS), raw_prompt
@@ -1842,7 +1906,9 @@ class OpenAIAdapter(LLMAdapter):
             # native httpx types, which the router also classifies as transient.
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
         _data = resp.json()
-        return self._stamp_budget(self._note_reuse(self._parse(_data), _data), body)
+        return self._stamp_budget(
+            self._note_reuse(self._parse(_data, model=self.model), _data), body
+        )
 
     def _note_reuse(self, response: LLMResponse, data: Any) -> LLMResponse:
         """How much of the prompt the server read from its saved copy, when
@@ -1962,7 +2028,14 @@ class OpenAIAdapter(LLMAdapter):
             raise RuntimeError(
                 "OpenAIAdapter: no API key (set api_key= or wire a credential())"
             )
-        wire = self._to_openai_messages(system, messages)
+        replay_rc = (
+            _is_deepseek_model(self.model)
+            and (self._endpoint, self.model) not in _NO_REPLAY_REASONING_MODELS
+        )
+        wire = self._to_openai_messages(system, messages, replay_reasoning=replay_rc)
+        has_msg_rc = replay_rc and any(
+            isinstance(m, dict) and "reasoning_content" in m for m in wire
+        )
         tools_wire = self._to_openai_tools(tools) if tools else None
         # v1.387.0 — the same budget complete() asks for (fixed for a hosted
         # provider, byte-identical).
@@ -2024,6 +2097,7 @@ class OpenAIAdapter(LLMAdapter):
         ctk_retried = False  # v1.795.0: chat_template_kwargs strip happens ONCE
         min_p_retried = False
         slot_retried = False
+        msg_rc_retried = False
         rf_retries = 0
         while i < len(attempts):
             attempt_body = attempts[i]
@@ -2101,6 +2175,19 @@ class OpenAIAdapter(LLMAdapter):
                             _NO_RESPONSE_FORMAT_MODELS.add((self._endpoint, self.model))
                         attempts[i + 1 :] = [next_body] + [
                             _downgrade_response_format(b)[0] for b in attempts[i + 1 :]
+                        ]
+                    elif (
+                        status == 400
+                        and has_msg_rc
+                        and not msg_rc_retried
+                        and _rejects_reasoning_content(detail_short)
+                    ):
+                        if self._should_memo_compat():
+                            _NO_REPLAY_REASONING_MODELS.add((self._endpoint, self.model))
+                        msg_rc_retried = True
+                        attempts[i + 1 :] = [
+                            _strip_message_reasoning_content(b)
+                            for b in (attempt_body, *attempts[i + 1 :])
                         ]
                     elif status == 400 and not budget_retried:
                         # v1.387.0 — the stream half of complete()'s retry:
@@ -2319,7 +2406,7 @@ class OpenAIAdapter(LLMAdapter):
             except json.JSONDecodeError:
                 data = None
             if isinstance(data, dict) and data.get("choices"):
-                final = self._note_reuse(self._parse(data), data)
+                final = self._note_reuse(self._parse(data, model=self.model), data)
                 if final.thinking:
                     yield {"type": "thinking", "text": final.thinking}
                 if final.text:
@@ -2404,7 +2491,7 @@ class OpenAIAdapter(LLMAdapter):
             data["timings"] = timings
         if stats is not None:
             data["stats"] = stats
-        final = self._note_reuse(self._parse(data), data)
+        final = self._note_reuse(self._parse(data, model=self.model), data)
         if repetition_aborted:
             final.extra["repetition_aborted"] = True
         yield {"type": "final", "response": final}

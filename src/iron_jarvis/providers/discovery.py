@@ -207,7 +207,9 @@ def _openrouter_models(key: str) -> list[str]:
     data = _get_json(
         "https://openrouter.ai/api/v1/models", {"Authorization": f"Bearer {key}"}
     )
-    ids = [str(m.get("id")) for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+    rows = data.get("data", []) if isinstance(data, dict) else []
+    _record_window_hints("https://openrouter.ai/api/v1", rows)
+    ids = [str(m.get("id")) for m in rows if isinstance(m, dict) and m.get("id")]
     unfiltered_set = set(ids)
 
     # Curated-first sorting: validate curated OpenRouter IDs (e.g.
@@ -348,11 +350,17 @@ def _record_window_hints(base_url: str, rows: Any) -> None:
         mid = str(m.get("id") or "").strip()
         if not mid:
             continue
+        top_provider = m.get("top_provider")
         win = (
             _positive_window(m.get("loaded_context_length"))
             or _positive_window(m.get("max_model_len"))
             or _positive_window(m.get("max_context_length"))
             or _positive_window(m.get("context_length"))
+            or (
+                _positive_window(top_provider.get("context_length"))
+                if isinstance(top_provider, dict)
+                else None
+            )
         )
         if win is not None:
             parsed.append((mid, win))
@@ -363,6 +371,13 @@ def _record_window_hints(base_url: str, rows: Any) -> None:
             _window_hints.clear()
         for mid, win in parsed:
             _window_hints[(root, mid)] = win
+
+
+def has_window_hints() -> bool:
+    """True when at least one server-reported ``/v1/models`` context window
+    hint is currently cached."""
+    with _lock:
+        return bool(_window_hints)
 
 
 def discovered_window(base_url: str, model: str) -> int | None:

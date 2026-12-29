@@ -53,11 +53,15 @@ from typing import Any
 
 from .readers import _IMAGE_SUFFIXES as IMAGE_SUFFIXES
 
-#: Pages transcribed at most per document — each page is one vision call.
+#: Pages transcribed at most per document via paid vision calls.
 MAX_OCR_PAGES = 10
 #: Hard ceiling on the configurable cap: a 400-page scan must not become 400
 #: vision calls because a config file said so.
 MAX_OCR_PAGES_CEILING = 50
+#: Free on-PC Windows OCR cap (~0.05 s/page, $0 spend): lets multi-page scanned
+#: tax returns and closing packets read beyond the 10-page vision cap while
+#: vision fallback calls remain strictly bounded by ``config.ocr_max_pages``.
+LOCAL_OCR_MAX_PAGES = MAX_OCR_PAGES_CEILING
 #: A PDF whose ENTIRE text layer is under this many characters is effectively
 #: image-only (real text PDFs clear this on the first line of page one).
 _SCANNED_TEXT_THRESHOLD = 80
@@ -992,6 +996,18 @@ async def _transcribe(
     return pages, ""
 
 
+def _harvest_page_cap(max_pages: int, config: Any) -> int:
+    """How many pages to harvest for OCR: paid vision fallback stays bounded
+    by *max_pages*, while free on-PC Windows OCR reads up to
+    :data:`LOCAL_OCR_MAX_PAGES` when *max_pages* was not explicitly tightened
+    below :data:`MAX_OCR_PAGES`. BLOCKING (may probe local OCR availability)."""
+    from .local_ocr import available, local_enabled
+
+    if max_pages >= MAX_OCR_PAGES and local_enabled(config) and available():
+        return max(max_pages, LOCAL_OCR_MAX_PAGES)
+    return max_pages
+
+
 async def ocr_pdf(
     path: Path,
     router: Any,
@@ -1029,18 +1045,21 @@ async def ocr_pdf(
     selection = routed or None
     # Harvest raw embedded images for local OCR (avoiding lossy JPEG->PNG
     # double encoding), unless a test monkeypatched pdf_page_scan_images.
+    # Free on-PC Windows OCR reads up to LOCAL_OCR_MAX_PAGES (50) pages while
+    # paid vision fallback calls stay strictly bounded by `max_pages` (default 10).
+    harvest_cap = await asyncio.to_thread(_harvest_page_cap, max_pages, config)
     using_raw = pdf_page_scan_images is _ORIG_PDF_PAGE_SCAN_IMAGES
     if using_raw:
         blobs, total, numbers = await asyncio.to_thread(
             _harvest_pdf_scan_images,
             p,
-            max_pages=max_pages,
+            max_pages=harvest_cap,
             pages=selection,
             encode_jpeg=False,
         )
     else:
         blobs, total, numbers = await asyncio.to_thread(
-            pdf_page_scan_images, p, max_pages=max_pages, pages=selection
+            pdf_page_scan_images, p, max_pages=harvest_cap, pages=selection
         )
     if not blobs:
         return "", (
@@ -1059,10 +1078,11 @@ async def ocr_pdf(
     local_used = set(confident)
     fatal = ""
     if todo and vision:
+        vision_candidates = todo[:max_pages]
         if using_raw:
             def _encode_todo() -> "list[tuple[bytes, int]]":
                 encoded: list[tuple[bytes, int]] = []
-                for raw_b, num in todo:
+                for raw_b, num in vision_candidates:
                     jpg = _encode_jpeg(raw_b)
                     if jpg is not None:
                         encoded.append((jpg, num))
@@ -1070,7 +1090,7 @@ async def ocr_pdf(
 
             vision_todo = await asyncio.to_thread(_encode_todo)
         else:
-            vision_todo = todo
+            vision_todo = vision_candidates
         if vision_todo:
             vision_pages, fatal = await _transcribe(
                 [b for b, _n in vision_todo],
@@ -1149,7 +1169,7 @@ async def ocr_pdf(
         f"scanned PDF — {OCR_MARK} ({len(pages)} of {candidates} page(s) transcribed"
         + where
         + (
-            f"; only the first {max_pages} {'scanned ' if mixed else ''}pages "
+            f"; only the first {harvest_cap} {'scanned ' if mixed else ''}pages "
             "are attempted"
             if capped
             else ""
@@ -1181,9 +1201,10 @@ async def ocr_image(
     string to the extraction model as the document's content, which is worse
     than empty: it is an invitation to invent."""
     p = Path(path)
+    harvest_cap = await asyncio.to_thread(_harvest_page_cap, max_pages, config)
     using_raw = image_scan_blob is _ORIG_IMAGE_SCAN_BLOB
     if using_raw:
-        frames, total_frames = await asyncio.to_thread(_raw_image_frames, p, max_pages=max_pages)
+        frames, total_frames = await asyncio.to_thread(_raw_image_frames, p, max_pages=harvest_cap)
     else:
         one = await asyncio.to_thread(image_scan_blob, p)
         frames = [one] if one is not None else []
@@ -1249,9 +1270,11 @@ async def ocr_image(
     local_used = set(confident)
     fatal = ""
     if todo and vision:
+        vision_candidates = todo[:max_pages]
+
         def _encode_frames() -> "list[tuple[bytes, int]]":
             encoded: list[tuple[bytes, int]] = []
-            for raw_b, num in todo:
+            for raw_b, num in vision_candidates:
                 jpg = _encode_jpeg(raw_b)
                 if jpg is not None:
                     encoded.append((jpg, num))
@@ -1301,7 +1324,7 @@ async def ocr_image(
             local_clause += f" — {CHECK_FIGURES}"
     note = (
         f"image file — {OCR_MARK} ({len(out_pages)} of {total_frames} page(s) transcribed"
-        + (f"; only the first {max_pages} pages are attempted" if capped else "")
+        + (f"; only the first {harvest_cap} pages are attempted" if capped else "")
         + local_clause
         + ")"
     )

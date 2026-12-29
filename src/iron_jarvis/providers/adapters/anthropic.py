@@ -206,7 +206,9 @@ def _thinking_text(content: Any) -> str:
 _CLI_CARRIER = "claude_cli_native"
 #: v1.355.0: the Gemini adapter's carrier (``google.GEMINI_CARRIER``), spelled
 #: here for the same reason. Gemini parts are not Anthropic content blocks.
-_FOREIGN_CARRIERS = frozenset({_CLI_CARRIER, "gemini_native"})
+#: v1.820.0: OpenAI/DeepSeek tool-loop ``reasoning_content`` carrier is foreign
+#: to Anthropic too.
+_FOREIGN_CARRIERS = frozenset({_CLI_CARRIER, "gemini_native", "openai_reasoning_content"})
 
 
 def _mark_last_block(anthropic_messages: "list[dict[str, Any]]") -> None:

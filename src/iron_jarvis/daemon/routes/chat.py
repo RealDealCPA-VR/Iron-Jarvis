@@ -190,6 +190,7 @@ from ..chat_turn import (
     _filter_browser_tools,
     _is_browser_agent_turn,
     _out_of_rounds_instruction,
+    _thrash_stop_instruction,
     _reasoning_kw,
     _stays_in_chat,
     _persist_chat_usage,
@@ -6855,6 +6856,7 @@ async def chat_stream(
         # answer; the final-answer wording is chosen by the same helper.
         _office = _stays_in_chat({*armed, *ask_armed}, force=_stay)
         _cut_office = False
+        _thrash_stop = ""
         #: v1.480.0: the reply was asked once to look it up before it ends
         #: (lock-step: chat_turn's ``_looked_first``).
         _looked_first = False
@@ -7051,6 +7053,12 @@ async def chat_stream(
                 )
                 if _active_compactor is not None and _active_compactor.compactions > _comp_before:
                     _loop_guard.on_compaction()
+                    if _harness is None and completions > 0:
+                        _tstop = _loop_guard.thrash_stop_reason()
+                        if _tstop:
+                            _cut_office = True
+                            _thrash_stop = _tstop
+                            break
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
                 if _swarm is not None:
                     while not _ti.side.empty():
@@ -9800,6 +9808,12 @@ async def chat_stream(
                                           no_limit=_no_limit),
                         )
                         _office = _stays_in_chat({*armed, *ask_armed}, force=_stay)
+                if _harness is None:
+                    _tstop = _loop_guard.thrash_stop_reason()
+                    if _tstop:
+                        _cut_office = True
+                        _thrash_stop = _tstop
+                        break
                 if _finish_round:
                     # v1.493.0 (the check-again loop): the tests Iron Jarvis
                     # ran AGAIN say there is nothing more to tell the model —
@@ -9964,6 +9978,7 @@ async def chat_stream(
                             # gets the same report, worded for the cap.
                             (
                                 _reply_cap_mod.instruction(_cap_met) if _cap_met is not None
+                                else _thrash_stop_instruction(_thrash_stop) if _thrash_stop
                                 else _out_of_rounds_instruction(
                                     {*armed, *ask_armed},
                                     harness=_harness is not None, limit=_rounds,
@@ -10336,7 +10351,7 @@ async def chat_stream(
         _checked = _notices.checked
         _second = _notices.second
         _step_limit = _chat_turn.step_limit_receipt(
-            round_budget, _cut_office and _cap_met is None, _rounds,
+            round_budget, _cut_office and _cap_met is None and not _thrash_stop, _rounds,
         )
         _stream_only: dict[str, Any] = {}
         _cap_receipt = _reply_cap_mod.receipt(_cap_met)

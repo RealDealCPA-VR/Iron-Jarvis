@@ -120,6 +120,8 @@ MAP_WAIT_SHARE = 0.5
 #: Any other tool in a map runs one call after another.
 MAP_TOGETHER: frozenset[str] = frozenset({
     "web_search", "web_fetch", "read_document", "read_file", "list_files",
+    "list_folder", "extract_pdf", "excel_read", "excel_profile", "excel_query",
+    "pdf_form_fields", "file_outline", "image_info",
     "file_search", "memory_search", "memory_read", "ltm_search", "recall",
     "guide_search", "guide_read", "app_search", "app_status", "grep", "glob",
 })

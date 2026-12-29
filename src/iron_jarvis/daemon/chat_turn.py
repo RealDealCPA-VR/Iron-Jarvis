@@ -3337,6 +3337,9 @@ CONCURRENT_READ_TOOLS: frozenset[str] = frozenset({
     # Wave 2: stateless read-only document/code/git/config/skill/capability
     # readers that touch no shared live browser/desktop/PTY surface.
     "read_excel", "read_word", "read_pdf", "read_pptx", "read_csv",
+    "list_folder", "extract_pdf", "excel_read", "excel_profile", "excel_query",
+    "pdf_form_fields", "file_outline", "image_info", "compare_documents",
+    "redact_scan",
     "git_status", "git_diff", "git_log",
     "config_list", "changes_list", "find_capability",
     "skill_search", "skill_load", "code_search", "code_load",
@@ -8395,6 +8398,18 @@ def _out_of_rounds_instruction(armed_names, *, harness: bool = False, limit: int
     return OUT_OF_ROUNDS_INSTRUCTION
 
 
+def _thrash_stop_instruction(reason: str) -> str:
+    """Final-answer instruction when a plain-chat turn is stopped early by the
+    thrashing breaker (v1.820.0, lock-step across both chat lanes)."""
+    why = (reason or "too many repeated retries in one turn").strip().rstrip(".")
+    return (
+        f"Iron Jarvis paused tool execution early ({why}) so this turn would not loop "
+        "indefinitely. Write a clear final answer now with everything you already read "
+        "and completed, explicitly name any document or page that could not be read, "
+        "and do not suggest creating rotated or temporary scratch copies."
+    )
+
+
 def step_limit_receipt(round_budget: "int | None", cut: bool, rounds: int) -> "dict[str, int] | None":
     """``{"limit": rounds}`` when a turn whose CALLER set its round budget
     (``round_budget`` — a Build reply, the benchmark) was cut at its last
@@ -9150,13 +9165,77 @@ _PURE_READ_TOOLS: frozenset[str] = frozenset({
     "read_file", "list_files", "list_folder", "grep", "glob",
     "file_search", "file_outline", "view_image", "image_info",
     "read_document", "extract_pdf", "pdf_form_fields",
-    "excel_read", "excel_profile", "git_read",
+    "excel_read", "excel_profile", "excel_query",
+    "compare_documents", "redact_scan", "git_read",
     "mcp_list_resources", "mcp_read_resource", "app_tools_find",
     "list_agents", "plan_update",
 })
 _FILE_EDIT_HASH_TOOLS: frozenset[str] = frozenset({
     "write_file", "edit_file", "multi_edit", "apply_patch", "notebook_edit",
 })
+
+# Plain-chat thrashing detector constants (v1.820.0): catches models that
+# spin generating rotated/split/temp scratch variants of one document (e.g.
+# `1099S_r000.pdf`, `1099S_p1_r90.jpg`, `1099S_check.pdf`) or compacting
+# conversation context repeatedly in a single turn.
+_SCRATCH_SUFFIX_RE = _re.compile(
+    r"(?:[_-](?:r\d{1,3}|rot\d*|p\d+|page\d+|check|tmp|temp|test|copy|try\d*|attempt\d*|v\d+|out|fixed|ocr))+$",
+    _re.IGNORECASE,
+)
+_SCRATCH_FILE_IN_TEXT_RE = _re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{1,120}\.(?:pdf|png|jpe?g|tiff?|bmp|webp|gif|txt|csv|json|docx?|xlsx?|pptx?|md|py|sh|ps1)\b",
+    _re.IGNORECASE,
+)
+_SCRATCH_MUTATE_TOOLS: frozenset[str] = frozenset({
+    "pdf_arrange", "pdf_split", "image_convert", "write_file",
+    "write_document", "rename_file", "convert_document", "shell", "run_code",
+})
+SCRATCH_WARN_VARIANTS = 4
+SCRATCH_STOP_VARIANTS = 10
+COMPACTION_WARN_COUNT = 3
+COMPACTION_STOP_COUNT = 5
+
+
+def _scratch_variant_of(raw_path: str) -> "tuple[str, str] | None":
+    """Return ``(base_stem, normalized_filename)`` when ``raw_path`` carries
+    one or more trailing scratch/rotation/page suffixes, else ``None``."""
+    s = str(raw_path or "").strip().strip("\"'")
+    if not s:
+        return None
+    # Normalize Windows separators so cross-platform paths parse identically.
+    basename = s.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not basename or "." not in basename:
+        return None
+    stem, _ext = os.path.splitext(basename)
+    raw_stem = stem.strip().lower()
+    if not raw_stem:
+        return None
+    base = _SCRATCH_SUFFIX_RE.sub("", raw_stem).strip(" _-")
+    if not base or len(base) < 2 or base == raw_stem:
+        return None
+    return (base, basename.lower())
+
+
+def _scratch_candidates(name: str, args: Any, result: Any) -> list[str]:
+    """Extract candidate output filenames touched by a mutating tool call."""
+    out: list[str] = []
+    if result is not None:
+        out.extend(reported_document_paths(name, getattr(result, "data", None)))
+    if isinstance(args, dict):
+        for k in ("output", "output_path", "dest", "dst", "new_path", "to", "to_path", "target", "path", "file_path"):
+            v = args.get(k)
+            if isinstance(v, str) and v.strip():
+                out.append(v.strip())
+        if name in ("shell", "run_code"):
+            for k in ("command", "cmd", "code"):
+                v = args.get(k)
+                if isinstance(v, str) and v:
+                    out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(v[:8000]))
+    if name in ("shell", "run_code") and result is not None:
+        txt = getattr(result, "output", None)
+        if isinstance(txt, str) and txt:
+            out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(txt[:8000]))
+    return out
 
 
 def _loop_target_of(tool: str, args: Any) -> str:
@@ -9201,10 +9280,28 @@ class TurnLoopGuard:
         self._read_seen: dict[tuple[str, str], tuple[int, tuple[int, int] | None]] = {}
         self._target_streaks: dict[tuple[str, str], int] = {}
         self._file_sha_history: dict[str, list[str]] = {}
+        # v1.820.0: scratch-variant & compaction thrashing tracker.
+        self._scratch_stems: dict[str, set[str]] = {}
+        self._scratch_warned: set[str] = set()
+        self._compactions: int = 0
+        self._compaction_warned: bool = False
+        self._pending_compaction_warn: bool = False
+        self._thrash_reason: str = ""
 
     def on_compaction(self) -> None:
-        """Invalidate read-dedup cache after compaction (earlier output may be gone)."""
+        """Invalidate read-dedup cache after compaction and count compactions."""
         self._read_seen.clear()
+        self._compactions += 1
+        if self._compactions >= COMPACTION_WARN_COUNT and not self._compaction_warned:
+            self._pending_compaction_warn = True
+        if self._compactions >= COMPACTION_STOP_COUNT and not self._thrash_reason:
+            self._thrash_reason = (
+                f"Stopped after {self._compactions} context compactions in one chat turn"
+            )
+
+    def thrash_stop_reason(self) -> str:
+        """Non-empty reason when plain chat should stop early and summarize."""
+        return self._thrash_reason
 
     def _path_stat_stamp(self, name: str, args: Any) -> "tuple[int, int] | None":
         """Best-effort ``(st_mtime_ns, st_size)`` for single-file/folder reads."""
@@ -9338,6 +9435,51 @@ class TurnLoopGuard:
                     rels = [p.strip()]
             if rels:
                 notes.extend(await asyncio.to_thread(self._record_sha_sync, rels))
+
+        # 4. Scratch-variant thrashing detector (v1.820.0).
+        if not is_finish_owned and name in _SCRATCH_MUTATE_TOOLS:
+            seen_split_bases: set[str] = set()
+            for cand in _scratch_candidates(name, args, result):
+                parsed = _scratch_variant_of(cand)
+                if parsed is None:
+                    continue
+                base, norm_name = parsed
+                # A single `pdf_split` legitimately emits N page files; count at
+                # most one variant per base stem per `pdf_split` call.
+                if name == "pdf_split":
+                    if base in seen_split_bases:
+                        continue
+                    seen_split_bases.add(base)
+                    norm_name = f"{norm_name}#split{round_index}"
+                variants = self._scratch_stems.setdefault(base, set())
+                variants.add(norm_name)
+                if len(variants) >= SCRATCH_STOP_VARIANTS and not self._thrash_reason:
+                    self._thrash_reason = (
+                        f"Stopped repeating trial-and-error scratch files for `{base}` "
+                        f"({len(variants)} variants created)"
+                    )
+                if len(variants) >= SCRATCH_WARN_VARIANTS and base not in self._scratch_warned:
+                    self._scratch_warned.add(base)
+                    sample = ", ".join(sorted(v.split("#", 1)[0] for v in variants)[:4])
+                    notes.append(
+                        f"\n\n[thrashing warning — you have already created {len(variants)} "
+                        f"scratch/trial variants of `{base}` ({sample}). Stop creating rotated, "
+                        "split, or temporary copies; read_document already checks all 4 "
+                        "orientations (0°/90°/180°/270°) automatically. If a page still cannot "
+                        "be read, stop retrying it, note it clearly as unreadable, and finish "
+                        "the rest of the task.]"
+                    )
+
+        # 5. Compaction thrashing warning (flushed once on the next tool result).
+        if not is_finish_owned and self._pending_compaction_warn and not self._compaction_warned:
+            self._pending_compaction_warn = False
+            self._compaction_warned = True
+            notes.append(
+                f"\n\n[context warning — this turn has compacted its conversation history "
+                f"{self._compactions} times. Stop trial-and-error loops and scratch file "
+                "creation; wrap up with the findings you already have and clearly note "
+                "anything that could not be read.]"
+            )
         return "".join(notes)
 
 
@@ -11585,6 +11727,28 @@ def _ladder_window_source(d, provider: str, model: str) -> "tuple[int | None, st
         )
         if n:
             return int(n), "endpoint"
+    # Server-reported context window harvested during `/v1/models` discovery
+    # (OpenRouter, DeepSeek API, vLLM, llama.cpp, LM Studio, custom proxies).
+    # Pure cached read — zero network calls, zero guessed windows.
+    if _providers is not None and provider and model:
+        try:
+            from ..providers import discovery as _discovery
+
+            if _discovery.has_window_hints():
+                _get = getattr(_providers, "get", None)
+                if callable(_get):
+                    _adapter = _get(provider, model)
+                    _ep = str(
+                        getattr(_adapter, "_endpoint", "")
+                        or getattr(_adapter, "base_url", "")
+                        or ""
+                    )
+                    if _ep:
+                        n = _discovery.discovered_window(_ep, model)
+                        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                            return n, "endpoint"
+        except Exception:  # noqa: BLE001 — unknown window stays default
+            pass
     return None, "default"
 
 def _attachment_budgets(d, provider: str, model: str) -> tuple[int, int, int]:
@@ -15693,6 +15857,7 @@ async def run_chat_turn(
     # (lock-step with the stream lane's `_stays_in_chat`).
     _office = _stays_in_chat(armed, force=_stay)
     _cut_office = False
+    _thrash_stop = ""
     #: v1.480.0: the reply was asked once to look it up before it ends
     #: (lock-step: the stream lane's ``_looked_first``).
     _looked_first = False
@@ -15825,6 +15990,12 @@ async def run_chat_turn(
             )
             if _compactor is not None and _compactor.compactions > _comp_before:
                 _loop_guard.on_compaction()
+                if _harness is None and completions > 0:
+                    _tstop = _loop_guard.thrash_stop_reason()
+                    if _tstop:
+                        _cut_office = True
+                        _thrash_stop = _tstop
+                        break
             # v1.335.0: a "too long for this model" refusal is shrunk and
             # tried ONCE more (lock-step: the stream lane's _router_frames).
             # v1.422.0 (Wave 2, B1): a HARNESS turn's round waits out a
@@ -16976,6 +17147,12 @@ async def run_chat_turn(
                     _rounds = max(_rounds, _round_budget(
                         armed, override=round_budget, no_limit=_no_limit))
                     _office = _stays_in_chat(armed, force=_stay)
+            if _harness is None:
+                _tstop = _loop_guard.thrash_stop_reason()
+                if _tstop:
+                    _cut_office = True
+                    _thrash_stop = _tstop
+                    break
             if _finish_round:
                 # v1.493.0 (the check-again loop): the tests Iron Jarvis ran
                 # AGAIN say there is nothing more to tell the model — the
@@ -17116,8 +17293,12 @@ async def run_chat_turn(
             # the browser wording when it acted in a browser.
             # v1.384.0: a harness turn's own wording (a progress report the
             # user carries on from with "Keep going"). Lock-step: stream lane.
-            **({"instruction": _out_of_rounds_instruction(
-                armed, harness=_harness is not None, limit=_rounds,
+            **({"instruction": (
+                _thrash_stop_instruction(_thrash_stop)
+                if _thrash_stop
+                else _out_of_rounds_instruction(
+                    armed, harness=_harness is not None, limit=_rounds,
+                )
             )} if _cut_office else {}),
             tally=_tally,
             outcome=_f_outcome,
@@ -17399,7 +17580,7 @@ async def run_chat_turn(
     _evidence_rec = _notices.evidence_rec
     _checked = _notices.checked
     _second = _notices.second
-    _step_limit = step_limit_receipt(round_budget, _cut_office, _rounds)
+    _step_limit = step_limit_receipt(round_budget, _cut_office and not _thrash_stop, _rounds)
     out: dict[str, Any] = _post_checks.build_reply_payload(
         d, body,
         reply=reply,
