@@ -17,6 +17,14 @@
 
 import { pressedLines } from "@/lib/phonePresses";
 import { ApiError, get, post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+function safeHttpsUrl(raw: unknown, max = 2000): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
 
 function rec(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -181,7 +189,7 @@ export function decodeSessionGit(raw: unknown): SessionGit | null {
     merged: r.merged === true,
     mergedInto: str(r.merged_into, 300),
     removed: r.removed === true,
-    prUrl: str(r.pr_url, 1000),
+    prUrl: safeHttpsUrl(r.pr_url, 1000),
   };
 }
 
@@ -224,7 +232,6 @@ export function decodeBranchStatus(raw: unknown): BranchStatus | null {
   if (!r) return null;
   const gh = rec(r.gh) ?? {};
   const draft = rec(r.pr_draft) ?? {};
-  const compare = str(r.compare_url, 2000);
   return {
     exists: r.exists === true,
     ahead: num(r.ahead),
@@ -244,7 +251,7 @@ export function decodeBranchStatus(raw: unknown): BranchStatus | null {
       .slice(0, 20),
     prDraft: { title: str(draft.title, 250), body: str(draft.body, 20_000) },
     // Only a web page on GitHub is ever opened from here.
-    compareUrl: /^https:\/\/[^/\s]+\//.test(compare) ? compare : "",
+    compareUrl: safeHttpsUrl(r.compare_url, 2000),
     gh: {
       installed: gh.installed === true,
       signedIn: gh.signed_in === true ? true : gh.signed_in === false ? false : null,
@@ -281,10 +288,9 @@ export interface PrInfo {
 export function decodePr(raw: unknown): PrInfo | null {
   const r = rec(raw);
   if (!r) return null;
-  const url = str(r.url, 1000);
   const checks = rec(r.checks) ?? {};
   return {
-    url: /^https:\/\//.test(url) ? url : "",
+    url: safeHttpsUrl(r.url, 1000),
     number: typeof r.number === "number" ? r.number : null,
     state: str(r.state, 40),
     words: str(r.words, 300),

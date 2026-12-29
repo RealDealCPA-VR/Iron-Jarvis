@@ -234,6 +234,7 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   const opGenRef = useRef(0);
   const activeItemIdRef = useRef(item.id);
   activeItemIdRef.current = item.id;
+  const prevItemIdRef = useRef(item.id);
   const [err, setErr] = useState<string | null>(null);
   const [needsApp, setNeedsApp] = useState<string | null>(
     item.connect_via === "oauth" && item.needs ? item.needs : null,
@@ -250,6 +251,8 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   }, []);
 
   useEffect(() => {
+    if (prevItemIdRef.current === item.id) return;
+    prevItemIdRef.current = item.id;
     const initial: Record<string, string> = {};
     for (const f of item.fields ?? []) {
       initial[f.name] = f.options && f.options.length > 0 ? f.options[0].value : "";

@@ -7,6 +7,7 @@
 // links the model merely wrote into its prose.
 
 import { Globe } from "lucide-react";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import type { ToolCard } from "@/lib/useChatStream";
 
 /** The registry's web tools — the pair the composer's Web chip arms, and the
@@ -33,9 +34,8 @@ export function extractWebSources(cards: readonly ToolCard[]): ChatSource[] {
   const seen = new Set<string>();
   const out: ChatSource[] = [];
   const add = (url: unknown, title?: unknown) => {
-    if (typeof url !== "string") return;
-    const u = url.trim();
-    if (!/^https?:\/\//i.test(u) || seen.has(u)) return;
+    const u = safeExternalUrl(url);
+    if (!u || seen.has(u)) return;
     seen.add(u);
     const t = typeof title === "string" ? title.trim() : "";
     out.push({ url: u, ...(t ? { title: t } : {}) });
@@ -85,13 +85,21 @@ function domainOf(url: string): string {
 }
 
 export function SourcesRow({ sources }: { sources: ChatSource[] }) {
-  if (sources.length === 0) return null;
+  const safeSources: ChatSource[] = [];
+  const seen = new Set<string>();
+  for (const s of sources) {
+    const url = safeExternalUrl(s?.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    safeSources.push({ url, ...(s.title ? { title: s.title } : {}) });
+  }
+  if (safeSources.length === 0) return null;
   return (
     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
       <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-500">
         <Globe size={10} className="shrink-0 text-accent-soft/70" /> Sources:
       </span>
-      {sources.map((s) => (
+      {safeSources.map((s) => (
         <a
           key={s.url}
           href={s.url}

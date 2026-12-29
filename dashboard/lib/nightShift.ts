@@ -14,6 +14,7 @@ import { decodeIssuesPart, issueLink, type IssuesPart } from "@/lib/nightIssues"
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
 import { pressedLines } from "@/lib/phonePresses";
 import type { ReplyPicture } from "@/lib/replyPictures";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
 import { outcomeWords, statusWords, type StatusWords } from "@/lib/statusWords";
 
@@ -638,6 +639,13 @@ function decodeUsage(raw: unknown, words: unknown): NightUsage | null {
   };
 }
 
+function safeHttpsUrl(raw: unknown, max = 500): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
+
 function decodeRowSession(raw: unknown): NightRowSession {
   const r = rec(raw);
   return {
@@ -646,7 +654,7 @@ function decodeRowSession(raw: unknown): NightRowSession {
     hasBranch: r?.has_branch === true,
     removed: r?.removed === true,
     pushed: r?.pushed === true,
-    prUrl: str(r?.pr_url, 500),
+    prUrl: safeHttpsUrl(r?.pr_url, 500),
     merged: r?.merged === true,
     mergedInto: str(r?.merged_into, 300),
     mergeReversed: r?.merge_reversed === true,

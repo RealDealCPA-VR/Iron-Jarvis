@@ -451,8 +451,12 @@ export default function SessionDetailPage({
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [redirectNote, setRedirectNote] = useState<string | null>(null);
 
-  // C7-D5: clear per-run local drafts & UI state whenever the route `id` changes.
+  const prevIdRef = useRef(id);
+
+  // C7-D5 + C18-D6: clear per-run local drafts & UI state only when the route `id` actually changes.
   useEffect(() => {
+    if (prevIdRef.current === id) return;
+    prevIdRef.current = id;
     actingRef.current = false;
     interruptedLookupRef.current = false;
     interruptedGenRef.current += 1;

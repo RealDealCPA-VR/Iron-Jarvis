@@ -136,13 +136,6 @@ export function ChatBesidePanel() {
   const mountedRef = useRef(true);
   const streamRef = useRef(stream);
   streamRef.current = stream;
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      streamRef.current.abort();
-    };
-  }, []);
   const [messages, setMessages] = useState<Msg[]>([]);
   const messagesRef = useRef<Msg[]>([]);
   messagesRef.current = messages;
@@ -155,6 +148,19 @@ export function ChatBesidePanel() {
   const endRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const turnRef = useRef<string>("");
+  const streamActiveRef = useRef(false);
+  const cancelledTurnRef = useRef<string>("");
+  const preStreamInputRef = useRef<{ turnId: string; text: string } | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      turnRef.current = "";
+      streamActiveRef.current = false;
+      preStreamInputRef.current = null;
+      streamRef.current.abort();
+    };
+  }, []);
   // 38-c: Point. A pick runs while `pointing`; what it picked waits for the
   // next message in `pointed` (a ref too: the send reads it synchronously).
   const pathname = usePathname() || "/";
@@ -319,6 +325,9 @@ export function ChatBesidePanel() {
     if (!text || busy || turnRef.current || restoreFailedRef.current) return;
     const turnId = mintTurnId();
     turnRef.current = turnId;
+    streamActiveRef.current = false;
+    cancelledTurnRef.current = "";
+    preStreamInputRef.current = { turnId, text };
     let history: Msg[] | null = null;
     try {
       // 38-c: what was pointed at goes with THIS message only.
@@ -333,7 +342,7 @@ export function ChatBesidePanel() {
         // so its messages lead this one): a kept chat's saved setup, else the
         // new-chat rule.
         const kept = await keptLocalOnly.current;
-        if (!mountedRef.current || turnRef.current !== turnId) return;
+        if (!mountedRef.current || turnRef.current !== turnId || cancelledTurnRef.current === turnId) return;
         if (restoreFailedRef.current) {
           setInput((cur) => cur || text);
           return;
@@ -341,9 +350,11 @@ export function ChatBesidePanel() {
         const newLocal = saveTarget.current.id
           ? false
           : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
-        if (!mountedRef.current || turnRef.current !== turnId) return;
+        if (!mountedRef.current || turnRef.current !== turnId || cancelledTurnRef.current === turnId) return;
         localOnlyRef.current = kept ?? newLocal;
       }
+      if (!mountedRef.current || turnRef.current !== turnId || cancelledTurnRef.current === turnId) return;
+      preStreamInputRef.current = null;
       history = [
         ...messagesRef.current,
         { role: "user", content: text, turnId, ...(pointedNow ? { pointedAt: pointedLabel(pointedNow) } : {}) },
@@ -361,6 +372,7 @@ export function ChatBesidePanel() {
       }
       // The page AS IT IS NOW (its rows may have changed since the last one).
       const page = typeof document !== "undefined" ? capturePageContext(document) : null;
+      streamActiveRef.current = true;
       const res = await stream.run(
         besideTurnBody({
           history,
@@ -400,13 +412,33 @@ export function ChatBesidePanel() {
       }
       setError(turnErrorText(e));
     } finally {
-      if (turnRef.current === turnId) turnRef.current = "";
-      if (mountedRef.current) setBusy(false);
+      if (preStreamInputRef.current?.turnId === turnId) {
+        preStreamInputRef.current = null;
+      }
+      if (turnRef.current === turnId) {
+        turnRef.current = "";
+        streamActiveRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   function stop() {
     const id = turnRef.current;
+    if (id) cancelledTurnRef.current = id;
+    if (!streamActiveRef.current) {
+      const pending = preStreamInputRef.current;
+      preStreamInputRef.current = null;
+      turnRef.current = "";
+      if (mountedRef.current) {
+        if (pending && pending.turnId === id) {
+          setInput((cur) => cur || pending.text);
+        }
+        setBusy(false);
+      }
+      stream.abort();
+      return;
+    }
     // The Stop is the daemon's to record (it owns a named turn), then the
     // stream lets go.
     if (id) void post(`/chat/turns/${encodeURIComponent(id)}/stop`, {}).catch(() => {});

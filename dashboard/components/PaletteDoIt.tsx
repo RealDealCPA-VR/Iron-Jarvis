@@ -115,20 +115,29 @@ export function PaletteDoIt({
   const mountedRef = useRef(true);
   const streamRef = useRef(stream);
   streamRef.current = stream;
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      streamRef.current.abort();
-    };
-  }, []);
   const [busy, setBusy] = useState(true);
   const [reply, setReply] = useState<Msg | null>(null);
   const [error, setError] = useState("");
   const [chatId, setChatId] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const startedRef = useRef(false);
+  const settledRef = useRef(false);
+  const stoppedRef = useRef(false);
+  const streamActiveRef = useRef(false);
   const turnRef = useRef("");
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (!settledRef.current && !stoppedRef.current) {
+        startedRef.current = false;
+      }
+      turnRef.current = "";
+      streamActiveRef.current = false;
+      streamRef.current.abort();
+    };
+  }, []);
   // The chat this press goes to: its id once known, its day, Local only.
   const chatRef = useRef<{ id: string | null; day: string; local: boolean }>({ id: null, day: "", local: false });
   const mineRef = useRef<Msg[]>([]);
@@ -149,9 +158,9 @@ export function PaletteDoIt({
    *  the first save, else the chat as the daemon has it with ours put in,
    *  sent with its version stamp (a newer save from another window answers
    *  409: read again, merge again). One save at a time. */
-  function queueSave() {
+  function queueSave(explicitTurnId?: string) {
     const mine = [...mineRef.current];
-    const turnId = turnRef.current;
+    const turnId = explicitTurnId ?? turnRef.current;
     saveChain.current = saveChain.current
       .then(async () => {
         const chat = chatRef.current;
@@ -201,25 +210,28 @@ export function PaletteDoIt({
   async function start() {
     const turnId = mintTurnId();
     turnRef.current = turnId;
+    stoppedRef.current = false;
+    streamActiveRef.current = false;
     try {
       const today = dayKey(new Date());
       const newLocal = newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || stoppedRef.current || turnRef.current !== turnId) return;
       const kept = readFromSearch();
       let thread: ThreadRead | null = null;
       if (kept && kept.day === today) {
         thread = await get<ThreadRead>(`/chat/threads/${encodeURIComponent(kept.id)}`).catch(() => null);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || stoppedRef.current || turnRef.current !== turnId) return;
       }
       const pick = pickFromSearch(kept, today, thread, newLocal);
       chatRef.current = { id: pick.reuse && kept ? kept.id : null, day: today, local: pick.local };
       if (chatRef.current.id) setChatId(chatRef.current.id);
       mineRef.current = [{ role: "user", content: text, turnId }];
-      queueSave();
+      queueSave(turnId);
       const page =
         typeof document !== "undefined" && !isChatSurface(window.location.pathname)
           ? capturePageContext(document)
           : null;
+      streamActiveRef.current = true;
       const res = await stream.run(
         besideTurnBody({
           history: [{ role: "user", content: text }],
@@ -231,7 +243,7 @@ export function PaletteDoIt({
           localOnly: chatRef.current.local,
         }),
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || turnRef.current !== turnId) return;
       const cards = res.configCards ?? [];
       const done: Msg = {
         role: "assistant",
@@ -241,20 +253,26 @@ export function PaletteDoIt({
       };
       mineRef.current = [mineRef.current[0], done];
       setReply(done);
-      queueSave();
+      queueSave(turnId);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || turnRef.current !== turnId) return;
       const partial = e instanceof StreamError ? e.partial : "";
       if (partial) {
         const cut: Msg = { role: "assistant", content: partial, interrupted: true, turnId };
         mineRef.current = [mineRef.current[0], cut];
         setReply(cut);
-        queueSave();
+        queueSave(turnId);
       }
       setError(turnErrorText(e));
     } finally {
-      turnRef.current = "";
-      if (mountedRef.current) setBusy(false);
+      if (turnRef.current === turnId) {
+        turnRef.current = "";
+        streamActiveRef.current = false;
+        if (mountedRef.current) {
+          settledRef.current = true;
+          setBusy(false);
+        }
+      }
     }
   }
 
@@ -268,7 +286,15 @@ export function PaletteDoIt({
 
   function stop() {
     const id = turnRef.current;
-    if (id) void post(`/chat/turns/${encodeURIComponent(id)}/stop`, {}).catch(() => {});
+    if (stoppedRef.current) return;
+    stoppedRef.current = true;
+    if (!streamActiveRef.current) {
+      turnRef.current = "";
+      settledRef.current = true;
+      if (mountedRef.current) setBusy(false);
+    } else if (id) {
+      void post(`/chat/turns/${encodeURIComponent(id)}/stop`, {}).catch(() => {});
+    }
     stream.abort();
   }
 
@@ -280,7 +306,7 @@ export function PaletteDoIt({
     const updated: Msg = { ...cur, configCards: cur.configCards.map((c, k) => (k === cardIndex ? next : c)) };
     mineRef.current = [mineRef.current[0], updated];
     setReply(updated);
-    queueSave();
+    queueSave(cur.turnId);
   }
 
   if (!slot) return null;

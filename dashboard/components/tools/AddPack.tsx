@@ -949,9 +949,20 @@ function SourceGroup({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `unpick` is a fresh closure each render; the names are the trigger
   }, [addedKey]);
 
+  const mountedRef = useRef(true);
+  const applyBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      applyBusyRef.current = false;
+    };
+  }, []);
+
   async function apply() {
     const names = rows.filter((r) => !r.exists && sel.selected.has(r.name)).map((r) => r.name);
-    if (names.length === 0 || busy) return;
+    if (names.length === 0 || applyBusyRef.current || busy) return;
+    applyBusyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -962,13 +973,16 @@ function SourceGroup({
         auto_approve: false,
         replace: false,
       });
+      if (!mountedRef.current) return;
       setResult(res);
       sel.clearOverrides();
       onAdded();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(errorText(err));
     } finally {
-      setBusy(false);
+      applyBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -1214,8 +1228,19 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
   // v1.354.0 (G49): an address ending in /sse is SSE, anything else HTTP.
   const transport: "http" | "sse" = pick === "auto" ? transportFromUrl(url) : pick;
 
+  const mountedRef = useRef(true);
+  const addBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      addBusyRef.current = false;
+    };
+  }, []);
+
   async function add() {
-    if (!url.trim() || !finalName || busy) return;
+    if (!url.trim() || !finalName || addBusyRef.current || busy) return;
+    addBusyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -1228,6 +1253,7 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
         note?: string | null;
         sign_in?: { needed?: boolean; company?: string } | null;
       }>("/mcp/servers", httpServerBody({ name: finalName, url, transport, headers, token }));
+      if (!mountedRef.current) return;
       if (res.sign_in?.needed) {
         // 45-a: it signs in through the browser: one press, then Allow there.
         setSignIn({ name: res.name, company: res.sign_in.company ?? "" });
@@ -1247,9 +1273,11 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
       setToken("");
       onAdded();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(errorText(err));
     } finally {
-      setBusy(false);
+      addBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

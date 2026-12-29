@@ -1890,9 +1890,22 @@ function TriggersCard() {
   const [icsUrl, setIcsUrl] = useState("");
   const [lead, setLead] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removingCal, setRemovingCal] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const seeded = useRef(false);
+  const mountedRef = useRef(true);
+  const calSaveRef = useRef(false);
+  const calRemoveRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      calSaveRef.current = false;
+      calRemoveRef.current = false;
+    };
+  }, []);
 
   // Seed the form from the server ONCE — later polls/reloads must not clobber edits.
   useEffect(() => {
@@ -1905,6 +1918,8 @@ function TriggersCard() {
   }, [data]);
 
   async function saveCalendar() {
+    if (calSaveRef.current || busy) return;
+    calSaveRef.current = true;
     setBusy(true);
     setErr(null);
     setOk(null);
@@ -1914,6 +1929,7 @@ function TriggersCard() {
       const n = parseInt(lead, 10);
       if (!Number.isNaN(n)) body.lead_minutes = n;
       await post("/triggers/calendar", body);
+      if (!mountedRef.current) return;
       setIcsUrl(""); // clear — the URL is a secret, never re-displayed
       setOk(
         enabled
@@ -1922,19 +1938,25 @@ function TriggersCard() {
       );
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      calSaveRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /** v1.439.0: DELETE /triggers/calendar/url — the daemon says whether a
    *  saved link was really there (`removed`). */
   async function removeCalendarUrl() {
+    if (calRemoveRef.current || removingCal) return;
+    calRemoveRef.current = true;
+    setRemovingCal(true);
     setErr(null);
     setOk(null);
     try {
       const res = await del<{ removed?: boolean }>("/triggers/calendar/url");
+      if (!mountedRef.current) return;
       setOk(
         res?.removed
           ? "The saved calendar link was removed. Calendar events no longer start rules until you paste a new link."
@@ -1942,7 +1964,11 @@ function TriggersCard() {
       );
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      calRemoveRef.current = false;
+      if (mountedRef.current) setRemovingCal(false);
     }
   }
 
@@ -1969,6 +1995,7 @@ function TriggersCard() {
                     <ConfirmButton
                       variant="calm"
                       onConfirm={removeCalendarUrl}
+                      disabled={removingCal}
                       label="Remove"
                       confirmLabel="Remove the link?"
                       title="Forget the saved calendar link (press twice). Calendar events stop starting rules until you paste a new one."

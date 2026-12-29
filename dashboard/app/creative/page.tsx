@@ -785,41 +785,78 @@ function MakePlayable({
   target: PlayableTarget;
   onTranscoded: (src: string, filename: string) => void;
 }) {
+  const daemonEpoch = useDaemonEpoch();
   const [info, setInfo] = useState<PlayableInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneName, setDoneName] = useState<string | null>(null);
   const key = playableQuery(target);
 
+  const mountedRef = useRef(true);
+  const convertBusyRef = useRef(false);
+  const convertGenRef = useRef(0);
+  const prevKeyRef = useRef(key);
+  const probedKeyRef = useRef<string | null>(null);
+  const keyRef = useRef(key);
+  keyRef.current = key;
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      convertGenRef.current += 1;
+      convertBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current !== key) {
+      prevKeyRef.current = key;
+      convertGenRef.current += 1;
+      convertBusyRef.current = false;
+      probedKeyRef.current = null;
+      setInfo(null);
+      setBusy(false);
+      setDoneName(null);
+      setErr(null);
+    }
+    if (probedKeyRef.current === key) return;
     let cancelled = false;
-    setInfo(null);
-    setDoneName(null);
-    setErr(null);
     probePlayable(target)
       .then((i) => {
-        if (!cancelled) setInfo(i);
+        if (cancelled || !mountedRef.current || keyRef.current !== key) return;
+        probedKeyRef.current = key;
+        setInfo(i);
       })
       .catch(() => {
-        /* probe failed — leave the control hidden rather than nag on an unknown */
+        /* probe failed — leave the control hidden; daemonEpoch retries while unprobed */
       });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- key encodes target
-  }, [key]);
+  }, [key, daemonEpoch]);
 
   const convert = async () => {
+    if (convertBusyRef.current || busy) return;
+    convertBusyRef.current = true;
+    const gen = ++convertGenRef.current;
+    const startedKey = key;
     setBusy(true);
     setErr(null);
     try {
       const { src, filename } = await requestTranscode(target);
+      if (!mountedRef.current || convertGenRef.current !== gen || keyRef.current !== startedKey) return;
       setDoneName(filename);
       onTranscoded(src, filename);
     } catch (e) {
+      if (!mountedRef.current || convertGenRef.current !== gen || keyRef.current !== startedKey) return;
       setErr(transcodeError(e));
     } finally {
-      setBusy(false);
+      if (convertGenRef.current === gen && keyRef.current === startedKey) {
+        convertBusyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -1982,21 +2019,34 @@ function StudioView({
   const [newFolder, setNewFolder] = useState("");
   const [mkdirBusy, setMkdirBusy] = useState(false);
   const [mkdirErr, setMkdirErr] = useState<string | null>(null);
+  const studioMountedRef = useRef(true);
+  const mkdirBusyRef = useRef(false);
+  useEffect(() => {
+    studioMountedRef.current = true;
+    return () => {
+      studioMountedRef.current = false;
+      mkdirBusyRef.current = false;
+    };
+  }, []);
   const createSubfolder = async () => {
     const name = newFolder.trim();
-    if (!name || !chosenDir || mkdirBusy) return;
+    if (!name || !chosenDir || mkdirBusyRef.current || mkdirBusy) return;
+    mkdirBusyRef.current = true;
     setMkdirBusy(true);
     setMkdirErr(null);
     try {
       const res = await post<{ path: string; created: boolean }>("/fs/mkdir", {
         path: joinPath(chosenDir, name),
       });
+      if (!studioMountedRef.current) return;
       setNewFolder("");
       setPickDir(res.path); // descend into the new folder
     } catch (e) {
+      if (!studioMountedRef.current) return;
       setMkdirErr(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setMkdirBusy(false);
+      mkdirBusyRef.current = false;
+      if (studioMountedRef.current) setMkdirBusy(false);
     }
   };
 

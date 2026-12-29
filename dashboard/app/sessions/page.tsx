@@ -133,6 +133,20 @@ function SessionsList() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const deletingRef = useRef(new Set<string>());
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(true);
+  const clearBusyRef = useRef(false);
+  const [clearing, setClearing] = useState(false);
+  const pruneBusyRef = useRef(false);
+  const [pruning, setPruning] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearBusyRef.current = false;
+      pruneBusyRef.current = false;
+    };
+  }, []);
 
   // Auto-dismiss the maintenance "toast".
   useEffect(() => {
@@ -274,12 +288,16 @@ function SessionsList() {
   }
 
   async function clearFinished() {
+    if (clearBusyRef.current) return;
+    clearBusyRef.current = true;
+    setClearing(true);
     setActionError(null);
     setNotice(null);
     try {
       const res = await post<{ cleared: number; trash?: string }>("/sessions/clear", {
         statuses: ["completed", "failed", "cancelled"],
       });
+      if (!mountedRef.current) return;
       const n = res?.cleared ?? 0;
       // v1.356.0 (G77): the notice names all three kinds it removed.
       // v1.504.0 (north-star plan 4.2, D7): they MOVED to the app's trash,
@@ -287,15 +305,23 @@ function SessionsList() {
       setNotice(clearedWords(n, res?.trash, "finished"));
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      clearBusyRef.current = false;
+      if (mountedRef.current) setClearing(false);
     }
   }
 
   async function pruneWorktrees() {
+    if (pruneBusyRef.current) return;
+    pruneBusyRef.current = true;
+    setPruning(true);
     setActionError(null);
     setNotice(null);
     try {
       const res = await post<{ pruned: string[] }>("/worktrees/prune");
+      if (!mountedRef.current) return;
       const n = res?.pruned?.length ?? 0;
       setNotice(
         // Readiness 12A (0d.6): the button's own words ("Clean up leftover
@@ -308,7 +334,11 @@ function SessionsList() {
       );
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      pruneBusyRef.current = false;
+      if (mountedRef.current) setPruning(false);
     }
   }
 
@@ -354,6 +384,7 @@ function SessionsList() {
                   label="Clear finished, failed and stopped"
                   confirmLabel="Move them to the trash?"
                   onConfirm={clearFinished}
+                  disabled={clearing}
                   title={clearTitle("finished")}
                   idleClassName="hover:!text-accent-soft"
                 />
@@ -391,6 +422,7 @@ function SessionsList() {
                   label="Clean up leftover folders"
                   confirmLabel="Clean up now?"
                   onConfirm={pruneWorktrees}
+                  disabled={pruning}
                   title="Move the work folders left behind by runs that ended to the app's trash. Their branches are kept, and a run that can be continued keeps its folder."
                   idleClassName="!text-zinc-400 hover:!text-accent-soft"
                 />

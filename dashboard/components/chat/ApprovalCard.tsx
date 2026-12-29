@@ -310,15 +310,19 @@ export function ApprovalCard({
   const sentRef = useRef<"" | "once" | "conversation" | "deny" | "tab" | "always">("");
   const reqIdRef = useRef(0);
   const mountedRef = useRef(true);
+  const prevApprovalIdRef = useRef(approval.id);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      sentRef.current = "";
     };
   }, []);
 
   useEffect(() => {
+    if (prevApprovalIdRef.current === approval.id) return;
+    prevApprovalIdRef.current = approval.id;
     reqIdRef.current += 1;
     sentRef.current = "";
     setSent("");

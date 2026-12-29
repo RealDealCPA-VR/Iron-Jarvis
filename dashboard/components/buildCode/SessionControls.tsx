@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, Check, MoreHorizontal, Settings2, Users } from "lucide-react";
 import { post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import {
   BACKGROUND_KIND_WORDS,
   MCP_ACTION_WORDS,
@@ -39,13 +40,7 @@ function errText(e: unknown): string {
 
 /** A sign-in address the page may open: http(s) only. */
 export function openableSignIn(raw: unknown): string {
-  if (typeof raw !== "string" || !raw) return "";
-  try {
-    const u = new URL(raw);
-    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password ? u.toString() : "";
-  } catch {
-    return "";
-  }
+  return safeExternalUrl(raw);
 }
 
 /** One ⋯ button and its menu. Escape or leaving the menu closes it. */
@@ -137,10 +132,23 @@ export function BackgroundWorkList({
 }) {
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(sessionId);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
@@ -156,13 +164,13 @@ export function BackgroundWorkList({
     setProblem(null);
     try {
       await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
-      if (gen === genRef.current) onChanged();
+      if (mountedRef.current && gen === genRef.current) onChanged();
     } catch (e) {
-      if (gen === genRef.current) setProblem(errText(e));
+      if (mountedRef.current && gen === genRef.current) setProblem(errText(e));
     } finally {
       if (gen === genRef.current) {
         busyRef.current = false;
-        setBusy(null);
+        if (mountedRef.current) setBusy(null);
       }
     }
   }
@@ -220,15 +228,29 @@ export function McpRowMenu({
 }) {
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const key = `${sessionId}\0${server.name}`;
+  const prevKeyRef = useRef(key);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger"; link?: string } | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === key) return;
+    prevKeyRef.current = key;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setSaid(null);
-  }, [sessionId, server.name]);
+  }, [key]);
 
   async function act(action: string) {
     if (busyRef.current) return;
@@ -242,7 +264,7 @@ export function McpRowMenu({
       const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp/${encodeURIComponent(startServerName)}`, {
         action,
       })) as { words?: unknown; url?: unknown } | null;
-      if (gen !== genRef.current) return;
+      if (!mountedRef.current || gen !== genRef.current) return;
       const words = typeof res?.words === "string" ? res.words : "";
       const url = openableSignIn(res?.url);
       if (action === "sign_in" && url) {
@@ -257,11 +279,11 @@ export function McpRowMenu({
       }
       onChanged();
     } catch (e) {
-      if (gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
+      if (mountedRef.current && gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
     } finally {
       if (gen === genRef.current) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
@@ -312,10 +334,23 @@ export function McpReloadButton({
 }) {
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(sessionId);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger" } | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
@@ -333,16 +368,16 @@ export function McpReloadButton({
       const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp-reload`, {})) as {
         words?: unknown;
       } | null;
-      if (gen !== genRef.current) return;
+      if (!mountedRef.current || gen !== genRef.current) return;
       const words = typeof res?.words === "string" ? res.words : "";
       if (words) setSaid({ text: words, tone: "quiet" });
       onChanged();
     } catch (e) {
-      if (gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
+      if (mountedRef.current && gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
     } finally {
       if (gen === genRef.current) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

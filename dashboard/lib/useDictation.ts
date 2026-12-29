@@ -164,6 +164,11 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const mountedRef = useRef(true);
   const probeSeqRef = useRef(0);
   const sessionGenRef = useRef(0);
+  const resetGenRef = useRef(0);
+  const clipInFlightRef = useRef(0);
+  const clipNextSeqRef = useRef(0);
+  const clipCommitSeqRef = useRef(0);
+  const clipPendingRef = useRef<Map<number, string>>(new Map());
   const wantRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -257,6 +262,10 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const teardown = useCallback(() => {
     wantRef.current = false;
     sessionGenRef.current += 1;
+    clipInFlightRef.current = 0;
+    clipNextSeqRef.current = 0;
+    clipCommitSeqRef.current = 0;
+    clipPendingRef.current.clear();
     if (streamConnectTimerRef.current) {
       clearTimeout(streamConnectTimerRef.current);
       streamConnectTimerRef.current = null;
@@ -326,14 +335,17 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
     };
   }, [teardown]); // unmount cleanup
 
-  /** Transcribe one finished clip through the daemon, appending the text. */
+  /** Transcribe one finished clip through the daemon, appending in utterance order. */
   const transcribeClip = useCallback(async (blob: Blob, mime: string, gen: number) => {
     if (blob.size < VAD.minClipBytes) return;
     if (!mountedRef.current || gen !== sessionGenRef.current) return;
+    const myResetGen = resetGenRef.current;
+    const clipSeq = clipNextSeqRef.current++;
+    clipInFlightRef.current += 1;
     setProcessing(true);
     try {
       const audio_b64 = await blobToB64(blob);
-      if (!mountedRef.current || gen !== sessionGenRef.current) return;
+      if (!mountedRef.current || gen !== sessionGenRef.current || myResetGen !== resetGenRef.current) return;
       const res = await post<{ text: string }>("/voice/transcribe", {
         audio_b64,
         mime,
@@ -343,22 +355,34 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
         local_only: chatRef.current?.localOnly === true,
         thread_id: chatRef.current?.threadId || "",
       });
-      if (!mountedRef.current || gen !== sessionGenRef.current) return;
+      if (!mountedRef.current || gen !== sessionGenRef.current || myResetGen !== resetGenRef.current) return;
       const text = (res.text || "").trim();
-      if (text) {
+      clipPendingRef.current.set(clipSeq, text);
+      const ready: string[] = [];
+      while (clipPendingRef.current.has(clipCommitSeqRef.current)) {
+        const nextText = clipPendingRef.current.get(clipCommitSeqRef.current) ?? "";
+        clipPendingRef.current.delete(clipCommitSeqRef.current);
+        clipCommitSeqRef.current += 1;
+        if (nextText) ready.push(nextText);
+      }
+      if (ready.length > 0) {
+        const joined = ready.join(" ");
         setTranscript((prev) =>
-          prev ? `${prev.replace(/\s+$/, "")} ${text}` : text,
+          prev ? `${prev.replace(/\s+$/, "")} ${joined}` : joined,
         );
       }
     } catch (e) {
-      if (!mountedRef.current || gen !== sessionGenRef.current) return;
+      if (!mountedRef.current || gen !== sessionGenRef.current || myResetGen !== resetGenRef.current) return;
       const msg = e instanceof ApiError ? e.message : "transcription failed";
       setError(msg);
       wantRef.current = false; // a broken backend won't heal mid-session
       teardown();
     } finally {
-      if (mountedRef.current && gen === sessionGenRef.current) {
-        setProcessing(false);
+      if (gen === sessionGenRef.current && myResetGen === resetGenRef.current) {
+        clipInFlightRef.current = Math.max(0, clipInFlightRef.current - 1);
+        if (clipInFlightRef.current === 0 && mountedRef.current) {
+          setProcessing(false);
+        }
       }
     }
   }, [teardown]);
@@ -394,7 +418,13 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       if (wantRef.current && gen === sessionGenRef.current) recordUtterance(gen); // next utterance
     };
 
+    try {
+      srcRef.current?.disconnect();
+    } catch {
+      /* ignore */
+    }
     const source = ctx.createMediaStreamSource(stream);
+    srcRef.current = source;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
     source.connect(analyser);
@@ -432,6 +462,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
         } catch {
           /* ignore */
         }
+        if (srcRef.current === source) srcRef.current = null;
         try {
           recorder.stop(); // onstop → transcribe + re-arm
         } catch {
@@ -448,6 +479,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
         } catch {
           /* ignore */
         }
+        if (srcRef.current === source) srcRef.current = null;
         recorder.onstop = () => {
           if (wantRef.current && gen === sessionGenRef.current) recordUtterance(gen);
         };
@@ -614,6 +646,10 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const startServer = useCallback(async () => {
     if (wantRef.current) return;
     const gen = ++sessionGenRef.current;
+    clipInFlightRef.current = 0;
+    clipNextSeqRef.current = 0;
+    clipCommitSeqRef.current = 0;
+    clipPendingRef.current.clear();
     setError(null);
     wantRef.current = true;
     try {
@@ -677,9 +713,15 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
 
   const reset = useCallback(() => {
     if (engine === "webspeech") web.reset();
+    resetGenRef.current += 1;
+    clipInFlightRef.current = 0;
+    clipNextSeqRef.current = 0;
+    clipCommitSeqRef.current = 0;
+    clipPendingRef.current.clear();
     setTranscript("");
     setInterim("");
     setError(null);
+    setProcessing(false);
   }, [engine, web]);
 
   if (engine === "webspeech") {

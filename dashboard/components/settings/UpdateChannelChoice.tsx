@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ShieldCheck, Zap, PauseCircle, ExternalLink } from "lucide-react";
 import { get, post, put, ApiError } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { Code, ErrorNote, SuccessNote, SectionLabel } from "@/components/ui";
 import {
   CHANNEL_WORDS,
@@ -222,8 +223,21 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
   const [error, setError] = useState("");
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevVersionRef = useRef(version);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevVersionRef.current === version) return;
+    prevVersionRef.current = version;
     genRef.current += 1;
     busyRef.current = false;
     setView(null);
@@ -251,17 +265,17 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
     setDone("");
     try {
       const v = asHoldView(await get<unknown>(`/update/stable-hold?version=${encodeURIComponent(version)}`));
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (!v) throw new Error("Iron Jarvis did not answer about holding a version back.");
       setView(v);
       setArmed(v.can_run);
     } catch (err) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(message(err));
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
@@ -274,19 +288,22 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
     setError("");
     try {
       const res = await post<{ message?: string }>("/update/stable-hold", { version, confirm: true });
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setDone(res?.message || `Asked GitHub to hold ${versionWords(version)}.`);
       setArmed(false);
     } catch (err) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(message(err));
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
+
+  const rawActionsUrl = view ? safeExternalUrl(view.actions_url) : "";
+  const safeActionsUrl = rawActionsUrl.startsWith("https://") ? rawActionsUrl : "";
 
   return (
     <div className="space-y-2" data-testid="update-hold">
@@ -329,13 +346,13 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
         <div className="space-y-1.5 text-[12px] leading-relaxed text-zinc-400" data-testid="update-hold-by-hand">
           <p>{view.reason} To keep {versionWords(version)} off Stable yourself, run this in a terminal:</p>
           <Code className="block whitespace-pre-wrap break-all">{view.command}</Code>
-          {view.actions_url && (
+          {safeActionsUrl && (
             <p>
               Or open{" "}
               <a
-                href={view.actions_url}
+                href={safeActionsUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-accent-soft hover:underline"
               >
                 the Stable channel on GitHub <ExternalLink size={11} aria-hidden />

@@ -40,6 +40,7 @@ import { Badge, ConfirmButton } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import {
   afterKeepWords,
   attemptName,
@@ -347,34 +348,42 @@ function NightTaskRow({
             Push
           </button>
         ) : null}
-        {live && row.commit && !s.prUrl ? (
-          <button
-            type="button"
-            data-testid={`last-night-pr-${row.id}`}
-            disabled={!!busy || !!keeping}
-            onClick={() =>
-              void act("pr", async () => {
-                const url = await openNightPullRequest(row.threadId);
-                return url ? `Opened a pull request: ${url}` : "Opened a pull request.";
-              })
-            }
-            className={QUIET_BUTTON}
-          >
-            {busy === "pr" ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
-            Open a pull request
-          </button>
-        ) : null}
-        {s.prUrl ? (
-          <a
-            href={s.prUrl}
-            target="_blank"
-            rel="noreferrer"
-            data-testid={`last-night-pr-link-${row.id}`}
-            className={QUIET_BUTTON}
-          >
-            The pull request <ExternalLink size={11} aria-hidden />
-          </a>
-        ) : null}
+        {(() => {
+          const rawPrHref = safeExternalUrl(s.prUrl);
+          const safePrUrl = rawPrHref.startsWith("https://") ? rawPrHref : "";
+          return (
+            <>
+              {live && row.commit && !safePrUrl ? (
+                <button
+                  type="button"
+                  data-testid={`last-night-pr-${row.id}`}
+                  disabled={!!busy || !!keeping}
+                  onClick={() =>
+                    void act("pr", async () => {
+                      const url = await openNightPullRequest(row.threadId);
+                      return url ? `Opened a pull request: ${url}` : "Opened a pull request.";
+                    })
+                  }
+                  className={QUIET_BUTTON}
+                >
+                  {busy === "pr" ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+                  Open a pull request
+                </button>
+              ) : null}
+              {safePrUrl ? (
+                <a
+                  href={safePrUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid={`last-night-pr-link-${row.id}`}
+                  className={QUIET_BUTTON}
+                >
+                  The pull request <ExternalLink size={11} aria-hidden />
+                </a>
+              ) : null}
+            </>
+          );
+        })()}
         {live && row.state !== "running" ? (
           <span data-testid={`last-night-throw-${row.id}`}>
             <ConfirmButton

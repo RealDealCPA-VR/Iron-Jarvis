@@ -376,6 +376,7 @@ function ProjectWorkspaceInner({
   const mountedRef = useRef(true);
   const projectGenRef = useRef(0);
   const savingBusyRef = useRef(false);
+  const prevIdRef = useRef(id);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -386,8 +387,10 @@ function ProjectWorkspaceInner({
     };
   }, []);
 
-  // C7-D5 + C17-D6: clear per-project edit/draft state and bump mutation gen immediately on route `id` switch.
+  // C7-D5 + C17-D6 + C18-D6: clear per-project edit/draft state and bump mutation gen only on real route `id` switch.
   useEffect(() => {
+    if (prevIdRef.current === id) return;
+    prevIdRef.current = id;
     projectGenRef.current += 1;
     savingBusyRef.current = false;
     setEditingName(false);
