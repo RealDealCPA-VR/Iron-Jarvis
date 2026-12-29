@@ -112,14 +112,24 @@ export function ReplyChanges({
   const [got, setGot] = useState<Got | null>(() => held(key, turn, ask));
   // Bumped after an Undo so the rows are read again.
   const [round, setRound] = useState(0);
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const seenRef = useRef(seen);
+  seenRef.current = seen;
+  const loadedKeyRef = useRef<string>(got && got.key === key ? key : "");
+  const inFlightKeyRef = useRef<string>("");
+  const pendingEpochRetryRef = useRef<string>("");
   const daemonEpoch = useDaemonEpoch();
-  const failedRef = useRef(false);
   const prevEpochRef = useRef(daemonEpoch);
   useEffect(() => {
     if (prevEpochRef.current === daemonEpoch) return;
     prevEpochRef.current = daemonEpoch;
-    if (!failedRef.current) return;
-    failedRef.current = false;
+    const curKey = keyRef.current;
+    if (!seenRef.current || !curKey || loadedKeyRef.current === curKey) return;
+    if (inFlightKeyRef.current === curKey) {
+      pendingEpochRetryRef.current = curKey;
+      return;
+    }
     const a = askRef.current;
     if (a) forgetReplyChanges(a);
     const fw = windowOf(turnRef.current, a);
@@ -132,6 +142,7 @@ export function ReplyChanges({
   useEffect(() => {
     if (revisionRef.current === revision) return;
     revisionRef.current = revision;
+    loadedKeyRef.current = "";
     const a = askRef.current;
     if (a) forgetReplyChanges(a);
     const fw = windowOf(turnRef.current, a);
@@ -159,6 +170,7 @@ export function ReplyChanges({
     const a = askRef.current;
     if (!key || !seen) return;
     let alive = true;
+    inFlightKeyRef.current = key;
     const read = async (): Promise<Got | null> => {
       if (a) {
         const r = await loadReplyChanges(a);
@@ -170,17 +182,28 @@ export function ReplyChanges({
     };
     read()
       .then((r) => {
+        if (inFlightKeyRef.current === key) inFlightKeyRef.current = "";
+        if (pendingEpochRetryRef.current === key) pendingEpochRetryRef.current = "";
         if (alive) {
-          failedRef.current = false;
+          loadedKeyRef.current = key;
           if (r) setGot(r);
         }
       })
       .catch(() => {
         // Nothing to show: a reply without its changes line reads as before.
-        if (alive) failedRef.current = true;
+        if (inFlightKeyRef.current === key) inFlightKeyRef.current = "";
+        if (alive && pendingEpochRetryRef.current === key) {
+          pendingEpochRetryRef.current = "";
+          if (a) forgetReplyChanges(a);
+          const fw = windowOf(w, a);
+          if (fw) forgetTurnChanges(fw);
+          setRound((n) => n + 1);
+        }
       });
     return () => {
       alive = false;
+      if (inFlightKeyRef.current === key) inFlightKeyRef.current = "";
+      if (pendingEpochRetryRef.current === key) pendingEpochRetryRef.current = "";
     };
   }, [key, seen, round]);
 
@@ -193,6 +216,7 @@ export function ReplyChanges({
           <ReplyChangeLine
             set={now.set}
             onChanged={() => {
+              loadedKeyRef.current = "";
               const a = askRef.current;
               if (a) forgetReplyChanges(a);
               setRound((n) => n + 1);
@@ -208,6 +232,7 @@ export function ReplyChanges({
             undoFor={undoFor}
             onUndo={onUndo}
             onUndone={() => {
+              loadedKeyRef.current = "";
               const fw = windowOf(turnRef.current, askRef.current);
               if (fw) forgetTurnChanges(fw);
               setRound((n) => n + 1);

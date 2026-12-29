@@ -490,7 +490,11 @@ export function RewindList({
   }>({ threadId, points: null, error: null });
   useEffect(() => {
     let live = true;
-    setLoaded({ threadId, points: null, error: null });
+    setLoaded((prev) =>
+      prev.threadId === threadId && prev.points !== null && prev.error === null
+        ? prev
+        : { threadId, points: null, error: null },
+    );
     listRewindPoints(threadId)
       .then((p) => {
         if (live) setLoaded({ threadId, points: p, error: null });

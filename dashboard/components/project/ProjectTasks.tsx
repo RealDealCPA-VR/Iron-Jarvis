@@ -331,11 +331,15 @@ export function ProjectTasks({
   const planningRef = useRef(false);
   const cancellingRef = useRef(false);
   const planSeqRef = useRef(0);
+  const startSeqRef = useRef(0);
+  const cancelSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       planSeqRef.current += 1;
+      startSeqRef.current += 1;
+      cancelSeqRef.current += 1;
     };
   }, []);
 
@@ -353,6 +357,8 @@ export function ProjectTasks({
   // live strip across a reload; clearing taskSession forces a fresh poll.
   useEffect(() => {
     planSeqRef.current += 1;
+    startSeqRef.current += 1;
+    cancelSeqRef.current += 1;
     planningRef.current = false;
     startingRef.current = false;
     cancellingRef.current = false;
@@ -494,6 +500,7 @@ export function ProjectTasks({
     if (!text) return;
     const targetProject = projectId;
     const targetRunKey = runKey;
+    const seq = ++startSeqRef.current;
     startingRef.current = true;
     setTaskStarting(true);
     setTaskError(null);
@@ -509,7 +516,7 @@ export function ProjectTasks({
       // byte what it was, so an older daemon never sees a key it would 422 on.
       if (effectiveAssignee) body.assignee = effectiveAssignee;
       const started = await post<ProjectTaskStart | ProjectTaskQueued>(`${base}/task`, body);
-      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
+      if (!mountedRef.current || seq !== startSeqRef.current || projectIdRef.current !== targetProject) return;
       if (isQueued(started)) {
         // 202: the job waits for the agent. No strip — there is no session
         // yet; the assignments list below shows it in line.
@@ -537,9 +544,11 @@ export function ProjectTasks({
       setPendingPlan(null);
       setCheckedKeys({});
     } catch (err) {
-      if (mountedRef.current && projectIdRef.current === targetProject) setTaskError(errText(err));
+      if (mountedRef.current && seq === startSeqRef.current && projectIdRef.current === targetProject) {
+        setTaskError(errText(err));
+      }
     } finally {
-      if (projectIdRef.current === targetProject) {
+      if (seq === startSeqRef.current && projectIdRef.current === targetProject) {
         startingRef.current = false;
         if (mountedRef.current) setTaskStarting(false);
       }
@@ -597,17 +606,18 @@ export function ProjectTasks({
     if (!taskRun || cancellingRef.current || cancelling) return;
     const targetProject = projectId;
     const targetRunId = taskRun.id;
+    const seq = ++cancelSeqRef.current;
     cancellingRef.current = true;
     setCancelling(true);
     try {
       await post(`/sessions/${encodeURIComponent(targetRunId)}/cancel`);
       // the 2s poll picks up the 'cancelled' status
     } catch (err) {
-      if (mountedRef.current && projectIdRef.current === targetProject) {
+      if (mountedRef.current && seq === cancelSeqRef.current && projectIdRef.current === targetProject) {
         setTaskPollError(errText(err));
       }
     } finally {
-      if (projectIdRef.current === targetProject) {
+      if (seq === cancelSeqRef.current && projectIdRef.current === targetProject) {
         cancellingRef.current = false;
         if (mountedRef.current) setCancelling(false);
       }

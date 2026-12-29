@@ -15574,7 +15574,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       .catch(() => {
         // Nothing to say, so the lines stay away; a later new chat or reconnect asks again.
         settled = true;
-        homeReadinessAskedRef.current = false;
+        if (alive) homeReadinessAskedRef.current = false;
       });
     return () => {
       alive = false;

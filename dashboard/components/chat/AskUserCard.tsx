@@ -181,6 +181,7 @@ export function AskUserCard({
   const activeIdRef = useRef(ask.id);
   activeIdRef.current = ask.id;
   const prevAskIdRef = useRef(ask.id);
+  const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const answer = cardAnswer(ask.questions, picks, typed);
@@ -189,12 +190,14 @@ export function AskUserCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     if (prevAskIdRef.current === ask.id) return;
     prevAskIdRef.current = ask.id;
+    reqSeqRef.current += 1;
     inFlightRef.current = false;
     setPicks({});
     setTyped({});
@@ -217,12 +220,13 @@ export function AskUserCard({
       return;
     }
     const startedId = ask.id;
+    const seq = ++reqSeqRef.current;
     inFlightRef.current = true;
     setBusy(skip ? "skip" : "send");
     setError(null);
     try {
       const problem = await onAnswer(skip ? null : answer);
-      if (!mountedRef.current || activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeIdRef.current !== startedId) return;
       if (problem) {
         setError(problem);
         setBusy("");
@@ -230,7 +234,7 @@ export function AskUserCard({
       }
       // Answered: the card goes when the turn says the question is settled.
     } catch (e) {
-      if (!mountedRef.current || activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeIdRef.current !== startedId) return;
       setError(e instanceof Error && e.message.trim() ? e.message.trim() : "Could not send your answer. Try again.");
       setBusy("");
       inFlightRef.current = false;

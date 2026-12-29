@@ -65,6 +65,7 @@ export function RewindControl({
   const activeKeyRef = useRef(`${threadId}\0${turnId}`);
   activeKeyRef.current = `${threadId}\0${turnId}`;
   const prevKeyRef = useRef(`${threadId}\0${turnId}`);
+  const reqSeqRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -72,6 +73,7 @@ export function RewindControl({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
     };
   }, []);
 
@@ -79,6 +81,7 @@ export function RewindControl({
     const key = `${threadId}\0${turnId}`;
     if (prevKeyRef.current === key) return;
     prevKeyRef.current = key;
+    reqSeqRef.current += 1;
     busyRef.current = false;
     setPhase({ kind: "idle" });
     setError(null);
@@ -87,12 +90,13 @@ export function RewindControl({
   async function first() {
     if (disabled || busyRef.current) return;
     const startedKey = activeKeyRef.current;
+    const seq = ++reqSeqRef.current;
     busyRef.current = true;
     setError(null);
     setPhase({ kind: "reading" });
     try {
       const preview = await previewRewind(threadId, turnId);
-      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeKeyRef.current !== startedKey) return;
       if (!preview) {
         setPhase({ kind: "idle" });
         setError("This version of Iron Jarvis cannot rewind a session.");
@@ -104,23 +108,24 @@ export function RewindControl({
       }
       setPhase({ kind: "confirm", preview });
     } catch (e) {
-      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "idle" });
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (activeKeyRef.current === startedKey) busyRef.current = false;
+      if (reqSeqRef.current === seq && activeKeyRef.current === startedKey) busyRef.current = false;
     }
   }
 
   async function second(preview: RewindPreview) {
     if (disabled || busyRef.current) return;
     const startedKey = activeKeyRef.current;
+    const seq = ++reqSeqRef.current;
     busyRef.current = true;
     setError(null);
     setPhase({ kind: "working", preview });
     try {
       const out = await rewindTo(threadId, turnId);
-      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeKeyRef.current !== startedKey) return;
       if (out.ok) {
         setPhase({ kind: "idle" });
         onRewound(out.question || preview.question, {
@@ -136,11 +141,11 @@ export function RewindControl({
       setPhase({ kind: "refused", detail: out.detail, problems: out.problems, restored: out.restored });
       onTouched?.();
     } catch (e) {
-      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "confirm", preview });
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (activeKeyRef.current === startedKey) busyRef.current = false;
+      if (reqSeqRef.current === seq && activeKeyRef.current === startedKey) busyRef.current = false;
     }
   }
 

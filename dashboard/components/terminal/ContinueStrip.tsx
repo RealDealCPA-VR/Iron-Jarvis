@@ -161,11 +161,13 @@ function ContinueStrip({
   const paneIdRef = useRef(paneId);
   paneIdRef.current = paneId;
   const prevPaneIdRef = useRef(paneId);
+  const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
     };
   }, []);
   // Third plan TM4 (G15): the account the daemon said it would use instead,
@@ -175,6 +177,7 @@ function ContinueStrip({
   useEffect(() => {
     if (prevPaneIdRef.current === paneId) return;
     prevPaneIdRef.current = paneId;
+    reqSeqRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setErrorState(null);
@@ -190,6 +193,7 @@ function ContinueStrip({
   async function go() {
     if (busyRef.current || busy) return;
     const startedPaneId = paneId;
+    const seq = ++reqSeqRef.current;
     busyRef.current = true;
     setBusy(true);
     setErrorState(null);
@@ -204,11 +208,11 @@ function ContinueStrip({
       // This pane is still at its limit: it has been answered, so it stops asking.
       dismissedLine.set(startedPaneId, limitKey(limit));
       changed();
-      if (!mountedRef.current || paneIdRef.current !== startedPaneId) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
       setOfferState(null);
       onOpened(res.pane);
     } catch (err) {
-      if (!mountedRef.current || paneIdRef.current !== startedPaneId) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
       // The daemon's one plain sentence (409: no free account, this PC's login…).
       setErrorState({
         paneId: startedPaneId,
@@ -218,7 +222,7 @@ function ContinueStrip({
       const instead = continueInstead(err);
       setOfferState(instead ? { paneId: startedPaneId, target: instead } : null);
     } finally {
-      if (paneIdRef.current === startedPaneId) {
+      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
         busyRef.current = false;
         if (mountedRef.current) setBusy(false);
       }
@@ -360,16 +364,19 @@ export function ResumeFailedStrip({
   const paneIdRef = useRef(paneId);
   paneIdRef.current = paneId;
   const prevPaneIdRef = useRef(paneId);
+  const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
     };
   }, []);
   useEffect(() => {
     if (prevPaneIdRef.current === paneId) return;
     prevPaneIdRef.current = paneId;
+    reqSeqRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setErrorState(null);
@@ -385,6 +392,7 @@ export function ResumeFailedStrip({
   async function go() {
     if (busyRef.current || busy) return;
     const startedPaneId = paneId;
+    const seq = ++reqSeqRef.current;
     busyRef.current = true;
     setBusy(true);
     setErrorState(null);
@@ -397,17 +405,17 @@ export function ResumeFailedStrip({
       continued.set(target, { from, note: handoffNote(res) });
       dismissedFailure.set(startedPaneId, key);
       changed();
-      if (!mountedRef.current || paneIdRef.current !== startedPaneId) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
       if (target !== startedPaneId && res?.pane) onOpened(res.pane as ContinuedPane);
     } catch (err) {
-      if (mountedRef.current && paneIdRef.current === startedPaneId) {
+      if (mountedRef.current && reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
         setErrorState({
           paneId: startedPaneId,
           msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
         });
       }
     } finally {
-      if (paneIdRef.current === startedPaneId) {
+      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
         busyRef.current = false;
         if (mountedRef.current) setBusy(false);
       }
@@ -481,21 +489,37 @@ function SignInNeededStrip({
   onOpened: (pane: ContinuedPane) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ paneId: string; msg: string } | null>(null);
+  const error = errorState && errorState.paneId === paneId ? errorState.msg : null;
   const busyRef = useRef(false);
+  const paneIdRef = useRef(paneId);
+  paneIdRef.current = paneId;
+  const prevPaneIdRef = useRef(paneId);
+  const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (prevPaneIdRef.current === paneId) return;
+    prevPaneIdRef.current = paneId;
+    reqSeqRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setErrorState(null);
+  }, [paneId]);
 
   async function signIn() {
     if (busyRef.current || busy) return;
+    const startedPaneId = paneId;
+    const seq = ++reqSeqRef.current;
     busyRef.current = true;
     setBusy(true);
-    setError(null);
+    setErrorState(null);
     try {
       const res = await post<unknown>(`/iron-proxy/accounts/${encodeURIComponent(need.account.id)}/signin`);
       const id = openedPaneId(res);
@@ -508,14 +532,21 @@ function SignInNeededStrip({
       } catch {
         row = undefined;
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
       if (row) onOpened(row);
       else window.location.assign(terminalsHref(id));
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
+        setErrorState({
+          paneId: startedPaneId,
+          msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

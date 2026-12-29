@@ -218,6 +218,7 @@ import { collectDockAsks, dockKeyAction, type DockAskItem } from "@/lib/dockAsk"
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { ApprovalPreview } from "@/components/chat/ApprovalPreview";
 import { PluginsExtras } from "@/components/plugins/PluginsExtras";
+import { CUSTOM_TOOLS_RELOADED_EVENT } from "@/lib/v1806Client";
 import { MarkdownMedia, Markdown } from "@/components/Markdown";
 import { RewindList } from "@/components/harness/HarnessComposerMenus";
 import { RewindControl } from "@/components/harness/RewindControl";
@@ -856,7 +857,7 @@ describe("C16-D5: BuildCodeView steer, CodeComposer changedFiles/Ctrl+Enter & To
     const viewSrc = readDashboardSource("components/buildCode/BuildCodeView.tsx");
     expect(viewSrc).toContain("const steeringRef = useRef(false);");
     expect(viewSrc).toMatch(/if \(!cur \|\| steeringRef\.current\) return;/);
-    expect(viewSrc).toMatch(/if \(!sessionMountedRef\.current \|\| sessionRef\.current\?\.id !== startedSessionId\) return;/);
+    expect(viewSrc).toMatch(/if \(!sessionMountedRef\.current \|\| genRef\.current !== startedGen \|\| sessionRef\.current\?\.id !== startedSessionId\) return;/);
     expect(viewSrc).toMatch(/if \(!sessionRef\.current \|\| steeringRef\.current\) return false;/);
 
     const compSrc = readDashboardSource("components/buildCode/CodeComposer.tsx");
@@ -1162,7 +1163,7 @@ describe("C16-D8: PlanChecklist, ReplyChanges, atMenuFiles & homeReadiness epoch
 
   it("chat/page.tsx homeReadiness subscribes to daemonEpoch with alive unmount cleanup", () => {
     const src = readDashboardSource("app/chat/page.tsx");
-    expect(src).toMatch(/if \(alive\) setHomeReadiness\(decodeHomeReadiness\(raw\)\);\s*\}\)\s*\.catch\(\(\) => \{\s*\/\/[^\n]*\n\s*settled = true;\s*homeReadinessAskedRef\.current = false;\s*\}\);\s*return \(\) => \{\s*alive = false;\s*if \(!settled\) homeReadinessAskedRef\.current = false;\s*\};\s*\}, \[emptyHero, daemonEpoch\]\);/);
+    expect(src).toMatch(/if \(alive\) setHomeReadiness\(decodeHomeReadiness\(raw\)\);\s*\}\)\s*\.catch\(\(\) => \{\s*\/\/[^\n]*\n\s*settled = true;\s*if \(alive\) homeReadinessAskedRef\.current = false;\s*\}\);\s*return \(\) => \{\s*alive = false;\s*if \(!settled\) homeReadinessAskedRef\.current = false;\s*\};\s*\}, \[emptyHero, daemonEpoch\]\);/);
   });
 });
 
@@ -1953,5 +1954,695 @@ describe("C16-D15: AskUserCard radiogroup keyboard nav & unmount, SamplingCard u
     // 5: chat/page.tsx panel-error-label
     const chatSrc = readDashboardSource("app/chat/page.tsx");
     expect(chatSrc).toContain('<span role="alert" data-testid="panel-error-label" className="text-tone-danger">');
+  });
+});
+
+/* ========================================================================== */
+/*  Review-bounce regressions (#1207): concurrency, ABA & cold-start hangs    */
+/* ========================================================================== */
+
+describe("C16 Review-Bounce Regressions (#1207)", () => {
+  it("Item 1 (PluginsExtras): daemonEpoch & reload events never collide with in-flight mutations, and copy-secret checks drawerGen", async () => {
+    const createGate = deferred<Response>();
+    const reloadGate = deferred<Response>();
+    const copyGate = deferred<"copied" | "unavailable">();
+    let tokenGets = 0;
+    let scriptGets = 0;
+    let failInitialTokens = true;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.includes("/mcpserver/tokens") && method === "GET") {
+        tokenGets += 1;
+        if (failInitialTokens) return jsonResponse({ detail: "booting" }, 503);
+        return jsonResponse({
+          tokens: [{ id: "tok_minted", label: "AfterCreate", capabilities: ["memory"], local_only: true }],
+          endpoint_url: "http://127.0.0.1:8787/mcp",
+        });
+      }
+      if (url.includes("/mcpserver/tokens") && method === "POST") {
+        return createGate.promise;
+      }
+      if (url.includes("/plugins/custom-tools/reload") && method === "POST") {
+        return reloadGate.promise;
+      }
+      if (url.includes("/plugins/custom-tools") && method === "GET") {
+        scriptGets += 1;
+        return jsonResponse({ directory: "C:\\tools", tools: [], errors: [] });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <PluginsExtras />
+      </DaemonEpochContext.Provider>,
+    );
+
+    // 1a. Open Keys drawer -> cold-start 503 leaves keysLoaded=false, keysLoadError!=null.
+    const keysDrawer = screen.getByTestId("plugins-local-keys-drawer") as HTMLDetailsElement;
+    keysDrawer.open = true;
+    fireEvent(keysDrawer, new Event("toggle"));
+    await screen.findByTestId("plugins-keys-error");
+    const getsBeforeCreate = tokenGets;
+
+    // Submit Create key while in error/unloaded state.
+    const labelInput = screen.getByTestId("plugins-key-label-input");
+    fireEvent.change(labelInput, { target: { value: "AfterCreate" } });
+    fireEvent.submit(labelInput.closest("form")!);
+    const createBtn = screen.getByTestId("plugins-key-create-submit") as HTMLButtonElement;
+    expect(createBtn.disabled).toBe(true);
+
+    // Daemon reconnects MID-MUTATION -> must NOT call loadKeys() or unlock createBtn!
+    failInitialTokens = false;
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <PluginsExtras />
+      </DaemonEpochContext.Provider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(tokenGets).toBe(getsBeforeCreate);
+    expect(createBtn.disabled).toBe(true);
+
+    // Mutation resolves -> its own post-mutation refresh succeeds & populates minted secret.
+    await act(async () => {
+      createGate.resolve(
+        jsonResponse({
+          id: "tok_minted",
+          label: "AfterCreate",
+          token: "sk-copy-once-secret",
+          endpoint_url: "http://127.0.0.1:8787/mcp",
+        }),
+      );
+    });
+    await screen.findByTestId("plugins-key-once-banner");
+    await waitFor(() => expect(createBtn.textContent).not.toContain("Creating"));
+    expect((screen.getByTestId("plugins-key-revoke-tok_minted") as HTMLButtonElement).disabled).toBe(false);
+    expect(tokenGets).toBe(getsBeforeCreate + 1);
+
+    // 1b. Click Copy on minted secret, collapse & reopen Keys drawer BEFORE copy resolves ->
+    // stale copy must NOT set copiedSecret or error on the reopened drawer.
+    copyPlainMock.mockImplementationOnce(() => copyGate.promise);
+    fireEvent.click(screen.getByTestId("plugins-key-copy"));
+    keysDrawer.open = false;
+    fireEvent(keysDrawer, new Event("toggle"));
+    keysDrawer.open = true;
+    fireEvent(keysDrawer, new Event("toggle"));
+    await act(async () => {
+      copyGate.resolve("copied");
+    });
+    expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull();
+
+    // 1c. Scripts drawer: CUSTOM_TOOLS_RELOADED_EVENT while handleReloadScripts is in flight
+    // must NOT trigger loadScripts() or unlock Reload mid-flight.
+    const scriptsDrawer = screen.getByTestId("plugins-custom-tools-drawer") as HTMLDetailsElement;
+    scriptsDrawer.open = true;
+    fireEvent(scriptsDrawer, new Event("toggle"));
+    await screen.findByTestId("plugins-custom-tools-empty");
+    const scriptGetsBeforeReload = scriptGets;
+
+    const reloadBtn = screen.getByTestId("plugins-custom-tools-reload") as HTMLButtonElement;
+    fireEvent.click(reloadBtn);
+    expect(reloadBtn.disabled).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(new Event(CUSTOM_TOOLS_RELOADED_EVENT));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(scriptGets).toBe(scriptGetsBeforeReload);
+    expect(reloadBtn.disabled).toBe(true);
+
+    await act(async () => {
+      reloadGate.resolve(jsonResponse({ total: 0, errors: [] }));
+    });
+    await waitFor(() => expect(reloadBtn.disabled).toBe(false));
+  });
+
+  it("Item 2 (useProjectFilesState): retries in-flight cold-start GET on daemonEpoch advance and ignores stale rejection + unmount", async () => {
+    const hungGate = deferred<Response>();
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return hungGate.promise;
+      return jsonResponse({
+        root: "C:\\proj",
+        files: [{ path: "C:\\proj\\readme.md", rel: "readme.md", name: "readme.md", mtime: 100 }],
+        folders: [],
+      });
+    }) as typeof fetch;
+
+    let epoch = 0;
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <DaemonEpochContext.Provider value={epoch}>{children}</DaemonEpochContext.Provider>
+    );
+    const { result, rerender, unmount } = renderHook(() => useProjectFilesState(true, "C:\\proj"), { wrapper });
+    await waitFor(() => expect(calls).toBe(1));
+
+    // Reconnect while request #1 is STILL hanging in flight -> must fire request #2 immediately!
+    epoch = 1;
+    rerender();
+    await waitFor(() => expect(result.current.listing?.files[0]?.name).toBe("readme.md"));
+    expect(calls).toBe(2);
+    expect(result.current.failed).toBe(false);
+
+    // Late rejection of stale request #1 must NOT clobber loaded listing into failed=true!
+    await act(async () => {
+      hungGate.reject(new Error("cold start aborted"));
+    });
+    expect(result.current.listing?.files[0]?.name).toBe("readme.md");
+    expect(result.current.failed).toBe(false);
+
+    // Subsequent epoch advance after successful load must NOT spuriously refetch.
+    epoch = 2;
+    rerender();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls).toBe(2);
+
+    // Unmount cleanup cancels in-flight fetch cleanly.
+    unmount();
+  });
+
+  it("Item 3 (useLivePlan): fresh fetch on epoch advance while cold-start pending, and ABA s1->null->s1 drops stale null", async () => {
+    const coldGate = deferred<Response>();
+    const visit1Gate = deferred<Response>();
+    let calls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/s_hang_1/plan")) {
+        calls += 1;
+        if (calls === 1) return coldGate.promise;
+        return jsonResponse({ steps: [{ goal: "Fresh post-reconnect step", state: "running" }] });
+      }
+      if (url.includes("/sessions/s_aba_1/plan")) {
+        calls += 1;
+        if (calls === 1) return visit1Gate.promise;
+        return jsonResponse({ steps: [{ goal: "Visit 2 plan", state: "running" }] });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    // 3a. Cold-start hanging promise -> daemonEpoch advances -> fresh request wins, late stale 503/null dropped.
+    let epoch = 0;
+    const wrapEpoch = ({ children }: { children: React.ReactNode }) => (
+      <DaemonEpochContext.Provider value={epoch}>{children}</DaemonEpochContext.Provider>
+    );
+    const h1 = renderHook(() => useLivePlan({ session: "s_hang_1", events: [], eager: true }), {
+      wrapper: wrapEpoch,
+    });
+    await waitFor(() => expect(calls).toBe(1));
+
+    epoch = 1;
+    h1.rerender();
+    await waitFor(() => expect(h1.result.current?.steps[0]?.goal).toBe("Fresh post-reconnect step"));
+    expect(calls).toBe(2);
+
+    await act(async () => {
+      coldGate.resolve(jsonResponse({ detail: "stale 404" }, 404));
+    });
+    expect(h1.result.current?.steps[0]?.goal).toBe("Fresh post-reconnect step");
+    h1.unmount();
+
+    // 3b. ABA: s_aba_1 -> null -> s_aba_1; visit 2 resolves first, stale visit 1 null must NOT clobber it.
+    calls = 0;
+    let sess: string | null = "s_aba_1";
+    const h2 = renderHook(() => useLivePlan({ session: sess, events: [], eager: true }));
+    await waitFor(() => expect(calls).toBe(1));
+
+    sess = null;
+    h2.rerender();
+    setIjToken("");
+    sess = "s_aba_1";
+    h2.rerender();
+    await waitFor(() => expect(h2.result.current?.steps[0]?.goal).toBe("Visit 2 plan"));
+
+    await act(async () => {
+      visit1Gate.resolve(jsonResponse({ detail: "old visit 404" }, 404));
+    });
+    expect(h2.result.current?.steps[0]?.goal).toBe("Visit 2 plan");
+    h2.unmount();
+  });
+
+  it("Item 4 (chat/page homeReadiness): guards homeReadinessAskedRef reset in catch with if (alive)", () => {
+    const src = readDashboardSource("app/chat/page.tsx");
+    expect(src).toContain("if (alive) homeReadinessAskedRef.current = false;");
+  });
+
+  it("Item 5 (ReplyChanges): recovers when cold-start GET is in flight across epoch advance and avoids cross-key reload leak", async () => {
+    const origIO = globalThis.IntersectionObserver;
+    class ImmediateIO {
+      cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+      }
+      observe(el: Element) {
+        this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as never);
+      }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() {
+        return [];
+      }
+      root = null;
+      rootMargin = "";
+      thresholds = [];
+    }
+    globalThis.IntersectionObserver = ImmediateIO as unknown as typeof IntersectionObserver;
+
+    try {
+      // 5a. Cold-start request still in flight when daemonEpoch advances -> retries after rejection!
+      const askHang = { turnIds: ["turn_hang_1"], threadId: "th_hang_1" };
+      forgetReplyChanges(askHang);
+      const hangGate = deferred<Response>();
+      let hangCalls = 0;
+      globalThis.fetch = vi.fn(async () => {
+        hangCalls += 1;
+        if (hangCalls === 1) return hangGate.promise;
+        return jsonResponse({
+          stamped: true,
+          groups: [
+            {
+              source: { kind: "chat", name: "In chat", id: "chat", href: "/chat" },
+              rows: [
+                {
+                  id: "c1",
+                  at: "2026-01-01T00:00:00+00:00",
+                  clock: "12:00 am",
+                  kind: "file",
+                  target: "recovered.ts",
+                  what: "edited a file: recovered.ts",
+                  state: "can",
+                },
+              ],
+            },
+          ],
+          cannot: [],
+          more: false,
+        });
+      }) as typeof fetch;
+
+      const r1 = render(
+        <DaemonEpochContext.Provider value={0}>
+          <ReplyChanges turn={null} ask={askHang} />
+        </DaemonEpochContext.Provider>,
+      );
+      await waitFor(() => expect(hangCalls).toBe(1));
+
+      // Epoch advances while request #1 is still in flight.
+      r1.rerender(
+        <DaemonEpochContext.Provider value={1}>
+          <ReplyChanges turn={null} ask={askHang} />
+        </DaemonEpochContext.Provider>,
+      );
+
+      // Request #1 now rejects -> ReplyChanges must immediately fire fresh request #2 and render!
+      await act(async () => {
+        hangGate.reject(new Error("cold start fail"));
+      });
+      await waitFor(() => expect(screen.getByText(/Changed 1 file/)).toBeTruthy());
+      expect(hangCalls).toBe(2);
+      r1.unmount();
+
+      // 5b. Cross-key leak: Reply A fails, row switches to Reply B (succeeds), epoch advances -> Reply B NOT reloaded!
+      const askA = { turnIds: ["turn_leak_A"], threadId: "th_leak" };
+      const askB = { turnIds: ["turn_leak_B"], threadId: "th_leak" };
+      forgetReplyChanges(askA);
+      forgetReplyChanges(askB);
+      let bCalls = 0;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("turn_leak_A")) return jsonResponse({ detail: "fail A" }, 503);
+        if (url.includes("turn_leak_B")) {
+          bCalls += 1;
+          return jsonResponse({
+            stamped: true,
+            groups: [
+              {
+                source: { kind: "chat", name: "In chat", id: "chat", href: "/chat" },
+                rows: [
+                  {
+                    id: "c2",
+                    at: "2026-01-01T00:00:00+00:00",
+                    clock: "12:00 am",
+                    kind: "file",
+                    target: "b.ts",
+                    what: "edited a file: b.ts",
+                    state: "can",
+                  },
+                ],
+              },
+            ],
+            cannot: [],
+            more: false,
+          });
+        }
+        return jsonResponse({});
+      }) as typeof fetch;
+
+      const r2 = render(
+        <DaemonEpochContext.Provider value={0}>
+          <ReplyChanges turn={null} ask={askA} />
+        </DaemonEpochContext.Provider>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      r2.rerender(
+        <DaemonEpochContext.Provider value={0}>
+          <ReplyChanges turn={null} ask={askB} />
+        </DaemonEpochContext.Provider>,
+      );
+      await waitFor(() => expect(bCalls).toBe(1));
+
+      // Epoch advances after B loaded cleanly -> B must NOT be evicted or re-fetched!
+      r2.rerender(
+        <DaemonEpochContext.Provider value={1}>
+          <ReplyChanges turn={null} ask={askB} />
+        </DaemonEpochContext.Provider>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(bCalls).toBe(1);
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
+
+  it("Item 6 (MissionOutput & RewindList): redirectAsk/stop block cross-mission & ABA leaks; RewindList keeps open RewindControl across routine epoch advance", async () => {
+    const denyGate = deferred<Response>();
+    const cancelGate1 = deferred<Response>();
+    const cancelGate2 = deferred<Response>();
+    let cancelCalls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.includes("/chat/approvals/appr_A") && method === "POST") return denyGate.promise;
+      if (url.includes("/sessions/m_aba/cancel") && method === "POST") {
+        cancelCalls += 1;
+        return cancelCalls === 1 ? cancelGate1.promise : cancelGate2.promise;
+      }
+      if (url.includes("/plan")) return jsonResponse({ steps: [] });
+      if (url.includes("/models")) return jsonResponse({ models: [] });
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const liveSnap = {
+      coordinator: "",
+      coordinatorPhase: "",
+      coordinatorNarration: "",
+      members: {},
+      toolCounts: {},
+      lastEventAt: 0,
+    };
+    const liveStore = {
+      subscribe: () => () => {},
+      get: () => liveSnap,
+    } as unknown as MissionLiveStore;
+
+    const mkView = (id: string, withApproval: boolean, status = "running") =>
+      ({
+        session: {
+          id,
+          project_id: "p1",
+          objective: `Mission ${id}`,
+          task: `Mission ${id}`,
+          status,
+          continued_as: null,
+          goal_id: null,
+          interrupted: false,
+        },
+        progress: { done: status === "completed" ? 1 : 0, total: 1 },
+        coordinator: {
+          name: "Jarvis",
+          waiting_on: withApproval
+            ? { approval_id: "appr_A", tool: "shell", args: {}, why: "Run cmd" }
+            : null,
+        },
+        members: [],
+        team: [],
+        deliverable: { text: "", documents: [], worklist: null },
+      }) as unknown as Parameters<typeof MissionOutput>[0]["view"];
+
+    const onChanged = vi.fn();
+    const onOpen = vi.fn();
+    const mRender = render(
+      <MissionOutput view={mkView("m_A", true)} liveStore={liveStore} objective="Mission m_A" onChanged={onChanged} onOpen={onOpen} />,
+    );
+
+    // 6a. Start redirect-after-deny on Mission A, switch to Mission B (completed so Ask for changes box exists) BEFORE deny resolves.
+    fireEvent.click(screen.getByTestId("approval-redirect"));
+    fireEvent.change(screen.getByTestId("approval-redirect-input"), { target: { value: "Do plan B for A" } });
+    fireEvent.click(screen.getByTestId("approval-redirect-send"));
+
+    mRender.rerender(
+      <MissionOutput view={mkView("m_B", false, "completed")} liveStore={liveStore} objective="Mission m_B" onChanged={onChanged} onOpen={onOpen} />,
+    );
+
+    await act(async () => {
+      denyGate.resolve(jsonResponse({ ok: true }));
+    });
+    expect(screen.queryByTestId("mission-redirect-note")).toBeNull();
+    const followupBox = screen.queryByRole("textbox") as HTMLTextAreaElement | null;
+    if (followupBox) expect(followupBox.value).toBe("");
+
+    // 6b. ABA m_aba -> m_other -> m_aba while stop #1 is in flight -> stale stop #1 must NOT fire onChanged or unlock stop #2!
+    mRender.rerender(
+      <MissionOutput view={mkView("m_aba", false, "running")} liveStore={liveStore} objective="ABA" onChanged={onChanged} onOpen={onOpen} />,
+    );
+    fireEvent.click(screen.getByTestId("mission-stop"));
+    expect((screen.getByTestId("mission-stop") as HTMLButtonElement).disabled).toBe(true);
+
+    mRender.rerender(
+      <MissionOutput view={mkView("m_other", false, "running")} liveStore={liveStore} objective="Other" onChanged={onChanged} onOpen={onOpen} />,
+    );
+    mRender.rerender(
+      <MissionOutput view={mkView("m_aba", false, "running")} liveStore={liveStore} objective="ABA" onChanged={onChanged} onOpen={onOpen} />,
+    );
+    fireEvent.click(screen.getByTestId("mission-stop"));
+    expect(cancelCalls).toBe(2);
+    expect((screen.getByTestId("mission-stop") as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolve stale visit-1 cancel -> must NOT call onChanged and must NOT unlock visit-2 stop button!
+    await act(async () => {
+      cancelGate1.resolve(jsonResponse({ ok: true }));
+    });
+    expect(onChanged).not.toHaveBeenCalled();
+    expect((screen.getByTestId("mission-stop") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      cancelGate2.resolve(jsonResponse({ ok: true }));
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    mRender.unmount();
+
+    // 6c. RewindList: once points loaded cleanly, daemonEpoch advance keeps open RewindControl confirm mounted!
+    let listCalls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/rewind?to=")) {
+        return jsonResponse({
+          to: "u1",
+          question: "First prompt",
+          turns: ["u1"],
+          files: [],
+          problems: [],
+          commands: [],
+          can_rewind: true,
+        });
+      }
+      if (url.includes("/rewind")) {
+        listCalls += 1;
+        return jsonResponse({
+          checkpoints: [{ turn_id: "u1", question: "First prompt", files: 1, commands: 0 }],
+        });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const rList = render(
+      <DaemonEpochContext.Provider value={0}>
+        <RewindList threadId="th_keep" disabled={false} onRewound={vi.fn()} onTouched={vi.fn()} onClose={vi.fn()} />
+      </DaemonEpochContext.Provider>,
+    );
+    const rewindStart = await screen.findByTestId("rewind-start");
+    fireEvent.click(rewindStart);
+    await screen.findByTestId("rewind-confirm-button");
+
+    // Routine reconnect advances daemonEpoch -> confirm dialog MUST stay mounted!
+    rList.rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <RewindList threadId="th_keep" disabled={false} onRewound={vi.fn()} onTouched={vi.fn()} onClose={vi.fn()} />
+      </DaemonEpochContext.Provider>,
+    );
+    expect(screen.getByTestId("rewind-confirm-button")).toBeTruthy();
+    await waitFor(() => expect(listCalls).toBe(2));
+    expect(screen.getByTestId("rewind-confirm-button")).toBeTruthy();
+  });
+
+  it("Item 7: SignInNeededStrip resets & guards across paneId switch; AskUserCard, SamplingCard, RewindControl, ProjectTasks & BuildCodeView.steer block ABA races", async () => {
+    // 7a. SignInNeededStrip: switch p1 -> p2 while signin POST is in flight -> resets busy & drops stale onOpened!
+    resetContinueMemory();
+    const signInGate = deferred<Response>();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/signin")) return signInGate.promise;
+      if (url.includes("/terminals")) return jsonResponse({ terminals: [{ id: "t-signin-1", shell: "pwsh" }] });
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const onOpened = vi.fn();
+    const signInNeed = {
+      line: "Login expired",
+      since: "2026-01-01T00:00:00Z",
+      account: { id: "acc_1", title: "Work" },
+    };
+    const sRender = render(
+      <ResumeFailedStrip paneId="p1" failed={null} signIn={signInNeed} accounts={null} onOpened={onOpened} />,
+    );
+    fireEvent.click(screen.getByTestId("pane-sign-in-p1"));
+    expect((screen.getByTestId("pane-sign-in-p1") as HTMLButtonElement).disabled).toBe(true);
+
+    sRender.rerender(
+      <ResumeFailedStrip paneId="p2" failed={null} signIn={signInNeed} accounts={null} onOpened={onOpened} />,
+    );
+    expect((screen.getByTestId("pane-sign-in-p2") as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      signInGate.resolve(jsonResponse({ terminal_id: "t-signin-1" }));
+    });
+    expect(onOpened).not.toHaveBeenCalled();
+    sRender.unmount();
+
+    // 7b. AskUserCard ABA a1 -> a2 -> a1: stale visit-1 error must NOT mutate or unlock visit-2!
+    const askGate1 = deferred<string | null>();
+    const askGate2 = deferred<string | null>();
+    let askCalls = 0;
+    const mkAsk = (id: string) => ({
+      id,
+      callId: "c1",
+      questions: [{ id: "q1", header: "", question: "Answer?", multi: false, options: [] }],
+    });
+    const onAnswer = vi.fn(() => {
+      askCalls += 1;
+      return askCalls === 1 ? askGate1.promise : askGate2.promise;
+    });
+    const aRender = render(<AskUserCard ask={mkAsk("a1")} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByTestId("ask-user-text-q1"), { target: { value: "First" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    aRender.rerender(<AskUserCard ask={mkAsk("a2")} onAnswer={onAnswer} />);
+    aRender.rerender(<AskUserCard ask={mkAsk("a1")} onAnswer={onAnswer} />);
+    fireEvent.change(screen.getByTestId("ask-user-text-q1"), { target: { value: "Second" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(askCalls).toBe(2);
+
+    await act(async () => {
+      askGate1.resolve("stale visit 1 error");
+    });
+    expect(screen.queryByText("stale visit 1 error")).toBeNull();
+    // Visit 2 is still in flight -> button remains disabled.
+    expect((screen.getByRole("button", { name: /sending/i }) as HTMLButtonElement).disabled).toBe(true);
+    aRender.unmount();
+
+    // 7c. SamplingCard ABA s1 -> s2 -> s1: stale visit-1 false must NOT unlock visit-2 or show stale error!
+    const sampGate1 = deferred<boolean>();
+    const sampGate2 = deferred<boolean>();
+    let sampCalls = 0;
+    const mkSamp = (id: string) => ({
+      kind: "sampling" as const,
+      id,
+      callId: "c1",
+      pack: "Docs",
+      system: "",
+      messages: [{ role: "user" as const, text: "Ping" }],
+      more: 0,
+      maxTokens: 100,
+      model: "anthropic",
+      modelId: "claude-sonnet",
+    });
+    const onDecide = vi.fn(() => {
+      sampCalls += 1;
+      return sampCalls === 1 ? sampGate1.promise : sampGate2.promise;
+    });
+    const scRender = render(<SamplingCard ask={mkSamp("s1")} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+
+    scRender.rerender(<SamplingCard ask={mkSamp("s2")} onDecide={onDecide} />);
+    scRender.rerender(<SamplingCard ask={mkSamp("s1")} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(sampCalls).toBe(2);
+
+    await act(async () => {
+      sampGate1.resolve(false);
+    });
+    expect(screen.queryByText("That did not go through. Try again.")).toBeNull();
+    expect((screen.getByRole("button", { name: /allowing/i }) as HTMLButtonElement).disabled).toBe(true);
+    scRender.unmount();
+
+    // 7d. RewindControl ABA (t1, u1) -> (t2, u1) -> (t1, u1): stale visit-1 preview must NOT open confirm on visit 2!
+    const rwGate1 = deferred<Response>();
+    const rwGate2 = deferred<Response>();
+    let rwCalls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      rwCalls += 1;
+      return rwCalls === 1 ? rwGate1.promise : rwGate2.promise;
+    }) as typeof fetch;
+    const rwRender = render(<RewindControl shown threadId="t1" turnId="u1" onRewound={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("rewind-start"));
+
+    rwRender.rerender(<RewindControl shown threadId="t2" turnId="u1" onRewound={vi.fn()} />);
+    setIjToken("");
+    rwRender.rerender(<RewindControl shown threadId="t1" turnId="u1" onRewound={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("rewind-start"));
+    expect(rwCalls).toBe(2);
+
+    await act(async () => {
+      rwGate1.resolve(
+        jsonResponse({
+          to: "u1",
+          question: "Stale Q",
+          turns: ["u1"],
+          files: [],
+          problems: [],
+          commands: [],
+          can_rewind: true,
+        }),
+      );
+    });
+    // Visit 2 is still reading -> confirm button from stale visit 1 must NOT appear!
+    expect(screen.queryByTestId("rewind-confirm-button")).toBeNull();
+    // Visit 2 resolving DOES open confirm button!
+    await act(async () => {
+      rwGate2.resolve(
+        jsonResponse({
+          to: "u1",
+          question: "Fresh Q",
+          turns: ["u1"],
+          files: [],
+          problems: [],
+          commands: [],
+          can_rewind: true,
+        }),
+      );
+    });
+    await screen.findByTestId("rewind-confirm-button");
+    rwRender.unmount();
+
+    // 7e. ProjectTasks.cancelRun ABA & BuildCodeView.steer genRef pins.
+    const ptSrc = readDashboardSource("components/project/ProjectTasks.tsx");
+    expect(ptSrc).toContain("const cancelSeqRef = useRef(0);");
+    expect(ptSrc).toContain("if (seq === cancelSeqRef.current && projectIdRef.current === targetProject)");
+
+    const bcSrc = readDashboardSource("components/buildCode/BuildCodeView.tsx");
+    expect(bcSrc).toContain("const startedGen = genRef.current;");
+    expect(bcSrc).toContain("if (genRef.current === startedGen && sessionRef.current?.id === startedSessionId)");
   });
 });

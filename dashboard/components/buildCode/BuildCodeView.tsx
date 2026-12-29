@@ -1630,6 +1630,7 @@ function SessionPane({
     const cur = sessionRef.current;
     if (!cur || steeringRef.current) return;
     const startedSessionId = cur.id;
+    const startedGen = genRef.current;
     const words = payload.text.trim();
     const uploads = payload.uploads;
     const picks = payload.picks;
@@ -1654,7 +1655,7 @@ function SessionPane({
         text: words,
         ...(all.length ? { files: all } : {}),
       });
-      if (!sessionMountedRef.current || sessionRef.current?.id !== startedSessionId) return;
+      if (!sessionMountedRef.current || genRef.current !== startedGen || sessionRef.current?.id !== startedSessionId) return;
       const id = typeof res?.id === "string" ? res.id : "";
       if (id) {
         notesMineRef.current.set(id, { text: words, files: picks, uploads });
@@ -1669,7 +1670,7 @@ function SessionPane({
         setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       }
     } catch (e) {
-      if (!sessionMountedRef.current || sessionRef.current?.id !== startedSessionId) return;
+      if (!sessionMountedRef.current || genRef.current !== startedGen || sessionRef.current?.id !== startedSessionId) return;
       setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       const body = e instanceof ApiError ? (e as ApiError & { body?: unknown }).body : null;
       const code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
@@ -1684,7 +1685,7 @@ function SessionPane({
       restoreComposer({ text: words, mode: "ifEmpty", files: picks, uploads });
       setNote(errorWords(e, "Your note did not reach the coding tool."));
     } finally {
-      if (sessionRef.current?.id === startedSessionId) {
+      if (genRef.current === startedGen && sessionRef.current?.id === startedSessionId) {
         steeringRef.current = false;
         if (sessionMountedRef.current) setSteering(false);
       }
