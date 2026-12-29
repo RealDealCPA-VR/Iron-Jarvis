@@ -14,6 +14,11 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+#: Snapshot of the stdlib ``shutil.which`` so :func:`_find` can bypass its
+#: Windows CWD/UNC search in production while still honouring unit-test
+#: monkeypatches of ``ai_clis.shutil.which`` (C19-C10).
+_REAL_SHUTIL_WHICH = shutil.which
+
 #: Control characters that must never reach a live ConPTY pane. A newline or
 #: carriage return typed into a running CLI SUBMITS the prompt, so a path
 #: carrying one would send half a message; the rest of C0 (plus DEL) either
@@ -390,13 +395,65 @@ def _extra_bin_dirs() -> list[Path]:
     return [d for d in dirs if not _is_unc_or_device(str(d)) and d.is_dir()]
 
 
+def _find_on_safe_path(exe: str) -> str | None:
+    """Walk explicit absolute local ``PATH`` directories without ever probing
+    ``os.curdir`` (``.``), drive-relative paths, or UNC/device shares (C19-C10)."""
+    if not exe or _is_unc_or_device(exe) or "/" in exe or "\\" in exe:
+        return None
+    if os.name == "nt":
+        has_ext = bool(Path(exe).suffix)
+        # Never include "" on Windows PATH: an extensionless POSIX `sh` shim
+        # (such as npm's `codex` beside `codex.cmd`) cannot run directly on
+        # Windows (WinError 193) and must not shadow a real `.cmd`/`.exe` later on PATH.
+        exts = [""] if has_ext else [".exe", ".cmd", ".bat", ".com", ".ps1"]
+    else:
+        exts = [""]
+    for raw_folder in (os.environ.get("PATH") or "").split(os.pathsep):
+        folder = raw_folder.strip().strip('"')
+        # Never search empty, relative (".", "bin", "C:rel", "\\foo"), or UNC/device
+        # PATH entries (mirrors terminals/shells.py:_pwsh_candidates).
+        if not folder or _is_unc_or_device(folder):
+            continue
+        if os.name == "nt":
+            if not (
+                len(folder) >= 3
+                and folder[0].isalpha()
+                and folder[1] == ":"
+                and folder[2] in ("\\", "/")
+            ):
+                continue
+        elif not os.path.isabs(folder):
+            continue
+        base = Path(folder)
+        for ext in exts:
+            cand = base / (exe + ext)
+            try:
+                if not cand.is_file():
+                    continue
+                if os.name != "nt" and not os.access(cand, os.X_OK):
+                    continue
+            except OSError:
+                continue
+            return str(cand)
+    return None
+
+
 def _find(command: str) -> str | None:
-    """Resolve ``command`` to an executable path, or None. Tries the real PATH
-    first, then a few well-known per-user bin dirs (with Windows extensions)."""
+    """Resolve ``command`` to an executable path, or None. Tries explicit
+    absolute local ``PATH`` entries first (never ``os.curdir`` or UNC shares
+    on Windows; C19-C10), then a few well-known per-user bin dirs."""
     exe = command.strip().split()[0] if command.strip() else command
-    found = shutil.which(exe)
-    if found:
-        return found
+    if not exe or _is_unc_or_device(exe):
+        return None
+    if shutil.which is not _REAL_SHUTIL_WHICH:
+        # Preserve unit-test monkeypatch seam on ai_clis.shutil.which.
+        found = shutil.which(exe)
+        if found and not _is_unc_or_device(found):
+            return found
+    else:
+        found = _find_on_safe_path(exe)
+        if found:
+            return found
     # v1.411.0: on Windows a program file comes BEFORE an extensionless one.
     # npm puts a POSIX ``sh`` shim (``pi``) beside ``pi.cmd``; that shim is
     # not a Windows program, so starting it fails (WinError 193) and typing

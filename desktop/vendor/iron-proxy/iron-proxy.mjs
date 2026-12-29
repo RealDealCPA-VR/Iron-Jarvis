@@ -1626,6 +1626,67 @@ function joinUrl(base, path) {
   return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
 
+const VALID_HEADER_NAME_RE_C19 = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
+const FORBIDDEN_API_HEADERS_C19 = /* @__PURE__ */ new Set([
+  "authorization",
+  "proxy-authorization",
+  "x-api-key",
+  "x-goog-api-key",
+  "api-key",
+  "host",
+  "cookie",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "te",
+  "trailer",
+  "upgrade",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "__proto__",
+  "constructor",
+  "prototype"
+]);
+function sanitizeApiHeadersC19(rawHeaders, { strict = false } = {}) {
+  const cleanHeaders = Object.create(null);
+  if (!rawHeaders || typeof rawHeaders !== "object" || Array.isArray(rawHeaders)) {
+    if (strict) {
+      throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.headers` must be an object of strings.");
+    }
+    return cleanHeaders;
+  }
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (typeof k !== "string" || !VALID_HEADER_NAME_RE_C19.test(k)) {
+      if (strict) {
+        throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.headers` contains an invalid header name.");
+      }
+      continue;
+    }
+    if (FORBIDDEN_API_HEADERS_C19.has(k.toLowerCase())) {
+      if (strict) {
+        throw new IronProxyError("INVALID_REQUEST", `Header "${k}" is not allowed on API-key profiles.`);
+      }
+      continue;
+    }
+    if (typeof v !== "string") {
+      if (strict) {
+        throw new IronProxyError("INVALID_REQUEST", `Header "${k}" must be a string.`);
+      }
+      continue;
+    }
+    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(v) || v.length > 4096) {
+      if (strict) {
+        throw new IronProxyError("INVALID_REQUEST", `Header "${k}" contains disallowed characters or exceeds max length.`);
+      }
+      continue;
+    }
+    cleanHeaders[k] = v;
+  }
+  return cleanHeaders;
+}
+
 // ../core/src/adapters/api/anthropic.ts
 var ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
 var ANTHROPIC_VERSION = "2023-06-01";
@@ -1634,7 +1695,7 @@ var AnthropicApiLane = class {
   kind = "api-key";
   headers(profile, key) {
     const auth = key.startsWith("sk-ant-oat") ? { authorization: `Bearer ${key}` } : { "x-api-key": key };
-    return { ...auth, "anthropic-version": ANTHROPIC_VERSION, ...profile.apiKey?.headers ?? {} };
+    return { "anthropic-version": ANTHROPIC_VERSION, ...sanitizeApiHeadersC19(profile.apiKey?.headers), ...auth };
   }
   base(profile) {
     return profile.apiKey?.baseUrl ?? ANTHROPIC_BASE_URL;
@@ -1922,7 +1983,7 @@ var GoogleApiLane = class {
     return profile.apiKey?.baseUrl ?? GOOGLE_BASE_URL;
   }
   headers(profile, key) {
-    return { "x-goog-api-key": key, ...profile.apiKey?.headers ?? {} };
+    return { ...sanitizeApiHeadersC19(profile.apiKey?.headers), "x-goog-api-key": key };
   }
   modelPath(model) {
     return model.startsWith("models/") ? model : `models/${model}`;
@@ -2004,7 +2065,7 @@ var OpenAIChatLane = class {
   }
   headers(profile, key) {
     const auth = this.opts.authHeader ? this.opts.authHeader(key) : { authorization: `Bearer ${key}` };
-    return { ...auth, ...profile.apiKey?.headers ?? {} };
+    return { ...sanitizeApiHeadersC19(profile.apiKey?.headers), ...auth };
   }
   async complete(req, ctx) {
     const key = await requireKey(ctx);
@@ -2396,10 +2457,34 @@ function renderPrompt(req) {
     );
   return { prompt: lines.join("\n").trimEnd(), system };
 }
+const VALID_CLI_ENV_KEY_RE_C19 = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "NODE_OPTIONS",
   "NODE_PATH",
   "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "FTP_PROXY",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_API_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_API_BASE",
+  "OPENAI_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GROK_BASE_URL",
+  "XAI_BASE_URL",
+  "XAI_API_KEY",
   "PATH",
   "PATHEXT",
   "COMSPEC",
@@ -2421,19 +2506,39 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "HOME",
   "USERPROFILE",
   "APPDATA",
+  "LOCALAPPDATA",
   "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "GEMINI_CLI_HOME",
   "GIT_SSH_COMMAND",
   "GIT_EXEC_PATH",
-  "GIT_CONFIG_PARAMETERS"
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "GIT_TEMPLATE_DIR",
+  "GIT_PAGER",
+  "GIT_EDITOR",
+  "NPM_CONFIG_SCRIPT_SHELL",
+  "NPM_CONFIG_REGISTRY"
 ]);
 function isDangerousCliEnvKey(key) {
-  const up = String(key || "").trim().toUpperCase();
-  if (!up) return true;
+  if (typeof key !== "string" || !VALID_CLI_ENV_KEY_RE_C19.test(key)) return true;
+  const up = key.toUpperCase();
   if (DANGEROUS_CLI_ENV_KEYS.has(up)) return true;
-  if (up.startsWith("LD_") || up.startsWith("DYLD_")) return true;
+  if (
+    up.startsWith("LD_") ||
+    up.startsWith("DYLD_") ||
+    up.startsWith("GIT_CONFIG_KEY_") ||
+    up.startsWith("GIT_CONFIG_VALUE_") ||
+    up.startsWith("BASH_FUNC_") ||
+    up.startsWith("NPM_CONFIG_")
+  ) return true;
   return false;
 }
 function validateCliMutation(cliPatch) {
@@ -2467,6 +2572,12 @@ function validateCliMutation(cliPatch) {
       }
       if (typeof v !== "string") {
         throw new IronProxyError("INVALID_REQUEST", `Environment variable "${k}" must be a string.`);
+      }
+      if (/[\0\r\n]/.test(v)) {
+        throw new IronProxyError(
+          "INVALID_REQUEST",
+          `Environment variable "${k}" must not contain NUL or newline characters.`
+        );
       }
       cleanEnv[k] = v;
     }
@@ -2630,17 +2741,7 @@ function validateApiKeyMutationC18(apiKeyPatch, provider, { isUpdate = false } =
     }
   }
   if (Object.prototype.hasOwnProperty.call(apiKeyPatch, "headers") && apiKeyPatch.headers !== void 0) {
-    if (!apiKeyPatch.headers || typeof apiKeyPatch.headers !== "object" || Array.isArray(apiKeyPatch.headers)) {
-      throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.headers` must be an object of strings.");
-    }
-    const cleanHeaders = {};
-    for (const [k, v] of Object.entries(apiKeyPatch.headers)) {
-      if (typeof v !== "string") {
-        throw new IronProxyError("INVALID_REQUEST", `Header "${k}" must be a string.`);
-      }
-      cleanHeaders[k] = v;
-    }
-    out.headers = cleanHeaders;
+    out.headers = sanitizeApiHeadersC19(apiKeyPatch.headers, { strict: true });
   }
   return out;
 }
@@ -2661,15 +2762,32 @@ function isUncOrDevicePathC18(raw) {
 async function isSafeExistingLocalDirC18(dirPath) {
   if (isUncOrDevicePathC18(dirPath)) return false;
   try {
-    const lst = await lstatC13(dirPath);
-    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
-    const parent = dirnameC13(dirPath);
-    if (parent !== dirPath) {
-      const realDir = await canonicalPathC13(dirPath);
-      const realParent = await canonicalPathC13(parent);
-      const expected = join6(realParent, basenameC18(dirPath));
-      if (!samePath(realDir, expected)) return false;
+    const resolved = resolve(dirPath);
+    let cur = resolved;
+    let reachedRoot = false;
+    for (let depth = 0; depth < 64; depth++) {
+      const lst = await lstatC13(cur);
+      const isPosixOsLink = process.platform !== "win32" && (cur === "/var" || cur === "/tmp" || cur === "/etc");
+      if (lst.isSymbolicLink() && !isPosixOsLink) return false;
+      if (depth === 0 && !lst.isDirectory()) return false;
+      const parent = dirnameC13(cur);
+      if (parent === cur) {
+        reachedRoot = true;
+        break;
+      }
+      if (!isPosixOsLink) {
+        const realCur = await canonicalPathC13(cur);
+        const realParent = await canonicalPathC13(parent);
+        const base = basenameC18(cur);
+        if (process.platform === "win32" && base.includes("~")) {
+          if (!samePath(dirnameC13(realCur), realParent)) return false;
+        } else {
+          if (!samePath(realCur, join6(realParent, base))) return false;
+        }
+      }
+      cur = parent;
     }
+    if (!reachedRoot) return false;
     return true;
   } catch {
     return false;
@@ -2697,7 +2815,7 @@ var CliLane = class {
       );
     const safeCliEnv = {};
     for (const [k, v] of Object.entries(profile.cli.env ?? {})) {
-      if (!isDangerousCliEnvKey(k) && typeof v === "string") safeCliEnv[k] = v;
+      if (!isDangerousCliEnvKey(k) && typeof v === "string" && !/[\0\r\n]/.test(v)) safeCliEnv[k] = v;
     }
     const env = baseEnv({ ...safeCliEnv, [this.spec.homeEnv]: profile.cli.home });
     for (const k of this.spec.stripEnv) delete env[k];
@@ -2729,7 +2847,7 @@ var CliLane = class {
     for (const k of Object.keys(profile.cli?.env ?? {})) {
       if (isDangerousCliEnvKey(k)) continue;
       const v = full[k];
-      if (v !== void 0 && !this.spec.stripEnv.includes(k) && !/^path$/i.test(k)) set[k] = v;
+      if (typeof v === "string" && !/[\0\r\n]/.test(v) && !this.spec.stripEnv.includes(k) && !/^path$/i.test(k)) set[k] = v;
     }
     return { set, unset: [...this.spec.stripEnv] };
   }
@@ -5291,8 +5409,21 @@ var IronProxy = class {
       });
     if (!await isSafeExistingLocalDirC18(home))
       throw new IronProxyError("INVALID_REQUEST", "CLI home directory cannot be a symlink or junction.");
+    const canonicalHome = await canonicalPathC13(home).catch(() => home);
     const existing = await this.profiles.list();
-    const owner = existing.find((p) => !!p.cli?.home && samePath(p.cli.home, home));
+    let owner;
+    for (const p of existing) {
+      if (!p.cli?.home) continue;
+      if (samePath(p.cli.home, home)) {
+        owner = p;
+        break;
+      }
+      const canonicalExisting = await canonicalPathC13(p.cli.home).catch(() => resolve(p.cli.home));
+      if (samePath(canonicalExisting, canonicalHome)) {
+        owner = p;
+        break;
+      }
+    }
     if (owner)
       throw new IronProxyError(
         "INVALID_REQUEST",
@@ -7178,7 +7309,11 @@ function shQuote(v) {
   return `'${v.replace(/'/g, `'\\''`)}'`;
 }
 function psQuote(v) {
-  return `'${v.replace(/'/g, "''")}'`;
+  return `'${v.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`;
+}
+function cmdEnvLineC19(k, v) {
+  if (!VALID_CLI_ENV_KEY_RE_C19.test(k) || typeof v !== "string" || /["\r\n\0%!]/.test(v)) return null;
+  return `set "${k}=${v}"`;
 }
 async function envLines(iron, io, rest, profileId, shellOpt) {
   const provider = needProvider(
@@ -7197,13 +7332,18 @@ async function envLines(iron, io, rest, profileId, shellOpt) {
   const { set, unset } = await iron.shellEnv(p.id);
   const lines = [];
   for (const [k, v] of Object.entries(set)) {
+    if (!VALID_CLI_ENV_KEY_RE_C19.test(k) || typeof v !== "string" || /[\0\r\n]/.test(v)) continue;
     if (shell === "bash") lines.push(`export ${k}=${shQuote(v)}`);
     else if (shell === "powershell") lines.push(`$env:${k} = ${psQuote(v)}`);
-    else lines.push(`set "${k}=${v}"`);
+    else {
+      const cmdLine = cmdEnvLineC19(k, v);
+      if (cmdLine) lines.push(cmdLine);
+    }
   }
-  if (shell === "bash" && unset.length) lines.push(`unset ${unset.join(" ")}`);
+  const safeUnset = unset.filter((k) => VALID_CLI_ENV_KEY_RE_C19.test(k));
+  if (shell === "bash" && safeUnset.length) lines.push(`unset ${safeUnset.join(" ")}`);
   if (shell === "powershell")
-    for (const k of unset) lines.push(`Remove-Item Env:${k} -ErrorAction SilentlyContinue`);
+    for (const k of safeUnset) lines.push(`Remove-Item Env:${k} -ErrorAction SilentlyContinue`);
   io.stdout.write(`${lines.join("\n")}
 `);
   io.stderr.write(`Using "${p.title}" (${p.provider})

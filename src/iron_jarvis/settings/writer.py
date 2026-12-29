@@ -34,8 +34,10 @@ call it from a worker thread, never on the event loop.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -43,7 +45,7 @@ from typing import Any
 
 from ..core.config import is_secret_config_key, persist_config_values
 from . import schema
-from ..phone.context import from_phone
+from ..phone.context import UNREADABLE as _PHONE_UNREADABLE, from_phone
 from .device import DevicePrefs, valid_device_id
 
 log = logging.getLogger("ironjarvis.settings")
@@ -207,10 +209,55 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "backup_mirror_media",
     "keep_awake",
     "keep_running_in_background",
+    # C19-C8: PC-impacting folder-rule/browser prompt injection, night-shift
+    # window/concurrency, session/step budgets, paid media models, CI review,
+    # and background poller cadence settings stay PC-only.
+    "chat_folder_rules",
+    "browsing_preferences",
+    "night_window_start",
+    "night_window_end",
+    "night_max_at_once",
+    "night_task_minutes",
+    "max_concurrent_sessions",
+    "max_concurrent_children",
+    "max_agent_steps",
+    "attended_run_steps",
+    "build_round_budget",
+    "media_default_models",
+    "ci_reviewer",
+    "autonomy_tick_seconds",
+    "sentinels_tick_seconds",
+    "calendar_lead_minutes",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
 )
+
+
+def phone_device_id(phone_id: str) -> str:
+    """Deterministic per-phone ``device_prefs`` namespace (C19-C9).
+
+    Returns ``""`` when *phone_id* is missing or unreadable (fail closed).
+    """
+    pid = str(phone_id or "").strip()
+    if not pid or pid == _PHONE_UNREADABLE:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,58}", pid):
+        cand = f"phone_{pid}"
+        if valid_device_id(cand):
+            return cand
+    digest = hashlib.sha256(pid.encode("utf-8")).hexdigest()[:24]
+    return f"phone_{digest}"
+
+
+def effective_device_id(device_id: str) -> str:
+    """Scope device preferences strictly to the authenticated phone when
+    ``from_phone()`` is active so a paired phone can never read or modify
+    the PC's or another phone's ``device.*`` settings (C19-C9)."""
+    pid = from_phone()
+    if pid:
+        return phone_device_id(pid)
+    return str(device_id or "")
 
 
 def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) -> str | None:
@@ -400,7 +447,10 @@ class ConfigWriter:
         d = schema.get(key)
         cfg = self.platform.config
         if d.store == "device":
-            return self.devices.get(device_id, key)
+            eff_device_id = effective_device_id(device_id)
+            if not eff_device_id:
+                return None
+            return self.devices.get(eff_device_id, key)
         if d.store == "profile":
             from ..profile.store import ProfileStore
 
@@ -557,7 +607,8 @@ class ConfigWriter:
                     raise SettingError(f"That is not a valid value for {d.label}.") from None
                 value = getattr(trial, d.field_name)
             clean[key] = value
-        if needs_device and not valid_device_id(device_id):
+        eff_device_id = effective_device_id(device_id)
+        if needs_device and not valid_device_id(eff_device_id):
             raise SettingError("a device setting needs this device's id")
         if all(clean.get(k) is not None for k in ("device.theme", "device.theme_colors")):
             # v1.442.0 review: the two rows name ONE theme (settings/
@@ -727,6 +778,7 @@ class ConfigWriter:
         """Validate, apply, run side effects once, journal. Blocking.
         ``restoring`` is :meth:`restore`'s (see :meth:`_validate`)."""
         with self._lock:
+            device_id = effective_device_id(device_id)
             clean = self._validate(values, restoring=restoring, device_id=device_id)
             for partner in self.linked_keys(clean, device_id=device_id):
                 clean[partner] = None
@@ -852,6 +904,16 @@ class ConfigWriter:
         change made since. Checked under the writer's lock, with the
         restore."""
         with self._lock:
+            pid = from_phone()
+            if pid:
+                own_id = phone_device_id(pid)
+                has_device_key = any(str(k).startswith("device.") for k in prior)
+                if has_device_key and (not own_id or (device_id and device_id != own_id)):
+                    raise SettingError(
+                        "Device settings for another screen are changed on your PC, not from your phone."
+                    )
+                if has_device_key:
+                    device_id = own_id
             if after:
                 moved = self.changed_since(after, device_id=device_id)
                 if moved:

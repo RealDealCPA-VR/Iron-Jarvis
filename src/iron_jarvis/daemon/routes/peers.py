@@ -670,9 +670,9 @@ def register(app: FastAPI, d: Any) -> None:
         seen = _ip(answer.get("seen_as")) or _ip(guess)
         my_address = S.address_from(str(seen), port) if seen else S.address_from("127.0.0.1", port)
 
-        def _keep() -> Any:
+        def _keep() -> tuple[Any, Any]:
             name, replaces = store.free_name(wanted, address=address)
-            return store.add(
+            added = store.add(
                 name=name,
                 their_name=their_name,
                 address=address,
@@ -681,9 +681,10 @@ def register(app: FastAPI, d: Any) -> None:
                 my_address=my_address,
                 replaces=replaces,
             )
+            return added, replaces
 
         try:
-            peer = await asyncio.to_thread(_keep)
+            peer, replaces = await asyncio.to_thread(_keep)
         except Exception:  # noqa: BLE001 — said in words below, never the exception's text
             # All or nothing (review, v1.497.0): the other computer has
             # already kept its side, holding a token for a pairing this one
@@ -695,6 +696,10 @@ def register(app: FastAPI, d: Any) -> None:
                 status_code=500,
                 detail=join_failed_words(S.peer_name(their_name) if their_name else address, told),
             ) from None
+        # C19-C11: re-pairing resets switches to OFF, so tear down the replaced
+        # peer's active tasks, model relays, FleetRegistry nodes, and downloads.
+        if replaces is not None:
+            await _teardown_peer(replaces)
         # Next leaps 41-a: what the other computer said it lets this one do
         # (nothing, for a new pairing; an Iron Jarvis from before the switches
         # says nothing and takes tasks), kept for the card's line and said.
@@ -783,7 +788,7 @@ def register(app: FastAPI, d: Any) -> None:
         their_name = S.peer_name(body.get("name"))
         in_token = _secrets.token_urlsafe(32)
 
-        def _keep() -> tuple[Any, str]:
+        def _keep() -> tuple[Any, str, Any]:
             store = _store()
             name, replaces = store.free_name(their_name, address=their_address)
             peer = store.add(
@@ -795,11 +800,11 @@ def register(app: FastAPI, d: Any) -> None:
                 my_address=my_address,
                 replaces=replaces,
             )
-            return peer, store.this_name()
+            return peer, store.this_name(), replaces
 
         keeping = asyncio.ensure_future(asyncio.to_thread(_keep))
         try:
-            peer, this_name = await asyncio.wait_for(asyncio.shield(keeping), timeout=KEEP_MAX_S)
+            peer, this_name, replaces = await asyncio.wait_for(asyncio.shield(keeping), timeout=KEEP_MAX_S)
         except asyncio.TimeoutError:
             # The joining side would give up soon and keep nothing: say so
             # now, and take this side back whenever the slow keep lands, so a
@@ -815,6 +820,10 @@ def register(app: FastAPI, d: Any) -> None:
             # network who had the code — the exception class and message.
             log.warning("pairing: could not keep the pairing", exc_info=True)
             raise HTTPException(status_code=500, detail=KEEP_FAILED) from None
+        # C19-C11: tear down replaced peer's active tasks, model relays,
+        # FleetRegistry nodes, and library downloads when re-pairing in place.
+        if replaces is not None:
+            await _teardown_peer(replaces)
         await _publish(EventType.PEER_PAIRED, {"name": peer.name})
         return {
             "protocol": L.PROTOCOL,
@@ -827,18 +836,28 @@ def register(app: FastAPI, d: Any) -> None:
             "allows": A.on_keys(A.allows_of(peer)),
         }
 
-    async def _take_back_late(keeping: "asyncio.Future[tuple[Any, str]]") -> None:
+    async def _take_back_late(keeping: "asyncio.Future[tuple[Any, str, Any]]") -> None:
         """A keep the door already answered "nothing was kept" for: once it
         finishes, remove what it kept (its record, tokens and remote agent).
         Never raises."""
         try:
-            peer, _name = await keeping
+            peer, _name, _replaces = await keeping
         except Exception:  # noqa: BLE001 — it failed: ``add`` already took itself back
             return
         try:
             await asyncio.to_thread(_store().remove, peer.name)
         except Exception:  # noqa: BLE001
             log.warning("pairing: could not take back a pairing kept too late", exc_info=True)
+
+    async def _teardown_peer(peer: Any) -> list[str]:
+        """Stop a removed or replaced peer's tasks, model relays, FleetRegistry
+        nodes, and library downloads (C19-C11)."""
+        stopped = await asyncio.to_thread(_stop_runs_of, peer)
+        MR.cut_off(str(peer.id))
+        await asyncio.to_thread(MR.forget, d, str(peer.id))
+        await asyncio.to_thread(LD.stop_downloads_of, d, peer)
+        LD.forget(d, str(peer.id))
+        return stopped
 
     @app.post(PEER_UNPAIR_PATH)
     async def unpair_here(request: Request) -> dict[str, Any]:

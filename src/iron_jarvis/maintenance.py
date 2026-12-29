@@ -180,6 +180,34 @@ def _is_link_or_junction(path: str) -> bool:
     return False
 
 
+def _is_unc_or_device(raw: str) -> bool:
+    """True for Windows UNC shares (``\\\\host\\share``, ``//host/share``, ``\\/host/share``)
+    or NT device/namespace paths (``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``, ``/??/...``).
+    Pure string check: never touches the filesystem or triggers SMB/NTLM probes (C19-C7)."""
+    cleaned = str(raw or "").strip().strip('"').replace("/", "\\")
+    return cleaned.startswith("\\\\") or cleaned.startswith("\\??\\")
+
+
+def _has_link_ancestor(path: Path) -> bool:
+    """True when *path* or any existing ancestor is a symlink or NTFS junction
+    (exempting OS-standard POSIX symlinks /var, /tmp, /etc on non-Windows; C19-C7)."""
+    raw = str(path)
+    if _is_unc_or_device(raw):
+        return True
+    cur = Path(os.path.abspath(raw))
+    if _is_unc_or_device(str(cur)):
+        return True
+    for _ in range(64):
+        is_posix_os_link = os.name != "nt" and str(cur) in ("/var", "/tmp", "/etc")
+        if not is_posix_os_link and _is_link_or_junction(str(cur)):
+            return True
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+    return True
+
+
 def create_backup(
     home: Path,
     out_path: Path,
@@ -698,7 +726,21 @@ def mirror_dir_problem(home: Path, value: str) -> "str | None":
     raw = (value or "").strip()
     if not raw:
         return None
+    if _is_unc_or_device(raw):
+        return (
+            "folder must be a local folder on this PC, "
+            "not a network share or device path"
+        )
     path = Path(raw).expanduser()
+    if _is_unc_or_device(str(path)):
+        return (
+            "folder must be a local folder on this PC, "
+            "not a network share or device path"
+        )
+    if not path.is_absolute():
+        return "folder must be an absolute path"
+    if _is_link_or_junction(str(path)) or _has_link_ancestor(path):
+        return "that folder is a link or junction; pick a real local folder instead"
     problem = root_problem(path)
     if problem:
         return problem
@@ -910,19 +952,63 @@ def mirror_backup(
     problem = mirror_dir_problem(home, mirror_dir)
     if problem:
         state["error"] = f"the backup copy folder can't be used: {problem}"
-        state["missing"] = not Path(mirror_dir).expanduser().is_dir()
+        raw_mirror = (mirror_dir or "").strip()
+        if not raw_mirror or _is_unc_or_device(raw_mirror):
+            state["missing"] = False
+        else:
+            cand_dir = Path(raw_mirror).expanduser()
+            if (
+                _is_unc_or_device(str(cand_dir))
+                or not cand_dir.is_absolute()
+                or _is_link_or_junction(str(cand_dir))
+                or _has_link_ancestor(cand_dir)
+            ):
+                state["missing"] = False
+            else:
+                state["missing"] = not cand_dir.is_dir()
         _write_mirror_state(home, state)
         return state
     dest_dir = Path(mirror_dir).expanduser()
-    tmp = dest_dir / (archive.name + ".tmp")
+    if (
+        _is_unc_or_device(mirror_dir)
+        or _is_unc_or_device(str(dest_dir))
+        or _is_unc_or_device(str(archive))
+        or _is_link_or_junction(str(dest_dir))
+        or _has_link_ancestor(dest_dir)
+        or _is_link_or_junction(str(archive))
+    ):
+        state["error"] = "the backup copy folder can't be used: disallowed link or junction"
+        _write_mirror_state(home, state)
+        return state
+    dest_target = dest_dir / archive.name
+    if _is_link_or_junction(str(dest_target)):
+        state["error"] = "the backup copy target is a disallowed link"
+        _write_mirror_state(home, state)
+        return state
+    tmp_path: "Path | None" = None
     try:
-        shutil.copy2(archive, tmp)
-        os.replace(tmp, dest_dir / archive.name)
-    except OSError as exc:
+        with tempfile.NamedTemporaryFile(
+            dir=str(dest_dir),
+            prefix=".ij-backup-",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            with open(archive, "rb") as src_fh:
+                shutil.copyfileobj(src_fh, tmp_fh)
         try:
-            tmp.unlink(missing_ok=True)
+            shutil.copystat(archive, tmp_path)
         except OSError:
             pass
+        if _is_link_or_junction(str(dest_dir)) or _is_link_or_junction(str(dest_target)):
+            raise OSError("backup mirror target changed to a link")
+        os.replace(tmp_path, dest_target)
+    except OSError as exc:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         state["error"] = f"couldn't copy the backup to {dest_dir}: {exc}"
         _write_mirror_state(home, state)
         return state
@@ -953,10 +1039,14 @@ def mirror_status(home: Path, config=None) -> dict:
     media = bool(getattr(config, "backup_mirror_media", True)) if config is not None else True
     missing = False
     if folder:
-        try:
-            missing = not Path(folder).expanduser().is_dir()
-        except OSError:
-            missing = True
+        if _is_unc_or_device(folder):
+            missing = False
+        else:
+            try:
+                cand = Path(folder).expanduser()
+                missing = False if _is_unc_or_device(str(cand)) else not cand.is_dir()
+            except OSError:
+                missing = True
     last = _read_mirror_state(home)
     if not folder or not last or last.get("dir") != folder:
         last = None
@@ -1136,7 +1226,9 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                         )
                 raise
             moved += 1
+        from .browser.managed_backend import FOLDER as _JARVIS_BROWSER
         from .core.home_lock import LOCK_NAME, OWNER_NAME
+        from .iron_proxy.claude_setup import FOLDER as _CLAUDE_SETUP
 
         _skip_restore_names = {
             LOCK_NAME.lower(),
@@ -1145,6 +1237,43 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             "daemon.owner",
             "daemon-owner.json",
         }
+        # C19-C6: never overwrite machine-local executable, auth, paired-device,
+        # browser-profile, or excluded log/trash directories from an archive
+        # (matches create_backup's exclusions while preserving secrets/ restore).
+        _machine_local_restore_skip_dirs = frozenset(
+            name.lower()
+            for name in (
+                "bridge",
+                "mcp-packages",
+                "phone",
+                "hosted",
+                "terminals-mcp",
+                "browser",
+                _JARVIS_BROWSER,
+                BACKUP_DIRNAME,
+                TRASH_DIRNAME,
+                "shell-logs",
+                "terminals-scrollback",
+                "kept-results",
+                "logs",
+                _CLAUDE_SETUP,
+            )
+        )
+        def _norm_restore_seg(seg: str) -> str:
+            low = seg.lower()
+            if os.name == "nt" and ":" in low:
+                low = low.split(":", 1)[0]
+            return low.rstrip(". ")
+
+        def _is_skipped_restore_rel(rel_path: Path) -> bool:
+            parts = rel_path.parts
+            if not parts:
+                return False
+            if _norm_restore_seg(parts[0]) in _machine_local_restore_skip_dirs:
+                return True
+            fname = _norm_restore_seg(parts[-1])
+            return fname in _skip_restore_names or _is_machine_local_file(fname)
+
         for p in sorted(src_home.rglob("*")):
             if p.is_symlink() or _is_link_or_junction(str(p)):
                 raise ValueError(f"backup contains disallowed symlink: {p.name}")
@@ -1153,11 +1282,10 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             rel = p.relative_to(src_home)
             if ".." in rel.parts:
                 raise ValueError(f"backup contains unsafe relative path: {rel}")
-            pname_low = p.name.lower()
-            # C16-C8: never overwrite live machine-local bearer tokens, process
-            # locks, phone secure address state, or live filesearch cache DBs
-            # from an archive (while keeping .secrets.key/.vault.key intact).
-            if pname_low in _skip_restore_names or _is_machine_local_file(pname_low):
+            # C16-C8 / C19-C6: never overwrite live machine-local dirs, bearer
+            # tokens, process locks, phone secure address state, or live
+            # filesearch cache DBs (including trailing-dot/space & 8.3 aliases).
+            if _is_skipped_restore_rel(rel):
                 continue
             cur = home
             for part in rel.parts:
@@ -1165,19 +1293,32 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 if cur.is_symlink() or _is_link_or_junction(str(cur)):
                     raise ValueError(f"restore destination traverses a symlink: {rel}")
             target = home / rel
-            # Verify destination containment BEFORE creating any directories so
-            # a pre-existing symlink or Windows NTFS junction inside home can
-            # never cause mkdir to create folders outside home (C10-C9).
+            # Verify destination containment AND canonical target exclusions
+            # BEFORE creating any directories so a pre-existing symlink,
+            # Windows NTFS junction, or 8.3 short-name alias inside home can
+            # never escape home or write into excluded machine-local dirs
+            # (C10-C9, C19-C6).
             try:
                 target.parent.resolve().relative_to(home_resolved)
+                resolved_target = target.resolve()
+                resolved_rel = resolved_target.relative_to(home_resolved)
             except ValueError as exc:
                 raise ValueError(f"restore destination escapes home: {rel}") from exc
+            if _is_skipped_restore_rel(resolved_rel):
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 target.parent.resolve().relative_to(home_resolved)
+                resolved_target = target.resolve()
+                resolved_rel = resolved_target.relative_to(home_resolved)
             except ValueError as exc:
                 raise ValueError(f"restore destination escapes home: {rel}") from exc
-            if len(rel.parts) == 1 and pname_low == "terminals.json":
+            if _is_skipped_restore_rel(resolved_rel):
+                continue
+            if (
+                len(resolved_rel.parts) == 1
+                and _norm_restore_seg(resolved_rel.parts[0]) == "terminals.json"
+            ):
                 if not _sanitize_restored_terminal_list(p):
                     continue
             os.replace(p, target)
@@ -1545,14 +1686,45 @@ def clear_media(home: Path, older_than_days: int) -> dict:
     folder.
     """
     home = Path(home)
+    home_resolved = home.resolve()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    dest_root = home / TRASH_DIRNAME / stamp / CLEARED_MEDIA_DIRNAME
+    trash_root = home / TRASH_DIRNAME
+    dest_root = trash_root / stamp / CLEARED_MEDIA_DIRNAME
     cutoff = time.time() - max(0, int(older_than_days)) * 86400.0
     moved = 0
     moved_bytes = 0
     failed = 0
     errors: list[str] = []
     names: list[str] = []
+    # C19-C7: refuse to write into a symlinked/junctioned trash folder or escape home.
+    if _is_link_or_junction(str(trash_root)):
+        return {
+            "moved": 0,
+            "bytes": 0,
+            "failed": 1,
+            "errors": ["trash folder is a disallowed link"],
+            "trash": "",
+            "names": [],
+        }
+    try:
+        if trash_root.exists() and not trash_root.resolve().is_relative_to(home_resolved):
+            return {
+                "moved": 0,
+                "bytes": 0,
+                "failed": 1,
+                "errors": ["trash folder resolves outside home"],
+                "trash": "",
+                "names": [],
+            }
+    except OSError:
+        return {
+            "moved": 0,
+            "bytes": 0,
+            "failed": 1,
+            "errors": ["trash folder could not be verified"],
+            "trash": "",
+            "names": [],
+        }
     for dirname in _MEDIA_DIRS:
         root = home / dirname
         if _is_link_or_junction(str(root)) or not root.is_dir():
@@ -1582,7 +1754,17 @@ def clear_media(home: Path, older_than_days: int) -> dict:
                         continue
                     rel = src.relative_to(home)
                     dst = dest_root / rel
+                    # C19-C7: verify no symlink/junction along destination path before mkdir/replace.
+                    walk_cur = home
+                    for part in dst.relative_to(home).parts:
+                        walk_cur = walk_cur / part
+                        if _is_link_or_junction(str(walk_cur)):
+                            raise OSError("trash destination traverses a disallowed link")
+                    if dst.parent.exists() and not dst.parent.resolve().is_relative_to(home_resolved):
+                        raise OSError("trash destination escapes home")
                     dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.parent.resolve().is_relative_to(home_resolved) or _is_link_or_junction(str(dst)):
+                        raise OSError("trash destination escapes home")
                     os.replace(src, dst)
                 except OSError as exc:
                     failed += 1
@@ -1755,8 +1937,14 @@ def cleared_media_folders(home: Path) -> "list[Path]":
     (``files_move`` sets the user's own files aside in ``trash/<stamp>/moved``;
     cleared runs, worktrees, agent and work folders, evidence and account
     folders go there too) and is never selected."""
-    root = Path(home) / TRASH_DIRNAME
+    home_path = Path(home)
+    root = home_path / TRASH_DIRNAME
+    if _is_link(root):
+        return []
     try:
+        home_real = home_path.resolve()
+        if not root.is_dir() or not root.resolve().is_relative_to(home_real):
+            return []
         stamps = sorted(root.iterdir())
     except OSError:
         return []
@@ -1766,12 +1954,15 @@ def cleared_media_folders(home: Path) -> "list[Path]":
         if _is_link(stamp):
             continue
         try:
-            if not stamp.is_dir():
+            if not stamp.is_dir() or not stamp.resolve().is_relative_to(home_real):
                 continue
             if not _is_link(folder) and folder.is_dir():
-                out.append(folder)
+                if folder.resolve().is_relative_to(home_real):
+                    out.append(folder)
             else:
-                out.extend(_legacy_media_folders(stamp))
+                for leg in _legacy_media_folders(stamp):
+                    if leg.resolve().is_relative_to(home_real):
+                        out.append(leg)
         except OSError:
             continue
     return out

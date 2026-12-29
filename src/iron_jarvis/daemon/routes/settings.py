@@ -557,7 +557,9 @@ def register(app: FastAPI, d) -> None:
         the one store the Settings page and the chat tools share. Family keys
         (per-tool permissions) and credentials are not values."""
         from ...settings import schema as _schema
+        from ...settings.writer import effective_device_id
 
+        device_id = effective_device_id(device_id)
         w = config_writer(d)
         out: dict[str, Any] = {}
         for s in _schema.SETTINGS:
@@ -577,7 +579,7 @@ def register(app: FastAPI, d) -> None:
         here is in the ledger panel beside the ones made in chat."""
         from ...phone.context import from_phone
         from ...settings import schema as _schema
-        from ...settings.writer import PHONE_SECURITY_WORDS, SettingError, _label
+        from ...settings.writer import PHONE_SECURITY_WORDS, SettingError, _label, effective_device_id
 
         values = body.get("values")
         if not isinstance(values, dict) or not values:
@@ -601,7 +603,7 @@ def register(app: FastAPI, d) -> None:
                 status_code=400,
                 detail=PHONE_SECURITY_WORDS.format(label=_label(phone_disallowed[0])),
             )
-        device_id = str(body.get("device_id") or "")
+        device_id = effective_device_id(str(body.get("device_id") or ""))
         # v1.438.0 (Wave 4 group C) / C16-C9: the desktop app writes its tray's
         # two switches back here, so the ledger says who changed them. Over a
         # paired phone door, record actor="phone" unconditionally so a phone can
@@ -693,22 +695,30 @@ def register(app: FastAPI, d) -> None:
     def get_device_settings(device_id: str = "") -> dict[str, Any]:
         """This device's preferences (theme, approvals, persona…), kept by the
         daemon so chat can set them too (AUDIT Q6)."""
+        from ...phone.context import UNREADABLE as _PHONE_UNREADABLE, from_phone
         from ...settings import schema as _schema
+        from ...settings.writer import effective_device_id
 
+        if from_phone() == _PHONE_UNREADABLE:
+            raise HTTPException(status_code=403, detail="Device settings could not be verified for this phone.")
+        device_id = effective_device_id(device_id)
         w = config_writer(d)
         keys = [s.key for s in _schema.SETTINGS if s.store == "device"]
         return {"device_id": device_id, "values": {k: w.current(k, device_id=device_id) for k in keys}}
 
     @app.put("/settings/device")
     def put_device_settings(body: dict[str, Any]) -> dict[str, Any]:
-        from ...phone.context import from_phone
+        from ...phone.context import UNREADABLE as _PHONE_UNREADABLE, from_phone
         from ...settings import schema as _schema
-        from ...settings.writer import SettingError
+        from ...settings.writer import SettingError, effective_device_id
 
-        device_id = str(body.get("device_id") or "")
+        pid = from_phone()
+        if pid == _PHONE_UNREADABLE:
+            raise HTTPException(status_code=403, detail="Device settings could not be verified for this phone.")
+        device_id = effective_device_id(str(body.get("device_id") or ""))
         values = body.get("values") if isinstance(body.get("values"), dict) else {}
         values = {k: v for k, v in values.items() if k.startswith("device.")}
-        actor = "phone" if from_phone() else "settings_page"
+        actor = "phone" if pid else "settings_page"
         try:
             change = config_writer(d).apply(values, actor=actor, device_id=device_id)
         except (SettingError, ValueError) as exc:

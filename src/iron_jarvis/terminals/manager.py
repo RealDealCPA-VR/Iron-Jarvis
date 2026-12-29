@@ -386,7 +386,11 @@ def _same_shell_executable(saved_exe: str, canonical_exe: str) -> bool:
 
 def _safe_restored_flags(name: str, saved_flags: list[str], canonical_flags: list[str]) -> bool:
     """Allow *saved_flags* only when they match *canonical_flags* or are strictly
-    safe interactive PowerShell flags (never ``-Command``/``-File``/``/c``/``-c``)."""
+    safe interactive PowerShell flags (never ``-Command``/``-File``/``/c``/``-c``).
+
+    C19-C15: ``-ExecutionPolicy`` is only permitted on Windows PowerShell
+    (``powershell``), where :func:`restored_argv` re-evaluates it case-
+    insensitively against :func:`script_policy_unset`, never on ``pwsh``."""
     if saved_flags == canonical_flags:
         return True
     if name not in ("powershell", "pwsh"):
@@ -397,7 +401,7 @@ def _safe_restored_flags(name: str, saved_flags: list[str], canonical_flags: lis
         if low in ("-nologo", "-noprofile"):
             i += 1
             continue
-        if low == "-executionpolicy" and i + 1 < len(saved_flags):
+        if name == "powershell" and low == "-executionpolicy" and i + 1 < len(saved_flags):
             if saved_flags[i + 1].lower() in _SAFE_PWSH_POLICIES:
                 i += 2
                 continue
