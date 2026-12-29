@@ -131,7 +131,7 @@ const INLINE_ACTION =
  *  note that names Node. */
 function InstallNode({ testId }: { testId: string }) {
   return (
-    <a href={RUNTIME_HELP.Node.href} target="_blank" rel="noreferrer" data-testid={testId} className={INLINE_ACTION}>
+    <a href={RUNTIME_HELP.Node.href} target="_blank" rel="noopener noreferrer" data-testid={testId} className={INLINE_ACTION}>
       Install Node.js
     </a>
   );

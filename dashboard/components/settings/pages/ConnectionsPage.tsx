@@ -1033,7 +1033,7 @@ function ConnectionCard({
             <a
               href={meta.docsUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="mt-2 flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
             >
               Manage sign-in app in {meta.docsLabel} <ExternalLink size={11} />
@@ -1105,7 +1105,7 @@ function ConnectionCard({
         <a
           href={meta.docsUrl}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
         >
           Manage sign-in app in {meta.docsLabel} <ExternalLink size={11} />
@@ -1354,7 +1354,7 @@ function ConnectionCard({
                       <a
                         href={meta.keyUrl}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-0.5 text-accent-soft hover:text-accent"
                       >
                         {meta.keyLabel} <ExternalLink size={10} />
@@ -1661,7 +1661,7 @@ function CliProviderRow({
       {cli.installUrl && cli.installLabel ? (
         <>
           {" "}
-          <a href={cli.installUrl} target="_blank" rel="noreferrer" className={ROW_LINK}>
+          <a href={cli.installUrl} target="_blank" rel="noopener noreferrer" className={ROW_LINK}>
             {cli.installLabel}
           </a>
         </>
@@ -1680,7 +1680,7 @@ function CliProviderRow({
   ) : isOllama ? (
     <div data-testid="get-ollama-row" className="mt-1 text-[11px] leading-relaxed text-zinc-500">
       Not running on this PC.{" "}
-      <a href={OLLAMA_DOWNLOAD_URL} target="_blank" rel="noreferrer" className={ROW_LINK}>
+      <a href={OLLAMA_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer" className={ROW_LINK}>
         Get Ollama
       </a>{" "}
       and download a model; this row then offers it in one press.

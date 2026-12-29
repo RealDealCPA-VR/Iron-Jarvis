@@ -169,7 +169,7 @@ export default function ActivityPage() {
                 <a
                   href={exportUrl("md")}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-white/20 hover:text-zinc-100"
                 >
                   {/* v1.314.0: say what the button does; the format stays in it. */}
@@ -178,7 +178,7 @@ export default function ActivityPage() {
                 <a
                   href={exportUrl("json")}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-white/20 hover:text-zinc-100"
                 >
                   <Download size={14} /> Export .json

@@ -163,7 +163,7 @@ function LinuxInstallLine({ install }: { install?: UpdateState["install"] }) {
     return (
       <p className="text-[13px] text-zinc-400" data-testid="update-install-line">
         This copy cannot update itself. Download the newest version from the{" "}
-        <a href={RELEASES_LIST_URL} target="_blank" rel="noreferrer" className="text-accent-soft hover:text-accent">
+        <a href={RELEASES_LIST_URL} target="_blank" rel="noopener noreferrer" className="text-accent-soft hover:text-accent">
           releases page
         </a>
         .
@@ -191,11 +191,50 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
   const [state, setState] = useState<UpdateState | null>(null);
   const checkBusyRef = useRef(false);
   const applyBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const bridgeSeqRef = useRef(0);
+  const prevBridgeRef = useRef(bridge);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
+
   useEffect(() => {
-    bridge.getState().then(setState).catch(() => {});
-    return bridge.onState(setState);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      bridgeSeqRef.current += 1;
+      checkBusyRef.current = false;
+      applyBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (prevBridgeRef.current !== bridge) {
+      prevBridgeRef.current = bridge;
+      bridgeSeqRef.current += 1;
+      checkBusyRef.current = false;
+      applyBusyRef.current = false;
+      setChecking(false);
+      setApplying(false);
+    }
+    const myBridgeSeq = bridgeSeqRef.current;
+    bridge
+      .getState()
+      .then((next) => {
+        if (active && mountedRef.current && bridgeSeqRef.current === myBridgeSeq) {
+          setState(next);
+        }
+      })
+      .catch(() => {});
+    const off = bridge.onState((next) => {
+      if (active && mountedRef.current && bridgeSeqRef.current === myBridgeSeq) {
+        setState(next);
+      }
+    });
+    return () => {
+      active = false;
+      off?.();
+    };
   }, [bridge]);
 
   const s = state?.status ?? "idle";
@@ -270,13 +309,16 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
             type="button"
             onClick={() => {
               if (checkBusyRef.current || busy) return;
+              const myBridgeSeq = bridgeSeqRef.current;
               checkBusyRef.current = true;
               setChecking(true);
               void (async () => {
                 try {
                   const next = await bridge.check();
+                  if (!mountedRef.current || bridgeSeqRef.current !== myBridgeSeq) return;
                   setState(next);
                 } catch (err: unknown) {
+                  if (!mountedRef.current || bridgeSeqRef.current !== myBridgeSeq) return;
                   const msg =
                     err instanceof Error ? err.message : String(err || "Couldn't check for updates.");
                   setState((prev) => ({
@@ -285,8 +327,10 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                     error: msg || "Couldn't check for updates.",
                   }));
                 } finally {
-                  checkBusyRef.current = false;
-                  setChecking(false);
+                  if (bridgeSeqRef.current === myBridgeSeq) {
+                    checkBusyRef.current = false;
+                    if (mountedRef.current) setChecking(false);
+                  }
                 }
               })();
             }}
@@ -301,12 +345,14 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
               disabled={applying}
               onClick={() => {
                 if (applyBusyRef.current) return;
+                const myBridgeSeq = bridgeSeqRef.current;
                 applyBusyRef.current = true;
                 setApplying(true);
                 void (async () => {
                   try {
                     await bridge.apply();
                   } catch (err: unknown) {
+                    if (!mountedRef.current || bridgeSeqRef.current !== myBridgeSeq) return;
                     const msg =
                       err instanceof Error ? err.message : String(err || "Couldn't apply the update.");
                     setState((prev) => ({
@@ -315,8 +361,10 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                       error: msg || "Couldn't apply the update.",
                     }));
                   } finally {
-                    applyBusyRef.current = false;
-                    setApplying(false);
+                    if (bridgeSeqRef.current === myBridgeSeq) {
+                      applyBusyRef.current = false;
+                      if (mountedRef.current) setApplying(false);
+                    }
                   }
                 })();
               }}
@@ -373,9 +421,18 @@ export default function UpdatesPage() {
   const offline = error && error.status === 0;
 
   const applyBusyRef = useRef(false);
+  const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ApplyResult | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      applyBusyRef.current = false;
+    };
+  }, []);
 
   const sourceCheckout = isSourceCheckout(data);
   const available = !!data?.available;
@@ -393,12 +450,14 @@ export default function UpdatesPage() {
     setResult(null);
     try {
       const res = await post<ApplyResult>("/update/apply", { build_dashboard: true });
+      if (!mountedRef.current) return;
       setResult(res);
     } catch (err) {
+      if (!mountedRef.current) return;
       setApplyError(err instanceof ApiError ? err.message : String(err));
     } finally {
       applyBusyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 

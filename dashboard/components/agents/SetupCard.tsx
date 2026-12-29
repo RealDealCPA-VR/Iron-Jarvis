@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, ApiError, del, get, ijToken, patch, post, put } from "@/lib/api";
+import { safeDaemonAvatarPath } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { testWords, type ConnectionTestWords } from "@/lib/connectionTestWords";
 import { DETAILS_WORDS } from "@/lib/failureActions";
@@ -122,8 +123,10 @@ export function faceFor(
  *  The upload CAP and the file→base64 step moved to `AgentPortrait`
  *  (v1.214.0) along with the controls; this card only renders portraits. */
 function avatarSrc(rel: string, rev: number): string {
+  const safe = safeDaemonAvatarPath(rel);
+  if (!safe) return "";
   const token = ijToken();
-  return `${API_BASE}${rel}?v=${rev}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+  return `${API_BASE}${safe}?v=${rev}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
 }
 
 /* ------------------------------------------------------- tools, truthfully --- */
@@ -276,21 +279,41 @@ export function FacePicker({
   const [draft, setDraft] = useState<FaceOverride>(face ?? {});
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevNameRef = useRef(name);
+  const faceKey = `${face?.shape ?? ""}|${face?.color ?? ""}|${face?.eyes ?? ""}`;
+  const prevFaceKeyRef = useRef(faceKey);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
 
-  // Re-sync when the daemon's answer arrives (or changes underneath us) so the
-  // control always opens on the truth as STORED, never on a stale draft.
-  //
-  // `name` IS A DEPENDENCY (reviewer, v1.180.0). The built-in strip reuses ONE
-  // picker instance for whichever chip is open, so switching from an agent with
-  // no override to another with no override leaves `face` at `null` both times
-  // — the effect would not re-run and the second agent's picker opened
-  // PRE-PINNED with the first agent's unapplied choice, reading "chosen" and
-  // one Apply away from writing it to the wrong agent.
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  // Re-sync when the daemon's stored face values genuinely change or when the
+  // picker switches to a different agent — never when a parent poll passes a
+  // fresh object identity with the same values or on React 19 initial mount.
+  useEffect(() => {
+    const nameChanged = prevNameRef.current !== name;
+    const faceChanged = prevFaceKeyRef.current !== faceKey;
+    if (!nameChanged && !faceChanged) return;
+    prevNameRef.current = name;
+    prevFaceKeyRef.current = faceKey;
+    if (nameChanged) {
+      genRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+      setError(null);
+      setOk(null);
+    }
     setDraft(face ?? {});
-  }, [face, name]);
+  }, [faceKey, name, face]);
 
   const pinned = Boolean(draft.shape || draft.color || draft.eyes);
   // v1.315.0 (UX wave 3): "Apply face" is quiet (btn-ghost) until the draft
@@ -311,20 +334,23 @@ export function FacePicker({
 
   async function apply() {
     if (busyRef.current || busy) return;
+    const gen = ++genRef.current;
+    const targetName = name;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
     try {
       if (pinned) {
-        await put(`/agents/${encodeURIComponent(name)}/face`, {
+        await put(`/agents/${encodeURIComponent(targetName)}/face`, {
           shape: draft.shape ?? null,
           color: draft.color ?? null,
           eyes: draft.eyes ?? null,
         });
       } else {
-        await del(`/agents/${encodeURIComponent(name)}/face`);
+        await del(`/agents/${encodeURIComponent(targetName)}/face`);
       }
+      if (!mountedRef.current || genRef.current !== gen) return;
       onChanged();
       // TELL THE REST OF THE APP (v1.180.0). `onChanged` refreshes THIS
       // card's map; every other AgentFace in the app reads the shared
@@ -337,30 +363,39 @@ export function FacePicker({
       // before the request finished (the v1.177.1 / v1.178.0 lesson).
       setOk(pinned ? "Face saved." : "Back to the face this name draws.");
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function reset() {
     if (busyRef.current || busy) return;
+    const gen = ++genRef.current;
+    const targetName = name;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
     try {
-      await del(`/agents/${encodeURIComponent(name)}/face`);
+      await del(`/agents/${encodeURIComponent(targetName)}/face`);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setDraft({});
       onChanged();
       window.dispatchEvent(new CustomEvent("ij:agent-face-changed"));
       setOk("Back to the face this name draws.");
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -1103,7 +1138,7 @@ function DynamicRow({
   // renders the portrait too, and it has to stop showing the old bytes the
   // moment a new picture lands.
   const [rev, setRev] = useState(0);
-  const avatarUrl = agent.avatar ? avatarSrc(agent.avatar, rev) : undefined;
+  const avatarUrl = (agent.avatar ? avatarSrc(agent.avatar, rev) : "") || undefined;
 
   /** A portrait write landed: bust this row's cache AND refetch the list, so
    *  `agent.avatar` (presence) and the rendered bytes agree. */

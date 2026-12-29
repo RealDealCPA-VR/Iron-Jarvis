@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Bot, History, Images, Music, Play, SquareKanban } from "lucide-react";
 import { API_BASE, ijToken } from "@/lib/api";
+import { safeDaemonMediaPath } from "@/lib/safeExternalUrl";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { useReviews } from "@/lib/useReviews";
@@ -48,9 +49,11 @@ export interface ProjectMediaItem {
 
 /** Media tags can't send the Authorization header — the token rides as ?token=. */
 export function mediaSrc(url: string): string {
+  const safe = safeDaemonMediaPath(url);
+  if (!safe) return "";
   const t = ijToken();
-  const sep = url.includes("?") ? "&" : "?";
-  return `${API_BASE}${url}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
+  const sep = safe.includes("?") ? "&" : "?";
+  return `${API_BASE}${safe}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
 }
 
 /**
@@ -280,7 +283,9 @@ export function ProjectMedia({
       </Empty>
     ) : (
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
-        {items.map((m) => (
+        {items.map((m) => {
+          const imgSrc = m.media === "image" ? mediaSrc(m.url) : "";
+          return (
           <Link
             key={m.name}
             href="/creative"
@@ -291,10 +296,10 @@ export function ProjectMedia({
                 : "group block overflow-hidden rounded-lg border border-white/10 transition-colors hover:border-accent/40"
             }
           >
-            {m.media === "image" ? (
+            {m.media === "image" && imgSrc ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={mediaSrc(m.url)}
+                src={imgSrc}
                 alt={m.filename}
                 className={
                   bare
@@ -317,7 +322,8 @@ export function ProjectMedia({
               </div>
             )}
           </Link>
-        ))}
+          );
+        })}
       </div>
     );
 

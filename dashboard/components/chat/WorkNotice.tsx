@@ -73,12 +73,30 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
   const [asking, setAsking] = useState(false);
   const pendingRef = useRef(false);
   const askingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
   const idRef = useRef(notice.id);
   idRef.current = notice.id;
   const n = local && local.id === notice.id ? local : notice;
   const id = notice.id;
+  const prevIdRef = useRef(id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      pendingRef.current = false;
+      askingRef.current = false;
+    };
+  }, []);
+
   // "A suggestion shown in chat marks its bell row read" (lib/workNotice).
   useEffect(() => {
+    noteNoticeSeen(id);
+    if (prevIdRef.current === id) return;
+    prevIdRef.current = id;
+    genRef.current += 1;
     pendingRef.current = false;
     askingRef.current = false;
     setLocal(null);
@@ -86,7 +104,6 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
     setError(null);
     setAsk(null);
     setAsking(false);
-    noteNoticeSeen(id);
   }, [id]);
 
   function settle(base: ChatWorkNotice, state: WorkNoticeState, note: string) {
@@ -99,6 +116,9 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
     if (pendingRef.current) return;
     const base = n;
     const startId = base.id;
+    const gen = ++genRef.current;
+    const isCurrent = () =>
+      mountedRef.current && genRef.current === gen && idRef.current === startId;
     pendingRef.current = true;
     setPending(kind);
     setError(null);
@@ -106,22 +126,22 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
       if (kind === "yes") {
         const chat = base.how === "run" ? (chatThreadId?.() ?? "").trim() : "";
         const res = await post<unknown>(workNoticeApprovePath(startId), chat ? { chat_thread_id: chat } : {});
-        if (idRef.current !== startId) return;
+        if (!isCurrent()) return;
         const door = noticeDoor(res);
         settle(base, "yes", answerNote(res) || (base.how === "run" ? WORK_NOTICE_AFTER_RUN : WORK_NOTICE_AFTER_CHAT));
         if (door) doorNav.go(door);
       } else if (kind === "no") {
         const res = await post<unknown>(workNoticeRejectPath(startId), {});
-        if (idRef.current !== startId) return;
+        if (!isCurrent()) return;
         settle(base, "no", WORK_NOTICE_AFTER_NO);
         setAsk(askStopOf(res));
       } else {
         const res = await post<unknown>(workNoticeRejectPath(startId), { stop_kind: true });
-        if (idRef.current !== startId) return;
+        if (!isCurrent()) return;
         settle(base, "stop", answerNote(res) || WORK_NOTICE_AFTER_NO);
       }
     } catch (e) {
-      if (idRef.current !== startId) return;
+      if (!isCurrent()) return;
       const f = failureOf(e);
       if (f.status === 404 || f.status === 409) {
         // Answered somewhere else, or no longer true: the line's own words
@@ -133,7 +153,7 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
       // own sentence ("Emergency stop is on, so nothing starts. …").
       setError((f.message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      if (idRef.current === startId) {
+      if (isCurrent()) {
         pendingRef.current = false;
         setPending(null);
       }
@@ -144,19 +164,22 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
     if (askingRef.current) return;
     const base = n;
     const startId = base.id;
+    const gen = ++genRef.current;
+    const isCurrent = () =>
+      mountedRef.current && genRef.current === gen && idRef.current === startId;
     askingRef.current = true;
     setAsking(true);
     setError(null);
     try {
       const res = await post<unknown>(q.stop.path, q.stop.body);
-      if (idRef.current !== startId) return;
+      if (!isCurrent()) return;
       setAsk(null);
       settle(base, "stop", answerNote(res) || q.stop.note || WORK_NOTICE_AFTER_NO);
     } catch (e) {
-      if (idRef.current !== startId) return;
+      if (!isCurrent()) return;
       setError((failureOf(e).message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      if (idRef.current === startId) {
+      if (isCurrent()) {
         askingRef.current = false;
         setAsking(false);
       }

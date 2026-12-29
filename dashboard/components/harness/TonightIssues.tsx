@@ -104,7 +104,7 @@ function OfferRow({ offer, onAnswered }: { offer: IssueOffer; onAnswered: () => 
         {offer.url ? (
           <>
             {" "}
-            <a href={offer.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:text-zinc-300">
+            <a href={offer.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 hover:text-zinc-300">
               On GitHub <ExternalLink size={11} aria-hidden />
             </a>
           </>

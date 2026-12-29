@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Download as DownloadIcon, Loader2, RefreshCw, TerminalSquare } from "lucide-react";
 import { post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { useDaemon } from "@/lib/daemon";
 import {
   INSTALLED_CHECK_LABEL,
@@ -165,11 +166,14 @@ export function CliInstallPress({
             )}
             {installLabel(name)}
           </button>
-          {installUrl && (
-            <a href={installUrl} target="_blank" rel="noreferrer" className={ROW_LINK}>
-              {installUrlLabel || "Read the vendor's install page"}
-            </a>
-          )}
+          {(() => {
+            const safeInstallUrl = safeExternalUrl(installUrl);
+            return safeInstallUrl ? (
+              <a href={safeInstallUrl} target="_blank" rel="noopener noreferrer" className={ROW_LINK}>
+                {installUrlLabel || "Read the vendor's install page"}
+              </a>
+            ) : null;
+          })()}
         </span>
       )}
       {checkError && (

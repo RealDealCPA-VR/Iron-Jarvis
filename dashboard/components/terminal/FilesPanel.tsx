@@ -211,7 +211,7 @@ function FilePreview({
     setTextErr(null);
     get<{ path: string; text: string }>(`/documents/read?path=${encodeURIComponent(file.path)}`)
       .then((d) => {
-        if (!cancelled) setText(d.text);
+        if (!cancelled) setText(typeof d?.text === "string" ? d.text : "");
       })
       .catch((e) => {
         if (!cancelled) setTextErr(e instanceof ApiError ? e.message : String(e));
@@ -359,7 +359,7 @@ function FilePreview({
                 <a
                   href={fileSrc(file.path)}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.08] px-3 py-1.5 text-[12px] font-medium text-accent-soft transition-colors hover:bg-accent/[0.14]"
                 >
                   <ExternalLink size={13} /> Open
@@ -427,6 +427,9 @@ function FolderTreeView({
     setBusyDirs({});
     setDirErrors({});
     void loadDir(root, gen);
+    return () => {
+      genRef.current += 1;
+    };
   }, [root, refreshSeq, epoch, loadDir]);
 
   const toggleDir = (dirPath: string) => {
@@ -670,11 +673,12 @@ export function FilesPanel({
           return;
         }
         lastRef.current = data;
-        setRootState({ forFolder: folder, root: data.root });
-        setFiles(data.files);
-        setCount(data.count);
-        setTruncated(data.truncated);
-        setScanCut(data.scan_truncated ? (data.scanned ?? 0) : null);
+        const nextFiles = Array.isArray(data?.files) ? data.files : [];
+        setRootState({ forFolder: folder, root: data?.root ?? "" });
+        setFiles(nextFiles);
+        setCount(typeof data?.count === "number" ? data.count : nextFiles.length);
+        setTruncated(Boolean(data?.truncated));
+        setScanCut(data?.scan_truncated ? (data.scanned ?? 0) : null);
         setOffline(false);
         setError(null);
       } catch (e) {

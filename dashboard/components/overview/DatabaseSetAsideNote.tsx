@@ -14,7 +14,7 @@
  * set aside. While it is unanswered the older backups are kept.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -36,9 +36,17 @@ function when(iso: string | undefined): string {
 export function DatabaseSetAsideNote() {
   const status = useApi<SetAsideStatus>(SET_ASIDE_PATH);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const [busy, setBusy] = useState<"" | "restore" | "keep">("");
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const marker = status.data?.set_aside;
   if (!marker && !done) return null;
 
@@ -50,18 +58,21 @@ export function DatabaseSetAsideNote() {
     try {
       if (kind === "restore") {
         const r = await post<{ restored_from: string; undo?: string }>(`${SET_ASIDE_PATH}/restore`);
+        if (!mountedRef.current) return;
         setDone(
           `Restored the backup ${r.restored_from}. Iron Jarvis is restarting now. ${r.undo ?? ""}`.trim(),
         );
       } else {
         await post(`${SET_ASIDE_PATH}/keep`);
+        if (!mountedRef.current) return;
         setDone("Kept the fresh start. Older backups are rotated as usual again.");
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       busyRef.current = false;
-      setBusy("");
+      if (mountedRef.current) setBusy("");
     }
   }
 

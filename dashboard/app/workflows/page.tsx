@@ -304,6 +304,14 @@ function useWorkflowBuilder(): WorkflowBuilder {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [busy, setBusy] = useState(false);
   const builderBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      builderBusyRef.current = false;
+    };
+  }, []);
   // The workflow currently loaded in the editor (name + steps). Sent back on a
   // follow-up so /workflows/generate REFINES it instead of minting a new one.
   const currentRef = useRef<{ name: string; steps: WfStep[] } | null>(null);
@@ -339,6 +347,7 @@ function useWorkflowBuilder(): WorkflowBuilder {
           ? { description: msg, current: cur.steps, name: cur.name }
           : { description: msg },
       );
+      if (!mountedRef.current) return;
       currentRef.current = { name: res.name, steps: res.steps };
       // Load the generated steps into the editor above (WorkflowCanvas listens
       // for this event and rebuilds its graph — the same code path as "Load").
@@ -353,6 +362,7 @@ function useWorkflowBuilder(): WorkflowBuilder {
       );
       setMessages((m) => [...m, { role: "assistant", content: res.reply }]);
     } catch (err) {
+      if (!mountedRef.current) return;
       let reply = "Something went wrong building that workflow.";
       if (err instanceof ApiError) {
         if (err.status === 422)
@@ -363,7 +373,7 @@ function useWorkflowBuilder(): WorkflowBuilder {
       setMessages((m) => [...m, { role: "assistant", content: reply }]);
     } finally {
       builderBusyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -376,7 +386,7 @@ function WorkflowBuilderChat({ builder }: { builder: WorkflowBuilder }) {
   const threadRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" });
+    threadRef.current?.scrollTo?.({ top: threadRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
   function send(text: string) {
@@ -687,6 +697,30 @@ function RunHistory() {
   const [resumeErr, setResumeErr] = useState<{ id: string; message: string } | null>(
     null,
   );
+  // v1.449.0 (plan 0h.5 item 12): Stop on every live row — the canvas's own
+  // `cancelRun` (POST /workflows/runs/{id}/cancel), the same plain word.
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const stopRef = useRef(false);
+  const [stopErr, setStopErr] = useState<{ id: string; message: string } | null>(null);
+  // v1.455.0 (Wave F, item 16): "Run again" on a failed row — the saved
+  // workflow by name (POST /workflows/run, the canvas's own Run), with the
+  // inputs this run was started with.
+  const [rerunningId, setRerunningId] = useState<string | null>(null);
+  const rerunRef = useRef(false);
+  const [rerunNote, setRerunNote] = useState<{ id: string; message: string; ok: boolean } | null>(null);
+  const answeringRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      resumeRef.current = false;
+      stopRef.current = false;
+      rerunRef.current = false;
+      answeringRef.current = false;
+    };
+  }, []);
 
   async function resumeRun(runId: string) {
     if (resumeRef.current || resumingRunId) return;
@@ -695,8 +729,10 @@ function RunHistory() {
     setResumeErr(null);
     try {
       await post(`/workflows/runs/${encodeURIComponent(runId)}/resume`, {});
+      if (!mountedRef.current) return;
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       // 409 = the run is no longer interrupted (finished, or already resumed
       // elsewhere) — the server's message says which; show it, don't guess.
       setResumeErr({
@@ -709,15 +745,9 @@ function RunHistory() {
       reload();
     } finally {
       resumeRef.current = false;
-      setResumingRunId(null);
+      if (mountedRef.current) setResumingRunId(null);
     }
   }
-
-  // v1.449.0 (plan 0h.5 item 12): Stop on every live row — the canvas's own
-  // `cancelRun` (POST /workflows/runs/{id}/cancel), the same plain word.
-  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
-  const stopRef = useRef(false);
-  const [stopErr, setStopErr] = useState<{ id: string; message: string } | null>(null);
 
   async function stopRun(runId: string) {
     if (stopRef.current || stoppingRunId) return;
@@ -726,11 +756,13 @@ function RunHistory() {
     setStopErr(null);
     try {
       await post(`/workflows/runs/${encodeURIComponent(runId)}/cancel`, {});
+      if (!mountedRef.current) return;
       // The row follows: a waiting run is "cancelled" at once, a running one
       // reads "Stopping" until the engine ends it between steps (the live
       // poll lands the final state).
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       // 409 = the run already ended ("run already completed"): the server's
       // words, and a refetch so the row agrees with them instead of keeping
       // a Stop that can do nothing.
@@ -738,16 +770,9 @@ function RunHistory() {
       reload();
     } finally {
       stopRef.current = false;
-      setStoppingRunId(null);
+      if (mountedRef.current) setStoppingRunId(null);
     }
   }
-
-  // v1.455.0 (Wave F, item 16): "Run again" on a failed row — the saved
-  // workflow by name (POST /workflows/run, the canvas's own Run), with the
-  // inputs this run was started with.
-  const [rerunningId, setRerunningId] = useState<string | null>(null);
-  const rerunRef = useRef(false);
-  const [rerunNote, setRerunNote] = useState<{ id: string; message: string; ok: boolean } | null>(null);
 
   async function runAgain(r: WorkflowRun) {
     const runId = String(r.id ?? "");
@@ -761,9 +786,11 @@ function RunHistory() {
         name: r.workflow_name,
         ...(Object.keys(inputs).length ? { inputs } : {}),
       });
+      if (!mountedRef.current) return;
       setRerunNote({ id: runId, message: "Started again. The new run is at the top.", ok: true });
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       const f = failureOf(e);
       setRerunNote({
         id: runId,
@@ -772,11 +799,9 @@ function RunHistory() {
       });
     } finally {
       rerunRef.current = false;
-      setRerunningId(null);
+      if (mountedRef.current) setRerunningId(null);
     }
   }
-
-  const answeringRef = useRef(false);
 
   async function submitAnswer(runId: string) {
     const text = (answerDraft[runId] ?? "").trim();
@@ -788,13 +813,15 @@ function RunHistory() {
       await post(`/workflows/runs/${encodeURIComponent(runId)}/answer`, {
         answer: text,
       });
+      if (!mountedRef.current) return;
       setAnswerDraft((d) => ({ ...d, [runId]: "" }));
       reload();
     } catch (e) {
+      if (!mountedRef.current) return;
       setAnswerErr(e instanceof ApiError ? e.message : String(e));
     } finally {
       answeringRef.current = false;
-      setAnsweringId(null);
+      if (mountedRef.current) setAnsweringId(null);
     }
   }
 
@@ -890,10 +917,22 @@ function RunHistory() {
                     >
                       <td className="px-2 py-2.5 text-zinc-500">
                         {canExpand && (
-                          <ChevronRight
-                            size={14}
-                            className={`transition-transform ${isOpen ? "rotate-90" : ""}`}
-                          />
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            aria-label={`${isOpen ? "Hide" : "Show"} step outputs for ${r.workflow_name || "workflow run"}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpanded(isOpen ? null : key);
+                            }}
+                            className="inline-flex items-center rounded p-0.5 text-zinc-500 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+                          >
+                            <ChevronRight
+                              size={14}
+                              aria-hidden="true"
+                              className={`transition-transform ${isOpen ? "rotate-90" : ""}`}
+                            />
+                          </button>
                         )}
                       </td>
                       <td className="px-2 py-2.5 text-zinc-100">

@@ -123,12 +123,30 @@ function RevisionRow({
   const viewBusyRef = useRef(false);
   const restoringRef = useRef(false);
   const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const revKey = `${name}\0${id}`;
+  const prevRevKeyRef = useRef(revKey);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
+      viewBusyRef.current = false;
+      restoringRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (prevRevKeyRef.current === revKey) return;
+    prevRevKeyRef.current = revKey;
+    genRef.current += 1;
+    viewBusyRef.current = false;
+    restoringRef.current = false;
+    setShown(null);
+    setViewBusy(false);
+    setArmed(false);
+    setRestoring(false);
+    setError(null);
+  }, [revKey]);
 
   async function view() {
     if (viewBusyRef.current || viewBusy) return;
@@ -136,17 +154,21 @@ function RevisionRow({
       setShown(null);
       return;
     }
+    const gen = genRef.current;
     viewBusyRef.current = true;
     setViewBusy(true);
     setError(null);
     try {
       const next = await get<AgentFileRevisionText>(base);
-      if (mountedRef.current) setShown(next);
+      if (!mountedRef.current || gen !== genRef.current) return;
+      setShown(next);
     } catch (err) {
-      if (mountedRef.current) setError(errText(err));
+      if (mountedRef.current && gen === genRef.current) setError(errText(err));
     } finally {
-      viewBusyRef.current = false;
-      if (mountedRef.current) setViewBusy(false);
+      if (gen === genRef.current) {
+        viewBusyRef.current = false;
+        if (mountedRef.current) setViewBusy(false);
+      }
     }
   }
 
@@ -156,20 +178,23 @@ function RevisionRow({
       setArmed(true);
       return;
     }
+    const gen = genRef.current;
     restoringRef.current = true;
     setRestoring(true);
     setError(null);
     try {
       await post(`${base}/restore`);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || gen !== genRef.current) return;
       setArmed(false);
       setShown(null);
       onRestored();
     } catch (err) {
-      if (mountedRef.current) setError(errText(err));
+      if (mountedRef.current && gen === genRef.current) setError(errText(err));
     } finally {
-      restoringRef.current = false;
-      if (mountedRef.current) setRestoring(false);
+      if (gen === genRef.current) {
+        restoringRef.current = false;
+        if (mountedRef.current) setRestoring(false);
+      }
     }
   }
 
@@ -241,21 +266,48 @@ export function AgentFiles({ name }: { name: string }) {
   const lastServerNotesRef = useRef<string | null>(null);
   const saveBusyRef = useRef(false);
   const notesBusyRef = useRef(false);
+  const openBusyRef = useRef(false);
   const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    lastServerNotesRef.current = null;
-  }, [name]);
+  const genRef = useRef(0);
+  const prevNameRef = useRef(name);
 
   // Open: offered until the daemon says it has no such route.
   const [openSupported, setOpenSupported] = useState(true);
   const [openBusy, setOpenBusy] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      saveBusyRef.current = false;
+      notesBusyRef.current = false;
+      openBusyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
+    lastServerNotesRef.current = null;
+    saveBusyRef.current = false;
+    notesBusyRef.current = false;
+    openBusyRef.current = false;
+    setShowAll(false);
+    setEditing(false);
+    setDraft("");
+    setReason("");
+    setSaveBusy(false);
+    setSaveNote(null);
+    setSaveError(null);
+    setNotes("");
+    setNotesBusy(false);
+    setNotesNote(null);
+    setNotesError(null);
+    setOpenBusy(false);
+    setOpenError(null);
+  }, [name]);
 
   // Follow the server's text when it changes under us (a restore, the agent
   // writing its notebook) — but never over an edit in progress.
@@ -292,6 +344,7 @@ export function AgentFiles({ name }: { name: string }) {
 
   async function saveInstructions() {
     if (saveBusyRef.current || saveBusy) return;
+    const gen = genRef.current;
     saveBusyRef.current = true;
     setSaveBusy(true);
     setSaveError(null);
@@ -300,21 +353,24 @@ export function AgentFiles({ name }: { name: string }) {
       const body: { text: string; reason?: string } = { text: draft };
       if (reason.trim()) body.reason = reason.trim();
       await put<AgentFilesView>(`${path}/instructions`, body);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || gen !== genRef.current) return;
       setEditing(false);
       setReason("");
       setSaveNote("Saved. The old text is kept in History.");
       reload();
     } catch (err) {
-      if (mountedRef.current) setSaveError(errText(err));
+      if (mountedRef.current && gen === genRef.current) setSaveError(errText(err));
     } finally {
-      saveBusyRef.current = false;
-      if (mountedRef.current) setSaveBusy(false);
+      if (gen === genRef.current) {
+        saveBusyRef.current = false;
+        if (mountedRef.current) setSaveBusy(false);
+      }
     }
   }
 
   async function saveNotes() {
     if (notesBusyRef.current || notesBusy) return;
+    const gen = genRef.current;
     const savedText = notesRef.current;
     notesBusyRef.current = true;
     setNotesBusy(true);
@@ -322,29 +378,37 @@ export function AgentFiles({ name }: { name: string }) {
     setNotesNote(null);
     try {
       await put<AgentFilesView>(`${path}/notes`, { text: savedText });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || gen !== genRef.current) return;
       lastServerNotesRef.current = savedText;
       setNotesNote("Notebook saved.");
       reload();
     } catch (err) {
-      if (mountedRef.current) setNotesError(errText(err));
+      if (mountedRef.current && gen === genRef.current) setNotesError(errText(err));
     } finally {
-      notesBusyRef.current = false;
-      if (mountedRef.current) setNotesBusy(false);
+      if (gen === genRef.current) {
+        notesBusyRef.current = false;
+        if (mountedRef.current) setNotesBusy(false);
+      }
     }
   }
 
   async function openFolder() {
-    if (openBusy) return;
+    if (openBusyRef.current || openBusy) return;
+    const gen = genRef.current;
+    openBusyRef.current = true;
     setOpenBusy(true);
     setOpenError(null);
     try {
       await post(`${path}/open`);
     } catch (err) {
+      if (!mountedRef.current || gen !== genRef.current) return;
       if (err instanceof ApiError && err.status === 404) setOpenSupported(false);
       else setOpenError(errText(err));
     } finally {
-      setOpenBusy(false);
+      if (gen === genRef.current) {
+        openBusyRef.current = false;
+        if (mountedRef.current) setOpenBusy(false);
+      }
     }
   }
 

@@ -27,7 +27,7 @@
  * row, and the row stays visible while it is open.
  */
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { post } from "@/lib/api";
 import { REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
@@ -63,13 +63,37 @@ export function ReplyRating({
 }) {
   const noteId = useId();
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevThreadIdRef = useRef(threadId);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevThreadIdRef.current === threadId) return;
+    prevThreadIdRef.current = threadId;
+    genRef.current += 1;
+    busyRef.current = false;
+    setAsking(false);
+    setNote("");
+    setBusy(false);
+    setError("");
+  }, [threadId]);
+
   async function send(r: ReplyRatingValue) {
     if (busyRef.current) return;
+    const gen = ++genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -79,14 +103,18 @@ export function ReplyRating({
         comment: r.note ?? "",
         thread_id: threadId ?? "",
       });
+      if (!mountedRef.current || genRef.current !== gen) return;
       setAsking(false);
       const said = typeof res?.words === "string" ? res.words.trim().slice(0, 300) : "";
       onRated(r.note && said ? { ...r, said } : r);
     } catch {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError("Couldn't save that — try again.");
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

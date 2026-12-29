@@ -29,6 +29,7 @@ import { Circle, type LucideIcon } from "lucide-react";
 import { MoodOrb } from "@/components/MoodOrb";
 import { surfaceFor } from "@/lib/surfaces";
 import { recordOpen } from "@/lib/appTiles";
+import { safeInternalHref } from "@/lib/safeExternalUrl";
 
 export type MapNode = {
   key: string;
@@ -157,11 +158,14 @@ export function layoutMap(areas: MapArea[], w: number, h: number): Layout {
   const rx = Math.max(60, w / 2 - padX);
   const ry = Math.max(60, h / 2 - padY);
   const core = Math.max(36, Math.min(rx, ry) * (narrow ? 0.3 : 0.34));
-  const ordered = [...areas].sort(
+  const safeAreas = Array.isArray(areas) ? areas : [];
+  const ordered = [...safeAreas].sort(
     (a, b) => idx(AREA_ORDER as readonly string[], a.key) - idx(AREA_ORDER as readonly string[], b.key),
   );
   const GAP = 1.4;
-  const units = ordered.reduce((sum, a) => sum + a.nodes.length, 0) + GAP * ordered.length;
+  const units =
+    ordered.reduce((sum, a) => sum + (Array.isArray(a?.nodes) ? a.nodes.length : 0), 0) +
+    GAP * ordered.length;
   const step = (Math.PI * 2) / Math.max(1, units);
   let t = -Math.PI / 2 + (GAP / 2) * step;
   const placed: Placed[] = [];
@@ -169,7 +173,8 @@ export function layoutMap(areas: MapArea[], w: number, h: number): Layout {
   const scale = narrow ? 0.78 : 1;
   for (const area of ordered) {
     const a0 = t;
-    area.nodes.forEach((node, j) => {
+    const nodes = Array.isArray(area?.nodes) ? area.nodes : [];
+    nodes.forEach((node, j) => {
       const a = t + step * 0.5;
       const sin = Math.sin(a);
       const cos = Math.cos(a);
@@ -191,8 +196,8 @@ export function layoutMap(areas: MapArea[], w: number, h: number): Layout {
       a0,
       a1: t,
       mid: (a0 + t) / 2,
-      setUp: area.nodes.filter((n) => nodeState(n) !== "off").length,
-      total: area.nodes.length,
+      setUp: nodes.filter((n) => nodeState(n) !== "off").length,
+      total: nodes.length,
     });
     t += GAP * step;
   }
@@ -291,7 +296,7 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
   const router = useRouter();
   const [wrapRef, w] = useWidth<HTMLDivElement>(1040);
   const h = mapHeight(w);
-  const areas = useMemo(() => data?.areas ?? [], [data]);
+  const areas = useMemo(() => (Array.isArray(data?.areas) ? data.areas : []), [data]);
   const layout = useMemo(() => layoutMap(areas, w, h), [areas, w, h]);
   const stars = useMemo(() => starfield(w, h, w < 640 ? 70 : 140), [w, h]);
   const [hot, setHot] = useState<string | null>(null);
@@ -304,7 +309,7 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
     let live = 0;
     let all = 0;
     for (const a of areas)
-      for (const n of a.nodes) {
+      for (const n of Array.isArray(a?.nodes) ? a.nodes : []) {
         all += 1;
         if (n.setup > 0 || n.used > 0 || n.live > 0) setup += 1;
         if (n.used > 0) used += 1;
@@ -314,8 +319,10 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
   }, [areas]);
 
   function open(p: Placed) {
-    recordOpen(p.node.href);
-    router.push(p.node.href);
+    const safe = safeInternalHref(p.node.href);
+    if (!safe) return;
+    recordOpen(safe);
+    router.push(safe);
   }
 
   return (
@@ -456,10 +463,11 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
             // Above/below the ring the name sits over/under the star.
             const vshift = p.uy < -0.6 ? -9 : p.uy > 0.6 ? 9 : 0;
             const iconSize = st === "off" ? 0 : Math.max(9, Math.min(15, p.r * 1.05));
+            const safeHref = safeInternalHref(n.href);
             return (
               <a
                 key={n.key}
-                href={n.href}
+                href={safeHref || undefined}
                 className="sm-node"
                 data-testid={`system-map-node-${n.key}`}
                 data-state={st}
@@ -471,6 +479,10 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
                 onFocus={() => setHot(n.key)}
                 onBlur={() => setHot((k) => (k === n.key ? null : k))}
                 onClick={(e) => {
+                  if (!safeHref) {
+                    e.preventDefault();
+                    return;
+                  }
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                   e.preventDefault();
                   open(p);
@@ -618,7 +630,7 @@ export function SystemMap({ data, loading }: { data: SystemMapData | null; loadi
       {/* The same picture in words, for a screen reader. */}
       <ul className="sr-only" data-testid="system-map-list">
         {areas.map((a) =>
-          a.nodes.map((n) => (
+          (Array.isArray(a?.nodes) ? a.nodes : []).map((n) => (
             <li key={n.key}>
               {a.label} — {n.label}: {n.attention ? `needs you — ${n.attention}. ` : ""}
               {describe(n)}

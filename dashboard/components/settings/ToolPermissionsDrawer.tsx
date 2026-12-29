@@ -51,18 +51,37 @@ export function ToolPermissionsDrawer({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const allRows = useMemo(
+    () => (Array.isArray(facts?.all) ? facts.all : []),
+    [facts?.all],
+  );
+  const overrideRows = Array.isArray(facts?.overrides) ? facts.overrides : [];
+  const totalCount =
+    typeof facts?.total === "number" && Number.isFinite(facts.total)
+      ? facts.total
+      : allRows.length;
   const [tab, setTab] = useState<"overrides" | "all">(
-    facts.overrides.length > 0 ? "overrides" : "all",
+    overrideRows.length > 0 ? "overrides" : "all",
   );
   const [query, setQuery] = useState("");
   const [busyTools, setBusyTools] = useState<ReadonlySet<string>>(() => new Set());
   const busyToolsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const prevFactsRef = useRef(facts);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [localModes, setLocalModes] = useState<Record<string, string>>({});
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const anyBusy = busyTools.size > 0;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyToolsRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -76,13 +95,23 @@ export function ToolPermissionsDrawer({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // Clear optimistic edits whenever live facts refresh (e.g. Undo or chat edit).
+  // Reconcile settled optimistic edits whenever live facts refresh (e.g. Undo
+  // or chat edit), preserving entries whose PUT is still in flight and never
+  // wiping an early edit on React 19 initial mount.
   useEffect(() => {
-    setLocalModes({});
+    if (prevFactsRef.current === facts) return;
+    prevFactsRef.current = facts;
+    setLocalModes((prev) => {
+      const kept: Record<string, string> = {};
+      for (const tool of busyToolsRef.current) {
+        if (tool in prev) kept[tool] = prev[tool];
+      }
+      return kept;
+    });
   }, [facts]);
 
   const rows = useMemo(() => {
-    const merged = facts.all.map((r) =>
+    const merged = allRows.map((r) =>
       r.tool in localModes ? { ...r, mode: localModes[r.tool] } : r,
     );
     const base = tab === "overrides" ? merged.filter((r) => r.mode !== r.default) : merged;
@@ -95,15 +124,15 @@ export function ToolPermissionsDrawer({
       if (aDiff !== bDiff) return aDiff - bDiff;
       return a.tool.localeCompare(b.tool);
     });
-  }, [facts.all, localModes, tab, query]);
+  }, [allRows, localModes, tab, query]);
 
   const overrideCount = useMemo(
     () =>
-      facts.all.filter((r) => {
+      allRows.filter((r) => {
         const cur = r.tool in localModes ? localModes[r.tool] : r.mode;
         return cur !== r.default;
       }).length,
-    [facts.all, localModes],
+    [allRows, localModes],
   );
 
   async function updateTool(row: ToolPermissionRow, nextMode: string | null) {
@@ -116,6 +145,7 @@ export function ToolPermissionsDrawer({
       await put("/settings/values", {
         values: { [`permissions.${row.tool}`]: nextMode },
       });
+      if (!mountedRef.current) return;
       const resolved = nextMode === null ? row.default : nextMode;
       setLocalModes((m) => ({ ...m, [row.tool]: resolved }));
       setNotice(
@@ -125,10 +155,11 @@ export function ToolPermissionsDrawer({
       );
       onSaved();
     } catch (e) {
+      if (!mountedRef.current) return;
       setError((e as { message?: string })?.message || "Couldn't update that rule.");
     } finally {
       busyToolsRef.current.delete(row.tool);
-      setBusyTools(new Set(busyToolsRef.current));
+      if (mountedRef.current) setBusyTools(new Set(busyToolsRef.current));
     }
   }
 
@@ -181,7 +212,7 @@ export function ToolPermissionsDrawer({
               tab === "all" ? "bg-accent/20 text-accent-soft" : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            All tools ({facts.total})
+            All tools ({totalCount})
           </button>
         </div>
         <div className="relative min-w-[12rem] flex-1">

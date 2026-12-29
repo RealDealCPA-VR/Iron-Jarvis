@@ -239,7 +239,7 @@ export function EnableDialog({
                 <a
                   href={help.href}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-accent-soft underline underline-offset-2"
                 >
                   Install {help.label}

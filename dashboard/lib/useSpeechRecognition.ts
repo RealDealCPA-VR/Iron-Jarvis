@@ -90,8 +90,22 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
   // continuous mode).
   const wantRef = useRef(false);
   const listeningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const prevLangRef = useRef(lang);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevLangRef.current !== lang) {
+      prevLangRef.current = lang;
+      setListening(false);
+      setInterim("");
+    }
     const Ctor = getCtor();
     if (!Ctor) {
       setSupported(false);
@@ -106,12 +120,14 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
+      if (recRef.current !== rec || !mountedRef.current) return;
       listeningRef.current = true;
       setListening(true);
       setError(null);
     };
 
     rec.onresult = (ev) => {
+      if (recRef.current !== rec || !mountedRef.current) return;
       let finalChunk = "";
       let interimChunk = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -129,12 +145,19 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
     };
 
     rec.onerror = (ev) => {
+      if (recRef.current !== rec || !mountedRef.current) return;
       // "no-speech" / "aborted" are benign and self-recover; surface the rest.
       if (ev.error === "not-allowed") {
         wantRef.current = false;
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
         setError("Microphone permission denied. Allow mic access and try again.");
       } else if (ev.error === "audio-capture") {
         wantRef.current = false;
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
         setError(
           "No microphone available. Check that one is connected and enabled in " +
             "Windows Settings → Privacy → Microphone.",
@@ -144,17 +167,24 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
         // service, so recognition can't run even with mic access. Be honest —
         // this is NOT a mic problem.
         wantRef.current = false;
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
         setError(
           "Voice recognition isn't available in the desktop app yet. It works in " +
             "Chrome/Edge; ask to enable built-in transcription for the app.",
         );
       } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
         wantRef.current = false;
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
         setError(ev.message || ev.error || "Speech recognition error.");
       }
     };
 
     rec.onend = () => {
+      if (recRef.current !== rec || !mountedRef.current) return;
       setInterim("");
       // Auto-restart if the user still wants to listen (engine timed out).
       if (wantRef.current) {

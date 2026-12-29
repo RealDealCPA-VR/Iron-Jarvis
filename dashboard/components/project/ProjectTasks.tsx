@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { get, post, ApiError, API_BASE, ijToken } from "@/lib/api";
+import { safeDaemonMediaPath } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { composerChipClass } from "@/lib/composerChips";
 import { useApi, usePolledApi } from "@/lib/useApi";
@@ -214,9 +215,11 @@ export function runAsk(task: string): string {
 
 /** Media tags can't send the Authorization header — the token rides as ?token=. */
 function mediaSrc(url: string): string {
+  const safe = safeDaemonMediaPath(url);
+  if (!safe) return "";
   const t = ijToken();
-  const sep = url.includes("?") ? "&" : "?";
-  return `${API_BASE}${url}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
+  const sep = safe.includes("?") ? "&" : "?";
+  return `${API_BASE}${safe}${t ? `${sep}token=${encodeURIComponent(t)}` : ""}`;
 }
 
 export function ProjectTasks({
@@ -926,19 +929,24 @@ export function ProjectTasks({
                           · {Math.max(1, Math.round(deliverable.size / 1024))} KB
                         </span>
                       )}
-                      {deliverable?.exists && (
-                        <a
-                          href={mediaSrc(
-                            `/creative/file-by-path?path=${encodeURIComponent(taskRun.target_path)}`,
-                          )}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Open the produced file"
-                          className="inline-flex shrink-0 items-center gap-0.5 text-accent-soft transition-colors hover:text-accent"
-                        >
-                          <ExternalLink size={11} /> open
-                        </a>
-                      )}
+                      {(() => {
+                        const openHref = deliverable?.exists
+                          ? mediaSrc(
+                              `/creative/file-by-path?path=${encodeURIComponent(taskRun.target_path)}`,
+                            )
+                          : "";
+                        return openHref ? (
+                          <a
+                            href={openHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open the produced file"
+                            className="inline-flex shrink-0 items-center gap-0.5 text-accent-soft transition-colors hover:text-accent"
+                          >
+                            <ExternalLink size={11} /> open
+                          </a>
+                        ) : null;
+                      })()}
                     </div>
                   )
                 )}
@@ -976,20 +984,27 @@ export function ProjectTasks({
                   Produced
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {taskArtifacts.map((a) =>
-                    a.media === "image" ? (
+                  {taskArtifacts.map((a) => {
+                    const imgSrc = a.media === "image" ? mediaSrc(a.url) : "";
+                    return a.media === "image" ? (
                       <Link
                         key={a.name}
                         href="/creative"
                         title={a.filename}
                         className="block overflow-hidden rounded-lg border border-white/10 transition-colors hover:border-accent/40"
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={mediaSrc(a.url)}
-                          alt={a.filename}
-                          className="h-14 w-14 object-cover"
-                        />
+                        {imgSrc ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={imgSrc}
+                            alt={a.filename}
+                            className="h-14 w-14 object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-14 w-14 items-center justify-center bg-white/[0.04] text-[10px] text-zinc-500">
+                            image
+                          </span>
+                        )}
                       </Link>
                     ) : a.media === "video" ? (
                       <Link
@@ -1020,8 +1035,8 @@ export function ProjectTasks({
                         <Paperclip size={12} className="shrink-0" />
                         <span className="min-w-0 truncate font-mono">{a.filename}</span>
                       </Link>
-                    ),
-                  )}
+                    );
+                  })}
                 </div>
               </div>
             )}

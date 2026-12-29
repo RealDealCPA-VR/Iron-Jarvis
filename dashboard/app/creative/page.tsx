@@ -47,6 +47,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { API_BASE, ApiError, del, get, ijToken, post } from "@/lib/api";
+import { safeDaemonMediaPath } from "@/lib/safeExternalUrl";
 import { useApi } from "@/lib/useApi";
 import { useEvents } from "@/lib/useEvents";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -102,8 +103,11 @@ const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // client-side sanity guard (~100 MB
 
 /** Media tags can't send the Authorization header — the token rides as ?token=. */
 function fileSrc(item: CreativeItem): string {
+  const safe = safeDaemonMediaPath(item?.url);
+  if (!safe) return "";
   const token = ijToken();
-  return `${API_BASE}${item.url}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  const sep = safe.includes("?") ? "&" : "?";
+  return `${API_BASE}${safe}${token ? `${sep}token=${encodeURIComponent(token)}` : ""}`;
 }
 
 /** Stream any local media file by absolute path (Library view). */
@@ -133,10 +137,12 @@ function thumbSrcByPath(absPath: string): string {
 /** Full, token-carrying URL for a daemon-relative media path (e.g. the `url`
  *  a /creative/transcode gallery result hands back). */
 function apiSrc(relUrl: string): string {
+  const safe = safeDaemonMediaPath(relUrl);
+  if (!safe) return "";
   const token = ijToken();
-  if (!token) return `${API_BASE}${relUrl}`;
-  const sep = relUrl.includes("?") ? "&" : "?";
-  return `${API_BASE}${relUrl}${sep}token=${encodeURIComponent(token)}`;
+  if (!token) return `${API_BASE}${safe}`;
+  const sep = safe.includes("?") ? "&" : "?";
+  return `${API_BASE}${safe}${sep}token=${encodeURIComponent(token)}`;
 }
 
 function formatSize(bytes: number): string {
@@ -601,16 +607,18 @@ function TileShare({
           {url && (
             <ShareMenu url={url} isVideo={isVideo} onYouTubeDownload={() => dlRef.current?.click()} />
           )}
-          <a
-            ref={dlRef}
-            href={downloadUrl}
-            download={downloadName}
-            className="hidden"
-            aria-hidden="true"
-            tabIndex={-1}
-          >
-            download
-          </a>
+          {downloadUrl && (
+            <a
+              ref={dlRef}
+              href={downloadUrl}
+              download={downloadName}
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+            >
+              download
+            </a>
+          )}
         </div>
       )}
     </>
@@ -660,7 +668,8 @@ function Thumb({
   const [step, setStep] = useState(0);
 
   if (kind === "image") {
-    if (step >= 2) {
+    const activeSrc = step === 0 ? thumbUrl : fullUrl;
+    if (step >= 2 || !activeSrc) {
       return (
         <div className="flex h-full w-full items-center justify-center">
           <ImageIcon size={22} className="text-accent-soft/70" aria-hidden="true" />
@@ -670,7 +679,7 @@ function Thumb({
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={step === 0 ? thumbUrl : fullUrl}
+        src={activeSrc}
         alt={alt}
         loading="lazy"
         onError={() => setStep((s) => s + 1)}
@@ -680,7 +689,7 @@ function Thumb({
   }
 
   // Video.
-  if (step === 0) {
+  if (step === 0 && thumbUrl) {
     return (
       <>
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -697,7 +706,7 @@ function Thumb({
       </>
     );
   }
-  if (videoFallback === "video") {
+  if (videoFallback === "video" && fullUrl) {
     return (
       <video
         src={fullUrl}
@@ -1049,14 +1058,16 @@ function MediaTile({
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4">
             <Music size={22} className="text-accent-soft/70" />
-            <audio
-              src={src}
-              controls
-              preload="metadata"
-              className="h-8 w-full"
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-            />
+            {src && (
+              <audio
+                src={src}
+                controls
+                preload="metadata"
+                className="h-8 w-full"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              />
+            )}
           </div>
         )}
         <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/50 px-2 py-0.5 text-[10px] font-medium capitalize text-zinc-300 backdrop-blur">
@@ -1324,24 +1335,40 @@ function MediaLightbox({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex items-center justify-center bg-ink-950">
             {media === "image" ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={src}
-                alt={title}
-                className="max-h-[55vh] w-auto max-w-full object-contain"
-              />
+              src ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={src}
+                  alt={title}
+                  className="max-h-[55vh] w-auto max-w-full object-contain"
+                />
+              ) : (
+                <div className="flex h-48 items-center justify-center text-xs text-zinc-500">
+                  Preview unavailable.
+                </div>
+              )
             ) : media === "video" ? (
-              <video
-                key={playableSrc ?? src}
-                src={playableSrc ?? src}
-                controls
-                autoPlay
-                playsInline
-                className="max-h-[55vh] w-full"
-              />
+              playableSrc || src ? (
+                <video
+                  key={playableSrc || src}
+                  src={playableSrc || src}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[55vh] w-full"
+                />
+              ) : (
+                <div className="flex h-48 items-center justify-center text-xs text-zinc-500">
+                  Preview unavailable.
+                </div>
+              )
             ) : (
               <div className="w-full px-6 py-10">
-                <audio src={src} controls autoPlay className="w-full" />
+                {src ? (
+                  <audio src={src} controls autoPlay className="w-full" />
+                ) : (
+                  <p className="text-center text-xs text-zinc-500">Audio unavailable.</p>
+                )}
               </div>
             )}
           </div>
@@ -1383,18 +1410,22 @@ function MediaLightbox({
                   </>
                 )}
               </button>
-              <a
-                ref={downloadRef}
-                href={src}
-                download={downloadName}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.04]"
-              >
-                <Download size={13} /> Download
-              </a>
+              {src && (
+                <a
+                  ref={downloadRef}
+                  href={src}
+                  download={downloadName}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.04]"
+                >
+                  <Download size={13} /> Download
+                </a>
+              )}
               {media === "video" && playableTarget && (
                 <MakePlayable
                   target={playableTarget}
-                  onTranscoded={(newSrc) => setPlayableSrc(newSrc)}
+                  onTranscoded={(newSrc) => {
+                    if (newSrc) setPlayableSrc(newSrc);
+                  }}
                 />
               )}
               {deleteName !== undefined && !confirmDel && (

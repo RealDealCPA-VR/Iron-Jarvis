@@ -22,7 +22,7 @@
  * app sidebar's slot while it is on screen, else the view's own left pane.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
@@ -92,6 +92,16 @@ export function CodeView({
   );
   const catalog = useModels();
   const [defaultFolder, setDefaultFolder] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const epochRef = useRef(daemonEpoch);
+  epochRef.current = daemonEpoch;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -102,14 +112,16 @@ export function CodeView({
     let cancelled = false;
     get<{ terminals: TerminalInfo[] }>("/terminals")
       .then((r) => {
-        if (!cancelled) setTerminals((r?.terminals ?? []).filter((t) => t.alive));
+        if (!cancelled) {
+          setTerminals((Array.isArray(r?.terminals) ? r.terminals : []).filter((t) => t.alive));
+        }
       })
       .catch(() => {
         /* no list — the group says "No terminals open." */
       });
     get<{ clis: AiCli[] }>("/terminals/ai-clis")
       .then((r) => {
-        if (!cancelled) setAiClis(r?.clis ?? []);
+        if (!cancelled) setAiClis(Array.isArray(r?.clis) ? r.clis : []);
       })
       .catch(() => {
         /* the Launch menu keeps saying "Detecting…" */
@@ -121,7 +133,7 @@ export function CodeView({
 
   const activity = useMemo(() => {
     const m = new Map<string, PaneActivity>();
-    for (const p of activityData?.panes ?? []) m.set(p.id, p);
+    for (const p of Array.isArray(activityData?.panes) ? activityData.panes : []) m.set(p.id, p);
     return m;
   }, [activityData]);
 
@@ -152,8 +164,11 @@ export function CodeView({
   );
 
   const addTerminal = useCallback(async (cwd?: string | null): Promise<TerminalInfo | null> => {
+    const startEpoch = epochRef.current;
     try {
       const info = await post<TerminalInfo>("/terminals", { cwd: cwd ?? undefined });
+      if (!mountedRef.current || epochRef.current !== startEpoch) return null;
+      if (!info || typeof info !== "object" || typeof info.id !== "string" || !info.id) return null;
       setTerminals((prev) => (prev.some((t) => t.id === info.id) ? prev : [...prev, info]));
       return info;
     } catch {

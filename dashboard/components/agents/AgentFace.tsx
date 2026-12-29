@@ -1,7 +1,8 @@
 "use client";
 import { useFaceStyle } from "@/components/agents/FaceStyles";
+import { safeAvatarSrc } from "@/lib/safeExternalUrl";
 
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 
 /**
  * AgentFace — a deterministic identity for every agent (v1.171.0).
@@ -389,12 +390,21 @@ export default function AgentFace({
   const reduced = useReducedMotion();
   const [imgBroken, setImgBroken] = useState(false);
   const seed = faceIdentity(name);
+  const safeUrl = safeAvatarSrc(avatarUrl);
+  const prevAvatarRef = useRef(safeUrl);
+  useEffect(() => {
+    if (prevAvatarRef.current === safeUrl) return;
+    prevAvatarRef.current = safeUrl;
+    setImgBroken(false);
+  }, [safeUrl]);
+  // Keep hook order stable across image load/fallback transitions.
+  const stored = useFaceStyle(seed);
   const decorative = title === "";
-  if (avatarUrl && !imgBroken) {
+  if (safeUrl && !imgBroken) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={avatarUrl}
+        src={safeUrl}
         alt={decorative ? "" : (title ?? seed)}
         aria-hidden={decorative || undefined}
         title={decorative ? undefined : (title ?? seed)}
@@ -413,7 +423,6 @@ export default function AgentFace({
   // chosen face reaches every surface that draws one — not only the control
   // it was chosen in. No provider, or an older daemon: `stored` is null and
   // this is byte-identical to the derived face that shipped before.
-  const stored = useFaceStyle(seed);
   const { shape, color: body, eyes: eyeStyle } = resolveFace(seed, face ?? stored);
   const eyes = eyeColor(body);
   const ey = EYE_Y[shape];

@@ -566,6 +566,14 @@ export function YourBrowserCard() {
     "pair" | "grant" | "test" | "disconnect" | "forget" | "access" | null
   >(null);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const [actionError, setActionError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [test, setTest] = useState<BrowserTestResult | null>(null);
@@ -601,10 +609,10 @@ export function YourBrowserCard() {
     try {
       await fn();
     } catch (e) {
-      setActionError(errText(e));
+      if (mountedRef.current) setActionError(errText(e));
     } finally {
       busyRef.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -613,6 +621,7 @@ export function YourBrowserCard() {
     if (!requestId) return;
     await run("pair", async () => {
       await post("/browser/pair", { request_id: requestId });
+      if (!mountedRef.current) return;
       setNote("Paired. Your browser is now connected to Iron Jarvis.");
       reload();
     });
@@ -621,6 +630,7 @@ export function YourBrowserCard() {
   async function grant() {
     await run("grant", async () => {
       await post("/browser/request-host-permission");
+      if (!mountedRef.current) return;
       setNote(
         "Asked your browser for site access — accept the prompt it opens, then this card turns green.",
       );
@@ -631,6 +641,7 @@ export function YourBrowserCard() {
   async function runTest() {
     await run("test", async () => {
       const result = await post<BrowserTestResult>("/browser/test");
+      if (!mountedRef.current) return;
       setTest(result);
     });
   }
@@ -638,6 +649,7 @@ export function YourBrowserCard() {
   async function disconnect() {
     await run("disconnect", async () => {
       await post("/browser/disconnect");
+      if (!mountedRef.current) return;
       setTest(null);
       setNote("Disconnected. Your browser stays paired and reconnects on its own.");
       reload();
@@ -650,6 +662,7 @@ export function YourBrowserCard() {
       // removed (`forgotten`), not whether the button was pressed. With
       // none to remove, "Forgotten" would be untrue.
       const res = await post<{ forgotten?: boolean }>("/browser/forget");
+      if (!mountedRef.current) return;
       setTest(null);
       setNote(
         res?.forgotten === false
@@ -669,12 +682,13 @@ export function YourBrowserCard() {
     setHighlightAccess(false);
     try {
       await put("/settings", { values: { browser_access: value } });
+      if (!mountedRef.current) return;
       reload();
     } catch (e) {
-      setActionError(errText(e));
+      if (mountedRef.current) setActionError(errText(e));
     } finally {
       busyRef.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   }
 

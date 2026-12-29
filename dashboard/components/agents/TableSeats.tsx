@@ -55,6 +55,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { API_BASE, ijToken } from "@/lib/api";
+import { safeDaemonAvatarPath } from "@/lib/safeExternalUrl";
 import AgentFace, { type FaceOverride, useReducedMotion } from "./AgentFace";
 import type { Participant, ThreadEntry } from "./identity";
 import type { RosterEntry } from "./RosterStrip";
@@ -75,9 +76,11 @@ export function bareName(name: string): string {
  *  resolution) busts the browser cache after a portrait is replaced, so the
  *  roster never keeps rendering a stale image the daemon no longer serves. */
 export function rosterAvatarSrc(rel: string, cacheKey?: string | null): string {
+  const safe = safeDaemonAvatarPath(rel);
+  if (!safe) return "";
   const token = ijToken();
   const v = encodeURIComponent(cacheKey || "0");
-  return `${API_BASE}${rel}?v=${v}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+  return `${API_BASE}${safe}?v=${v}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
 }
 
 export type Liveness = "busy" | "queued";
@@ -258,7 +261,7 @@ export function buildSeats({
       // reads it from the app-wide FaceStylesProvider, which is the one that
       // sees a Reset at once (a roster row keeps the old override until the
       // next refetch — the v1.180.0 lesson).
-      avatarUrl: entry?.avatar ? rosterAvatarSrc(entry.avatar, entry.last_active) : null,
+      avatarUrl: (entry?.avatar ? rosterAvatarSrc(entry.avatar, entry.last_active) : "") || null,
       status,
       note,
       phase,
