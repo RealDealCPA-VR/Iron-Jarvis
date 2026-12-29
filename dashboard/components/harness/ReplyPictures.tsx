@@ -96,8 +96,23 @@ export function ReplyPictures({
   const pressingRef = useRef(false);
   const answeringRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const turnKey = `${threadId}\u0000${turnId}`;
+  const prevTurnKeyRef = useRef(turnKey);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      pressingRef.current = false;
+      answeringRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevTurnKeyRef.current === turnKey) return;
+    prevTurnKeyRef.current = turnKey;
     genRef.current += 1;
     pressingRef.current = false;
     answeringRef.current = false;
@@ -108,7 +123,7 @@ export function ReplyPictures({
     setAnswering(false);
     setZoom(null);
     setGone(new Set());
-  }, [threadId, turnId]);
+  }, [turnKey]);
 
   // Show me: only under the newest reply, only while it has no after.
   const offered = !!rec && showMeOffered(rec, { newest, archived });
@@ -124,7 +139,7 @@ export function ReplyPictures({
         app ? appShowMePath(threadId) : showMePath(threadId),
         app ? { turn_id: turnId } : { turn_id: turnId, preview_url: previewAddressFor(threadId) },
       );
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const next = decodePictures(out?.evidence);
       if (next) {
         setPressed({ raw, rec: next });
@@ -132,12 +147,12 @@ export function ReplyPictures({
       }
       if (out?.offer === true) setOffer("open");
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       if (genRef.current === mine) {
         pressingRef.current = false;
-        setPressing(false);
+        if (mountedRef.current) setPressing(false);
       }
     }
   }
@@ -159,15 +174,15 @@ export function ReplyPictures({
     setError(null);
     try {
       await put("/settings/values", { values: { reply_pictures: on } });
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setOffer(on ? "on" : "off");
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       if (genRef.current === mine) {
         answeringRef.current = false;
-        setAnswering(false);
+        if (mountedRef.current) setAnswering(false);
       }
     }
   }

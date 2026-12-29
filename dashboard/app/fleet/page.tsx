@@ -532,6 +532,30 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
   const epoch = useDaemonEpoch();
   const [impact, setImpact] = useState<DefaultImpact | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
+  const removingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevNodeIdRef = useRef(node.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      removingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevNodeIdRef.current === node.id) return;
+    prevNodeIdRef.current = node.id;
+    genRef.current += 1;
+    removingRef.current = false;
+    setErr(null);
+    setCleared(null);
+    setMoved(null);
+  }, [node.id]);
+
   useEffect(() => {
     let live = true;
     if (!isDefault) {
@@ -547,11 +571,16 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
   }, [isDefault, node.id, epoch]);
 
   async function remove() {
+    if (removingRef.current) return;
+    removingRef.current = true;
+    const mine = genRef.current;
+    const targetId = node.id;
     setErr(null);
     try {
       const res = await del<{ ok: boolean; cleared_settings?: string[] }>(
-        `/fleet/nodes/${encodeURIComponent(node.id)}`,
+        `/fleet/nodes/${encodeURIComponent(targetId)}`,
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       // Removing a config-seeded endpoint clears its Settings keys and retires
       // the matching provider — say so rather than doing it silently.
       if (res?.cleared_settings?.length) setCleared(res.cleared_settings);
@@ -564,7 +593,12 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
       }
       onChanged();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      if (genRef.current === mine) {
+        removingRef.current = false;
+      }
     }
   }
 

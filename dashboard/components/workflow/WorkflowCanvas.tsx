@@ -835,10 +835,24 @@ export function RunProgress({
   const [answering, setAnswering] = useState(false);
   const answeringRef = useRef(false);
   const answerGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [conflicted, setConflicted] = useState(false);
   const askKey = waiting ? `${waiting.index}:${waiting.step}:${waiting.question}` : "";
+  const prevAskKeyRef = useRef(askKey);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      answerGenRef.current += 1;
+      answeringRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAskKeyRef.current === askKey) return;
+    prevAskKeyRef.current = askKey;
     answerGenRef.current += 1;
     answeringRef.current = false;
     setAnswerText("");
@@ -860,11 +874,11 @@ export function RunProgress({
         `/workflows/runs/${encodeURIComponent(id)}/answer`,
         { answer },
       );
-      if (answerGenRef.current !== mine) return;
+      if (!mountedRef.current || answerGenRef.current !== mine) return;
       setAnswerText("");
       onAnswered?.(String(res.status ?? "running"));
     } catch (err) {
-      if (answerGenRef.current !== mine) return;
+      if (!mountedRef.current || answerGenRef.current !== mine) return;
       if (err instanceof ApiError && err.status === 409) {
         // Answered from another surface (chat card / bell) — the atomic
         // waiting→resuming claim lost. Honest note, no retry; the poll
@@ -877,7 +891,7 @@ export function RunProgress({
     } finally {
       if (answerGenRef.current === mine) {
         answeringRef.current = false;
-        setAnswering(false);
+        if (mountedRef.current) setAnswering(false);
       }
     }
   };

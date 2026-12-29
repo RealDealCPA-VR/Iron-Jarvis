@@ -1466,7 +1466,7 @@ export default function ToolsPage() {
             <a
               href={runtimeDownload(entry.needs)!.href}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               data-testid={`catalog-get-runtime-${entry.id}`}
               className="text-[11px] text-accent-soft underline-offset-2 hover:underline"
             >
@@ -2782,7 +2782,7 @@ export default function ToolsPage() {
                               <a
                                 href={RUNTIME_HELP.Node.href}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 data-testid={`mcp-install-node-${s.name}`}
                                 className="font-medium text-accent-soft underline underline-offset-2"
                               >

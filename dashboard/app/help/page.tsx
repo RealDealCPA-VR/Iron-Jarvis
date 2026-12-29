@@ -40,6 +40,8 @@ import { Card, ErrorNote, LoaderInline, SkeletonRows } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { GlobalHotkeys } from "@/components/help/GlobalHotkeys";
+import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 
 interface Subsystem {
   href: string;
@@ -295,16 +297,40 @@ const GUIDE_MD: Components = {
       {children}
     </td>
   ),
-  a: ({ children, href }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
-    >
-      {children}
-    </a>
-  ),
+  img: MarkdownMedia,
+  a: ({ children, href }) => {
+    if (typeof href !== "string" || /[\u0000-\u001f\u007f]/.test(href)) {
+      return <>{children}</>;
+    }
+    const raw = href.trim();
+    if (!raw) return <>{children}</>;
+    if (
+      raw.startsWith("#") ||
+      (/^\/(?![/\\])/.test(raw) && !raw.includes("\\") && !/%5c/i.test(raw))
+    ) {
+      return (
+        <a
+          href={raw}
+          className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
+        >
+          {children}
+        </a>
+      );
+    }
+    const ext = safeExternalUrl(raw);
+    const safeHref = /^mailto:[^\s]+$/i.test(raw) ? raw : ext === `${raw}/` ? raw : ext;
+    if (!safeHref) return <>{children}</>;
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
+      >
+        {children}
+      </a>
+    );
+  },
   blockquote: ({ children }) => (
     <blockquote className="my-2 border-l-2 border-accent/40 pl-3 text-zinc-400 [&>p]:my-0.5">
       {children}
@@ -584,7 +610,7 @@ function GuidesCard() {
                 </button>
               </div>
             ) : doc ? (
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={GUIDE_MD}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={mediaUrlTransform} components={GUIDE_MD}>
                 {doc.markdown}
               </ReactMarkdown>
             ) : null}
@@ -698,10 +724,13 @@ function AskGuideCard() {
   const href = guideChatPath(q);
   // v1.316.0: the counts are bookkeeping, not help — the line says what the
   // Guide knows in words and the exact counts move to its title (hover).
-  const knows =
-    s
-      ? `${s.docs.length} reference doc${s.docs.length === 1 ? "" : "s"} (${s.doc_sections} sections) plus ${s.live_sections} live catalogs of this install`
-      : null;
+  const statusDocs = Array.isArray(s?.docs) ? s.docs : null;
+  const statusMissing = Array.isArray(s?.missing) ? s.missing : [];
+  const docSections = typeof s?.doc_sections === "number" ? s.doc_sections : 0;
+  const liveSections = typeof s?.live_sections === "number" ? s.live_sections : 0;
+  const knows = statusDocs
+    ? `${statusDocs.length} reference doc${statusDocs.length === 1 ? "" : "s"} (${docSections} sections) plus ${liveSections} live catalogs of this install`
+    : null;
   return (
     <Card title="Ask the Guide" icon={<Bot size={15} />}>
       <p className="text-[13px] text-zinc-400">
@@ -750,15 +779,15 @@ function AskGuideCard() {
         ) : (
           <>
             <span
-              title={`Knows ${knows}.`}
+              title={knows ? `Knows ${knows}.` : undefined}
               className="cursor-help underline decoration-dotted decoration-zinc-600 underline-offset-2"
             >
               Knows this app&apos;s guides and what&apos;s in your install.
             </span>
-            {s.missing.length > 0 && (
+            {statusMissing.length > 0 && (
               <span className="text-amber-300/90">
                 {" "}
-                Missing from this install: {s.missing.map((m) => m.file).join(", ")} — those
+                Missing from this install: {statusMissing.map((m) => m.file).join(", ")} — those
                 topics will be answered as unknown.
               </span>
             )}

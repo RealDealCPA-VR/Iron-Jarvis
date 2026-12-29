@@ -77,12 +77,27 @@ export function ExtensionSettings({
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevNameRef = useRef(name);
   const activeNameRef = useRef(name);
   activeNameRef.current = name;
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
     const next = { ...(policy ?? {}) };
     busyRef.current = false;
     setBusy(false);
@@ -115,6 +130,7 @@ export function ExtensionSettings({
     if (busyRef.current || busy || !dirty) return;
     const startedName = name;
     const snapshot = now;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -123,19 +139,19 @@ export function ExtensionSettings({
         `/mcp/servers/${encodeURIComponent(startedName)}/policy`,
         changes,
       );
-      if (activeNameRef.current !== startedName) return;
+      if (!mountedRef.current || genRef.current !== mine || activeNameRef.current !== startedName) return;
       const next = { ...snapshot, ...(res?.policy ?? {}) };
       setSaved(next);
       setNow(next);
       setDone(true);
       onSaved?.(next);
     } catch (err) {
-      if (activeNameRef.current !== startedName) return;
+      if (!mountedRef.current || genRef.current !== mine || activeNameRef.current !== startedName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (activeNameRef.current === startedName) {
+      if (genRef.current === mine && activeNameRef.current === startedName) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

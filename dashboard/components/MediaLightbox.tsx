@@ -217,8 +217,21 @@ export function MediaLightbox({
   const indexRef = useRef(at);
   indexRef.current = at;
   const openGenRef = useRef(0);
+  const prevAtRef = useRef(at);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+      openingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAtRef.current === at) return;
+    prevAtRef.current = at;
     openGenRef.current += 1;
     openingRef.current = false;
     setOpening(false);
@@ -256,13 +269,13 @@ export function MediaLightbox({
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      if (indexRef.current !== startIdx || openGenRef.current !== mine) return;
+      if (!mountedRef.current || indexRef.current !== startIdx || openGenRef.current !== mine) return;
       // Said plainly, never a pretend launch (the files rail's rule).
       setOpenErr(e instanceof ApiError ? e.message : String(e));
     } finally {
       if (openGenRef.current === mine) {
         openingRef.current = false;
-        setOpening(false);
+        if (mountedRef.current) setOpening(false);
       }
     }
   }

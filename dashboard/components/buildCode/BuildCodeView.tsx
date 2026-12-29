@@ -870,6 +870,7 @@ function SessionPane({
   /** Bumped when a reply ends (a session change ends it here too): a Stop's answer that
    *  comes back after that is for a reply no longer on screen. */
   const stopSeqRef = useRef(0);
+  const stoppingRef = useRef(false);
   const runningNowRef = useRef(false);
   const [continuing, setContinuing] = useState(false);
   const [tryChoices, setTryChoices] = useState<TryChoice[]>([]);
@@ -966,6 +967,8 @@ function SessionPane({
     sessionMountedRef.current = true;
     return () => {
       sessionMountedRef.current = false;
+      stopSeqRef.current += 1;
+      stoppingRef.current = false;
       if (folderTimerRef.current !== null) {
         clearTimeout(folderTimerRef.current);
         folderTimerRef.current = null;
@@ -2075,12 +2078,19 @@ function SessionPane({
   );
   const [swarmOpenSeq, setSwarmOpenSeq] = useState(0);
   const [swarmExpanded, setSwarmExpanded] = useState(false);
+  const prevTeamSessionIdRef = useRef(sessionId);
   useEffect(() => {
+    if (prevTeamSessionIdRef.current === sessionId) return;
+    prevTeamSessionIdRef.current = sessionId;
     setSwarmExpanded(false);
     setTeamModalOpen(false);
     teamPollSeqRef.current += 1;
     teamHydratedRef.current = null;
     setTeamRun(null);
+    stopSeqRef.current += 1;
+    stoppingRef.current = false;
+    setStopPending(null);
+    setStopping(false);
   }, [sessionId]);
   useEffect(() => {
     if (!active) {
@@ -2098,17 +2108,21 @@ function SessionPane({
     if (!active || !sessionHasSwarm) return;
     if (teamHydratedRef.current === sessionId) return;
     teamHydratedRef.current = sessionId;
+    const targetSessionId = sessionId;
     const seq = ++teamPollSeqRef.current;
-    get<unknown>(teamStatusPath(sessionId))
+    get<unknown>(teamStatusPath(targetSessionId))
       .then((raw) => {
-        if (seq !== teamPollSeqRef.current) return;
+        if (!sessionMountedRef.current || seq !== teamPollSeqRef.current || sessionIdRef.current !== targetSessionId) return;
         const st = decodeTeamStatus(raw);
         if (st.run) setTeamRun(st.run);
       })
       .catch(() => {
-        /* native swarm or older daemon without /team: ignore cleanly */
+        // Clear hydration mark on failure so a daemon reconnect (sessionEpoch tick) retries cleanly.
+        if (seq === teamPollSeqRef.current && teamHydratedRef.current === targetSessionId) {
+          teamHydratedRef.current = null;
+        }
       });
-  }, [active, sessionHasSwarm, sessionId]);
+  }, [active, sessionHasSwarm, sessionId, sessionEpoch]);
 
   // v1.800.0: poll active team run ONLY while a run is actively running and
   // Build › Code is visible — zero requests for idle sessions.
@@ -2145,32 +2159,57 @@ function SessionPane({
   // with it (an answer still on its way is for that reply: dropped). A new
   // session starts with `running` false, so it is cleared there too.
   runningNowRef.current = running;
+  const prevRunningRef = useRef(running);
   useEffect(() => {
+    if (prevRunningRef.current === running) return;
+    prevRunningRef.current = running;
     if (running) return;
     stopSeqRef.current += 1;
+    stoppingRef.current = false;
     setStopPending(null);
     setStopping(false);
   }, [running]);
 
   const stop = useCallback(() => {
-    if (!session) return;
-    const seq = stopSeqRef.current;
+    if (!session || stoppingRef.current) return;
+    stoppingRef.current = true;
+    const startedId = session.id;
+    const seq = ++stopSeqRef.current;
     setStopping(true);
     post<{ stop_pending?: unknown; words?: unknown } | null>(
-      `${SESSIONS}/${encodeURIComponent(session.id)}/interrupt`,
+      `${SESSIONS}/${encodeURIComponent(startedId)}/interrupt`,
     )
       .then(
         (r) => {
-          if (seq !== stopSeqRef.current || !runningNowRef.current) return;
+          if (
+            !sessionMountedRef.current ||
+            seq !== stopSeqRef.current ||
+            sessionIdRef.current !== startedId ||
+            !runningNowRef.current
+          ) {
+            return;
+          }
           // v1.512.0 (H1): told, and still running — the daemon's own words,
           // as sent. Any other answer (stopped, closed) clears the line.
           const words = r && r.stop_pending === true && typeof r.words === "string" ? r.words : "";
           setStopPending(words || null);
         },
-        (e) => setNote(errorWords(e, "Stop did not reach the coding tool.")),
+        (e) => {
+          if (
+            !sessionMountedRef.current ||
+            seq !== stopSeqRef.current ||
+            sessionIdRef.current !== startedId
+          ) {
+            return;
+          }
+          setNote(errorWords(e, "Stop did not reach the coding tool."));
+        },
       )
       .finally(() => {
-        if (seq === stopSeqRef.current) setStopping(false);
+        if (seq === stopSeqRef.current && sessionIdRef.current === startedId) {
+          stoppingRef.current = false;
+          if (sessionMountedRef.current) setStopping(false);
+        }
       });
   }, [session]);
 

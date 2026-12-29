@@ -391,6 +391,7 @@ export default function ChannelsPage() {
   const detectPollRef = useRef<(() => Promise<void>) | null>(null);
   const detectWasHiddenRef = useRef(false);
   const detectMountedRef = useRef(true);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
   const manifestCopyTimerRef = useRef<number | null>(null);
 
   function stopDetect() {
@@ -413,6 +414,7 @@ export default function ChannelsPage() {
     detectMountedRef.current = true;
     return () => {
       detectMountedRef.current = false;
+      deletingIdsRef.current.clear();
       stopDetect();
       if (manifestCopyTimerRef.current !== null) {
         window.clearTimeout(manifestCopyTimerRef.current);
@@ -731,13 +733,19 @@ export default function ChannelsPage() {
   }
 
   async function deleteChannel(name: string) {
+    if (deletingIdsRef.current.has(name)) return;
+    deletingIdsRef.current.add(name);
     setListError(null);
     try {
       await del(`/comm/channels/${encodeURIComponent(name)}`);
+      if (!detectMountedRef.current) return;
       reload();
       setBellRefreshKey((k) => k + 1);
     } catch (err) {
+      if (!detectMountedRef.current) return;
       setListError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      deletingIdsRef.current.delete(name);
     }
   }
 

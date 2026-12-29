@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyRound, Plus, ShieldCheck, EyeOff } from "lucide-react";
 import { post, del, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -53,8 +53,18 @@ export default function SecretsPage() {
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deletingIdsRef.current.clear();
+    };
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -71,6 +81,7 @@ export default function SecretsPage() {
         kind,
         description: description.trim(),
       });
+      if (!mountedRef.current) return;
       setOk(`Secret "${name.trim()}" stored.`);
       setName("");
       setValue("");
@@ -78,20 +89,27 @@ export default function SecretsPage() {
       setKind("generic");
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function remove(secretName: string) {
+    if (deletingIdsRef.current.has(secretName)) return;
+    deletingIdsRef.current.add(secretName);
     setOk(null);
     try {
       await del(`/secrets/${encodeURIComponent(secretName)}`);
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      deletingIdsRef.current.delete(secretName);
     }
   }
 

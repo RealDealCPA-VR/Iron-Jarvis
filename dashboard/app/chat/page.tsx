@@ -6102,8 +6102,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   const personaTouchedRef = useRef(false);
   // Clears the "Saved" flash; held in a ref so it can be cancelled on unmount.
   const personaSavedTimerRef = useRef<number | null>(null);
+  const personaBusyRef = useRef(false);
+  const personaGenRef = useRef(0);
   useEffect(
     () => () => {
+      personaGenRef.current += 1;
+      personaBusyRef.current = false;
       if (personaSavedTimerRef.current !== null)
         window.clearTimeout(personaSavedTimerRef.current);
     },
@@ -6616,7 +6620,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     try {
       const d = await get<{ personas: PersonaOption[] }>("/chat/personas");
       const list = d.personas?.length ? d.personas : DEFAULT_PERSONAS;
-      setPersonas(list);
+      if (mountedRef.current) setPersonas(list);
       return list;
     } catch {
       return personas;
@@ -6701,6 +6705,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   /** Save the draft: PUT an existing/built-in name (override), POST a new one. */
   async function savePersona() {
+    if (personaBusyRef.current || personaSaving) return;
     const title = draftTitle.trim();
     const prompt = draftPrompt.trim();
     const description = draftDescription.trim();
@@ -6708,48 +6713,68 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       setPersonaError("A prompt is required.");
       return;
     }
+    const targetPersona = persona;
+    const creating = isNewPersona;
+    const mine = ++personaGenRef.current;
+    personaBusyRef.current = true;
     setPersonaSaving(true);
     setPersonaError(null);
     try {
       const body: PersonaSaveBody = { title, prompt, ...(description ? { description } : {}) };
-      const res = isNewPersona
+      const res = creating
         ? await post<PersonaSaveResult>("/chat/personas", body)
         : await put<PersonaSaveResult>(
-            `/chat/personas/${encodeURIComponent(persona)}`,
+            `/chat/personas/${encodeURIComponent(targetPersona)}`,
             body,
           );
-      const savedName = res.persona?.name ?? persona;
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
+      const savedName = res.persona?.name ?? targetPersona;
       await refetchPersonas();
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
       choosePersona(savedName); // keep the saved persona selected
       setIsNewPersona(false); // it's a real persona now — later saves PUT
       flashSaved();
     } catch (e) {
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
       if (e instanceof ApiError && e.status === 0) setOffline(true);
       setPersonaError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setPersonaSaving(false);
+      if (personaGenRef.current === mine) {
+        personaBusyRef.current = false;
+        if (mountedRef.current) setPersonaSaving(false);
+      }
     }
   }
 
   /** Revert a built-in override / delete a custom persona, then refetch. */
   async function deletePersona() {
+    if (personaBusyRef.current || personaSaving) return;
+    const targetPersona = persona;
+    const mine = ++personaGenRef.current;
+    personaBusyRef.current = true;
     setPersonaSaving(true);
     setPersonaError(null);
     try {
-      await del<PersonaDeleteResult>(`/chat/personas/${encodeURIComponent(persona)}`);
+      await del<PersonaDeleteResult>(`/chat/personas/${encodeURIComponent(targetPersona)}`);
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
       const list = await refetchPersonas();
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
       // Built-in revert keeps the name (now the pristine default); a deleted
       // custom persona is gone — fall back to the first available persona.
-      if (!list.some((p) => p.name === persona)) {
+      if (!list.some((p) => p.name === targetPersona)) {
         choosePersona(list[0]?.name ?? "assistant");
       }
       setPersonaEditorOpen(false); // reopen with Modify to see the reverted default
       setIsNewPersona(false);
     } catch (e) {
+      if (!mountedRef.current || personaGenRef.current !== mine) return;
       if (e instanceof ApiError && e.status === 0) setOffline(true);
       setPersonaError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setPersonaSaving(false);
+      if (personaGenRef.current === mine) {
+        personaBusyRef.current = false;
+        if (mountedRef.current) setPersonaSaving(false);
+      }
     }
   }
 

@@ -488,6 +488,7 @@ export function ModelServerEditForm({
   const editMountedRef = useRef(true);
   const saveBusyRef = useRef(false);
   const editGenRef = useRef(0);
+  const prevNodeIdRef = useRef(nodeId);
 
   useEffect(() => {
     editMountedRef.current = true;
@@ -499,6 +500,8 @@ export function ModelServerEditForm({
   }, []);
 
   useEffect(() => {
+    if (prevNodeIdRef.current === nodeId) return;
+    prevNodeIdRef.current = nodeId;
     editGenRef.current += 1;
     saveBusyRef.current = false;
     setBusy(false);

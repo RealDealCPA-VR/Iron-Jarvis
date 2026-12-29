@@ -65,11 +65,24 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(session.id);
   const id = useId();
   const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false, delegate: false };
   const keys = jarvisToolKeysFor(session);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === session.id) return;
+    prevSessionIdRef.current = session.id;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
@@ -125,18 +138,18 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
         const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}`, {
           capabilities: { [key]: !Boolean(tools[key]) },
         });
-        if (genRef.current !== mine) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
         const next = decodeCodeSession(raw);
         if (next) onChanged(next);
         const later = appliedNextWords(raw);
         if (later) onInfo(later);
       } catch {
-        if (genRef.current !== mine) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
         setError("That did not save. The session keeps the tools it had.");
       } finally {
         if (genRef.current === mine) {
           busyRef.current = false;
-          setBusy(null);
+          if (mountedRef.current) setBusy(null);
         }
       }
     },
@@ -243,6 +256,7 @@ function dismissed(cli: string): boolean {
 
 export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: string }) {
   const cli = shareCliOf(tool);
+  const epoch = useDaemonEpoch();
   const [row, setRow] = useState<ShareCli | null>(null);
   const [gone, setGone] = useState(() => !cli || (typeof window !== "undefined" && dismissed(cli)));
   const [busy, setBusy] = useState(false);
@@ -250,13 +264,25 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const loadedForCliRef = useRef<string | null>(null);
   const prevCliRef = useRef(cli);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (prevCliRef.current === cli) return;
     prevCliRef.current = cli;
     genRef.current += 1;
     busyRef.current = false;
+    loadedForCliRef.current = null;
     setRow(null);
     setGone(!cli || (typeof window !== "undefined" && dismissed(cli)));
     setBusy(false);
@@ -266,22 +292,27 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
 
   useEffect(() => {
     if (!cli || gone || (typeof window !== "undefined" && dismissed(cli))) return;
+    if (loadedForCliRef.current === cli) return;
     let live = true;
     const mine = genRef.current;
     get<unknown>("/profile/share")
       .then((raw) => {
-        if (!live || genRef.current !== mine) return;
+        if (!live || !mountedRef.current || genRef.current !== mine) return;
         const view = decodeShareView(raw);
+        loadedForCliRef.current = cli;
         setRow(view?.find((c) => c.cli === cli) ?? null);
       })
       .catch(() => {
-        // An older Iron Jarvis (404) or none answering: no offer.
-        if (live && genRef.current === mine) setRow(null);
+        // An older Iron Jarvis (404) or none answering: no offer yet; retry on reconnect epoch.
+        if (live && mountedRef.current && genRef.current === mine) {
+          loadedForCliRef.current = null;
+          setRow(null);
+        }
       });
     return () => {
       live = false;
     };
-  }, [cli, gone]);
+  }, [cli, gone, epoch]);
 
   const share = useCallback(async () => {
     if (busyRef.current || !cli) return;
@@ -291,7 +322,7 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
     setError(null);
     try {
       const raw = await put<unknown>("/profile/share", { cli, on: true });
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // v1.414.0 review: the answer is the view AFTER the write. A file that
       // could not be written (OpenCode's AGENTS.md while it reads your Claude
       // Code CLAUDE.md, a linked file, …) is said, never "shared".
@@ -303,12 +334,12 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
       }
       setDone(true);
     } catch {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError("Sharing did not start. You can turn it on in Settings › Memory & you.");
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }, [cli]);

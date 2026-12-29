@@ -53,6 +53,7 @@ import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { couldnt, couldntWhileNoAnswer, serverSentence } from "@/lib/loadFailed";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { timeAgo } from "@/lib/format";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import type { AiCli, Drive, FsEntry, FsListing, Skill } from "@/lib/types";
 import {
   Card,
@@ -1861,21 +1862,29 @@ function AssistantTurn({
 
 /** A failed launch, in ONE renderer so both phases say the same thing: the
  *  setup form's "Start creating" and the live phase's one-click relaunch. */
+function safeInstallHref(raw: string | null | undefined): string {
+  const safe = safeExternalUrl(raw);
+  if (!safe) return "";
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return safe === `${trimmed}/` ? trimmed : safe;
+}
+
 function StartErrorNote({
   err,
 }: {
   err: { detail: string; installUrl: string | null };
 }) {
+  const installHref = safeInstallHref(err.installUrl);
   return (
     <ErrorNote>
       {err.detail}
-      {err.installUrl && (
+      {installHref && (
         <>
           {" "}
           <a
-            href={err.installUrl}
+            href={installHref}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="font-medium text-accent-soft underline underline-offset-2 hover:text-accent"
           >
             Install it →
@@ -3403,14 +3412,16 @@ function StudioView({
                           {c.provider} · not installed
                         </span>
                       </span>
-                      <a
-                        href={c.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-accent-soft transition-colors hover:text-accent"
-                      >
-                        Install <ExternalLink size={11} />
-                      </a>
+                      {safeInstallHref(c.url) ? (
+                        <a
+                          href={safeInstallHref(c.url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-accent-soft transition-colors hover:text-accent"
+                        >
+                          Install <ExternalLink size={11} />
+                        </a>
+                      ) : null}
                     </div>
                   ),
                 )}

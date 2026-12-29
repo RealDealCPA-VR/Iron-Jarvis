@@ -355,24 +355,29 @@ export function ProjectTasks({
 
   // Rehydrate the active run on mount (per project) so a running task keeps its
   // live strip across a reload; clearing taskSession forces a fresh poll.
+  const prevProjectIdRef = useRef(projectId);
   useEffect(() => {
-    planSeqRef.current += 1;
-    startSeqRef.current += 1;
-    cancelSeqRef.current += 1;
-    planningRef.current = false;
-    startingRef.current = false;
-    cancellingRef.current = false;
-    setPlanning(false);
-    setTaskStarting(false);
-    setCancelling(false);
-    setPendingPlan(null);
-    setCheckedKeys({});
-    setPlanNote(null);
-    setTaskError(null);
-    setTaskPollError(null);
-    setQueuedNote(null);
-    setTaskArtifacts(null);
-    setDeliverable(null);
+    const switched = prevProjectIdRef.current !== projectId;
+    if (switched) {
+      prevProjectIdRef.current = projectId;
+      planSeqRef.current += 1;
+      startSeqRef.current += 1;
+      cancelSeqRef.current += 1;
+      planningRef.current = false;
+      startingRef.current = false;
+      cancellingRef.current = false;
+      setPlanning(false);
+      setTaskStarting(false);
+      setCancelling(false);
+      setPendingPlan(null);
+      setCheckedKeys({});
+      setPlanNote(null);
+      setTaskError(null);
+      setTaskPollError(null);
+      setQueuedNote(null);
+      setTaskArtifacts(null);
+      setDeliverable(null);
+    }
     if (typeof window === "undefined") return;
     let saved: ProjectTaskStart | null = null;
     try {
@@ -381,10 +386,11 @@ export function ProjectTasks({
     } catch {
       saved = null;
     }
+    if (!switched && (startingRef.current || startSeqRef.current > 0)) return;
     if (saved?.id) {
       setTaskRun(saved);
       setTaskSession(null);
-    } else {
+    } else if (switched) {
       setTaskRun(null);
       setTaskSession(null);
     }

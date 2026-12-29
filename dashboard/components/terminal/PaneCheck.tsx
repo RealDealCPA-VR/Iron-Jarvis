@@ -65,11 +65,29 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
   const [errorState, setErrorState] = useState<{ paneId: string; message: string } | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevPaneIdRef = useRef(paneId);
   const polledKey = JSON.stringify(polled ?? null);
+  const prevPolledKeyRef = useRef(polledKey);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevPolledKeyRef.current === polledKey) return;
+    prevPolledKeyRef.current = polledKey;
     setPressedState(null);
   }, [polledKey]);
+
   useEffect(() => {
+    if (prevPaneIdRef.current === paneId) return;
+    prevPaneIdRef.current = paneId;
     genRef.current += 1;
     busyRef.current = false;
     setPressedState(null);
@@ -88,10 +106,10 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
       setErrorState(null);
       try {
         const got = await post<{ check?: unknown }>(path, body);
-        if (genRef.current !== mine) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
         setPressedState({ paneId, value: paneCheckOf(got) });
       } catch (e) {
-        if (genRef.current !== mine) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
         setErrorState({
           paneId,
           message: e instanceof ApiError && e.status > 0 && e.message ? e.message : PRESS_FAILED_WORDS,
@@ -99,7 +117,7 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
       } finally {
         if (genRef.current === mine) {
           busyRef.current = false;
-          setBusy(false);
+          if (mountedRef.current) setBusy(false);
         }
       }
     },

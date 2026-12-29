@@ -21,10 +21,25 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Rating | null>(null);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionRef = useRef(sessionId);
   const activeSessionRef = useRef(sessionId);
   activeSessionRef.current = sessionId;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionRef.current === sessionId) return;
+    prevSessionRef.current = sessionId;
+    genRef.current += 1;
     busyRef.current = false;
     setRating(null);
     setComment("");
@@ -37,6 +52,7 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
     if (!rating || busyRef.current || busy) return;
     const startedSession = sessionId;
     const chosenRating = rating;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -45,15 +61,15 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
         rating: chosenRating,
         comment: comment.trim(),
       });
-      if (activeSessionRef.current !== startedSession) return;
+      if (!mountedRef.current || genRef.current !== mine || activeSessionRef.current !== startedSession) return;
       setDone(chosenRating);
     } catch (err) {
-      if (activeSessionRef.current !== startedSession) return;
+      if (!mountedRef.current || genRef.current !== mine || activeSessionRef.current !== startedSession) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (activeSessionRef.current === startedSession) {
+      if (genRef.current === mine && activeSessionRef.current === startedSession) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

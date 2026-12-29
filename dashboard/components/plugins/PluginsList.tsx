@@ -234,6 +234,7 @@ export function PluginsList() {
   const [exportWorkflows, setExportWorkflows] = useState("");
   const [exportExtensions, setExportExtensions] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
+  const exportBusyRef = useRef(false);
   const [exportErr, setExportErr] = useState<string | null>(null);
   const [openCatalogId, setOpenCatalogId] = useState<string | null>(null);
   const [prefillTarget, setPrefillTarget] = useState<string>("");
@@ -257,6 +258,7 @@ export function PluginsList() {
       dismissBusyRef.current.clear();
       reachBusyRef.current = false;
       undoBusyRef.current = false;
+      exportBusyRef.current = false;
     };
   }, []);
 
@@ -584,6 +586,7 @@ export function PluginsList() {
           changed_count?: number;
           notice?: string;
         }>(`/plugins/${encodeURIComponent(kit.id)}/check-update`, {});
+        if (!mountedRef.current) return;
         if (res?.has_update) {
           setUpdateChecks((prev) => ({
             ...prev,
@@ -604,7 +607,9 @@ export function PluginsList() {
           setNote({ text: `"${kit.name}" is already up to date.`, warn: false });
         }
       } catch (err) {
-        setNote({ text: err instanceof ApiError ? err.message : "Could not check for updates.", warn: true });
+        if (mountedRef.current) {
+          setNote({ text: err instanceof ApiError ? err.message : "Could not check for updates.", warn: true });
+        }
       }
     });
   }
@@ -616,17 +621,20 @@ export function PluginsList() {
         const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
           approved: true,
         });
+        if (!mountedRef.current) return;
         notifyCustomToolsReloaded();
         setUpdateChecks((prev) => {
           const next = { ...prev };
           delete next[kit.id];
           return next;
         });
-        if (await load()) {
+        if ((await load()) && mountedRef.current) {
           setNote({ text: `Updated "${kit.name}" to version ${res?.version || "latest"}.`, warn: false });
         }
       } catch (err) {
-        setNote({ text: err instanceof ApiError ? err.message : "Could not apply update.", warn: true });
+        if (mountedRef.current) {
+          setNote({ text: err instanceof ApiError ? err.message : "Could not apply update.", warn: true });
+        }
       }
     });
   }
@@ -635,6 +643,7 @@ export function PluginsList() {
     await runKitAction(kit.id, async () => {
       try {
         await post(`/plugins/${encodeURIComponent(kit.id)}/mute-updates`, { muted: true });
+        if (!mountedRef.current) return;
         setUpdateChecks((prev) => {
           const next = { ...prev };
           delete next[kit.id];
@@ -642,7 +651,9 @@ export function PluginsList() {
         });
         setNote({ text: `Muted update notices for "${kit.name}".`, warn: false });
       } catch (err) {
-        setNote({ text: err instanceof ApiError ? err.message : "Could not save update preference.", warn: true });
+        if (mountedRef.current) {
+          setNote({ text: err instanceof ApiError ? err.message : "Could not save update preference.", warn: true });
+        }
       }
     });
   }
@@ -692,7 +703,8 @@ export function PluginsList() {
 
   async function submitExportBundle(e: React.FormEvent) {
     e.preventDefault();
-    if (exportBusy) return;
+    if (exportBusyRef.current || exportBusy) return;
+    exportBusyRef.current = true;
     const splitCsv = (raw: string) =>
       raw
         .split(",")
@@ -713,6 +725,7 @@ export function PluginsList() {
         workflows: splitCsv(exportWorkflows),
         extensions: splitCsv(exportExtensions),
       });
+      if (!mountedRef.current) return;
       setExportOpen(false);
       setExportName("");
       setExportDesc("");
@@ -729,9 +742,12 @@ export function PluginsList() {
         warn: false,
       });
     } catch (err) {
-      setExportErr(err instanceof ApiError ? err.message : "Could not export bundle.");
+      if (mountedRef.current) {
+        setExportErr(err instanceof ApiError ? err.message : "Could not export bundle.");
+      }
     } finally {
-      setExportBusy(false);
+      exportBusyRef.current = false;
+      if (mountedRef.current) setExportBusy(false);
     }
   }
 

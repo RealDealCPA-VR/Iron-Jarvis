@@ -57,6 +57,7 @@ export function BrainProfiles() {
   const savingRef = useRef(false);
   const [globalBusy, setGlobalBusy] = useState(false);
   const globalBusyRef = useRef(false);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const stateRef = useRef<BrainState | null>(state);
   stateRef.current = state;
@@ -74,6 +75,7 @@ export function BrainProfiles() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      deletingIdsRef.current.clear();
       loadSeqRef.current += 1;
     };
   }, []);
@@ -213,12 +215,15 @@ export function BrainProfiles() {
   }
 
   async function remove(id: string) {
+    if (deletingIdsRef.current.has(id)) return;
+    deletingIdsRef.current.add(id);
     setNote("");
     setGlobalError("");
     try {
       const res = await del<{ cleared?: { app?: unknown; projects?: unknown } }>(
         `/brain/profiles/${encodeURIComponent(id)}`,
       );
+      if (!mountedRef.current) return;
       const app = res?.cleared?.app === true;
       const n = typeof res?.cleared?.projects === "number" ? res.cleared.projects : 0;
       const parts = [app ? "the app" : "", n > 0 ? `${n} project${n === 1 ? "" : "s"}` : ""].filter(Boolean);
@@ -226,7 +231,10 @@ export function BrainProfiles() {
       if (editing === id) setEditing(null);
       await load();
     } catch (e) {
+      if (!mountedRef.current) return;
       setGlobalError(msg(e, "Couldn't delete the profile."));
+    } finally {
+      deletingIdsRef.current.delete(id);
     }
   }
 

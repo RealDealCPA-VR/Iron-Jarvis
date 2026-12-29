@@ -38,6 +38,7 @@ import { MinuteLink } from "@/components/chat/MinuteLink";
 import { parseMinuteHref } from "@/lib/meetingMinutes";
 import { parseSourceHref } from "@/lib/sourceLink";
 import { isLocalMediaRef, localMediaSrc, localPathOf } from "@/lib/mediaLightbox";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { blankDraftFence, DraftCard, draftFromFence, fenceLang } from "@/components/chat/DraftCard";
 import { ChartCard } from "@/components/chat/ChartCard";
 import { CodeBlock } from "@/components/chat/CodeBlock";
@@ -163,13 +164,18 @@ const AUDIO_EXT_RX = /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i;
  * daemon), the daemon's own origin, or an inline `data:image`. Anything else
  * waits for a press that names the host it would load from.
  */
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
 export function isTrustedMediaUrl(src: string): boolean {
-  const raw = (src || "").trim();
+  if (!src || CONTROL_CHARS_RE.test(src)) return false;
+  const raw = src.trim();
   if (!raw) return false;
   if (/^data:image\/(png|jpe?g|gif|webp|avif|bmp);/i.test(raw)) return true;
-  if (/^([A-Za-z]:[\\/]|\/(?!\/))/.test(raw) || raw.startsWith("file://")) return true;
+  if (isLocalMediaRef(raw)) return true;
+  const safe = safeExternalUrl(raw);
+  if (!safe) return false;
   try {
-    const u = new URL(raw);
+    const u = new URL(safe);
     const base = new URL(API_BASE || "http://127.0.0.1:8787");
     return u.origin === base.origin;
   } catch {
@@ -229,6 +235,20 @@ export function mediaUrlTransform(url: string, key: string): string {
  *  picture so the link keeps working (see MarkdownMediaInner). */
 const LinkContext = createContext(false);
 
+function safeMarkdownHref(href: string | undefined): { href: string; external: boolean } | null {
+  if (typeof href !== "string" || CONTROL_CHARS_RE.test(href)) return null;
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("#")) return { href: trimmed, external: false };
+  if (/^\/(?![/\\])/.test(trimmed) && !trimmed.includes("\\") && !/%5c/i.test(trimmed)) {
+    return { href: trimmed, external: false };
+  }
+  if (/^mailto:[^\s]+$/i.test(trimmed)) return { href: trimmed, external: true };
+  const ext = safeExternalUrl(trimmed);
+  if (ext) return { href: ext === `${trimmed}/` ? trimmed : ext, external: true };
+  return null;
+}
+
 function MarkdownLink({ children, href }: { children?: ReactNode; href?: string }) {
   // v1.467.0: a cell of a workbook open in Excel ("#excel/<book>/<sheet>/<cell>")
   // is a press that shows it there, never a page to open.
@@ -242,11 +262,13 @@ function MarkdownLink({ children, href }: { children?: ReactNode; href?: string 
   // drawn by lib/meetingMinutes from the reply's own record) plays it.
   const minute = parseMinuteHref(href);
   if (minute) return <MinuteLink recording={minute.recording} seconds={minute.seconds}>{children}</MinuteLink>;
+  const safe = safeMarkdownHref(href);
+  if (!safe) return <>{children}</>;
   return (
     <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
+      href={safe.href}
+      target={safe.external ? "_blank" : undefined}
+      rel={safe.external ? "noopener noreferrer" : undefined}
       className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
     >
       <LinkContext.Provider value={true}>{children}</LinkContext.Provider>

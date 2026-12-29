@@ -51,14 +51,18 @@ export function useVersionCompare(path: string, listing: CanvasListing | null, o
   const mountedRef = useRef(true);
   const comparingRef = useRef(false);
   const seqRef = useRef(0);
+  const prevPathRef = useRef(path);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      comparingRef.current = false;
     };
   }, []);
   useEffect(() => {
+    if (prevPathRef.current === path) return;
+    prevPathRef.current = path;
     seqRef.current += 1;
     comparingRef.current = false;
     setComparing(false);
