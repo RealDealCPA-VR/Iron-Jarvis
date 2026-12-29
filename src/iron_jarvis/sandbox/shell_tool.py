@@ -518,7 +518,15 @@ class SandboxedShellTool(Tool):
         if is_build_call(ctx.session_id):
             from . import room as R
 
-            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            try:
+                spec = await asyncio.to_thread(
+                    R.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+                )
+            except R.RoomRefused as exc:
+                return ToolResult(
+                    ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=f"Nothing was run: {exc}.",
+                )
             if spec is not None:
                 return await self._run_sealed(args, ctx, spec)
             # 29-f (R5.23): a FENCED session's commands run only fenced (Low
@@ -741,7 +749,15 @@ class SandboxedShellTool(Tool):
 
             pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
             if pc_token is None:
-                spec_late = await asyncio.to_thread(_room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+                try:
+                    spec_late = await asyncio.to_thread(
+                        _room.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+                    )
+                except _room.RoomRefused as exc:
+                    return ToolResult(
+                        ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                        error=f"Nothing was run: {exc}.",
+                    )
                 if spec_late is not None:
                     return await self._run_sealed(args, ctx, spec_late)
                 pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)

@@ -291,7 +291,55 @@ def _scan(
     total matches, the lines content mode shows as (number, is a match, the
     line already cut))``. Returns ``(walk_truncated, unreadable, oversize)``.
     BLOCKING."""
+    from ..core import pathcase
+    from ..tools.base import _network_spelling, _walk_links_safe
     from ..tools.builtins import _walk_files
+
+    _isjunction = getattr(os.path, "isjunction", None)
+
+    def _is_link_or_junc(p: Path) -> bool:
+        try:
+            if os.path.islink(p):
+                return True
+            if callable(_isjunction) and _isjunction(p):
+                return True
+        except OSError:
+            return True
+        return False
+
+    try:
+        root_resolved = root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        root_resolved = root
+
+    def _contained_file(fp: Path) -> bool:
+        """C17-A5: Refuse symlinks or NTFS junctions that escape ``root`` or
+        target network paths before ``fp.read_bytes()``."""
+        try:
+            rel_parts = fp.relative_to(root).parts
+        except ValueError:
+            return False
+        cur = root
+        for part in rel_parts[:-1]:
+            cur = cur / part
+            if _is_link_or_junc(cur):
+                return False
+        if _is_link_or_junc(fp):
+            try:
+                raw_target = os.readlink(fp)
+            except OSError:
+                return False
+            if _network_spelling(raw_target):
+                return False
+            try:
+                _walk_links_safe(fp, label=str(fp))
+                fp_res = fp.resolve()
+            except (OSError, PermissionError, RuntimeError, ValueError):
+                return False
+            if _network_spelling(str(fp_res)):
+                return False
+            return pathcase.within(fp_res, root_resolved)
+        return True
 
     rx = _compile(opts)
     suffixes = _type_suffixes(opts.file_type)
@@ -300,7 +348,7 @@ def _scan(
     unreadable = oversize = 0
     started = time.monotonic()
     if base.is_file():
-        files, walk_truncated = [base], ""
+        files, walk_truncated = ([base] if _contained_file(base) else []), ""
     else:
         files, walk_truncated = _walk_files(base, limit=int(limits["max_files"]), deadline_s=deadline_s)
     # Filter by suffix and glob BEFORE sorting so we don't compute `_rel` twice
@@ -321,6 +369,8 @@ def _scan(
         if time.monotonic() - started >= deadline_s:
             walk_truncated = walk_truncated or f"stopped after {_secs(deadline_s)}s"
             break
+        if not _contained_file(fp):
+            continue
         try:
             stat = fp.stat()
             if stat.st_size > max_bytes:

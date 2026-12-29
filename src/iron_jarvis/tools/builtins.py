@@ -402,12 +402,54 @@ def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
     import os
     import time
 
+    from ..core import pathcase
+    from .base import _network_spelling, _walk_links_safe
+
+    _isjunction = getattr(os.path, "isjunction", None)
+
+    def _is_link_or_junc(p: Path) -> bool:
+        try:
+            if os.path.islink(p):
+                return True
+            if callable(_isjunction) and _isjunction(p):
+                return True
+        except OSError:
+            return True
+        return False
+
+    try:
+        base_resolved = base.resolve()
+    except (OSError, RuntimeError, ValueError):
+        base_resolved = base
+
+    def _symlink_escapes(fp: Path) -> bool:
+        try:
+            raw_target = os.readlink(fp)
+        except OSError:
+            return True
+        if _network_spelling(raw_target):
+            return True
+        try:
+            _walk_links_safe(fp, label=str(fp))
+            resolved = fp.resolve()
+        except (OSError, PermissionError, RuntimeError, ValueError):
+            return True
+        if _network_spelling(str(resolved)):
+            return True
+        return not pathcase.within(resolved, base_resolved)
+
     started = time.monotonic()
     out: list[Path] = []
     truncated = ""
     for root, dirs, files in os.walk(base, followlinks=False):
         root_p = Path(root)
-        kept_dirs = [dd for dd in dirs if dd not in _SKIP_DIRS and not dd.startswith(".")]
+        # C17-A5: Prune symlinks and Windows NTFS directory junctions before descending.
+        kept_dirs = [
+            dd for dd in dirs
+            if dd not in _SKIP_DIRS
+            and not dd.startswith(".")
+            and not _is_link_or_junc(root_p / dd)
+        ]
         if prune_dir is not None:
             kept_dirs = [dd for dd in kept_dirs if not prune_dir(root_p / dd)]
         if (empty_dirs is not None and not dirs and not files
@@ -425,6 +467,8 @@ def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
             files.sort(key=str.upper)
         for fn in files:
             fp = root_p / fn
+            if _is_link_or_junc(fp) and _symlink_escapes(fp):
+                continue
             if allow_file is not None and not allow_file(fp):
                 continue
             out.append(fp)

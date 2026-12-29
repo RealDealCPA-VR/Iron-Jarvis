@@ -127,6 +127,14 @@ def _collect_vault_values(platform: Any) -> list[str]:
     return values
 
 
+def _client_name_rx(cname: str) -> re.Pattern[str]:
+    """Build a case-insensitive whole-phrase regex for a client name, including
+    names starting or ending with punctuation (e.g. 'Acme Inc.', 'Smith & Co.')
+    where ``\\b`` fails before space, punctuation, or EOF (C17-A6)."""
+    clean = cname.strip()
+    return re.compile(r"(?<!\w)" + re.escape(clean) + r"(?!\w)", re.IGNORECASE)
+
+
 def scrub_text(
     text: str,
     *,
@@ -171,7 +179,7 @@ def scrub_text(
 
     # 3. Confirmed client names (case-insensitive whole-phrase replacement).
     for cname in sorted(set(c.strip() for c in client_names if c and len(c.strip()) >= 3), key=len, reverse=True):
-        rx = re.compile(r"\b" + re.escape(cname) + r"\b", re.IGNORECASE)
+        rx = _client_name_rx(cname)
         out, nc = rx.subn("<CLIENT>", out)
         counts["clients"] += nc
 
@@ -515,7 +523,7 @@ def export_bundle(
             "name": clean_name,
             "version": "1.0.0",
             "description": clean_desc,
-            "source": {"kind": "folder", "address": dest.name, "revision": bundle_hash[:12]},
+            "source": {"kind": "folder", "address": _clean(dest.name), "revision": bundle_hash[:12]},
             "reach": {"pc": "sealed"},
             "logins": "vault" if any(u["kind"] == "extension" for u in units) else "none",
             "units": units,
@@ -579,7 +587,7 @@ def _audit_exported_files(
     """Scan every written bundle file for unredacted secrets, clients, or local paths."""
     leaks: list[str] = []
     client_rxs = [
-        (cname, re.compile(r"\b" + re.escape(cname.strip()) + r"\b", re.IGNORECASE))
+        (cname, _client_name_rx(cname))
         for cname in set(c.strip() for c in client_names if c and len(c.strip()) >= 3)
     ]
     for rel in rel_files:

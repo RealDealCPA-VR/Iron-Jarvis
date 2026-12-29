@@ -125,28 +125,121 @@ def app_data_dir() -> Path | None:
     return xdg if xdg is not None else home / ".config"
 
 
-def active_project_root(platform: Any) -> str:
-    """The active project's folder (``config.active_project_id`` → the
-    Project row's ``root``), or ``""``. Never raises: no platform, no
-    engine, no active project or a broken store all answer ``""``."""
+def _project_is_local_only(engine: Any, project_id: str, *, row_local_only: bool = False) -> bool:
+    """Return True when the active project is Local-only (explicit flag, or
+    all its non-archived chat/coding sessions stay local). Fails closed on
+    store errors (C17-A3)."""
+    if row_local_only:
+        return True
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import ChatThreadRecord
+        from ..projects.coding_sessions import for_project
+        from ..providers.egress import setup_local_only_or_unread
+
+        pid = str(project_id or "")
+        if not pid or engine is None:
+            return False
+        has_any = False
+        has_non_local = False
+        with session_scope(engine) as db:
+            stmt = (
+                select(ChatThreadRecord.setup_json)
+                .where(ChatThreadRecord.project_id == pid)
+                .where(ChatThreadRecord.archived_at.is_(None))  # type: ignore[union-attr]
+            )
+            for setup_json in db.exec(stmt):
+                has_any = True
+                if not setup_local_only_or_unread(setup_json or ""):
+                    has_non_local = True
+                    break
+        if has_any and not has_non_local:
+            return True
+        if not has_non_local:
+            rows = for_project(engine, pid, scan=10, limit=10, with_state=False)
+            if rows and all(r.get("local_only") or r.get("_may_stay_local") for r in rows):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 — fail closed when Local-only status cannot be read
+        return True
+
+
+def _wall_allows_root(root_str: str, *, engine: Any) -> bool:
+    """Enforce Client Wall on BOTH the lexical path and its resolved target so
+    an NTFS junction or symlink from a neutral folder into a client folder
+    cannot bypass the wall (C17-A3). Fails closed on OS errors."""
+    from ..projects.folder_rules import _wall_allows_path
+
+    p = Path(root_str)
+    if not _wall_allows_path(p, engine=engine):
+        return False
+    try:
+        resolved = p.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if _network_spelling(str(resolved)):
+        return False
+    if str(resolved) != str(p) and not _wall_allows_path(resolved, engine=engine):
+        return False
+    return True
+
+
+def _active_project_root_state(platform: Any, *, for_model: bool = False) -> tuple[str, bool]:
+    """Return ``(root, withheld)`` for the active project (C17-A3).
+
+    ``withheld`` is True when an active project exists with a root folder that
+    was rejected (UNC/SMB network spelling or link, Client Wall refusal, or
+    Local-only withholding for a model turn), or when an active project is
+    configured and checking it errors, so :func:`working_root` does not fall
+    back to an older unrelated folder.
+    """
+    project_id = ""
     try:
         config = getattr(platform, "config", None)
-        project_id = str(getattr(config, "active_project_id", "") or "")
+        project_id = str(getattr(config, "active_project_id", "") or "").strip()
         engine = getattr(platform, "engine", None)
         if not project_id or engine is None:
-            return ""
+            return "", False
         from ..core.db import session_scope
         from ..core.models import Project
 
         with session_scope(engine) as db:
             row = db.get(Project, project_id)
             if row is None:
-                return ""
+                return "", False
             if (getattr(row, "status", "active") or "active") == "archived":
-                return ""
-            return str(getattr(row, "root", "") or "")
-    except Exception:  # noqa: BLE001 — a scan never raises
-        return ""
+                return "", False
+            root = str(getattr(row, "root", "") or "").strip()
+            pid = str(getattr(row, "id", "") or project_id)
+            row_local_only = bool(getattr(row, "local_only", False))
+        if not root:
+            return "", False
+        # Always check network/device spelling BEFORE touching the disk or Path.
+        if _network_spelling(root) or _link_targets_network(root):
+            return "", True
+        if for_model:
+            from ..providers.egress import may_recall_local_only_chats
+
+            if not _wall_allows_root(root, engine=engine):
+                return "", True
+            if not may_recall_local_only_chats() and _project_is_local_only(
+                engine, pid, row_local_only=row_local_only
+            ):
+                return "", True
+        return root, False
+    except Exception:  # noqa: BLE001 — fail closed when an active project is configured
+        return "", bool(project_id)
+
+
+def active_project_root(platform: Any, *, for_model: bool = False) -> str:
+    """The active project's folder (``config.active_project_id`` → the
+    Project row's ``root``), or ``""``. Rejects network/device paths and link
+    targets reaching network paths for all callers, and enforces the Client
+    Wall and Local-only withholding when ``for_model=True`` (C17-A3). Never
+    raises."""
+    return _active_project_root_state(platform, for_model=for_model)[0]
 
 
 # (v1.455.0 review: the share check :func:`last_working_folder` calls is the
@@ -190,7 +283,7 @@ def last_working_folder(platform: Any, *, for_model: bool = False) -> str:
             stamp = row.get("updated")
             if newest is None or (stamp is not None and (newest[0] is None or stamp > newest[0])):
                 newest = (stamp, folder, row)
-        if newest is None or _network_spelling(newest[1]):
+        if newest is None or _network_spelling(newest[1]) or _link_targets_network(newest[1]):
             return ""
         if for_model and (newest[2].get("local_only") or newest[2].get("_may_stay_local")):
             from ..providers.egress import may_recall_local_only_chats
@@ -198,11 +291,10 @@ def last_working_folder(platform: Any, *, for_model: bool = False) -> str:
             if not may_recall_local_only_chats():
                 return ""
         if for_model:
-            # C14-A15: Enforce the Client Wall before exposing the newest
-            # coding folder (and its project MCP configs) to a model turn.
-            from ..projects.folder_rules import _wall_allows_path
-
-            if not _wall_allows_path(Path(newest[1]), engine=engine):
+            # C14-A15 + C17-A3: Enforce the Client Wall on both lexical and
+            # resolved folder paths before exposing the newest coding folder
+            # (and its project MCP configs) to a model turn.
+            if not _wall_allows_root(newest[1], engine=engine):
                 return ""
         return newest[1]
     except Exception:  # noqa: BLE001 — a scan never raises
@@ -218,9 +310,11 @@ def working_root(platform: Any, *, for_model: bool = False) -> tuple[str, str]:
     held = _SCAN_ROOT.get()
     if held is not None:
         return held
-    root = active_project_root(platform)
+    root, withheld = _active_project_root_state(platform, for_model=for_model)
     if root:
         return root, "project"
+    if withheld:
+        return "", ""
     folder = last_working_folder(platform, for_model=for_model)
     return (folder, "folder") if folder else ("", "")
 
@@ -358,13 +452,18 @@ def _opencode_global_files() -> list[Path]:
 
 
 def _first_existing(paths: list[Path]) -> Path | None:
+    first_safe: Path | None = None
     for p in paths:
+        if _network_spelling(str(p)) or _link_targets_network(p):
+            continue
+        if first_safe is None:
+            first_safe = p
         try:
             if p.is_file():
                 return p
         except OSError:
             continue
-    return paths[0] if paths else None
+    return first_safe
 
 
 def _opencode_global(platform: Any) -> Path | None:

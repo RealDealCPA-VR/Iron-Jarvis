@@ -449,10 +449,26 @@ class SkillCurator:
         root = self.skills_root
         try:
             with tarfile.open(tmp, "w:gz") as tar:
-                if root.is_dir():
-                    for p in sorted(root.rglob("*")):
-                        if p.is_file():
-                            tar.add(p, arcname=str(p.relative_to(self.home)))
+                if root.is_dir() and not _is_link_or_junction(root):
+                    from ..core import pathcase
+
+                    root_res = root.resolve()
+                    for dirpath, dirs, files in os.walk(root, followlinks=False):
+                        dp = Path(dirpath)
+                        # C17-A14: Prune symlinks and Windows NTFS junctions before descending.
+                        dirs[:] = sorted(d for d in dirs if not _is_link_or_junction(dp / d))
+                        for fn in sorted(files):
+                            fp = dp / fn
+                            if _is_link_or_junction(fp):
+                                continue
+                            try:
+                                fp_res = fp.resolve()
+                            except OSError:
+                                continue
+                            if not pathcase.within(fp_res, root_res):
+                                continue
+                            if fp.is_file():
+                                tar.add(fp, arcname=str(fp.relative_to(self.home)))
             os.replace(tmp, out)
         finally:
             try:

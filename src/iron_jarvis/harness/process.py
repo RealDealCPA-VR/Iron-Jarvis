@@ -901,6 +901,22 @@ class ProcessStartTool(Tool):
         return ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # C17-A2: Skill tryout rooms run commands strictly inside the tryout
+        # sealed room; never spawn directly on the host PC.
+        rid = str(getattr(ctx, "rehearsal_id", "") or "")
+        sid = str(getattr(ctx, "session_id", "") or "")
+        if rid.startswith("tryout-") or sid.startswith("tryout-"):
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                error=(
+                    "Nothing was run: a skill's try runs commands only in the sealed room, "
+                    "so process_start cannot run directly on this PC. Use shell or run_code instead."
+                ),
+            )
         # 29-a (R3.9): a SEALED session's commands run only in its sealed
         # room, and a background program cannot be started there yet (29-b):
         # refused in words before anything else, keyed on the session.
@@ -909,7 +925,19 @@ class ProcessStartTool(Tool):
         if is_build_call(ctx.session_id):
             from ..sandbox import room as R
 
-            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            try:
+                spec = await asyncio.to_thread(
+                    R.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+                )
+            except R.RoomRefused as exc:
+                from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=f"Nothing was run: {exc}.",
+                )
             if spec is not None:
                 return await _sealed_start(args, ctx, spec)
         # 29-f (R5.23): a FENCED session's program starts only fenced (Low
@@ -924,6 +952,34 @@ class ProcessStartTool(Tool):
                 # Review 2: unknown is refused, never run plainly.
                 return ToolResult(ok=False, error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
                                   data={"confinement": _fence.CONFINEMENT_REFUSED})
+        # C17-A2: Refuse unconfined host spawning when Docker runtime or
+        # mandatory low-trust isolation (`_isolate`) is requested.
+        must_isolate = bool(args.get("_isolate")) if isinstance(args, dict) else False
+        prefer = str(getattr(getattr(ctx, "config", None), "sandbox_runtime", "native") or "native").strip().lower()
+        if must_isolate:
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED, "low_trust": True},
+                error=(
+                    "Nothing was run: process_start runs directly on this PC and cannot "
+                    "satisfy low-trust isolation. Use shell or run_code instead."
+                ),
+            )
+        if prefer == "docker" and fence is None:
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                error=(
+                    "Nothing was run: sandbox runtime is set to Docker, and process_start "
+                    "runs directly on this PC. Use shell or run_code instead."
+                ),
+            )
         command = str(args.get("command") or "").strip()
         if not command:
             return ToolResult(ok=False, error="`command` is empty")
@@ -1176,14 +1232,20 @@ OUTSIDE_ROOM = (
 
 
 async def _sealed_now(ctx: Any) -> bool:
-    """The call's session is sealed now (its switch on, ready or not)."""
+    """The call's session is sealed now (its switch on, ready or not).
+    Fails closed (returns True) if the session's sealed status cannot be read (C17-A1)."""
     from .command_env import is_build_call
 
     if not is_build_call(getattr(ctx, "session_id", "")):
         return False
     from ..sandbox import room as R
 
-    spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+    try:
+        spec = await asyncio.to_thread(
+            R.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+        )
+    except R.RoomRefused:
+        return True
     return spec is not None
 
 

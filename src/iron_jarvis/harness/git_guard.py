@@ -413,7 +413,7 @@ _ALIAS_DEPTH = 6
 _SHELL_ALIAS = "!"
 
 
-#: Code-executing git config keys refused on `-c` / `--config-env` (C16-A9).
+#: Code-executing git config keys refused on `-c` / `--config-env` (C16-A9, C17-A12).
 _EXEC_CONFIG_KEYS = frozenset({
     "core.sshcommand",
     "core.fsmonitor",
@@ -429,14 +429,21 @@ _EXEC_CONFIG_KEYS = frozenset({
     "uploadpack.packobjectshook",
     "sequence.editor",
     "gpg.program",
+    "gpg.ssh.defaultkeycommand",
     "sendemail.sendmailcmd",
+    "sendemail.tocmd",
+    "sendemail.cccmd",
+    "protocol.allow",
     "protocol.ext.allow",
+    "interactive.difffilter",
+    "web.browser",
 })
 _EXEC_CONFIG_KEY_RX = re.compile(
     r"^(?:filter\..+\.(?:clean|smudge|process)|credential\..+\.helper|"
     r"diff\..+\.(?:command|textconv)|mergetool\..+\.cmd|difftool\..+\.cmd|"
     r"gpg\..+\.program|pager\..+|includeif\..+\.path|"
-    r"remote\..+\.(?:uploadpack|receivepack))$",
+    r"remote\..+\.(?:uploadpack|receivepack)|protocol\..+\.allow|"
+    r"merge\..+\.driver|submodule\..+\.update|browser\..+\.cmd|man\..+\.cmd)$",
     re.IGNORECASE,
 )
 
@@ -446,24 +453,35 @@ def _is_exec_config_key(key: str) -> bool:
     return low in _EXEC_CONFIG_KEYS or bool(_EXEC_CONFIG_KEY_RX.match(low))
 
 
+def _is_dangerous_c_spec(spec: str) -> bool:
+    """True when a ``-c`` spec sets a code-executing config key OR defines a
+    shell alias ``alias.<name>=!...`` (C17-A12)."""
+    key, sep, val = str(spec or "").partition("=")
+    key = key.strip().lower()
+    if _is_exec_config_key(key):
+        return True
+    if sep and key.startswith("alias.") and val.lstrip().startswith("!"):
+        return True
+    return False
+
+
 def _config_override_acts(tokens: list[str]) -> list[GitAct]:
-    """C16-A9 (P1): Detect dangerous code-executing ``-c`` config overrides and
-    unknown ``--config-env`` aliases/exec keys passed before the subcommand."""
+    """C16-A9 / C17-A12 (P1): Detect dangerous code-executing ``-c`` config
+    overrides, inline shell aliases (``-c alias.<x>=!...``), and unknown
+    ``--config-env`` aliases/exec keys passed before the subcommand."""
     acts: list[GitAct] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok == "-c" and i + 1 < len(tokens):
             spec = tokens[i + 1]
-            key = spec.split("=", 1)[0].strip().lower()
-            if _is_exec_config_key(key):
+            if _is_dangerous_c_spec(spec):
                 acts.append(GitAct("config_exec", careful=True))
             i += 2
             continue
         if tok.startswith("-c") and len(tok) > 2:
             spec = tok[2:]
-            key = spec.split("=", 1)[0].strip().lower()
-            if _is_exec_config_key(key):
+            if _is_dangerous_c_spec(spec):
                 acts.append(GitAct("config_exec", careful=True))
             i += 1
             continue
@@ -905,7 +923,7 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
         any(a in ("--delete", "--force", "--move") for a in low) or set(short) & set("dDfmM")
     ):
         return GitAct("delete_branch")
-    if sub == "tag" and ("--delete" in low or "d" in short):
+    if sub == "tag" and ("--delete" in low or "--force" in low or "d" in short or "f" in short):
         return GitAct("delete_branch")
     if sub == "worktree" and args and low[0] in ("add", "remove", "prune", "move", "repair"):
         return GitAct("worktree")
@@ -938,10 +956,12 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
         return GitAct("stash")
     if sub == "config" and _config_writes(args):
         return GitAct("config")
-    if sub == "remote" and args and low[0] in _REMOTE_WRITES:
-        # v1.511.0 (T8): writes the repository config the user's own
-        # checkout reads, like `git config remote.origin.url <other>`.
-        return GitAct("config")
+    if sub == "remote" and args:
+        remote_sub = next((a for a in low if a and not a.startswith("-")), "")
+        if remote_sub in _REMOTE_WRITES:
+            # v1.511.0 (T8) + C17-A12: writes the repository config the user's
+            # own checkout reads, even when preceded by flags like `-v`.
+            return GitAct("config")
     return None
 
 
@@ -1008,11 +1028,31 @@ def _gh_careful(group: str, verb: str, toks: list[str]) -> bool:
     return any(_GH_CAREFUL_RX.search(t) for t in toks[1:])
 
 
+def _gh_verb(toks: list[str]) -> str:
+    """Return the first positional subcommand verb after ``group`` (``toks[0]``),
+    skipping intervening flags including value-taking flags such as ``-R owner/repo``
+    or ``--repo owner/repo`` (C17-A12)."""
+    i = 1
+    while i < len(toks):
+        raw = toks[i]
+        low = raw.lower()
+        if raw == "--":
+            return toks[i + 1].lower() if i + 1 < len(toks) else ""
+        if raw == "-R" or low in ("--repo", "--hostname"):
+            i += 2
+            continue
+        if low.startswith("-"):
+            i += 1
+            continue
+        return low
+    return ""
+
+
 def _gh_act(toks: list[str]) -> "GitAct | None":
     words = [t.lower() for t in toks]
     if not words or words[0].startswith("-") or words[0] in ("help", "version", "completion"):
         return None
-    group, verb = words[0], (words[1] if len(words) > 1 else "")
+    group, verb = words[0], _gh_verb(toks)
     if (group, verb) == ("repo", "delete"):
         return GitAct("delete_repo")
     if (group, verb) in (("pr", "create"), ("pr", "merge")):

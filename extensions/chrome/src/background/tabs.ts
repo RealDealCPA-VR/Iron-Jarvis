@@ -513,6 +513,24 @@ export async function closeTab(params: Record<string, unknown>): Promise<Record<
   return { tab_id: raw, closed: true };
 }
 
+/**
+ * Allowlist check for navigation/tab creation URLs (C17-A10): only `http:` and
+ * `https:` URLs may be opened or navigated to. Rejects `file://`, internal
+ * browser schemes (`brave://`, `chrome-untrusted://`, ...), and OS external
+ * protocol handlers (`ms-msdt:`, `search-ms:`, `vscode:`, `ssh:`, ...).
+ */
+function assertHttpOrHttpsUrl(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new BridgeError("NAVIGATION_FAILED", { url });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new BridgeError("UNSUPPORTED_PAGE", { scheme: parsed.protocol });
+  }
+}
+
 /** `create_tab`: open a new tab, optionally at a URL. */
 export async function createTab(
   params: Record<string, unknown>,
@@ -527,6 +545,7 @@ export async function createTab(
     if (scheme) {
       throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
     }
+    assertHttpOrHttpsUrl(url);
   }
   let created: chrome.tabs.Tab;
   try {
@@ -585,6 +604,7 @@ export async function navigate(
   if (scheme) {
     throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
   }
+  assertHttpOrHttpsUrl(url);
   const tab = await pageTab(params["tab_id"]);
   const tabId = tab.id as number;
   const prevUrl = tab.url ?? "";

@@ -2862,7 +2862,7 @@ class WorkflowEngine:
             # Leap 06-b: a step a rehearsal HELD made nothing to check; its
             # expectation is not judged (never a failed step, never a pass).
             if out.get("status") == "completed" and step.expect and not out.get("rehearsed"):
-                problem = self._expect_failure(step, out)
+                problem = await asyncio.to_thread(self._expect_failure, step, out)
                 await self._note_expect_check(run_id, step.name, problem)  # release 5: the record of checks
                 if problem is not None:
                     out = {
@@ -3789,7 +3789,7 @@ class WorkflowEngine:
         from ..providers import egress as _egress
 
         refused_by_local = ""
-        if _egress.current_scope().on and (
+        if _egress.local_only_now() and (
             step.tool in _egress.INTERNET_TOOLS
             or _egress.reaches_outside(tool_impl, self.platform.registry)
         ):
@@ -4365,7 +4365,7 @@ class WorkflowEngine:
             notifier = self.platform.notifier
             msg = message if len(message) <= 3500 else message[:3500] + "…"
             targets = list(notifier.channels())
-            local_only = bool(_egress.current_scope().on)
+            local_only = bool(_egress.local_only_now())
             if local_only:
                 # C6-B2: Local only workflows must never exfiltrate rendered
                 # step outputs to cloud destinations (Telegram, Slack, Discord,
@@ -4469,14 +4469,39 @@ class WorkflowEngine:
         root_raw = (project.root or "").strip()
         if not root_raw:
             return None, None  # a project without a folder: by design, no note
+        from ..core import fs_policy
+        from ..tools.base import _network_spelling, _walk_links_safe
+
+        # C17-A4: Apply the exact guard chain used by own_folder(): reject
+        # network/device paths and unsafe links/junctions BEFORE probing disk,
+        # and enforce fs_policy.root_problem().
+        if _network_spelling(root_raw):
+            return None, (
+                f"project '{project.name}' points to a network or device path ({root_raw}), "
+                "which is not allowed here; its steps ran in a scratch workspace. Update "
+                "the folder on the project page and run again."
+            )
         root = Path(root_raw)
-        if root.is_dir():
-            return str(root), None
-        return None, (
-            f"project “{project.name}” has no folder at {root_raw} any more — its "
-            "steps ran in a scratch workspace, NOT in the project folder; update "
-            "the folder on the project page and run again"
-        )
+        try:
+            _walk_links_safe(root, label=root_raw)
+        except PermissionError as exc:
+            return None, (
+                f"project '{project.name}' has a folder ({root_raw}) that is not allowed "
+                f"({exc}); its steps ran in a scratch workspace."
+            )
+        if not root.is_dir():
+            return None, (
+                f"project “{project.name}” has no folder at {root_raw} any more — its "
+                "steps ran in a scratch workspace, NOT in the project folder; update "
+                "the folder on the project page and run again"
+            )
+        prob = fs_policy.root_problem(root)
+        if prob is not None:
+            return None, (
+                f"project '{project.name}' has a folder ({root_raw}) that is not allowed "
+                f"({prob}); its steps ran in a scratch workspace."
+            )
+        return str(root), None
 
     async def _persist(self, run_id: str, **fields: Any) -> WorkflowRunRecord | None:
         """Write *fields* off the loop, in the ORDER the run asked (v1.323.1).

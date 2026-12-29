@@ -633,9 +633,14 @@ class SpawnAgentTool(Tool):
             return ToolResult(ok=False, output="", error=_remote_refusal)
 
         # Prefer a dynamic agent of this name; otherwise treat the name as a
-        # built-in AgentType.
-        definition = self.registry.definition(agent_name)
-        record = self.registry.get(agent_name) if definition is not None else None
+        # built-in AgentType. Offload SQLite lookups off the event loop (C17-A15).
+        definition = await asyncio.to_thread(self.registry.definition, agent_name)
+        record = (
+            await asyncio.to_thread(self.registry.get, agent_name)
+            if definition is not None
+            else None
+        )
+        is_dynamic = record is not None
         if definition is not None:
             base_type = definition.type
             # THE DAY OFF / THE ALLOWANCE (v1.295.0): a paused or exhausted
@@ -643,7 +648,7 @@ class SpawnAgentTool(Tool):
             # the words the user set — never a silent run as its base type.
             from . import allowance
 
-            reason = allowance.refusal_for(record, self.platform.engine)
+            reason = await asyncio.to_thread(allowance.refusal_for, record, self.platform.engine)
             if reason:
                 return ToolResult(ok=False, output="", error=reason)
         else:
@@ -701,7 +706,9 @@ class SpawnAgentTool(Tool):
         # delegate→spawn→delegate chain correctly. Imported rather than copied —
         # two copies of a safety limit drift.
         if (
-            DelegateTool(self.platform)._delegation_depth(ctx.agent_run_id)
+            await asyncio.to_thread(
+                DelegateTool(self.platform)._delegation_depth, ctx.agent_run_id
+            )
             >= _MAX_DELEGATION_DEPTH
         ):
             return ToolResult(
@@ -716,7 +723,7 @@ class SpawnAgentTool(Tool):
         # so the user's chosen model is used end-to-end, not the offline mock —
         # and its PROJECT, so a spawned child grounds in the parent's workspace
         # (not whatever project is globally active now).
-        parent = orch.get_session(ctx.session_id)
+        parent = await asyncio.to_thread(orch.get_session, ctx.session_id)
         # v1.394.0 (the long-jobs plan's Phase 5): a custom agent's OWN pinned
         # model is honoured here exactly as ``delegate`` honours it (spawn used
         # to ignore the pin and run every custom agent on the parent's model).
@@ -982,7 +989,7 @@ class SpawnAgentTool(Tool):
                         error=stopped_by_user_error(agent_name),
                         data={
                             "agent": agent_name,
-                            "dynamic": self.registry.get(agent_name) is not None,
+                            "dynamic": is_dynamic,
                             "child_session_id": child_session.id,
                             "state": "cancelled",
                         },
@@ -1048,7 +1055,7 @@ class SpawnAgentTool(Tool):
                     error=error,
                     data={
                         "agent": agent_name,
-                        "dynamic": self.registry.get(agent_name) is not None,
+                        "dynamic": is_dynamic,
                         "child_session_id": child_session.id,
                         "state": "failed",
                         **({"technical": technical} if technical and not refused else {}),
@@ -1077,7 +1084,7 @@ class SpawnAgentTool(Tool):
                     error=stopped_by_user_error(agent_name),
                     data={
                         "agent": agent_name,
-                        "dynamic": self.registry.get(agent_name) is not None,
+                        "dynamic": is_dynamic,
                         "child_run_id": run.id,
                         "child_session_id": child_session.id,
                         "state": "cancelled",
@@ -1131,7 +1138,7 @@ class SpawnAgentTool(Tool):
                 error=None if ok else short_words,
                 data={
                     "agent": agent_name,
-                    "dynamic": self.registry.get(agent_name) is not None,
+                    "dynamic": is_dynamic,
                     "child_run_id": run.id,
                     "child_session_id": child_session.id,
                     "state": run.state.value,

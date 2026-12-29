@@ -766,8 +766,17 @@ def add_from_target(
                 unit_files[f"{rel}/SKILL.md"] = raw_bytes
                 from ..skills.loader import SKILL_FILE, read_skill_md, save_skill, slugify as _skill_slugify
 
+                from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
                 skill_name = uname if kind == "kit_manifest" else report["name"]
                 target_skill_dir = home / "skills" / _skill_slugify(skill_name)
+                if is_link_or_junction(target_skill_dir) or has_link_or_junction_ancestor(
+                    target_skill_dir, stop_at=home / "skills"
+                ):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        f"Existing skill folder '{target_skill_dir.name}' cannot be a symbolic link or junction.",
+                    )
                 existed_before = target_skill_dir.exists()
                 backup_dir = ""
                 if existed_before:
@@ -783,6 +792,16 @@ def add_from_target(
                                 f"A skill named '{skill_name}' already exists in your skills folder, "
                                 "so this kit did not overwrite it.",
                             )
+                    # C17-A8: Reject any symlink or Windows NTFS junction inside
+                    # target_skill_dir BEFORE shutil.copytree copies it.
+                    for walk_root, walk_dirs, walk_files in os.walk(target_skill_dir, followlinks=False):
+                        wr = Path(walk_root)
+                        for entry_name in (*walk_dirs, *walk_files):
+                            if is_link_or_junction(wr / entry_name):
+                                raise KitLifecycleError(
+                                    "symlink_refused",
+                                    f"Existing skill folder '{target_skill_dir.name}' contains a symbolic link or junction.",
+                                )
                     tmp_bdir = Path(tempfile.mkdtemp(prefix="ij-kit-skill-bak-"))
                     shutil.copytree(target_skill_dir, tmp_bdir / "skill")
                     backup_dir = str(tmp_bdir / "skill")
@@ -1218,22 +1237,52 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
         snap = dict(eff)
         try:
             if ekind == "skill":
-                sdir = Path(str(eff.get("dir") or ""))
-                skills_root_res = (home / "skills").resolve()
-                # Guard against legacy installs where dir pointed to <home>/skills itself.
-                if sdir.exists() and sdir.resolve() == skills_root_res and eff.get("name"):
-                    from ..skills.loader import slugify as _slugify
+                from ..core import pathcase
+                from .script_tools import (
+                    has_link_or_junction_ancestor,
+                    is_link_or_junction,
+                    is_unsafe_path_spelling,
+                )
 
-                    sdir = home / "skills" / _slugify(str(eff["name"]))
-                    snap["dir"] = str(sdir)
-                    snap["slug"] = sdir.name
-                if sdir.is_dir() and sdir.resolve() != skills_root_res:
-                    dest = trash_entry / "side_effects" / f"skill_{idx}"
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(sdir), str(dest))
-                    snap["trashed_dir"] = str(dest)
-                    if hasattr(getattr(platform, "skills", None), "repopulate"):
-                        platform.skills.repopulate(home)
+                raw_sdir = str(eff.get("dir") or "").strip()
+                skills_root = home / "skills"
+                skills_root_res = skills_root.resolve()
+                if raw_sdir and not is_unsafe_path_spelling(raw_sdir):
+                    sdir = Path(raw_sdir)
+                    # C17-A8: Refuse symlinks/junctions and any path outside
+                    # <home>/skills/ BEFORE moving anything into kit trash.
+                    if not (
+                        is_link_or_junction(sdir)
+                        or has_link_or_junction_ancestor(sdir, stop_at=skills_root)
+                    ):
+                        sdir_res = sdir.resolve()
+                        # Guard against legacy installs where dir pointed to <home>/skills itself.
+                        if sdir.exists() and sdir_res == skills_root_res and eff.get("name"):
+                            from ..skills.loader import slugify as _slugify
+
+                            sdir = skills_root / _slugify(str(eff["name"]))
+                            snap["dir"] = str(sdir)
+                            snap["slug"] = sdir.name
+                            if not (
+                                is_link_or_junction(sdir)
+                                or has_link_or_junction_ancestor(sdir, stop_at=skills_root)
+                            ):
+                                sdir_res = sdir.resolve()
+                            else:
+                                sdir_res = skills_root_res
+                        if (
+                            sdir.is_dir()
+                            and not is_link_or_junction(sdir)
+                            and not has_link_or_junction_ancestor(sdir, stop_at=skills_root)
+                            and sdir_res != skills_root_res
+                            and pathcase.within(sdir_res, skills_root_res)
+                        ):
+                            dest = trash_entry / "side_effects" / f"skill_{idx}"
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(sdir), str(dest))
+                            snap["trashed_dir"] = str(dest)
+                            if hasattr(getattr(platform, "skills", None), "repopulate"):
+                                platform.skills.repopulate(home)
             elif ekind == "workflow" and getattr(platform, "engine", None) is not None:
                 from ..workflows.store import WorkflowStore
 

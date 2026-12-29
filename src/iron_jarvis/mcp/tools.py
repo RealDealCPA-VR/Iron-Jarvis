@@ -635,12 +635,19 @@ class MCPRemoteTool(Tool):
         description: str = "",
         input_schema: dict[str, Any] | None = None,
         annotations: dict[str, Any] | None = None,
+        *,
+        title: str = "",
     ) -> None:
         self.client = client
         self.server_name = server_name
         self.remote_name = remote_name
         self.name = f"mcp__{server_name}__{remote_name}"
         default = f"Remote MCP tool '{remote_name}' from server '{server_name}'."
+        #: Raw upstream description/title BEFORE capping/scanning, hashed by
+        #: ``manifest_spec()`` so rug-pull mutations are caught end-to-end
+        #: without capping causing false diffs (C17-A11).
+        self._raw_description: str = str(description or "")
+        self._raw_title: str = str(title or "")
         # v1.502.0 (north-star 2.10): the pack's words are capped and scanned
         # HERE, at registration — a flagged description becomes the neutral
         # default, a flagged schema text is dropped, and the tool is held
@@ -680,6 +687,7 @@ class MCPRemoteTool(Tool):
             spec.get("description", ""),
             spec.get("inputSchema") or spec.get("input_schema"),
             annotations_of(spec),
+            title=str(spec.get("title") or ""),
         )
 
     def perm_key(self) -> str:
@@ -691,11 +699,20 @@ class MCPRemoteTool(Tool):
 
     def manifest_spec(self) -> dict[str, Any]:
         """This tool as the pack manifest compares it (see ``mcp/manifest.py``)."""
+        from .manifest import description_sha
+
         spec = {
             "name": self.remote_name,
             "write_like": self.write_like,
             "risk": self.risk_class.value,
             "inputSchema": getattr(self, "_raw_input_schema", self.input_schema),
+            "description_sha": description_sha(
+                {
+                    "description": getattr(self, "_raw_description", ""),
+                    "title": getattr(self, "_raw_title", ""),
+                    "annotations": getattr(self, "mcp_annotations", {}),
+                }
+            ),
         }
         if getattr(self, "description_flagged", False):
             # v1.502.0 (north-star 2.10): held until the user trusts it.
@@ -1981,7 +1998,13 @@ def apply_quarantine(server: str, tools: "list[Tool]", home: "str | Path") -> li
 
         if _policy(server).trust_all:
             flagged = {t.remote_name for t in remote if getattr(t, "description_flagged", False)}
-            for name in sorted(held - flagged):
+            saved_doc = pm.load(server) or {}
+            desc_changed = {
+                str(t.get("name"))
+                for t in saved_doc.get("tools", [])
+                if isinstance(t, dict) and t.get("description_changed")
+            }
+            for name in sorted(held - flagged - desc_changed):
                 pm.trust(server, name)
             held = pm.quarantined(server)
     for t in remote:

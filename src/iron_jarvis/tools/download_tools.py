@@ -138,12 +138,12 @@ def name_problem(name: str) -> str | None:
 def free_name(folder: Path, name: str) -> Path:
     """``folder/name``, or ``name (2).ext``, ``(3)`` … — the first that is free."""
     target = folder / name
-    if not target.exists():
+    if not os.path.lexists(target):
         return target
     stem, ext = Path(name).stem, Path(name).suffix
     for n in range(2, 1000):
         candidate = folder / f"{stem} ({n}){ext}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     raise FileExistsError(f"too many files named like {name} in {folder}")
 
@@ -397,13 +397,18 @@ class DownloadManageTool(Tool):
         if _network_or_device(entry_path):
             return {"error": "Iron Jarvis does not work with files on a network share or device path here"}
         src = Path(entry_path)
+        # C17-A13: Refuse symlinks, Windows NTFS junctions, and ancestor links
+        # on src BEFORE fs_read_ok() touches/resolves the path.
+        if _is_link_or_junction(src):
+            return {"error": f"{entry.get('name')} is a symbolic link or junction and cannot be managed here"}
+        src_link_err = _link_chain_problem(src.parent, leaf_name=src.name)
+        if src_link_err:
+            return {"error": src_link_err}
         from ..core.fs_policy import fs_read_ok, root_problem
 
         ok, why = fs_read_ok(src)
         if not ok:
             return {"error": why}
-        if src.is_symlink():
-            return {"error": f"{entry.get('name')} is a symbolic link and cannot be managed here"}
         if not src.is_file():
             return {"error": f"{entry.get('name')} is no longer at {src} (moved or deleted outside Iron Jarvis)"}
         if action == "rename":
@@ -417,7 +422,12 @@ class DownloadManageTool(Tool):
             dst = src.with_name(to)
             if str(dst) == str(src):
                 return {"error": f"the new name is the same as the old one: {src.name}"}
-            if dst.exists() and not same_path(str(dst), str(src)):
+            if _is_link_or_junction(dst):
+                return {"error": f"{to} is a symbolic link or junction in {src.parent}; pick another name"}
+            dst_link_err = _link_chain_problem(src.parent, leaf_name=to)
+            if dst_link_err:
+                return {"error": dst_link_err}
+            if os.path.lexists(dst) and not same_path(str(dst), str(src)):
                 return {"error": f"{to} already exists in {src.parent}; pick another name"}
             folder_problem = root_problem(src.parent)
             if folder_problem:
@@ -590,15 +600,27 @@ class DownloadManageTool(Tool):
         def _do() -> ToolResult:
             from ..core.fs_policy import fs_path_allowed, is_protected_path
 
-            # C10-C11: enforce protected-root, allowlist, symlink, and Client Wall
-            # checks on BOTH endpoints before touching disk or moving any file.
+            # C10-C11 + C17-A13: enforce symlink/NTFS-junction chain checks on
+            # BOTH endpoints and ALL ancestors BEFORE any .resolve(),
+            # protected-root, allowlist, or Client Wall disk touch.
+            if _is_link_or_junction(dst_p):
+                return ToolResult(ok=False, error="undo: refused because the file is a symbolic link or junction")
+            dst_link_err = _link_chain_problem(dst_p.parent, leaf_name=dst_p.name)
+            if dst_link_err:
+                return ToolResult(ok=False, error=f"undo: refused because {dst_link_err}")
             if is_protected_path(dst_p) or is_protected_path(dst_p.parent):
                 return ToolResult(ok=False, error="undo: refused because that path is in a protected folder")
             if not fs_path_allowed(dst_p):
                 return ToolResult(ok=False, error="undo: refused because that folder is outside allowed roots")
-            if dst_p.is_symlink():
-                return ToolResult(ok=False, error="undo: refused because the file is a symbolic link")
             if action != "copy":
+                if _is_link_or_junction(src_p) or _is_link_or_junction(src_p.parent):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore destination is a symbolic link or junction",
+                    )
+                src_link_err = _link_chain_problem(src_p.parent, leaf_name=src_p.name)
+                if src_link_err:
+                    return ToolResult(ok=False, error=f"undo: refused because {src_link_err}")
                 if is_protected_path(src_p) or is_protected_path(src_p.parent):
                     return ToolResult(
                         ok=False,
@@ -608,11 +630,6 @@ class DownloadManageTool(Tool):
                     return ToolResult(
                         ok=False,
                         error="undo: refused because the restore destination is outside allowed roots",
-                    )
-                if src_p.is_symlink() or src_p.parent.is_symlink():
-                    return ToolResult(
-                        ok=False,
-                        error="undo: refused because the restore destination is a symbolic link",
                     )
                 try:
                     resolved_parent = src_p.parent.resolve()
@@ -646,7 +663,7 @@ class DownloadManageTool(Tool):
                 trash.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(dst_p), str(free_name(trash, dst_p.name)))
                 return ToolResult(ok=True, output=_said(f"undo: moved the copy {dst_p.name} to Iron Jarvis's trash"))
-            if src_p.exists():
+            if os.path.lexists(src_p):
                 return ToolResult(ok=False, error=(
                     f"undo: {src_p.name} exists again in {src_p.parent}; putting the "
                     "file back would overwrite it"

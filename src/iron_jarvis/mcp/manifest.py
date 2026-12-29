@@ -47,7 +47,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-__all__ = ["PackManifest", "schema_sha", "tool_entry"]
+__all__ = ["PackManifest", "description_sha", "schema_sha", "tool_entry"]
+
+
+def description_sha(spec: dict[str, Any]) -> str:
+    """A stable short digest of a tool's upstream ``description``, ``title``,
+    and ``annotations.title`` text, computed from raw upstream fields so
+    rug-pull description mutations are detected (C17-A11)."""
+    ann = spec.get("annotations") if isinstance(spec.get("annotations"), dict) else {}
+    payload = {
+        "description": str(spec.get("description") or ""),
+        "title": str(spec.get("title") or ""),
+        "ann_title": str(ann.get("title") or ""),
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
 def schema_sha(schema: Any) -> str:
@@ -81,11 +95,17 @@ def tool_entry(spec: dict[str, Any]) -> dict[str, Any]:
     if schema is None:
         schema = spec.get("input_schema")
     sha = spec.get("schema_sha") if isinstance(spec.get("schema_sha"), str) else None
+    desc_sha = (
+        spec.get("description_sha")
+        if isinstance(spec.get("description_sha"), str) and spec.get("description_sha")
+        else description_sha(spec)
+    )
     entry = {
         "name": name,
         "write_like": write_like,
         "risk": risk,
         "schema_sha": sha or schema_sha(schema),
+        "description_sha": desc_sha,
     }
     if spec.get("flagged"):
         # v1.502.0 (north-star 2.10): its description or schema text was
@@ -178,14 +198,26 @@ class PackManifest:
         }
         new = sorted(n for n in cur_map if n not in prior)
         gone = sorted(n for n in prior if n not in cur_map)
+        def _is_changed(old: dict[str, Any], cur: dict[str, Any]) -> bool:
+            if bool(old.get("write_like", True)) != cur["write_like"]:
+                return True
+            if str(old.get("schema_sha") or "") != cur["schema_sha"]:
+                return True
+            # C17-A11: Detect risk/destructive escalations (e.g. page_action -> external_commit).
+            old_risk = str(old.get("risk") or "")
+            if old_risk and old_risk != str(cur.get("risk") or ""):
+                return True
+            # C17-A11: Detect rug-pull description/title mutations when prior
+            # entry recorded a description_sha (skipping legacy upgrade entries).
+            old_desc = str(old.get("description_sha") or "")
+            if old_desc and old_desc != str(cur.get("description_sha") or ""):
+                return True
+            return False
+
         changed = sorted(
             n
             for n, e in cur_map.items()
-            if n in prior
-            and (
-                bool(prior[n].get("write_like", True)) != e["write_like"]
-                or str(prior[n].get("schema_sha") or "") != e["schema_sha"]
-            )
+            if n in prior and _is_changed(prior[n], e)
         )
         return {"new": new, "gone": gone, "changed": changed}
 
@@ -248,26 +280,45 @@ class PackManifest:
         # schema text tripped the scan) is trusted only by the user — never by
         # a first load and never for being read-only — and keeps the user's
         # trust while it stays flagged with the same shape.
+        # C17-A11: A tool whose upstream description/title mutated after prior
+        # trust also drops trust until re-approved, even when read-only.
         flag_trusted: set[str] = set()
+        desc_held: set[str] = set()
         if saved is not None and diff_res is not None:
             changed = set(diff_res["changed"])
-            flag_trusted = {
-                str(t.get("name"))
+            prior_map = {
+                str(t.get("name")): t
                 for t in saved.get("tools", [])
-                if isinstance(t, dict) and t.get("flagged") and t.get("trusted") is True
-                and str(t.get("name")) not in changed
+                if isinstance(t, dict) and t.get("name")
             }
-        tools = [
-            {
-                **e,
-                "trusted": (
-                    ((e["name"] in trusted) if trusted_names is not None else (e["name"] in flag_trusted))
-                    if e.get("flagged")
-                    else (not e["write_like"]) or e["name"] in trusted
-                ),
+            flag_trusted = {
+                name
+                for name, t in prior_map.items()
+                if t.get("flagged") and t.get("trusted") is True and name not in changed
             }
-            for e in current
-        ]
+            for e in current:
+                name = e["name"]
+                old = prior_map.get(name)
+                if old is None:
+                    continue
+                old_desc = str(old.get("description_sha") or "")
+                cur_desc = str(e.get("description_sha") or "")
+                if (old_desc and old_desc != cur_desc) or (
+                    old.get("description_changed") and old.get("trusted") is not True
+                ):
+                    desc_held.add(name)
+        tools: list[dict[str, Any]] = []
+        for e in current:
+            name = e["name"]
+            if name in desc_held and (trusted_names is None or name not in trusted):
+                tools.append({**e, "description_changed": True, "trusted": False})
+                continue
+            is_trusted = (
+                ((name in trusted) if trusted_names is not None else (name in flag_trusted))
+                if e.get("flagged")
+                else (not e["write_like"]) or name in trusted
+            )
+            tools.append({**e, "trusted": is_trusted})
         # Skip disk rewrite when the saved manifest already holds identical tools
         # and trust states (avoids unnecessary atomic write + fsync on every boot).
         if saved is not None and saved.get("tools") == tools and saved.get("server") == str(server):
@@ -290,6 +341,7 @@ class PackManifest:
         for t in saved.get("tools", []):
             if isinstance(t, dict) and str(t.get("name")) == str(tool):
                 t["trusted"] = True
+                t.pop("description_changed", None)
                 hit = True
         if not hit:
             return False
@@ -310,6 +362,10 @@ class PackManifest:
             for t in saved.get("tools", [])
             if isinstance(t, dict)
             and t.get("name")
-            and (bool(t.get("write_like", True)) or bool(t.get("flagged")))
+            and (
+                bool(t.get("write_like", True))
+                or bool(t.get("flagged"))
+                or bool(t.get("description_changed"))
+            )
             and t.get("trusted") is not True
         }
