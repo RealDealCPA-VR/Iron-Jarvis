@@ -843,7 +843,7 @@ def test_c11_wire_desktop_proxy_browser_terminals_ux_and_addon_hygiene() -> None
         assert tag in ux_test_src, f"missing {tag} coverage in c11-dashboard-ux.test.tsx"
 
     for rel_comp, markers in (
-        ("components/tools/EnableDialog.tsx", (".then(unlock, unlock)", "activePlanIdRef")),
+        ("components/tools/EnableDialog.tsx", (".then(unlock, unlock)", "prevPlanIdRef", "genRef")),
         ("components/agents/world/TeamEditor.tsx", ("trackedProject", "staleData")),
         ("components/agents/mission/RoomTranscript.tsx", ("useDaemonEpoch", "errorRef")),
         ("components/RehearsalReport.tsx", ("useDaemonEpoch", "activeIdRef")),

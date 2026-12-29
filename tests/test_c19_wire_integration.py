@@ -499,6 +499,16 @@ def test_c19_wire_secrets_vault_and_redaction_seam(
     assert det_redact.mask(f"k={aq_key} t={ya_tok}.") == "k=AQ.*** t=ya29.***."
     assert det_redact.mask("https://wire_user_tok@api.example.com/v1") == "https://***@api.example.com/v1"
     assert det_redact.mask("https://wire_user_tok:@api.example.com/v1") == "https://***:@api.example.com/v1"
+    assert det_redact.mask("git+https://wire_git_tok@github.com/o/r.git") == "git+https://***@github.com/o/r.git"
+    assert det_redact.mask("postgres://alice@localhost/app") == "postgres://alice@localhost/app"
+    assert (
+        det_redact.mask("postgres://alice@corp.test:p@ss@word@db.internal:5432/app")
+        == "postgres://alice@corp.test:***@db.internal:5432/app"
+    )
+    assert (
+        det_redact.mask("https://alice@corp.test:p@ss@word@api.example.com/v1")
+        == "https://alice@corp.test:***@api.example.com/v1"
+    )
     for benign in (
         "url=https://example.com,email=alice@example.com",
         "'https://example.com','alice@example.com'",

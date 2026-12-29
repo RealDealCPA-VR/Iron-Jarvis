@@ -818,15 +818,19 @@ def test_c14_wire_ltm_phone_knowledge_chain(
                 assert dev_prefs.get("phone-c14-wire", "device.auto_tools") is None
                 assert dev_prefs.get("phone-c14-wire", "device.approval_mode") is None
 
-                # Positive control: valid phone-allowed device preference succeeds (200) for same device_id.
+                # Positive control: valid phone-allowed device preference succeeds (200)
+                # and is scoped strictly to the authenticated phone's own device_id (C19-C9).
                 r_dev_ok = await pclient.put(
                     "/api/settings/device",
                     json={"values": {"device.approval_mode": "always_ask"}, "device_id": "phone-c14-wire"},
                     headers={"Origin": origin},
                 )
                 assert r_dev_ok.status_code == 200, r_dev_ok.text
-                assert dev_prefs.get("phone-c14-wire", "device.approval_mode") == "always_ask"
-                assert dev_prefs.get("phone-c14-wire", "device.auto_tools") is None
+                scoped_dev = r_dev_ok.json()["device_id"]
+                assert scoped_dev.startswith("phone_"), scoped_dev
+                assert dev_prefs.get(scoped_dev, "device.approval_mode") == "always_ask"
+                assert dev_prefs.get(scoped_dev, "device.auto_tools") is None
+                assert dev_prefs.get("phone-c14-wire", "device.approval_mode") is None
 
                 # GET /settings/access stays 200 and clean (not polluted by PC-only routing/model keys).
                 r_acc = await pclient.get("/api/settings/access")

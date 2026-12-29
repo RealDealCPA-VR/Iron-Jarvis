@@ -44,21 +44,25 @@ DISPLAY_SET = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
 }
 
+_PROBE_NAMES = [*INTERNAL, PROVIDER, PLAIN, "PATH", *DISPLAY_SET]
+
 _PROBE = (
     "import os, json\n"
     "names = {names!r}\n"
-    "print('PROBE<' + json.dumps({{n: os.environ.get(n) for n in names}}) + '>PROBE')\n"
+    "print('PROBE<' + json.dumps([os.environ.get(n) for n in names]) + '>PROBE')\n"
 )
 
 
 def _probe_code() -> str:
-    return _PROBE.format(names=[*INTERNAL, PROVIDER, PLAIN, "PATH", *DISPLAY_SET])
+    return _PROBE.format(names=_PROBE_NAMES)
 
 
 def _read_probe(text: str) -> dict:
     m = re.search(r"PROBE<(.*?)>PROBE", text or "", re.S)
     assert m, f"the child printed no probe: {text!r}"
-    return json.loads(m.group(1))
+    vals = json.loads(m.group(1))
+    assert isinstance(vals, list) and len(vals) == len(_PROBE_NAMES), vals
+    return dict(zip(_PROBE_NAMES, vals))
 
 
 @pytest.fixture()

@@ -492,14 +492,19 @@ def test_installing_the_template_is_one_ordinary_schedule_post(client):
 
 
 @pytest.fixture
-def client(tmp_path) -> TestClient:
+def client(tmp_path):
     """A real daemon whose built-in ``brain`` base holds the fixture notes."""
     brain = Path(tmp_path) / ".ironjarvis" / "brain"
     brain.mkdir(parents=True, exist_ok=True)
     (brain / "alpha.md").write_text("# Alpha\n\nThe original fact.\n", encoding="utf-8")
     (brain / "alpha-copy.md").write_text("# Alpha copy\n\nThe original fact.\n", encoding="utf-8")
     (brain / "old.md").write_text("# Old\n\nOut of date.\n", encoding="utf-8")
-    return TestClient(create_app(str(tmp_path)))
+    app = create_app(str(tmp_path))
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        app.state.platform.engine.dispose()
 
 
 def _daemon_store(client) -> MemoryProposalStore:

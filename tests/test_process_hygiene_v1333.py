@@ -659,7 +659,6 @@ ALLOWED_RAW_SPAWNS: dict[str, str] = {
                     "is never in a Job or the process tree of the daemon (its TOOLS start through core.procs)"),
     "daemon/cli.py": "terminal commands (dev serve, rollback's git probe), not the daemon",
     "daemon/routes/agents.py": "macOS/Linux 'open' launcher: the app it opens must outlive the call",
-    "daemon/routes/documents.py": "macOS/Linux 'open' launcher: the app it opens must outlive the call",
     "daemon/routes/editor.py": "v1.405.0 Open in VS Code/Cursor: the OS URL handler; the editor must outlive the call",
     "tools/builtins.py": "dead ShellTool, shadowed by sandbox/shell_tool (v1.175.0); not Lane P's file",
 }

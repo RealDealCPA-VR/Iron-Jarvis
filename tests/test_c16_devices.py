@@ -775,7 +775,7 @@ def test_c16_c9_phone_refuses_incident_and_worktrees_prune_and_prevents_actor_sp
             r_set = client.put(
                 "/settings/values",
                 headers=_pc_headers(),
-                json={"actor": "desktop", "values": {"chat_folder_rules": False}},
+                json={"actor": "desktop", "values": {"chat_followups": not platform.config.chat_followups}},
             )
             assert r_set.status_code == 200, r_set.text
         from iron_jarvis.core.db import session_scope
@@ -797,7 +797,7 @@ def test_c16_c9_phone_refuses_incident_and_worktrees_prune_and_prevents_actor_sp
         r_pc_set = client.put(
             "/settings/values",
             headers=_pc_headers(),
-            json={"actor": "desktop", "values": {"chat_folder_rules": True}},
+            json={"actor": "desktop", "values": {"chat_followups": not platform.config.chat_followups}},
         )
         assert r_pc_set.status_code == 200, r_pc_set.text
         pc_aid = r_pc_set.json()["action_id"]
