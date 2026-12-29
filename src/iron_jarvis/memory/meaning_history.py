@@ -204,6 +204,7 @@ def live(embedder: Any, *, d: Any = None) -> "tuple[Any, str] | None":
     try:
         if embedder is None:
             return None
+        from .embeddings import _resolve_upstream_place
         from .meaning import KIND_BUILTIN, KIND_OLLAMA, KIND_OPENAI, _stays_local
 
         current = getattr(embedder, "current", None)
@@ -217,16 +218,29 @@ def live(embedder: Any, *, d: Any = None) -> "tuple[Any, str] | None":
             if type(base).__name__ == "OllamaEmbedder"
             else KIND_OPENAI
         )
-        up_place = str(
-            getattr(base, "_upstream_place", None)
-            or getattr(embedder, "_upstream_place", None)
-            or ""
-        ).strip().lower()
+        base_up = _resolve_upstream_place(
+            getattr(base, "_upstream_place", None), where, model
+        )
+        emb_up = (
+            _resolve_upstream_place(
+                getattr(embedder, "_upstream_place", None), where, model
+            )
+            if embedder is not base
+            else None
+        )
+        inner_sw = getattr(embedder, "base", None)
+        sw_up = (
+            _resolve_upstream_place(
+                getattr(inner_sw, "_upstream_place", None), where, model
+            )
+            if inner_sw is not None and inner_sw is not base and inner_sw is not embedder
+            else None
+        )
         if (
             not model
             or model == "mock"
             or not where
-            or up_place == "cloud"
+            or "cloud" in (base_up, emb_up, sw_up)
             or not _stays_local(kind, model, where, d=d)
         ):
             return None

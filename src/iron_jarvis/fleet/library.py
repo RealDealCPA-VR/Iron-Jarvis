@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import os
 import re
 import threading
 import time
@@ -781,6 +782,156 @@ def server_root(base_url: str) -> str:
     return normalize_root(base_url)
 
 
+#: Hard cap on bytes buffered from a single fleet library HTTP response (C21-B11).
+_MAX_LIBRARY_RESPONSE_BYTES = 4 * 1024 * 1024
+_LIBRARY_RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
+
+
+def _library_reserved_loopback_ports() -> frozenset[int]:
+    ports = set(_LIBRARY_RESERVED_LOOPBACK_PORTS)
+    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _library_is_loopback_literal(url: str) -> bool:
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        return True
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _library_address_problem(
+    root: str, *, keyed: bool = False, resolve_dns: bool | None = None
+) -> str:
+    """Validate a fleet library / pull target root against IMDS, link-local,
+    DNS rebinding, reserved control-plane loopback ports, and plaintext keys
+    over non-local HTTP before opening any socket (C21-B11)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    from ..core import http as _http
+    from .anthropic_compat import address_problem
+    from .probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+    if resolve_dns is None:
+        if _library_is_loopback_literal(root):
+            eff_dns = False
+        elif _probe_dns_is_custom_stub():
+            eff_dns = True
+        elif _probe_dns_guard_active():
+            eff_dns = False
+        else:
+            client_mod = str(getattr(_http.client, "__module__", "") or "")
+            eff_dns = client_mod.endswith(".http") or client_mod == "http"
+    else:
+        eff_dns = bool(resolve_dns)
+
+    problem = address_problem(root, keyed=keyed, resolve_dns=eff_dns)
+    if problem:
+        return problem
+    try:
+        parts = urlsplit(str(root or "").strip())
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return "That is not a web address this app can open."
+    if port is not None and port in _library_reserved_loopback_ports():
+        if _library_is_loopback_literal(root):
+            return "That local port is reserved by Iron Jarvis and cannot be used here."
+        if eff_dns and not _probe_dns_guard_active():
+            bare = host.split("%", 1)[0] if ":" in host else host
+            is_lit = False
+            try:
+                ipaddress.ip_address(bare)
+                is_lit = True
+            except ValueError:
+                pass
+            if not is_lit and host:
+                try:
+                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                except OSError:
+                    infos = []
+                for info in infos:
+                    raw_ip = str(info[4][0]).split("%", 1)[0]
+                    try:
+                        ip = ipaddress.ip_address(raw_ip)
+                    except ValueError:
+                        continue
+                    mapped = getattr(ip, "ipv4_mapped", None)
+                    if ip.is_loopback or (mapped is not None and mapped.is_loopback):
+                        return "That local port is reserved by Iron Jarvis and cannot be used here."
+    return ""
+
+
+def _bounded_library_http(
+    client: Any,
+    method: str,
+    url: str,
+    *,
+    headers: "dict[str, str] | None" = None,
+    json_body: Any = None,
+    max_bytes: int = _MAX_LIBRARY_RESPONSE_BYTES,
+) -> Any:
+    """Execute one HTTP request with a hard response-body ceiling so an
+    untrusted/corrupt server cannot exhaust daemon RAM (C21-B11)."""
+    import httpx
+
+    kw: dict[str, Any] = {"headers": headers or {}}
+    if json_body is not None:
+        kw["json"] = json_body
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        try:
+            with stream_fn(method, url, **kw) as resp:
+                hdrs = getattr(resp, "headers", None) or {}
+                declared = str(hdrs.get("content-length", "") if hasattr(hdrs, "get") else "").strip()
+                if declared.isdigit() and int(declared) > max_bytes:
+                    raise httpx.ReadError(f"response exceeded {max_bytes} bytes")
+                buf = bytearray()
+                iter_fn = getattr(resp, "iter_bytes", None) or getattr(resp, "iter_raw", None)
+                if callable(iter_fn):
+                    for chunk in iter_fn():
+                        if len(buf) + len(chunk) > max_bytes:
+                            raise httpx.ReadError(f"response exceeded {max_bytes} bytes")
+                        buf.extend(chunk)
+                    return httpx.Response(
+                        int(getattr(resp, "status_code", 200)),
+                        headers=hdrs,
+                        content=bytes(buf),
+                        request=getattr(resp, "request", None),
+                    )
+        except (AttributeError, NotImplementedError):
+            pass
+    if method.upper() == "GET" and json_body is None and callable(getattr(client, "get", None)):
+        r = client.get(url, headers=headers or {})
+    else:
+        r = client.request(method, url, **kw)
+    raw = getattr(r, "content", None)
+    if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
+        raise httpx.ReadError(f"response exceeded {max_bytes} bytes")
+    return r
+
+
 def installed_on(target: "Target", headers: "dict[str, str] | None" = None) -> tuple[list[dict[str, Any]], str]:
     """``(models, why)``: what an Ollama server has installed (``/api/tags``,
     one bounded GET), each ``{id, size_bytes}``; ``([], why)`` when it did not
@@ -797,11 +948,13 @@ def installed_on(target: "Target", headers: "dict[str, str] | None" = None) -> t
     root = server_root(target.base_url)
     if not root:
         return [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], "its address is not allowed"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=TAGS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}/api/tags", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}/api/tags", headers=headers or {})
         if r.status_code != 200:
             return [], f"it answered {r.status_code}"
         rows = (r.json() or {}).get("models") or []
@@ -1663,11 +1816,13 @@ def loaded_on(target: "Target", headers: "dict[str, str] | None" = None) -> tupl
     root = server_root(target.base_url)
     if not root:
         return [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], "its address is not allowed"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=PS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}/api/ps", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}/api/ps", headers=headers or {})
         if r.status_code != 200:
             return [], f"it answered {r.status_code}"
         rows = (r.json() or {}).get("models") or []
@@ -1712,12 +1867,14 @@ def native_lists(
     root = server_root(target.base_url)
     if not root:
         return [], [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], [], "its address is not allowed"
     path = "/api/v1/models" if target.kind == "lmstudio" else "/models"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=TAGS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}{path}", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}{path}", headers=headers or {})
         if r.status_code != 200:
             return [], [], f"it answered {r.status_code}"
         payload = r.json()
@@ -1811,11 +1968,17 @@ def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[st
     root = server_root(target.base_url)
     if not root:
         raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why="it has no address"), status=502)
+    hdrs = auth_headers(d, target)
+    problem = _library_address_problem(root, keyed=bool(hdrs))
+    if problem:
+        raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why=problem), status=502)
     try:
         from ..core import http as _http
 
         with _http.client(timeout=timeout, follow_redirects=False, trust_env=False) as c:
-            r = c.request(method, f"{root}{path}", json=body, headers=auth_headers(d, target))
+            r = _bounded_library_http(
+                c, method, f"{root}{path}", headers=hdrs, json_body=body
+            )
     except Exception:  # noqa: BLE001
         raise LibraryProblem(
             NOT_ANSWERING_WORDS.format(server=target.label, why="it could not be reached"), status=502
@@ -1831,7 +1994,18 @@ def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[st
         err = data.get("error")
         if isinstance(err, dict):  # LM Studio: {"error": {"message": ...}}
             err = err.get("message") or err.get("type")
-        said = server_words(err or f"it answered {r.status_code}")
+        said = server_words(err or f"it answered {r.status_code}", resp=r)
+        # Defense-in-depth if a minimal response double lacked .request: scrub
+        # any credential header values that were sent on this call.
+        for hk, hv in (hdrs or {}).items():
+            if hk.lower() in ("authorization", "x-api-key", "api-key") and hv:
+                raw_v = str(hv).strip()
+                if len(raw_v) >= 6:
+                    said = said.replace(raw_v, "[redacted]")
+                if " " in raw_v:
+                    tok = raw_v.split(" ", 1)[1].strip()
+                    if len(tok) >= 6:
+                        said = said.replace(tok, "[redacted]")
         raise LibraryProblem(f"{target.label} did not do it. It said: {said}", status=502)
     return data
 

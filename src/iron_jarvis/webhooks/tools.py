@@ -284,13 +284,16 @@ class WebhookAddTool(Tool):
 
                 return {"ok": True, **summarize_fires(fired)}
 
-            await asyncio.to_thread(
-                self.platform.inbound_webhooks.register,
-                slug,
-                handler,
-                secret=secret,
-                secret_name=secret_name,
-            )
+            try:
+                await asyncio.to_thread(
+                    self.platform.inbound_webhooks.register,
+                    slug,
+                    handler,
+                    secret=secret,
+                    secret_name=secret_name,
+                )
+            except ValueError as exc:
+                return ToolResult(ok=False, error=str(exc))
 
         data: dict[str, Any] = {"slug": slug, "direction": direction}
         card = _created_card(slug, direction)

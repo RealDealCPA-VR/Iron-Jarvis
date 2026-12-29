@@ -43,6 +43,67 @@ _WALL_CHUNK_CHARS = 3500
 _WALL_CHUNK_STEP = 3300
 
 
+def _wall_allows_ltm_slug(
+    wall: Any, turn: Any, cmap: Any, *tokens: str
+) -> bool:
+    """Case-insensitive, unslugified Client Wall check for LTM connector names,
+    file paths/stems, and titles (C21-B4). Mirrors ``memory/fabric._slug_allowed``
+    so lowercase/hyphenated names like ``acme-corp-retainer.md`` or
+    ``acme-corp-vault`` cannot bypass ``wall.may_tell``'s case-sensitive prose
+    matcher. Fails closed on error."""
+    import re as _re
+
+    for raw in tokens:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        candidates: list[str] = [text]
+        for seg in _re.split(r"[/\\]+", text):
+            seg = seg.strip()
+            if not seg:
+                continue
+            candidates.append(seg)
+            stem = Path(seg).stem
+            if stem and stem != seg:
+                candidates.append(stem)
+        seen: set[str] = set()
+        for cand in candidates:
+            spaced = " ".join(_re.sub(r"[-_./\\]+", " ", cand).split())
+            if not spaced or spaced in seen:
+                continue
+            seen.add(spaced)
+            try:
+                found = wall.names_in(cmap, spaced)
+            except Exception:  # noqa: BLE001 — fail closed
+                return False
+            if found is None:
+                return False
+            if not found:
+                continue
+            if (
+                not getattr(turn, "ok", True)
+                or getattr(turn, "outside", False)
+                or getattr(turn, "spans", False)
+            ):
+                return False
+            owner = getattr(turn, "owner", None)
+            if owner is not None:
+                if not (found <= {owner}):
+                    return False
+                continue
+            named = set(getattr(turn, "named", ()) or ())
+            confirmed = {
+                str(o)[len("client:") :]
+                for o in found
+                if str(o).startswith("client:")
+            }
+            if confirmed and not (confirmed <= named):
+                return False
+            if any(not str(o).startswith("client:") for o in found):
+                return False
+    return True
+
+
 def _may_tell_chunked(
     wall: Any,
     turn: Any,
@@ -137,6 +198,17 @@ def _wall_filter_ltm_hits(
         snippet = str(h.get("snippet") or "")
         extra = str(h.get("content") or "")
 
+        if not _wall_allows_ltm_slug(
+            wall,
+            turn,
+            cmap,
+            str(hit_src or ""),
+            str(getattr(conn, "name", "") or ""),
+            ref,
+            str(h.get("path") or ""),
+            title,
+        ):
+            continue
         if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir, title=title, files=files):
             continue
         if not _may_tell_chunked(
@@ -204,6 +276,15 @@ def _wall_check_ltm_append(
     note_path = str(Path(conn_dir) / f"{slugify(title)}.md") if (conn_dir and title) else ""
     note_folder = wall.parent_folder(note_path) if note_path else conn_dir
     files = [note_path] if note_path else []
+    if not _wall_allows_ltm_slug(
+        wall,
+        turn,
+        cmap,
+        str(getattr(conn, "name", "") or ""),
+        title,
+        slugify(title) if title else "",
+    ):
+        return False, "That note belongs to a client and cannot be written here."
     if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir, title=title, files=files):
         return False, "That memory base belongs to a client and cannot be written here."
     if not wall.may_tell(turn, cmap, folder=note_folder, title=title, files=files):

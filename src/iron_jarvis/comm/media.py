@@ -737,7 +737,26 @@ async def send_to_phone(
         owner_screen = client_wall.on_owner_screen()
 
         def _pick_phone_files() -> Any:
-            if engine is None or owner_screen:
+            if owner_screen:
+                return reply_files.pick(raw, where_ok, reply_files.PHONE_CAPS)
+            strict = bool(
+                (not getattr(cur_turn, "ok", True))
+                or getattr(cur_turn, "outside", False)
+                or getattr(cur_turn, "spans", False)
+                or getattr(cur_turn, "owner", None) is not None
+            )
+            if engine is None:
+                if strict:
+                    # C21-B5: fail closed when a strict TurnWall is active
+                    # without a DB engine.
+                    return reply_files.pick(
+                        raw,
+                        where_ok,
+                        reply_files.PHONE_CAPS,
+                        engine=None,
+                        wall_turn=TurnWall(ok=False),
+                        wall_map=client_store.EMPTY_MAP,
+                    )
                 return reply_files.pick(raw, where_ok, reply_files.PHONE_CAPS)
             try:
                 cmap = client_store.load_wall_map(engine)
@@ -767,7 +786,9 @@ async def send_to_phone(
         # 10-c review 6: each file that stays is said once (the same file
         # refused twice, or refused and also picked, is one file).
         left = reply_files.distinct_left(left_out + list(picked.left), {reply_files.file_key(p) for p in files})
-        lo = bool(local_only)
+        from ..providers.egress import local_only_now
+
+        lo = bool(local_only) or local_only_now()
         if not lo and (thread_id or session_id):
             lo = bool(await asyncio.to_thread(files_back.work_is_local_only, engine, thread_id, session_id))
         where_all = " and ".join(files_back.destination_words(notifier.get(n), n) for n in names)

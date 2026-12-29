@@ -533,7 +533,12 @@ def register(app: FastAPI, d) -> None:
         protected root (400 / 403 otherwise). Says nothing about whether it
         exists or what it is: the callers decide that."""
         from ...core.fs_policy import is_protected_path
+        from ...tools.base import _network_spelling
 
+        if _network_spelling(raw):
+            raise HTTPException(
+                status_code=403, detail="network or device paths are not allowed"
+            )
         p = Path((raw or "").strip())
         if not raw or not p.is_absolute():
             raise HTTPException(status_code=400, detail="an absolute path is required")
@@ -584,7 +589,10 @@ def register(app: FastAPI, d) -> None:
         if suffix in (".xlsx", ".xlsm"):
             from openpyxl import load_workbook
 
+            from ...documents.readers import _check_ooxml_unpacked_size
+
             try:
+                _check_ooxml_unpacked_size(p, p.name)
                 wb = load_workbook(str(p), data_only=True, read_only=True)
                 names = list(wb.sheetnames)
                 ws = wb[sheet] if sheet and sheet in names else wb.active
@@ -672,6 +680,14 @@ def register(app: FastAPI, d) -> None:
             # lists, real tables) rendered by the client on a white page in a
             # SANDBOXED frame — extracted text loses exactly the formatting the
             # user is reviewing. Degrades to structured markdown, then text.
+            from ...documents.readers import _check_ooxml_unpacked_size
+
+            try:
+                _check_ooxml_unpacked_size(p, p.name)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail=plain_failure("That file could not be read.", exc)
+                )
             try:
                 import mammoth
 

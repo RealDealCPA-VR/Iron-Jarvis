@@ -117,9 +117,27 @@ def _pick_with_client_wall(
 
     engine = getattr(platform, "engine", None)
     is_owner_screen = client_wall.on_owner_screen() if owner_screen is None else bool(owner_screen)
-    if engine is None or is_owner_screen:
+    if is_owner_screen:
         return pick(paths, folders, PHONE_CAPS)
     cur_turn = client_wall.current() if wall_turn is None else wall_turn
+    strict = bool(
+        (not getattr(cur_turn, "ok", True))
+        or getattr(cur_turn, "outside", False)
+        or getattr(cur_turn, "spans", False)
+        or getattr(cur_turn, "owner", None) is not None
+    )
+    if engine is None:
+        if strict:
+            # C21-B5: fail closed when a strict TurnWall is active with no DB engine.
+            return pick(
+                paths,
+                folders,
+                PHONE_CAPS,
+                engine=None,
+                wall_turn=TurnWall(ok=False),
+                wall_map=client_store.EMPTY_MAP,
+            )
+        return pick(paths, folders, PHONE_CAPS)
     try:
         cmap = client_store.load_wall_map(engine)
         if not isinstance(cmap, client_store.ClientMap):
@@ -147,11 +165,13 @@ def card_words(
 ) -> str:
     """What the card on the PC asks: the file, its size and the destination,
     and that the chat is Local only when it is. BLOCKING (a stat, a row)."""
+    from ..providers.egress import local_only_now
     from .media import destination_named, file_words
 
     raw_path = args.get("path")
     p = resolve_path(raw_path, ctx)
     can_stat, _why = _path_allowed_to_stat(raw_path, p)
+    wall_refused = False
     if can_stat and p is not None:
         picked = _pick_with_client_wall(
             platform,
@@ -162,10 +182,11 @@ def card_words(
         )
         if not picked.files:
             can_stat = False
+            wall_refused = True
     what = (
         file_words(str(p))
         if can_stat and p is not None and p.is_file()
-        else (p.name if p is not None and p.name else "a file")
+        else ("a file" if wall_refused else (p.name if p is not None and p.name else "a file"))
     )
     notifier = getattr(platform, "notifier", None)
     where = "your phone"
@@ -175,7 +196,7 @@ def card_words(
             ch = notifier.get(name)
             where = str(getattr(ch, "display_name", "") or "") or name
     words = f"Send {what} to {where}"
-    if _thread_local_only(platform, str(getattr(ctx, "thread_id", "") or "")):
+    if _thread_local_only(platform, str(getattr(ctx, "thread_id", "") or "")) or local_only_now():
         words += ". This chat is Local only"
     return words
 

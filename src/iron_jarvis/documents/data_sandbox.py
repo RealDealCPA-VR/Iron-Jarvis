@@ -3453,6 +3453,7 @@ def _sandbox_wall_preflight(
     })
     _MAX_WALL_DEPTH = 6
     _MAX_WALL_DIRS = 2000
+    _MAX_WALL_FILES = 10000
     _is_path_junction = getattr(os.path, "isjunction", None)
 
     def _entry_is_link(ent: Any) -> bool:
@@ -3465,8 +3466,16 @@ def _sandbox_wall_preflight(
             return bool(_is_path_junction(ent.path))
         return False
 
+    def _file_name_wall_ok(file_path: Path) -> bool:
+        if not wall.may_tell(
+            turn, cmap, folder=str(file_path.parent), title=file_path.stem, files=[str(file_path)]
+        ):
+            return False
+        return _sandbox_wall_slug_ok(wall, turn, cmap, file_path.stem, file_path.name)
+
     queue: deque[tuple[Path, int]] = deque([(ws_real, 0)])
     visited = 0
+    visited_files = 0
     while queue:
         cur, depth = queue.popleft()
         if depth >= _MAX_WALL_DEPTH:
@@ -3503,6 +3512,8 @@ def _sandbox_wall_preflight(
                 if (
                     not wall.may_tell(turn, cmap, folder=str(resolved_ep), title=resolved_ep.name)
                     or not wall.may_tell(turn, cmap, folder=str(resolved_ep / "probe"), title="probe")
+                    or not _file_name_wall_ok(ep)
+                    or not _file_name_wall_ok(resolved_ep)
                 ):
                     return (
                         False,
@@ -3517,6 +3528,26 @@ def _sandbox_wall_preflight(
                         extra_deny.append(str(resolved_ep))
                 continue
             if not is_dir:
+                # C21-B8: check non-directory files in shared workspaces so
+                # client-named files (e.g. Acme_Corp_balances.csv) are walled
+                # off in deny_roots rather than silently readable.
+                visited_files += 1
+                if visited_files > _MAX_WALL_FILES:
+                    extra_deny.append(str(ep))
+                    for rem_entry in entries[entry_idx + 1:]:
+                        extra_deny.append(str(Path(rem_entry.path)))
+                    while queue:
+                        rem_cur, _ = queue.popleft()
+                        extra_deny.append(str(rem_cur))
+                    break
+                if not _file_name_wall_ok(ep):
+                    extra_deny.append(str(ep))
+                    try:
+                        resolved_file = os.path.realpath(os.path.abspath(str(ep)))
+                        if resolved_file != str(ep):
+                            extra_deny.append(resolved_file)
+                    except OSError:
+                        pass
                 continue
             if name.startswith(".") or name in _SKIP_WALL_DIRS:
                 extra_deny.append(str(ep))
@@ -3557,6 +3588,146 @@ def _sandbox_wall_preflight(
             break
 
     return True, extra_deny, "", turn, cmap
+
+
+def _sandbox_wall_slug_ok(
+    wall: Any, turn: Any, cmap: Any, *tokens: str
+) -> bool:
+    """Case-insensitive, unslugified Client Wall check for file stems and
+    relative paths inside shared workspaces and sandbox outputs (C21-B8)."""
+    import re as _re
+
+    for raw in tokens:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        candidates: list[str] = [text]
+        for seg in _re.split(r"[/\\]+", text):
+            seg = seg.strip()
+            if not seg:
+                continue
+            candidates.append(seg)
+            stem = Path(seg).stem
+            if stem and stem != seg:
+                candidates.append(stem)
+        seen: set[str] = set()
+        for cand in candidates:
+            spaced = " ".join(_re.sub(r"[-_./\\]+", " ", cand).split())
+            if not spaced or spaced in seen:
+                continue
+            seen.add(spaced)
+            try:
+                found = wall.names_in(cmap, spaced)
+            except Exception:  # noqa: BLE001 — fail closed
+                return False
+            if found is None:
+                return False
+            if not found:
+                continue
+            if (
+                not getattr(turn, "ok", True)
+                or getattr(turn, "outside", False)
+                or getattr(turn, "spans", False)
+            ):
+                return False
+            owner = getattr(turn, "owner", None)
+            if owner is not None:
+                if not (found <= {owner}):
+                    return False
+                continue
+            named = set(getattr(turn, "named", ()) or ())
+            confirmed = {
+                str(o)[len("client:") :]
+                for o in found
+                if str(o).startswith("client:")
+            }
+            if confirmed and not (confirmed <= named):
+                return False
+            if any(not str(o).startswith("client:") for o in found):
+                return False
+    return True
+
+
+_WALL_OUTPUT_MAX_BYTES = 20 * 1024 * 1024
+_WALL_DOC_SUFFIXES = frozenset({
+    ".xlsx", ".xlsm", ".xls", ".docx", ".pptx", ".pdf", ".odt", ".rtf",
+})
+
+
+def _sandbox_wall_check_output_files(
+    output_dir: Path,
+    changed_rels: list[str],
+    created_rels: set[str],
+    ws_real: Path,
+    turn: Any,
+    cmap: Any,
+) -> bool:
+    """C21-B8: Scan every newly created or modified output file (filename +
+    extracted text) against the active Client Wall. On any violation, delete
+    newly created files and return False (fail closed on unreadable, oversized,
+    or opaque binary files)."""
+    if not changed_rels or turn is None or cmap is None:
+        return True
+    try:
+        from ..workmap.clients import wall
+        from . import readers
+
+        for rel in changed_rels:
+            out_path = output_dir / rel
+            if not out_path.is_file():
+                continue
+            if not wall.may_tell(
+                turn, cmap, folder="", title=out_path.stem, files=[str(out_path)]
+            ) or not _sandbox_wall_slug_ok(wall, turn, cmap, rel, out_path.stem, out_path.name):
+                _cleanup_leaking_outputs(output_dir, created_rels)
+                return False
+            try:
+                size = out_path.stat().st_size
+            except OSError:
+                _cleanup_leaking_outputs(output_dir, created_rels)
+                return False
+            if size > _WALL_OUTPUT_MAX_BYTES:
+                _cleanup_leaking_outputs(output_dir, created_rels)
+                return False
+            suffix = out_path.suffix.lower()
+            extracted = ""
+            if suffix in _WALL_DOC_SUFFIXES:
+                try:
+                    extracted = readers.extract_text(out_path)
+                except Exception:  # noqa: BLE001 — fail closed on unreadable document
+                    _cleanup_leaking_outputs(output_dir, created_rels)
+                    return False
+            else:
+                try:
+                    raw_bytes = out_path.read_bytes()
+                except OSError:
+                    _cleanup_leaking_outputs(output_dir, created_rels)
+                    return False
+                if b"\x00" in raw_bytes:
+                    # Opaque binary output whose text cannot be inspected under
+                    # an active Client Wall fails closed.
+                    _cleanup_leaking_outputs(output_dir, created_rels)
+                    return False
+                extracted = raw_bytes.decode("utf-8", errors="replace")
+            if extracted and not _sandbox_wall_check_output(
+                extracted, ws_real, turn, cmap
+            ):
+                _cleanup_leaking_outputs(output_dir, created_rels)
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        _cleanup_leaking_outputs(output_dir, created_rels)
+        return False
+
+
+def _cleanup_leaking_outputs(output_dir: Path, created_rels: set[str]) -> None:
+    for rel in created_rels:
+        p = output_dir / rel
+        try:
+            if p.is_file() or p.is_symlink():
+                p.unlink()
+        except OSError:
+            pass
 
 
 def _sandbox_wall_check_output(
@@ -3781,6 +3952,13 @@ async def run_data_script(
     stdout = _cap_text(redact_mask(raw_stdout), MAX_STDOUT_CHARS, "stdout")
     stderr = _cap_text(redact_mask(raw_stderr), MAX_STDERR_CHARS, "stderr")
 
+    after_snap = await asyncio.to_thread(_snapshot_dir, output_dir)
+    created_rels = {rel for rel in after_snap if rel not in before_snap}
+    changed_rels = sorted(
+        rel for rel, meta in after_snap.items()
+        if rel not in before_snap or before_snap[rel] != meta
+    )
+
     if wall_turn is not None and wall_cmap is not None:
         out_ok = await asyncio.to_thread(
             _sandbox_wall_check_output,
@@ -3790,6 +3968,7 @@ async def run_data_script(
             wall_cmap,
         )
         if not out_ok:
+            await asyncio.to_thread(_cleanup_leaking_outputs, output_dir, created_rels)
             return DataSandboxResult(
                 ok=False,
                 stdout="",
@@ -3798,6 +3977,25 @@ async def run_data_script(
                 timed_out=False,
                 output_dir=str(output_dir),
                 error="Data script output referenced another client and was withheld.",
+            )
+        files_ok = await asyncio.to_thread(
+            _sandbox_wall_check_output_files,
+            output_dir,
+            changed_rels,
+            created_rels,
+            ws_real,
+            wall_turn,
+            wall_cmap,
+        )
+        if not files_ok:
+            return DataSandboxResult(
+                ok=False,
+                stdout="",
+                stderr="",
+                returncode=-1,
+                timed_out=False,
+                output_dir=str(output_dir),
+                error="Data script output file referenced another client and was withheld.",
             )
 
     if proc_res.timed_out:
@@ -3810,13 +4008,6 @@ async def run_data_script(
             output_dir=str(output_dir),
             error=f"data script timed out after {timeout} s and was stopped",
         )
-
-    after_snap = await asyncio.to_thread(_snapshot_dir, output_dir)
-    created_rels = {rel for rel in after_snap if rel not in before_snap}
-    changed_rels = sorted(
-        rel for rel, meta in after_snap.items()
-        if rel not in before_snap or before_snap[rel] != meta
-    )
 
     if proc_res.returncode != 0:
         err_line = next((ln.strip() for ln in reversed(stderr.splitlines()) if ln.strip()), "")

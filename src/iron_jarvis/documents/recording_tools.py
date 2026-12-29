@@ -594,10 +594,10 @@ class TranscribeRecordingTool(Tool):
         if found is None:
             return ToolResult(ok=False, error=problem)
         path = found
-        from ..providers.egress import current_scope
+        from ..providers.egress import local_only_now
 
         env = self._env(ctx)
-        local_only = current_scope().on
+        local_only = local_only_now()
         # 33-c: a run (a rule's, say, for a recording dropped in its folder)
         # draws no card either: it is answered as the phone is.
         run = in_a_run(ctx)

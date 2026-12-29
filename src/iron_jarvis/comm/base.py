@@ -708,6 +708,45 @@ _MAX_FILE_REDIRECTS = 5
 _FILE_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
+_COMM_METADATA_HOSTS = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+
+
+def _comm_is_noncanonical_ipv4(host: str) -> bool:
+    """True for hex, octal, short-form dotted, or integer IPv4 spellings
+    (e.g. ``0xa9fea9fe``, ``0177.0.0.1``, ``2130706433``) (C21-B15)."""
+    import re as _re
+
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if _re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
 def _validate_comm_download_url(
     target: str,
     *,
@@ -717,10 +756,11 @@ def _validate_comm_download_url(
     resolve_dns: bool,
 ) -> tuple[str, str, int | None]:
     """Validate a comm file-download URL (and any redirect hop) against SSRF,
-    scheme downgrade, and host-allowlist bypasses (C8-B9). Never includes
-    *target* in the raised :class:`FileNotTaken` message."""
+    scheme downgrade, non-canonical IPv4 literals, and host/path-allowlist
+    bypasses (C8-B9, C21-B15). Never includes *target* in the raised
+    :class:`FileNotTaken` message."""
     import ipaddress
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
 
     from ..providers.egress import private_host
     from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
@@ -739,10 +779,43 @@ def _validate_comm_download_url(
     if not host:
         raise FileNotTaken("the service sent a download address with no host")
 
-    # Telegram file downloads must stay on Telegram's API host (never redirect
-    # a URL carrying the bot token to another host).
-    if is_redirect and initial_host == "api.telegram.org" and host != "api.telegram.org":
-        raise FileNotTaken("Telegram tried to redirect the download to another host")
+    # C21-B15: unconditionally reject non-canonical IPv4 spellings and cloud
+    # metadata hostnames even when resolve_dns=False.
+    if (
+        host in _COMM_METADATA_HOSTS
+        or host == "ipv6-literal.net"
+        or host.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+        or _comm_is_noncanonical_ipv4(host)
+    ):
+        raise FileNotTaken("the service sent an unsafe download address")
+
+    # Telegram file downloads must stay on Telegram's API host AND stay within
+    # /file/bot<token>/... without traversal segments, backslashes, or query/fragment
+    # (C8-B9, C21-B15).
+    if initial_host == "api.telegram.org":
+        if is_redirect and host != "api.telegram.org":
+            raise FileNotTaken("Telegram tried to redirect the download to another host")
+        raw_path = parts.path or ""
+        decoded_path = unquote(raw_path)
+        segs = [s for s in decoded_path.split("/") if s]
+        if (
+            "\\" in target
+            or "\\" in decoded_path
+            or parts.query
+            or parts.fragment
+            or not raw_path.startswith("/file/bot")
+            or not decoded_path.startswith("/file/bot")
+            or any(s in (".", "..") for s in segs)
+            or len(segs) < 3
+        ):
+            raise FileNotTaken("Telegram sent an unsafe file download address")
 
     if resolve_dns:
         try:

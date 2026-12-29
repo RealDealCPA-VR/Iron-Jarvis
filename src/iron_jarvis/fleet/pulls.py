@@ -495,6 +495,11 @@ class PullManager:
         last_pct = -1
         success = False
         try:
+            from .library import _library_address_problem
+
+            problem = _library_address_problem(root, keyed=bool(headers))
+            if problem:
+                raise _Failed(problem)
             timeout = httpx.Timeout(connect=CONNECT_S, read=READ_STALL_S, write=30.0, pool=CONNECT_S)
             with _http.client(timeout=timeout, follow_redirects=False, trust_env=False) as c:
                 body = {"model": model, "name": model, "stream": True}

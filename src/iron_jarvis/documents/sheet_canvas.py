@@ -292,6 +292,9 @@ def too_big(path: "str | Path") -> str:
             declared_total = 0
             cell_flags: list[tuple[zipfile.ZipInfo, bool]] = []
             for info in infos:
+                ctype = getattr(info, "compress_type", zipfile.ZIP_DEFLATED)
+                if ctype not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    return TOO_BIG
                 low = _norm_zip_name(info.filename)
                 is_cell_part = (
                     (low.startswith("xl/worksheets/") and not low.startswith("xl/worksheets/_rels/"))
@@ -359,9 +362,73 @@ def _pick(wb: Any, sheet: "str | None") -> Any:
     return wb[names[0]] if names else None
 
 
+def _formulas_from_archive(
+    wb: Any, ws: Any, c1: int, r1: int, c2: int, r2: int
+) -> "dict[str, str]":
+    """Extract cell formulas within ``(c1, r1, c2, r2)`` directly from the
+    already-open read-only workbook archive in a single bounded streaming XML
+    pass, avoiding a second ``openpyxl.load_workbook(data_only=False)`` open
+    when the workbook is marked too big (C21-B10)."""
+    archive = getattr(wb, "_archive", None)
+    ws_path = getattr(ws, "_worksheet_path", None)
+    if archive is None or not ws_path:
+        return {}
+    from lxml import etree
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    out: dict[str, str] = {}
+    member = str(ws_path).lstrip("/")
+    try:
+        info = archive.getinfo(member)
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            return {}
+        with archive.open(info, "r") as stream:
+            cur_row = 0
+            for _ev, elem in etree.iterparse(
+                stream,
+                events=("end",),
+                resolve_entities=False,
+                no_network=True,
+                huge_tree=False,
+            ):
+                tag = elem.tag.rsplit("}", 1)[-1] if isinstance(elem.tag, str) else ""
+                if tag == "row":
+                    r_attr = elem.get("r")
+                    if r_attr and r_attr.isdigit():
+                        cur_row = int(r_attr)
+                    else:
+                        cur_row += 1
+                    elem.clear()
+                    if cur_row > r2:
+                        break
+                elif tag == "c":
+                    coord = elem.get("r") or ""
+                    if coord:
+                        try:
+                            row_i, col_i = coordinate_to_tuple(coord)
+                        except Exception:  # noqa: BLE001
+                            row_i, col_i = 0, 0
+                        if r1 <= row_i <= r2 and c1 <= col_i <= c2:
+                            for child in elem:
+                                ctag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+                                if ctag == "f":
+                                    ftext = (child.text or "").strip()
+                                    if ftext:
+                                        val = ftext if ftext.startswith("=") else f"={ftext}"
+                                        out[coord.upper()] = val[:FORMULA_MAX_CHARS]
+                                    break
+                        elif row_i > r2:
+                            elem.clear()
+                            break
+                    elem.clear()
+    except Exception:  # noqa: BLE001 — fall back to empty formulas on unreadable XML
+        return {}
+    return out
+
+
 def _light_read(
     p: Path, sheet: "str | None", box: "tuple[int, int, int, int] | None", *, work_out: bool,
-    strict: bool = False,
+    strict: bool = False, skip_formula_reopen: bool = False,
 ) -> "dict[str, Any] | None":
     """One worksheet of *p* read in the reader's read-only mode, only the
     cells of *box* (``(first column, first row, last column, last row)``;
@@ -372,6 +439,7 @@ def _light_read(
     has no cells). None when *strict* and *sheet* is not a worksheet of it."""
     from openpyxl import load_workbook
 
+    formulas: dict[str, str] = {}
     values = load_workbook(str(p), read_only=True, data_only=True)
     try:
         sheets = [ws.title for ws in values.worksheets]
@@ -395,13 +463,16 @@ def _light_read(
             rows.append(r + [None] * (width - len(r)))
         while len(rows) < r2 - r1 + 1:
             rows.append([None] * width)
+        if skip_formula_reopen:
+            formulas = _formulas_from_archive(values, ws, c1, r1, c2, r2)
     finally:
         values.close()
-    texts = load_workbook(str(p), read_only=True, data_only=False)
-    try:
-        formulas = _formulas(texts[title], c1, r1, c2, r2)
-    finally:
-        texts.close()
+    if not skip_formula_reopen:
+        texts = load_workbook(str(p), read_only=True, data_only=False)
+        try:
+            formulas = _formulas(texts[title], c1, r1, c2, r2)
+        finally:
+            texts.close()
     if work_out and formulas:
         from openpyxl.utils import get_column_letter
 
@@ -435,12 +506,15 @@ def sheet_view(path: "str | Path", sheet: "str | None" = None) -> "dict[str, Any
     words and is never loaded whole here."""
     from openpyxl.utils import get_column_letter
 
+    from .readers import _check_ooxml_unpacked_size
+
     p = Path(str(path))
     if not is_sheet_file(p):
         raise ValueError(f"the sheet canvas opens .xlsx and .xlsm workbooks, not {p.suffix or p.name}")
+    _check_ooxml_unpacked_size(p, p.name)
     sha = file_sha256(p)
     big = too_big(p)
-    got = _light_read(p, sheet, None, work_out=not big)
+    got = _light_read(p, sheet, None, work_out=not big, skip_formula_reopen=bool(big))
     if got is None:  # only a strict read answers None
         raise ValueError("that sheet is not in this workbook")
     cols, rows_n = got["box"][2], got["box"][3]
@@ -481,14 +555,21 @@ def selected_cells(path: "str | Path", sheet: str, rng: str,
     *cap* cells are shown (the text says how many more)."""
     from openpyxl.utils import get_column_letter
 
+    from .readers import _check_ooxml_unpacked_size
+
     p = Path(str(path))
+    _check_ooxml_unpacked_size(p, p.name)
     sha = file_sha256(p)
     rng = norm_range(rng)
     c1, r1, c2, r2 = bounds(rng)
     cols = c2 - c1 + 1
     last = min(r2, r1 + max(1, cap // max(1, cols)) - 1) if cols <= cap else r1
     c_last = min(c2, c1 + cap - 1)
-    got = _light_read(p, sheet or None, (c1, r1, c_last, last), work_out=not too_big(p), strict=True)
+    big = too_big(p)
+    got = _light_read(
+        p, sheet or None, (c1, r1, c_last, last),
+        work_out=not big, strict=True, skip_formula_reopen=bool(big),
+    )
     if got is None:
         return "", "", rng, sha
     title, formulas, rows = got["sheet"], got["formulas"], got["rows"]

@@ -286,11 +286,39 @@ async def transcribe_clip(
             ),
         )
     label, url, key = backend
+    from ...providers import egress as _egress
+
+    # C21-B12: honor ambient local_only_scope (both on and unread) at every gate.
+    local_only = bool(local_only) or _egress.local_only_now()
     override = (getattr(d.platform.config, "voice_transcribe_model", "") or "").strip()
     if local_only:
         # LOCAL ONLY (v1.502.0, north-star 2.12; C6-B14): the chat's words never
         # leave this network unasked, and dictation IS the chat's words.
         _refuse_off_network(label, url, platform=d.platform, model=override)
+
+    # C21-B12: validate transcription endpoint against IMDS, link-local,
+    # DNS-rebinding, reserved loopback control ports, and plaintext keys over
+    # non-local HTTP BEFORE opening any socket or attaching Bearer auth.
+    from ...fleet.library import _library_address_problem
+
+    def _voice_url_problem(target_url: str, *, keyed: bool) -> str:
+        import httpx as _httpx
+
+        from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+        if _probe_dns_is_custom_stub():
+            resolve = True
+        elif _probe_dns_guard_active() or not str(
+            getattr(_httpx.AsyncClient, "__module__", "") or ""
+        ).startswith("httpx"):
+            resolve = False
+        else:
+            resolve = None
+        return _library_address_problem(target_url, keyed=keyed, resolve_dns=resolve)
+
+    addr_problem = await asyncio.to_thread(_voice_url_problem, url, keyed=bool(key))
+    if addr_problem:
+        raise HTTPException(status_code=400, detail=addr_problem)
     import base64
 
     if data is None:
@@ -330,14 +358,58 @@ async def transcribe_clip(
     #    or any server that names its model differently, only ever 404'd).
     last_err = "transcription failed"
     from ...core import http as _http  # v1.332.0: the shared TLS context
-    from ...providers import egress as _egress
 
     # C7-B1: disable ambient proxy env vars for Local-only dictation and for
     # any on-network speech server so audio & auth keys never leak to HTTP_PROXY.
     no_proxy = bool(local_only or _egress.local_only_now() or _egress.private_host(url))
-    client_kw: dict[str, Any] = {"timeout": 60.0}
+    client_kw: dict[str, Any] = {"timeout": 60.0, "follow_redirects": False}
     if no_proxy:
         client_kw["trust_env"] = False
+    _VOICE_MAX_RESP_BYTES = 4 * 1024 * 1024
+
+    async def _bounded_voice_request(
+        client: Any, method: str, target_url: str, **req_kw: Any
+    ) -> Any:
+        stream_fn = getattr(client, "stream", None)
+        if callable(stream_fn):
+            try:
+                async with stream_fn(method, target_url, **req_kw) as r:
+                    hdrs = getattr(r, "headers", None) or {}
+                    declared = str(
+                        hdrs.get("content-length", "") if hasattr(hdrs, "get") else ""
+                    ).strip()
+                    if declared.isdigit() and int(declared) > _VOICE_MAX_RESP_BYTES:
+                        raise httpx.ReadError(
+                            f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
+                        )
+                    buf = bytearray()
+                    aiter = getattr(r, "aiter_bytes", None) or getattr(r, "aiter_raw", None)
+                    if callable(aiter):
+                        async for chunk in aiter():
+                            if len(buf) + len(chunk) > _VOICE_MAX_RESP_BYTES:
+                                raise httpx.ReadError(
+                                    f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
+                                )
+                            buf.extend(chunk)
+                        return httpx.Response(
+                            int(getattr(r, "status_code", 200)),
+                            headers=hdrs,
+                            content=bytes(buf),
+                            request=getattr(r, "request", None),
+                        )
+            except (AttributeError, NotImplementedError):
+                pass
+        if method.upper() == "GET":
+            r = await client.get(target_url, **req_kw)
+        else:
+            r = await client.post(target_url, **req_kw)
+        raw = getattr(r, "content", None)
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > _VOICE_MAX_RESP_BYTES:
+            raise httpx.ReadError(
+                f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
+            )
+        return r
+
     async with _http.async_client(**client_kw) as client:
         if override:
             models = [override]
@@ -347,13 +419,19 @@ async def transcribe_clip(
             discovered: list[str] = []
             try:
                 models_url = url.rsplit("/audio/transcriptions", 1)[0] + "/models"
-                mr = await client.get(models_url, headers=headers, timeout=8.0)
-                if mr.status_code == 200:
-                    for m in mr.json().get("data") or []:
-                        mid = str(m.get("id") or "")
-                        low = mid.lower()
-                        if mid and ("whisper" in low or "transcrib" in low):
-                            discovered.append(mid)
+                models_problem = await asyncio.to_thread(
+                    _voice_url_problem, models_url, keyed=bool(key)
+                )
+                if not models_problem:
+                    mr = await _bounded_voice_request(
+                        client, "GET", models_url, headers=headers, timeout=8.0
+                    )
+                    if mr.status_code == 200:
+                        for m in mr.json().get("data") or []:
+                            mid = str(m.get("id") or "")
+                            low = mid.lower()
+                            if mid and ("whisper" in low or "transcrib" in low):
+                                discovered.append(mid)
             except Exception:  # noqa: BLE001 — discovery is best-effort
                 pass
             ladder = [
@@ -384,7 +462,9 @@ async def transcribe_clip(
                 if with_times:
                     form["response_format"] = "verbose_json"
                 try:
-                    resp = await client.post(
+                    resp = await _bounded_voice_request(
+                        client,
+                        "POST",
                         url,
                         headers=headers,
                         data=form,
