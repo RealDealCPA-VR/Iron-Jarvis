@@ -599,12 +599,72 @@ def _is_link_or_junction(path: Path) -> bool:
     return False
 
 
+def _safe_copy_inside_root(cp: Path, root: Path, root_res: Path) -> bool:
+    """True only when *cp* resolves strictly inside *root_res* AND neither *cp*
+    nor any component from *root* down to *cp* is a symlink or NTFS junction
+    (C19-B6)."""
+    if _is_link_or_junction(cp):
+        return False
+    try:
+        cp_res = cp.resolve()
+        cp_res.relative_to(root_res)
+    except (OSError, ValueError):
+        return False
+    if cp_res == root_res:
+        return False
+    # Walk lexical path components from root -> cp (when cp is spelled under
+    # root or root_res) AND parent chain of cp so an intermediate NTFS junction
+    # or symlink parent (e.g. home/versions/doc_hash_junc/file.pdf) is refused.
+    for base in (root, root_res):
+        try:
+            rel = cp.relative_to(base)
+        except ValueError:
+            continue
+        cur = base
+        if _is_link_or_junction(cur):
+            return False
+        for part in rel.parts:
+            cur = cur / part
+            if _is_link_or_junction(cur):
+                return False
+        return True
+    # Spelled differently (e.g. case or unnormalized) — walk parents up to root_res.
+    cur = cp
+    while True:
+        if _is_link_or_junction(cur):
+            return False
+        parent = cur.parent
+        if parent == cur:
+            break
+        try:
+            if parent.resolve() == root_res:
+                return not _is_link_or_junction(parent)
+        except OSError:
+            return False
+        cur = parent
+    return False
+
+
 def sweep(engine: Any, home: "str | Path", *, path: "str | Path | None" = None) -> int:
     """D-34.1: drop versions past the newest 50 of a document, and versions
     older than 30 days, never a document's newest. One document (*path*) or
     all. Returns how many were removed. Never raises."""
     removed = 0
     try:
+        home_p = Path(home)
+        root = home_p / DIRNAME
+        home_res = home_p.resolve()
+        root_safe = False
+        root_res: Path | None = None
+        if not _is_link_or_junction(root):
+            try:
+                cand_root = root.resolve()
+                cand_root.relative_to(home_res)
+                if cand_root != home_res:
+                    root_res = cand_root
+                    root_safe = True
+            except (OSError, ValueError):
+                root_safe = False
         cutoff = utcnow() - timedelta(days=KEEP_DAYS)
         with session_scope(engine) as s:
             q = select(DocVersion)
@@ -630,22 +690,15 @@ def sweep(engine: Any, home: "str | Path", *, path: "str | Path | None" = None) 
             for r in gone:
                 try:
                     cp = Path(r.copy_path)
-                    if not _is_link_or_junction(cp):
-                        cp.unlink(missing_ok=True)
+                    if not root_safe or root_res is None or not _safe_copy_inside_root(cp, root, root_res):
+                        continue
+                    cp.unlink(missing_ok=True)
                 except OSError:
                     continue  # kept until the copy can go
                 s.delete(r)
                 removed += 1
             s.commit()
-        home_p = Path(home)
-        root = home_p / DIRNAME
-        if not _is_link_or_junction(root) and root.is_dir():
-            home_res = home_p.resolve()
-            root_res = root.resolve()
-            try:
-                root_res.relative_to(home_res)
-            except ValueError:
-                return removed
+        if root_safe and root_res is not None and root.is_dir():
             for folder in root.iterdir():
                 try:
                     if _is_link_or_junction(folder):

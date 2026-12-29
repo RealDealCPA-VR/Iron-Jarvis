@@ -176,12 +176,13 @@ def _url_stays_on_local_network(url: str) -> bool:
     if any(lbl in ("metadata", "instance-data") for lbl in labels):
         return False
     if len(labels) > 4:
-        try:
-            prefix_ip = ipaddress.IPv4Address(".".join(labels[:4]))
-        except ValueError:
-            prefix_ip = None
-        if prefix_ip is not None and not _ip_stays_local(prefix_ip):
-            return False
+        for i in range(len(labels) - 3):
+            try:
+                seg_ip = ipaddress.IPv4Address(".".join(labels[i : i + 4]))
+            except ValueError:
+                continue
+            if not _ip_stays_local(seg_ip):
+                return False
     if host == "localhost" or host.endswith(
         (".localhost", ".local", ".lan", ".home.arpa", ".internal", ".ts.net")
     ):

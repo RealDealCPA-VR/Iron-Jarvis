@@ -149,7 +149,7 @@ _DISCORD_HOOK_URL_RX = re.compile(
 # C19-B9 (P0): O(N) fast-path-gated helpers kept beside `_RULES` so `_RULES`
 # stays in exact 1:1 lockstep with `dashboard/lib/stepDetail.ts`.
 _PEM_ENCRYPTED_RX = re.compile(
-    r"""(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)(?![*]{3})(?:[ \t]*(?:\\r\\n|\\n|\r?\n)[A-Za-z0-9_-]{1,32}:[ \t]*[A-Za-z0-9,._+/=-]{1,200})+[A-Za-z0-9+/=\s\\]*(-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----)?""",
+    r"""(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)(?![*]{3})(?:[ \t]*(?:\\r\\n|\\n|\r?\n)[A-Za-z0-9_-]{1,32}:[ \t]*[A-Za-z0-9,._+/= \t-]{1,200})+[A-Za-z0-9+/=\s\\]*(-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----)?""",
     re.IGNORECASE,
 )
 _GOOGLE_AQ_KEY_RX = re.compile(r"\b(AQ\.)(?![*]{3})[A-Za-z0-9_-]{20,}")
@@ -157,7 +157,7 @@ _GOOGLE_YA29_TOK_RX = re.compile(
     r"\b(ya29\.)(?![*]{3})[A-Za-z0-9_-][A-Za-z0-9._-]{18,}[A-Za-z0-9_-]"
 )
 _URL_USERINFO_ONLY_RX = re.compile(
-    r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://)(?![*]{3}@)[^/\s:@?#"<>]+(@)""",
+    r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://)(?![*]{3}:?@)[^/\s:@?#"<>',;()\[\]{}]+(:?@)""",
     re.IGNORECASE,
 )
 

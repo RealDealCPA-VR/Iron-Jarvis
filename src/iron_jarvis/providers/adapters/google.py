@@ -30,7 +30,7 @@ from ..reasoning import budget_tokens
 
 _BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 #: C19-B12 (P1): Strict Gemini model-ID regex to block URL path/query/fragment injection.
-_GOOGLE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_GOOGLE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _validated_google_model(raw_model: Any) -> str:

@@ -258,12 +258,13 @@ def _is_imds_hostname(host: str) -> bool:
     if any(lbl in _IMDS_HOST_LABELS for lbl in labels):
         return True
     if len(labels) > 4:
-        try:
-            prefix_ip = ipaddress.IPv4Address(".".join(labels[:4]))
-        except ValueError:
-            prefix_ip = None
-        if prefix_ip is not None and (prefix_ip.is_link_local or _is_imds_ip(prefix_ip)):
-            return True
+        for i in range(len(labels) - 3):
+            try:
+                seg_ip = ipaddress.IPv4Address(".".join(labels[i : i + 4]))
+            except ValueError:
+                continue
+            if seg_ip.is_link_local or _is_imds_ip(seg_ip):
+                return True
     return False
 
 

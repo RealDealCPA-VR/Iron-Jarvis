@@ -47,7 +47,7 @@ MAX_DELIVERY_STATUS_ROWS = 256
 MAX_DELIVERY_ERROR_CHARS = 400
 DELIVERY_STATUS_FILENAME = "webhook-delivery-status.json"
 _INLINE_CRED_RX = re.compile(
-    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|sig)\s*[:=]\s*[^\s,&;]+|://[^\s/?#\"<>]+@)"
+    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|sig)\s*[:=]\s*[^\s,&;]+|://[^\s/?#\"<>',;()\[\]{}]+@)"
 )
 
 
@@ -666,7 +666,7 @@ class OutboundWebhooks:
         )
         descriptor: dict[str, Any] = {
             "slug": rec.slug,
-            "url": rec.target_url,
+            "url": _safe_error_text(rec.target_url),
             "signed": bool(secret),
             "ok": ok,
             "response": response,

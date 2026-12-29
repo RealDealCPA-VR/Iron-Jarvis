@@ -88,6 +88,79 @@ _SENSITIVE_QUERY_KEYS = frozenset({
     "secret", "client_secret", "password", "passwd", "pwd", "auth",
     "authorization", "sig", "signature", "private_key",
 })
+_DAEMON_LOOPBACK_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
+
+
+def _assert_safe_integration_url(url: str, *, allow_internal: bool) -> None:
+    """Enforce ``assert_safe_webhook_url`` PLUS RFC 8215 NAT64 (``64:ff9b:1::/48``)
+    and Iron Jarvis loopback control-port blocks ({8787, 8788, 8765}) even when
+    ``allow_internal=True`` (C19-B2)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    from ..webhooks.validate import assert_safe_webhook_url
+
+    assert_safe_webhook_url(url, allow_internal=allow_internal)
+    parts = urlsplit(str(url or "").strip())
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").strip().rstrip(".").lower()
+    port = parts.port
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+
+    nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
+    ipv4_compat = ipaddress.IPv6Network("::/96")
+    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
+    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
+    unspec_v6 = ipaddress.IPv6Address("::")
+    loopback_v6 = ipaddress.IPv6Address("::1")
+
+    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        cands: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip_obj]
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            if ip_obj in nat64_local:
+                raise ValueError("integration url targets a blocked RFC 8215 NAT64 address")
+            if ip_obj.ipv4_mapped is not None:
+                cands.append(ip_obj.ipv4_mapped)
+            if ip_obj.sixtofour is not None:
+                cands.append(ip_obj.sixtofour)
+            if ip_obj.teredo is not None:
+                cands.extend(ip_obj.teredo)
+            if (
+                (ip_obj in ipv4_compat and ip_obj not in (unspec_v6, loopback_v6))
+                or ip_obj in siit_net
+                or ip_obj in nat64_wk
+            ):
+                cands.append(ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF))
+        if eff_port in _DAEMON_LOOPBACK_PORTS and any(c.is_loopback for c in cands):
+            raise ValueError(
+                f"integration url targets a blocked local control port ({eff_port})"
+            )
+
+    if (host == "localhost" or host.endswith(".localhost")) and eff_port in _DAEMON_LOOPBACK_PORTS:
+        raise ValueError(
+            f"integration url targets a blocked local control port ({eff_port})"
+        )
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        lit = ipaddress.ip_address(bare)
+    except ValueError:
+        lit = None
+    if lit is not None:
+        _check_ip(lit)
+        return
+    try:
+        infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            _check_ip(ipaddress.ip_address(raw_ip))
+        except ValueError as exc:
+            if "blocked" in str(exc):
+                raise
+            raise ValueError("integration url resolved to an invalid IP address") from exc
 
 
 def is_allowed_integration_secret_name(
@@ -121,10 +194,25 @@ def is_allowed_integration_secret_name(
 
 
 def _scrub_url_for_display(url: str) -> str:
-    """Remove URL userinfo and redact secret-named query params for status/error text (C19-B2)."""
+    """Remove URL userinfo and redact secret-named query/fragment params for status/error text (C19-B2)."""
     from urllib.parse import urlsplit, urlunsplit
 
     from ..detections.redact import mask as redact_mask
+
+    def _scrub_kv(segment: str) -> str:
+        if not segment:
+            return ""
+        redacted_pairs: list[str] = []
+        for seg in segment.split("&"):
+            if "=" in seg:
+                k, v = seg.split("=", 1)
+                if k.strip().lower() in _SENSITIVE_QUERY_KEYS:
+                    redacted_pairs.append(f"{k}=***")
+                else:
+                    redacted_pairs.append(f"{k}={redact_mask(v)}")
+            else:
+                redacted_pairs.append(redact_mask(seg))
+        return "&".join(redacted_pairs)
 
     raw = str(url or "")
     if not raw:
@@ -134,20 +222,9 @@ def _scrub_url_for_display(url: str) -> str:
         netloc = parts.netloc
         if "@" in netloc:
             netloc = "***@" + netloc.rsplit("@", 1)[1]
-        query = parts.query
-        if query:
-            redacted_pairs: list[str] = []
-            for seg in query.split("&"):
-                if "=" in seg:
-                    k, v = seg.split("=", 1)
-                    if k.strip().lower() in _SENSITIVE_QUERY_KEYS:
-                        redacted_pairs.append(f"{k}=***")
-                    else:
-                        redacted_pairs.append(f"{k}={redact_mask(v)}")
-                else:
-                    redacted_pairs.append(redact_mask(seg))
-            query = "&".join(redacted_pairs)
-        rebuilt = urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+        query = _scrub_kv(parts.query)
+        fragment = _scrub_kv(parts.fragment)
+        rebuilt = urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
         return redact_mask(rebuilt)
     except Exception:  # noqa: BLE001
         return redact_mask(raw)
@@ -270,11 +347,10 @@ class RestApiIntegration(Integration):
         # refuse private/loopback/link-local/metadata targets (169.254.169.254 etc.)
         # unless the config explicitly opts in — the same guard the webhooks use.
         from ..detections.redact import mask as redact_mask
-        from ..webhooks.validate import assert_safe_webhook_url
 
         allow_internal = _parse_bool(self.config.get("allow_internal"))
         try:
-            assert_safe_webhook_url(base_url, allow_internal=allow_internal)
+            _assert_safe_integration_url(base_url, allow_internal=allow_internal)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -344,11 +420,10 @@ class RestApiIntegration(Integration):
             out["error"] = str(exc)
             return out
         out["url"] = _scrub_url_for_display(url)
-        from ..webhooks.validate import assert_safe_webhook_url
 
         allow_internal = _parse_bool(self.config.get("allow_internal"))
         try:
-            assert_safe_webhook_url(url, allow_internal=allow_internal)
+            _assert_safe_integration_url(url, allow_internal=allow_internal)
         except Exception:  # noqa: BLE001 — the guard's own words name webhooks
             if allow_internal:
                 out["error"] = (

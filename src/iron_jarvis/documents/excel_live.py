@@ -475,31 +475,39 @@ def is_destructive(ops: Any) -> bool:
     return isinstance(ops, list) and any(isinstance(o, dict) and str(o.get("op") or "") in DESTRUCTIVE_OPS for o in ops)
 
 
+_URI_SCHEME_RX = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]+):")
+
+
 def _read_refusal(path: str) -> str:
     """Why Jarvis may not read this open workbook, or "". Only a saved local
     file is judged: an unsaved Book1 or a OneDrive address has no folder. A
-    check that fails is a refusal, never a pass. ``file://`` URIs are decoded
-    to local filesystem paths and checked through ``fs_read_ok``; unknown URI
-    schemes fail closed (C19-B7)."""
+    check that fails is a refusal, never a pass. ``file:`` URIs (including
+    ``file:///``, ``file:/``, ``file:C:\\...``) are decoded once to local
+    filesystem paths and checked through ``fs_read_ok``; unknown URI schemes
+    fail closed (C19-B7)."""
     raw = str(path or "").strip()
     if not raw:
         return ""
     from_file_uri = False
-    if "://" in raw:
-        from urllib.parse import unquote, urlparse
+    scheme_m = _URI_SCHEME_RX.match(raw)
+    if "://" in raw or scheme_m is not None:
+        from urllib.parse import urlparse
         from urllib.request import url2pathname
 
         try:
             parsed = urlparse(raw)
         except ValueError:
             return NOT_READABLE
-        scheme = (parsed.scheme or "").lower()
-        if scheme in ("http", "https"):
+        scheme = (parsed.scheme or (scheme_m.group(1) if scheme_m else "")).lower()
+        if scheme in ("http", "https") and raw.lower().startswith(("http://", "https://")):
             return ""
         if scheme == "file":
             if parsed.netloc and parsed.netloc.lower() != "localhost":
                 return NOT_READABLE
-            local_str = url2pathname(unquote(parsed.path or ""))
+            try:
+                local_str = url2pathname(parsed.path or "")
+            except Exception:  # noqa: BLE001
+                return NOT_READABLE
             if not local_str:
                 return NOT_READABLE
             raw = local_str

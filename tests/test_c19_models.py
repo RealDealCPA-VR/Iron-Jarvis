@@ -139,17 +139,30 @@ def test_c19_b1_outbound_webhook_slug_secret_isolation_and_error_redaction(tmp_p
             secret_name="anthropic_api_key",
         )
 
-    # 2. Userinfo-only URL credentials are scrubbed by _safe_error_text.
+    # 2. Userinfo-only URL credentials are scrubbed by _safe_error_text without
+    #    corrupting comma-separated URL + email strings.
     scrubbed = _safe_error_text("GET https://tok_secret_value@hooks.example.com/in failed")
     assert "tok_secret_value" not in scrubbed
+    benign = "GET https://hooks.example.com,email=alice@example.com"
+    assert _safe_error_text(benign) == benign
 
-    # 3. Blocked delivery returns redacted error AND url (no raw credentials).
+    # 3. Blocked delivery AND HTTP 200/500 responses return redacted error AND url.
     with session_scope(eng) as db:
         db.add(
             WebhookRecord(
                 slug="imds-leak",
                 direction="outbound",
                 target_url="https://user:TopSecretPass99@169.254.169.254/hook",
+                event_types_json='["session.completed"]',
+                secret_name="",
+                enabled=True,
+            )
+        )
+        db.add(
+            WebhookRecord(
+                slug="cred-200",
+                direction="outbound",
+                target_url="https://user:TopSecretPass99@hooks.example.com/in",
                 event_types_json='["session.completed"]',
                 secret_name="",
                 enabled=True,
@@ -162,7 +175,12 @@ def test_c19_b1_outbound_webhook_slug_secret_isolation_and_error_redaction(tmp_p
     assert "TopSecretPass99" not in blocked_res["error"]
     assert "TopSecretPass99" not in blocked_res["url"]
 
+    delivered_res = restarted.test_delivery("cred-200")
+    assert delivered_res["ok"] is True
+    assert "TopSecretPass99" not in delivered_res["url"]
+
     # 4. Positive control: valid webhook-scoped secret_name works across restart.
+    dialed.clear()
     first.register(
         "alerts",
         "https://hooks.example.com/ok",
@@ -253,11 +271,11 @@ def test_c19_b2_integrations_secret_scope_ssrf_trust_env_and_url_redaction(tmp_p
     assert call_bad["error"] == INTEGRATION_SECRET_REFUSED
     assert vault_reads == []
 
-    # 3. Valid integration-scoped secret succeeds, scrubs URL userinfo & query key in detail,
+    # 3. Valid integration-scoped secret succeeds, scrubs URL userinfo, query & fragment keys,
     #    and passes trust_env=False in call().
     good_integ = RestApiIntegration(
         config={
-            "base_url": "https://user:supersecret@api.example.com/api?api_key=leak123&mode=ok",
+            "base_url": "https://user:supersecret@api.example.com/api?api_key=leak123&mode=ok#key=SecretFrag99&access_token=TokFrag88",
             "auth_secret": "integration_good_api_token",
             "http_get": lambda u, headers=None: {"ok": True, "status_code": 200},
         },
@@ -269,7 +287,30 @@ def test_c19_b2_integrations_secret_scope_ssrf_trust_env_and_url_redaction(tmp_p
     assert "supersecret" not in tc_ok["detail"]
     assert "user:" not in tc_ok["detail"]
     assert "leak123" not in tc_ok["detail"]
+    assert "SecretFrag99" not in tc_ok["detail"]
+    assert "TokFrag88" not in tc_ok["detail"]
     assert "mode=ok" in tc_ok["detail"]
+
+    # RestApiIntegration itself blocks RFC 8215 NAT64 and daemon loopback control ports even with allow_internal=True.
+    ssrf_hits: list[str] = []
+    for ssrf_url in (
+        "http://[64:ff9b:1::a9fe:a9fe]/latest/meta-data",
+        "http://127.0.0.1:8787/secrets",
+        "http://[::1]:8787/secrets",
+        "http://localhost:8765/api",
+    ):
+        ssrf_integ = RestApiIntegration(
+            config={
+                "base_url": ssrf_url,
+                "allow_internal": True,
+                "auth_secret": "integration_good_api_token",
+                "http_get": lambda u, headers=None: ssrf_hits.append(u) or {"ok": True, "status_code": 200},
+            },
+            secret_resolver=_vault_get,
+        )
+        assert ssrf_integ.test_connection()["ok"] is False, ssrf_url
+        assert ssrf_integ.call("GET", "/x")["ok"] is False, ssrf_url
+    assert ssrf_hits == []
 
     seen_client_kw: dict = {}
 
@@ -354,6 +395,7 @@ def test_c19_b3_is_cloud_name_handles_digest_pins_and_whitespace():
         "nomic-embed-text:latest",
         "my-cloud@sha256:deadbeef",
         "cloud:latest",
+        "localhost:5000/my-cloud@sha256:deadbeef",
     ):
         assert is_cloud_name(local_m) is False, local_m
         assert egress.stays_on_this_network("ollama", None, cfg, local_m) is True, local_m
@@ -432,6 +474,9 @@ def test_c19_b5_egress_and_integrations_block_metadata_suffixes_and_imds_subnet(
         "http://metadata.local/latest",
         "http://instance-data.local/latest",
         "http://169.254.169.254.local/latest",
+        "http://foo.169.254.169.254.local/latest",
+        "http://a.169.254.169.254.internal/latest",
+        "http://foo.100.100.100.200.internal/latest",
         "http://169.254.169.250/latest",
         "http://169.254.169.251/latest",
         "http://[64:ff9b:1::a9fe:a9fe]/latest",
@@ -522,24 +567,30 @@ def test_c19_b6_document_sweeps_refuse_symlinks_and_ntfs_junctions(tmp_path: Pat
     assert canary_leg_pdf.exists()
     assert canary_leg_docx.exists()
 
+    future_now = time.time() + max(legacy._STALE_WORK_S, doc_links.STALE_COPY_SECONDS) + 3600
+
     real_leg_base = tmp_path / "legacy_real_base"
     real_leg_base.mkdir()
     _make_dir_link(real_leg_base / "read-escaped", victim_legacy)
+    os.utime(victim_legacy, (old_ts, old_ts))
     stale_real = real_leg_base / "read-stale"
     stale_real.mkdir()
     (stale_real / "tmp.txt").write_text("x", encoding="utf-8")
     os.utime(stale_real, (old_ts, old_ts))
-    legacy._sweep(real_leg_base, now=time.time())
+    legacy._sweep(real_leg_base, now=future_now)
     assert canary_leg_pdf.exists()
     assert not stale_real.exists()
 
     # 4. doc_links._sweep_copies: junction entry ij-links-evil inside copy root
+    #    (future_now guarantees unpatched code would not skip it on mtime).
     fake_copy_root = tmp_path / "dl_copy_root"
     fake_copy_root.mkdir()
     victim_dl = tmp_path / "victim_dl"
     victim_dl.mkdir()
     canary_dl = victim_dl / "important.txt"
     canary_dl.write_text("keep", encoding="utf-8")
+    os.utime(victim_dl, (old_ts, old_ts))
+    os.utime(canary_dl, (old_ts, old_ts))
     _make_dir_link(fake_copy_root / f"{doc_links.COPY_PREFIX}evil", victim_dl)
     real_stale_copy = fake_copy_root / f"{doc_links.COPY_PREFIX}real"
     real_stale_copy.mkdir()
@@ -548,24 +599,64 @@ def test_c19_b6_document_sweeps_refuse_symlinks_and_ntfs_junctions(tmp_path: Pat
 
     monkeypatch.setattr(doc_links, "_copy_root", lambda: str(fake_copy_root))
     monkeypatch.setattr(doc_links, "_last_sweep", [0.0])
-    removed = doc_links._sweep_copies(now=time.time())
+    removed = doc_links._sweep_copies(now=future_now)
     assert canary_dl.exists()
     assert not real_stale_copy.exists()
     assert removed == 1
 
-    # 5. versions.sweep: junction under home/versions pointing at empty outside dir
+    # 5. versions.sweep: refuses junction folder, junction parent of copy_path,
+    #    and out-of-home copy_path (while still cleaning real empty dir & aged copy).
+    from datetime import datetime, timedelta, timezone
+
     eng = make_engine(tmp_path / "ver_c19.db")
     init_db(eng)
     victim_ver = tmp_path / "victim_ver_empty"
     victim_ver.mkdir()
+    victim_ver_files = tmp_path / "victim_ver_files"
+    victim_ver_files.mkdir()
+    junc_victim_file = victim_ver_files / "taxes_2025.pdf"
+    junc_victim_file.write_text("do not unlink", encoding="utf-8")
+    direct_victim_file = victim_ver_files / "direct_outside.pdf"
+    direct_victim_file.write_text("do not unlink either", encoding="utf-8")
+
     home_ver = tmp_path / "home_ver"
     (home_ver / versions.DIRNAME).mkdir(parents=True)
     _make_dir_link(home_ver / versions.DIRNAME / "escaped", victim_ver)
+    junc_parent = home_ver / versions.DIRNAME / "doc_hash_junc"
+    _make_dir_link(junc_parent, victim_ver_files)
     real_empty = home_ver / versions.DIRNAME / "real_empty"
     real_empty.mkdir()
 
+    real_k1 = home_ver / versions.DIRNAME / "k1"
+    real_k1.mkdir(parents=True)
+    real_aged_copy = real_k1 / "0.pdf"
+    real_aged_copy.write_text("aged real copy", encoding="utf-8")
+
+    old_dt = datetime.now(timezone.utc) - timedelta(days=versions.KEEP_DAYS + 10)
+    with session_scope(eng) as s:
+        s.add(versions.DocVersion(
+            id="v_old_real", path_key="k1", path="a.pdf", n=0, sha256="0" * 64,
+            copy_path=str(real_aged_copy), created_at=old_dt,
+        ))
+        s.add(versions.DocVersion(
+            id="v_old_junc", path_key="k1", path="a.pdf", n=1, sha256="a" * 64,
+            copy_path=str(junc_parent / "taxes_2025.pdf"), created_at=old_dt,
+        ))
+        s.add(versions.DocVersion(
+            id="v_old_out", path_key="k1", path="a.pdf", n=2, sha256="b" * 64,
+            copy_path=str(direct_victim_file), created_at=old_dt,
+        ))
+        s.add(versions.DocVersion(
+            id="v_newest", path_key="k1", path="a.pdf", n=3, sha256="c" * 64,
+            copy_path=str(real_k1 / "3.pdf"),
+        ))
+        s.commit()
+
     versions.sweep(eng, home_ver)
     assert victim_ver.exists()
+    assert junc_victim_file.exists()
+    assert direct_victim_file.exists()
+    assert not real_aged_copy.exists()
     assert not real_empty.exists()
 
 
@@ -587,13 +678,23 @@ def test_c19_b7_excel_live_file_uri_confinement_and_xlfn_indirect(tmp_path: Path
     ok_book.write_bytes(b"")
     sec_book.write_bytes(b"")
 
-    tok = fs_policy.confine_reads([allowed])
+    allowed_pct = tmp_path / "dir%20with%20pct"
+    allowed_pct.mkdir()
+    pct_book = allowed_pct / "tax%202026.xlsx"
+    pct_book.write_bytes(b"")
+    tok = fs_policy.confine_reads([allowed, allowed_pct])
     try:
         assert excel_live._read_refusal(str(sec_book)) != ""
         assert excel_live._read_refusal(sec_book.as_uri()) != ""
+        # Single-slash and no-slash file: forms are also confined (never bypassed).
+        assert excel_live._read_refusal(sec_book.as_uri().replace("file:///", "file:/", 1)) != ""
+        assert excel_live._read_refusal(f"file:{sec_book}") != ""
         assert excel_live._read_refusal("ftp://evil.example/payroll.xlsx") != ""
+        assert excel_live._read_refusal("ftp:evil.example/payroll.xlsx") != ""
         assert excel_live._read_refusal(r"\\attacker.example\share\payroll.xlsx") != ""
         assert excel_live._read_refusal(ok_book.as_uri()) == ""
+        # Single unquote preserves literal "%20" in folder & filename (would fail if double-unquoted).
+        assert excel_live._read_refusal(pct_book.as_uri()) == ""
         assert excel_live._read_refusal("https://d.docs.live.net/x/Budget.xlsx") == ""
         assert excel_live._read_refusal("Book1") == ""
     finally:
@@ -665,11 +766,23 @@ def test_c19_b9_redact_mask_encrypted_pem_google_tokens_and_userinfo_urls():
     assert masked_pem == "-----BEGIN RSA PRIVATE KEY-----***-----END RSA PRIVATE KEY-----"
     assert mask(masked_pem) == masked_pem
 
-    # Escaped JSON-style encrypted PEM.
+    # Escaped JSON-style encrypted PEM and space-in-header encrypted PEM.
     esc_pem = enc_pem.replace("\n", "\\n")
     masked_esc = mask(esc_pem)
     assert body_marker not in masked_esc
     assert mask(masked_esc) == masked_esc
+
+    spaced_hdr_pem = (
+        "-----BEGIN " + "RSA PRIVATE KEY-----\n"
+        "Proc-Type: 4, ENCRYPTED\n"
+        "DEK-Info: AES-128-CBC, 00112233445566778899AABBCCDDEEFF\n\n"
+        + body_marker + "998877\n"
+        "-----END " + "RSA PRIVATE KEY-----"
+    )
+    masked_spaced = mask(spaced_hdr_pem)
+    assert body_marker not in masked_spaced
+    assert "DEK-Info" not in masked_spaced
+    assert mask(masked_spaced) == masked_spaced
 
     # Google AI Studio AQ. key and OAuth ya29. token.
     aq_tail = "Ab8RN6" + "FakeSynthetic" + "0123456789xyz"
@@ -686,16 +799,27 @@ def test_c19_b9_redact_mask_encrypted_pem_google_tokens_and_userinfo_urls():
     assert "FakeOAuth" not in out_ya
     assert mask(out_ya) == out_ya
 
-    # Userinfo-only URL credentials.
+    # Userinfo-only AND empty-password URL credentials.
     out_u = mask("https://super_secret_token_998877@api.example.com/v1/data")
     assert out_u == "https://***@api.example.com/v1/data"
     assert "super_secret_token_998877" not in out_u
     assert mask(out_u) == out_u
 
-    # Preserved behavior: user:pass URLs and plain emails/query emails.
+    out_empty_pw = mask("https://super_secret_token:@api.example.com/v1")
+    assert out_empty_pw == "https://***:@api.example.com/v1"
+    assert "super_secret_token" not in out_empty_pw
+    assert mask(out_empty_pw) == out_empty_pw
+
+    # Preserved behavior: user:pass URLs, plain emails, query emails, and comma/quote/semicolon neighbors.
     assert mask("https://me:hunter2@example.com/x") == "https://me:***@example.com/x"
     assert mask("contact alice@example.com") == "contact alice@example.com"
     assert mask("https://example.com/?email=alice@example.com") == "https://example.com/?email=alice@example.com"
+    for benign_sep in (
+        "url=https://example.com,email=alice@example.com",
+        "'https://example.com','alice@example.com'",
+        "https://example.com;contact=alice@example.com",
+    ):
+        assert mask(benign_sep) == benign_sep, benign_sep
 
     # Linear O(N) scaling check on adversarial repeated input (4x length -> <9x time).
     unit = "a.b-c+://nopass"
@@ -815,6 +939,7 @@ async def test_c19_b12_google_model_injection_probe_key_redaction_and_non_json_2
         "gemini-2.5-flash?key=evil",
         "gemini-2.5-flash#frag",
         "a/b",
+        ".",
         "..",
         "gemini 2.5",
     ):
@@ -965,7 +1090,10 @@ async def test_c19_b13_recording_nan_litellm_routing_exc_scrub_and_offloop_boot(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(RJ, "_end_not_again", lambda _job, **kw: asyncio.sleep(0, result=False))
+    async def _noop_end(_job, **kw):
+        return False
+
+    monkeypatch.setattr(RJ, "_end_not_again", _noop_end)
     await RJ.reconcile_at_boot(env)
     assert is_file_tids, "Path.is_file should have been checked"
     assert all(tid != loop_tid for tid in is_file_tids)
@@ -1116,6 +1244,14 @@ async def test_c19_b15_ollama_embedder_offloop_sqlite_and_voice_note_size_cap(tm
     assert "SuperSecretOllamaPass99" not in str(err.value)
     assert client_kw.get("follow_redirects") is False
     assert client_kw.get("trust_env") is False
+
+    emb_user_only = OllamaEmbedder(
+        base_url="http://SecretUserOnly:@127.0.0.1:11434",
+        model="nomic-embed-text",
+    )
+    with pytest.raises(EmbedderError) as err2:
+        emb_user_only.embed("hello")
+    assert "SecretUserOnly" not in str(err2.value)
 
     # 2. IntegrationListTool.execute() runs list_status() OFF the event loop thread.
     loop_tid = threading.get_ident()
