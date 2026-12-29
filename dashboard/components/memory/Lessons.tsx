@@ -194,8 +194,11 @@ function ReflectSuggestionRow({ sug }: { sug: ReflectSuggestion }) {
   const [error, setError] = useState("");
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const prevSugIdRef = useRef(sug.id);
 
   useEffect(() => {
+    if (prevSugIdRef.current === sug.id) return;
+    prevSugIdRef.current = sug.id;
     genRef.current += 1;
     busyRef.current = false;
     setAnswer("");
