@@ -62,6 +62,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import threading
@@ -209,15 +210,71 @@ def downloads_folder() -> Path:
     return Path.home() / "Downloads" / "Jarvis browser"
 
 
+#: Windows reserved DOS device stems (case-insensitive) that cannot be used
+#: as file basenames even with extensions (C15-C14).
+_WINDOWS_RESERVED_STEMS: frozenset[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_ILLEGAL_DOWNLOAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_MAX_DOWNLOAD_NAME_LEN = 180
+
+
+def _sanitize_download_name(raw: str) -> str:
+    """Return a Windows- and POSIX-safe leaf filename (C15-C14).
+
+    Strips path separators, NTFS Alternate Data Stream suffixes (``:ads``),
+    control/NUL and Windows-illegal characters, and leading/trailing dots or
+    spaces; prefixes reserved DOS device stems (``CON``, ``NUL``, ``COM1``..
+    ``LPT9``) so downloads never target a device or silently discard data.
+    """
+    text = str(raw or "").strip()
+    parts = [p for p in re.split(r"[\\/]+", text) if p]
+    leaf = parts[-1] if parts else ""
+    # Drop NTFS Alternate Data Stream suffix before general char filtering.
+    if ":" in leaf:
+        leaf = leaf.split(":", 1)[0]
+    leaf = _ILLEGAL_DOWNLOAD_CHARS.sub("", leaf)
+    leaf = leaf.strip(". ")
+    if not leaf or leaf in (".", ".."):
+        return "download"
+    # Windows matches reserved device names against the stem before the FIRST dot.
+    first_stem = leaf.split(".", 1)[0].rstrip(". ").lower()
+    if first_stem in _WINDOWS_RESERVED_STEMS:
+        leaf = f"_{leaf}"
+    if len(leaf) > _MAX_DOWNLOAD_NAME_LEN:
+        p = Path(leaf)
+        ext = p.suffix.rstrip(". ")
+        if ext and len(ext) <= 24:
+            keep = max(1, _MAX_DOWNLOAD_NAME_LEN - len(ext))
+            stem = p.stem[:keep].rstrip(". ") or "download"
+            leaf = f"{stem}{ext}"
+        else:
+            leaf = leaf[:_MAX_DOWNLOAD_NAME_LEN].rstrip(". ") or "download"
+    return leaf
+
+
 def free_name(folder: Path, name: str) -> Path:
     """``folder/name``, or ``folder/name (2)`` and so on when taken. BLOCKING."""
-    base = Path(name).stem or "download"
-    ext = Path(name).suffix
+    safe = _sanitize_download_name(name)
+    p = Path(safe)
+    base = p.stem.strip(". ") or "download"
+    ext = p.suffix.rstrip(". ")
+    if base.split(".", 1)[0].rstrip(". ").lower() in _WINDOWS_RESERVED_STEMS:
+        base = f"_{base}"
     target = folder / f"{base}{ext}"
     n = 2
-    while target.exists() and n < 1000:
+    while target.exists() and n <= 1000:
         target = folder / f"{base} ({n}){ext}"
         n += 1
+    while target.exists():
+        target = folder / f"{base} ({secrets.token_hex(4)}){ext}"
     return target
 
 
@@ -489,7 +546,7 @@ class EdgePageHost:
         try:
             folder = Path(self._downloads or ".")
             await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-            name = Path(str(download.suggested_filename or "download")).name or "download"
+            name = _sanitize_download_name(str(download.suggested_filename or "download"))
             target = await asyncio.to_thread(free_name, folder, name)
             await download.save_as(str(target))
             size = await asyncio.to_thread(lambda: target.stat().st_size)

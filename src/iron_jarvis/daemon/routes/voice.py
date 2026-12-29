@@ -591,6 +591,13 @@ def register(app: FastAPI, d) -> None:
     @app.post("/voice/speak/download")
     def voice_speak_download() -> dict[str, Any]:
         """Settings' press: download the natural voice (D-37.1)."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Voice models are downloaded and removed on your PC. Open this on your PC: Settings › Voice.",
+            )
         try:
             return _vm.download_for(_home()).start()
         except _vm.DownloadRefused as exc:
@@ -598,12 +605,26 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/voice/speak/download/cancel")
     def voice_speak_download_cancel() -> dict[str, Any]:
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Voice models are downloaded and removed on your PC. Open this on your PC: Settings › Voice.",
+            )
         return _vm.download_for(_home()).cancel()
 
     @app.delete("/voice/speak/download")
     def voice_speak_remove() -> dict[str, Any]:
         """Remove the natural voice's files (they can be downloaded again).
         The worker is stopped first: it holds the model file open."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Voice models are downloaded and removed on your PC. Open this on your PC: Settings › Voice.",
+            )
         try:
             return _vs.service_for(_home()).with_worker_stopped(_vm.download_for(_home()).remove)
         except _vm.DownloadRefused as exc:

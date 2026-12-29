@@ -136,6 +136,52 @@ REFUSED: tuple[Refusal, ...] = (
         "Local files are opened and read directly on your PC only. Open this on your PC: Documents.",
         "/documents",
     ),
+    # C15-C1: close paired-phone census drift across remaining direct host
+    # document reads/scans, host file search & directory browsing, before/after
+    # file diffs, night-shift merge/land, model downloads, diagnostics repair,
+    # and PC browser precheck/recordings/live screen views.
+    _r(
+        "programs",
+        ANY,
+        r"^/documents/(chart|enhance|batch/preview|redact/scan|recording/\{recording_id\}/lines|versions/\{version_id\}/(blocks|chart|lines|sheet))$",
+        "Local files are opened and read directly on your PC only. Open this on your PC: Documents.",
+        "/documents",
+    ),
+    _r(
+        "programs",
+        {"GET"},
+        r"^/filesearch(/drives)?$",
+        "Local files and drives are searched directly on your PC only. Open this on your PC: Documents.",
+        "/documents",
+    ),
+    _r(
+        "programs",
+        {"GET"},
+        r"^/fs/(drives|files|home|list)$",
+        "Local folders and drives are browsed on your PC only. Open this on your PC: Documents.",
+        "/documents",
+    ),
+    _r(
+        "programs",
+        {"GET"},
+        r"^/changes/\{action_id\}/before-after$",
+        "Before-and-after file details are read on your PC only. Open this on your PC: Settings.",
+        "/settings",
+    ),
+    _r(
+        "programs",
+        {"POST"},
+        r"^/browser/jarvis/precheck$",
+        "A recorded task in the Jarvis browser is checked on your PC, where its window opens. Open this on your PC: Schedules.",
+        "/schedules",
+    ),
+    _r(
+        "programs",
+        {"GET"},
+        r"^/(browser/jarvis/view|computeruse/screen)$",
+        "Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
+        "/settings?section=connections-browser",
+    ),
     _r(
         "programs",
         WRITES,
@@ -256,6 +302,11 @@ REFUSED: tuple[Refusal, ...] = (
     # the desktop app's report that this PC is idle (never the phone's).
     _r("model_servers", {"POST"}, r"^/fleet/nodes/\{node_id\}/models/remove(/card)?$",
        "A model is removed from a model server on your PC. Open this on your PC: Model servers.", "/fleet"),
+    _r("model_servers", WRITES, r"^/fleet/(nodes/\{node_id\}/models/download|speech-model(/(download|cancel))?)$",
+       "Models are downloaded and removed on your PC. Open this on your PC: Model servers.", "/fleet"),
+    _r("model_servers", WRITES, r"^/voice/speak/download(/cancel)?$",
+       "Voice models are downloaded and removed on your PC. Open this on your PC: Settings › Voice.",
+       "/settings?section=models"),
     _r("programs", WRITES, r"^/desktop/(programs|never)$",
        "Which programs Jarvis may read is set on your PC. Open this on your PC: Settings › Permissions.",
        "/settings?section=permissions-programs"),
@@ -291,6 +342,9 @@ REFUSED: tuple[Refusal, ...] = (
        "That door is for another computer or service, not for your phone.", "/settings"),
     _r("restore", WRITES, r"^/maintenance/(restore|set-aside/(restore|keep))$",
        "A backup is restored on your PC. Open this on your PC: Settings › System.", "/settings?section=system"),
+    _r("restore", WRITES, r"^/diagnostics/repair$",
+       "Database repair and maintenance run on your PC only. Open this on your PC: Settings › System.",
+       "/settings?section=system"),
     _r("updates", WRITES, r"^/(update/(apply|stable-hold)|shutdown)$",
        "Updates and quitting are done on your PC. Open this on your PC: Updates.", "/updates"),
     # v1.801.0: refreshing coding tool checks/catalogs and opening a visible
@@ -312,6 +366,9 @@ REFUSED: tuple[Refusal, ...] = (
     _r("recorder", WRITES, r"^/browser/jarvis/record/(start|stop)$",
        "A task is recorded in the Jarvis browser on your PC, where its window opens. Open this on your PC: "
        "the Jarvis browser card on the Browser page.", "/settings?section=connections-browser"),
+    _r("recorder", WRITES, r"^/browser/recordings$",
+       "Recorded browser tasks are saved on your PC only. Open this on your PC: Browser.",
+       "/settings?section=connections-browser"),
     # 29-b: a coding session's sealed room is turned on and off on the PC
     # (off lets the session's commands reach your files and the network).
     _r("sealed_room", WRITES, r"^/build/sessions/\{thread_id\}/sealed$", _SEALED_ROOM_WORDS, "/chat?view=code"),
@@ -322,6 +379,8 @@ REFUSED: tuple[Refusal, ...] = (
     # from the board on the PC, where its merge card is shown in full. The
     # phone may LOOK (the board, the merge card, what Queued would do).
     _r("board_merge", WRITES, r"^/board/coding/merge$", BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
+    _r("board_merge", WRITES, r"^/build/(merge|night/(summaries/\{night\}/land|land/\{record_id\}/undo))$",
+       BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
     _r("apps", ANY, r"^/plugins/.+$",
        "Extensions and add-ons are managed on your PC. Open this on your PC: Apps.", "/plugins"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",

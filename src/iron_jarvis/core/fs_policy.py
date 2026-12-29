@@ -83,14 +83,23 @@ _PROTECTED_ROOTS: set[Path] = set()
 #: belt-and-suspenders layer independent of directory containment (covers
 #: .bak/.new/.tmp siblings and quarantined ``ironjarvis.db.corrupt-*`` copies,
 #: mirroring ``desktop/main.js``; C13-C5).
-_PROTECTED_NAME_PREFIXES = (".secrets.key", ".vault.key", "ironjarvis.db", "iron_jarvis.db")
+_PROTECTED_NAME_PREFIXES = (
+    ".secrets.key",
+    ".vault.key",
+    "ironjarvis.db",
+    "iron_jarvis.db",
+    "filesearch_cache.db",
+    "phone_secure_address.json",
+    "token.txt",
+)
 
 #: Single-segment protected directory/file basenames matched on local-PC shares
 #: (``_share_kind(text) == "this_pc"``) where a custom share can be rooted
-#: directly at a protected folder (C13-C6).
+#: directly at a protected folder (C13-C6, C15-C4).
 _THIS_PC_PROTECTED_SEGMENTS = frozenset({
     "secrets",
     "hosted",
+    "phone",
     "terminals-mcp",
     "terminals-scrollback",
     "shell-logs",
@@ -103,6 +112,8 @@ _THIS_PC_PROTECTED_SEGMENTS = frozenset({
     ".ironjarvis",
     "token.txt",
     "terminals.json",
+    "filesearch_cache.db",
+    "phone_secure_address.json",
     "iron-proxy.log",
     "iron-proxy.log.1",
 })

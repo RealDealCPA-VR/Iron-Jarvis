@@ -1779,6 +1779,7 @@ const PROTECTED_STATE_DIRS = [
   "backups",
   "terminals-mcp",
   "hosted",
+  "phone",
   "shell-logs",
   "terminals-scrollback",
   "trash",
@@ -1793,6 +1794,120 @@ function isProtectedStatePath(realPath, stateHome) {
   const osMod = typeof os !== "undefined" ? os : require("os");
   const isWin = process.platform === "win32";
   const cmp = (v) => (isWin ? v.toLowerCase() : v);
+  const parseLenientIpv4 = (host) => {
+    if (!host || /[\s+\-_]/.test(host)) return null;
+    const parts = host.split(".");
+    if (parts.length < 1 || parts.length > 4 || parts.some((p) => !p)) return null;
+    const nums = [];
+    for (const part of parts) {
+      const low = part.toLowerCase();
+      let val;
+      if (low.startsWith("0x")) {
+        if (low.length <= 2 || !/^[0-9a-f]+$/.test(low.slice(2))) return null;
+        val = parseInt(low.slice(2), 16);
+      } else if (low.length > 1 && low[0] === "0") {
+        if (!/^[0-7]+$/.test(low)) return null;
+        val = parseInt(low, 8);
+      } else {
+        if (!/^[0-9]+$/.test(low)) return null;
+        val = parseInt(low, 10);
+      }
+      if (!Number.isFinite(val)) return null;
+      nums.push(val);
+    }
+    let packed;
+    if (nums.length === 1) {
+      if (nums[0] < 0 || nums[0] > 0xffffffff) return null;
+      packed = nums[0] >>> 0;
+    } else if (nums.length === 2) {
+      if (nums[0] > 0xff || nums[1] > 0xffffff) return null;
+      packed = (((nums[0] << 24) >>> 0) | nums[1]) >>> 0;
+    } else if (nums.length === 3) {
+      if (nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff) return null;
+      packed = (((nums[0] << 24) >>> 0) | (nums[1] << 16) | nums[2]) >>> 0;
+    } else {
+      if (nums.some((n) => n > 0xff)) return null;
+      packed = (((nums[0] << 24) >>> 0) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+    }
+    return packed;
+  };
+  const isLoopbackOrUnspecIpv6 = (rawV6) => {
+    const clean = String(rawV6 || "").split("%", 1)[0].trim().toLowerCase();
+    if (!clean) return false;
+    const dbl = clean.split("::");
+    if (dbl.length > 2) return false;
+    const parseSide = (side) => {
+      if (!side) return [];
+      const toks = side.split(":");
+      const out = [];
+      for (let i = 0; i < toks.length; i += 1) {
+        const tok = toks[i];
+        if (tok.includes(".")) {
+          if (i !== toks.length - 1) return null;
+          const packed = parseLenientIpv4(tok);
+          if (packed === null) return null;
+          out.push((packed >>> 16) & 0xffff, packed & 0xffff);
+        } else {
+          if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+          out.push(parseInt(tok, 16));
+        }
+      }
+      return out;
+    };
+    const left = parseSide(dbl[0]);
+    const right = dbl.length === 2 ? parseSide(dbl[1]) : [];
+    if (left === null || right === null) return false;
+    let groups;
+    if (dbl.length === 2) {
+      const missing = 8 - (left.length + right.length);
+      if (missing < 1) return false;
+      groups = [...left, ...new Array(missing).fill(0), ...right];
+    } else {
+      if (left.length !== 8) return false;
+      groups = left;
+    }
+    const prefixZero = (n) => groups.slice(0, n).every((g) => g === 0);
+    if (prefixZero(7) && (groups[7] === 0 || groups[7] === 1)) return true;
+    if (prefixZero(5) && groups[5] === 0xffff) {
+      if (((groups[6] >>> 8) & 0xff) === 127) return true;
+      if (groups[6] === 0 && groups[7] === 0) return true;
+    }
+    return false;
+  };
+  const isThisPcHost = (rawHost) => {
+    let h = String(rawHost || "").trim().toLowerCase().replace(/\.+$/, "");
+    if (!h) return false;
+    if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+    if (h === "localhost" || h.endsWith(".localhost")) return true;
+    const comp = String(process.env.COMPUTERNAME || "").trim().toLowerCase().replace(/\.+$/, "");
+    if (comp && h === comp) return true;
+    try {
+      const hn = String(osMod.hostname() || "").trim().toLowerCase().replace(/\.+$/, "");
+      if (hn && h === hn) return true;
+    } catch {
+      /* ignore */
+    }
+    if (h.endsWith(".ipv6-literal.net")) {
+      let lit = h.slice(0, -".ipv6-literal.net".length);
+      const zoneIdx = lit.indexOf("s");
+      if (zoneIdx !== -1) lit = lit.slice(0, zoneIdx);
+      const cand = lit.replace(/-/g, ":");
+      return (
+        isLoopbackOrUnspecIpv6(cand) ||
+        /^(?:0+:)*0*[01]$/.test(cand) ||
+        /^(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}$/.test(cand)
+      );
+    }
+    if (h.includes(":")) {
+      return isLoopbackOrUnspecIpv6(h);
+    }
+    const packed = parseLenientIpv4(h);
+    if (packed !== null) {
+      const firstOctet = (packed >>> 24) & 0xff;
+      if (firstOctet === 127 || packed === 0) return true;
+    }
+    return false;
+  };
   const stripWinAdsAndTrailing = (v) => {
     if (typeof v !== "string" || !v) return v;
     let rest = v;
@@ -1811,6 +1926,13 @@ function isProtectedStatePath(realPath, stateHome) {
       lowNorm.startsWith("\\??\\")
     ) {
       rest = rest.slice(4);
+    }
+    // C15-C4: normalize loopback / this-PC Windows admin-share UNC spellings
+    // (\\127.0.0.1\C$\..., \\localhost\C$\..., \\--1.ipv6-literal.net\C$\...)
+    // into their local drive-letter equivalents so protected roots match.
+    const adminShare = /^[\\/]{2}([^\\/]+)[\\/]([A-Za-z])\$(?:[\\/](.*)|$)/.exec(rest);
+    if (adminShare && isThisPcHost(adminShare[1])) {
+      rest = `${adminShare[2].toUpperCase()}:\\${adminShare[3] || ""}`;
     }
     let prefix = "";
     const driveMatch = /^([A-Za-z]:)([\\/]*)/.exec(rest);
@@ -1854,18 +1976,26 @@ function isProtectedStatePath(realPath, stateHome) {
       return path.resolve(v);
     }
   };
-  const targets = new Set([cmp(path.resolve(realPath)), cmp(realNative(realPath))]);
+  const isUncOrDevice = (v) => {
+    const s = String(v || "").replace(/\//g, "\\");
+    return s.startsWith("\\\\") || s.startsWith("\\??\\");
+  };
+  const targets = new Set([cmp(path.resolve(realPath))]);
+  if (!isWin || !isUncOrDevice(realPath)) {
+    targets.add(cmp(realNative(realPath)));
+  }
   if (isWin) {
-    // C14-C2: strip NTFS Alternate Data Streams (`:stream` / `::$DATA`) and
-    // trailing dots/spaces before basename, segment, and root comparisons.
+    // C14-C2 + C15-C4: strip NTFS Alternate Data Streams (`:stream` / `::$DATA`),
+    // trailing dots/spaces, and loopback admin-share prefixes before comparisons.
     const cleanInput = stripWinAdsAndTrailing(realPath);
-    for (const v of [
-      cleanInput,
-      path.resolve(cleanInput),
-      realNative(cleanInput),
-      stripWinAdsAndTrailing(path.resolve(realPath)),
-      stripWinAdsAndTrailing(realNative(realPath)),
-    ]) {
+    const winCands = [cleanInput, path.resolve(cleanInput), stripWinAdsAndTrailing(path.resolve(realPath))];
+    if (!isUncOrDevice(cleanInput)) {
+      winCands.push(realNative(cleanInput));
+    }
+    if (!isUncOrDevice(realPath)) {
+      winCands.push(stripWinAdsAndTrailing(realNative(realPath)));
+    }
+    for (const v of winCands) {
       if (v) targets.add(cmp(v));
     }
   }
@@ -1882,10 +2012,12 @@ function isProtectedStatePath(realPath, stateHome) {
     const base = path.basename(normTarget).toLowerCase();
     if (
       base === "token.txt" ||
+      base === "phone_secure_address.json" ||
       base.startsWith(".secrets.key") ||
       base.startsWith(".vault.key") ||
       base.startsWith("ironjarvis.db") ||
-      base.startsWith("iron_jarvis.db")
+      base.startsWith("iron_jarvis.db") ||
+      base.startsWith("filesearch_cache.db")
     ) {
       return true;
     }
@@ -2028,7 +2160,7 @@ function validateOpenFolderPath(rawPath, stateHome) {
       const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
       const cmpA = cmp(real);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "shell-logs", "terminals-scrollback", "trash"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
@@ -8153,6 +8285,117 @@ async function quickReadFile(p, stateHomeOverride) {
   } else {
     const isWin = process.platform === "win32";
     const cmp = (v) => (isWin ? v.toLowerCase() : v);
+    const osMod = typeof os !== "undefined" ? os : require("os");
+    const parseLenientIpv4 = (host) => {
+      if (!host || /[\s+\-_]/.test(host)) return null;
+      const parts = host.split(".");
+      if (parts.length < 1 || parts.length > 4 || parts.some((p) => !p)) return null;
+      const nums = [];
+      for (const part of parts) {
+        const low = part.toLowerCase();
+        let val;
+        if (low.startsWith("0x")) {
+          if (low.length <= 2 || !/^[0-9a-f]+$/.test(low.slice(2))) return null;
+          val = parseInt(low.slice(2), 16);
+        } else if (low.length > 1 && low[0] === "0") {
+          if (!/^[0-7]+$/.test(low)) return null;
+          val = parseInt(low, 8);
+        } else {
+          if (!/^[0-9]+$/.test(low)) return null;
+          val = parseInt(low, 10);
+        }
+        if (!Number.isFinite(val)) return null;
+        nums.push(val);
+      }
+      let packed;
+      if (nums.length === 1) {
+        if (nums[0] < 0 || nums[0] > 0xffffffff) return null;
+        packed = nums[0] >>> 0;
+      } else if (nums.length === 2) {
+        if (nums[0] > 0xff || nums[1] > 0xffffff) return null;
+        packed = (((nums[0] << 24) >>> 0) | nums[1]) >>> 0;
+      } else if (nums.length === 3) {
+        if (nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff) return null;
+        packed = (((nums[0] << 24) >>> 0) | (nums[1] << 16) | nums[2]) >>> 0;
+      } else {
+        if (nums.some((n) => n > 0xff)) return null;
+        packed = (((nums[0] << 24) >>> 0) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+      }
+      return packed;
+    };
+    const isLoopbackOrUnspecIpv6 = (rawV6) => {
+      const clean = String(rawV6 || "").split("%", 1)[0].trim().toLowerCase();
+      if (!clean) return false;
+      const dbl = clean.split("::");
+      if (dbl.length > 2) return false;
+      const parseSide = (side) => {
+        if (!side) return [];
+        const toks = side.split(":");
+        const out = [];
+        for (let i = 0; i < toks.length; i += 1) {
+          const tok = toks[i];
+          if (tok.includes(".")) {
+            if (i !== toks.length - 1) return null;
+            const packed = parseLenientIpv4(tok);
+            if (packed === null) return null;
+            out.push((packed >>> 16) & 0xffff, packed & 0xffff);
+          } else {
+            if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+            out.push(parseInt(tok, 16));
+          }
+        }
+        return out;
+      };
+      const left = parseSide(dbl[0]);
+      const right = dbl.length === 2 ? parseSide(dbl[1]) : [];
+      if (left === null || right === null) return false;
+      let groups;
+      if (dbl.length === 2) {
+        const missing = 8 - (left.length + right.length);
+        if (missing < 1) return false;
+        groups = [...left, ...new Array(missing).fill(0), ...right];
+      } else {
+        if (left.length !== 8) return false;
+        groups = left;
+      }
+      const prefixZero = (n) => groups.slice(0, n).every((g) => g === 0);
+      if (prefixZero(7) && (groups[7] === 0 || groups[7] === 1)) return true;
+      if (prefixZero(5) && groups[5] === 0xffff) {
+        if (((groups[6] >>> 8) & 0xff) === 127) return true;
+        if (groups[6] === 0 && groups[7] === 0) return true;
+      }
+      return false;
+    };
+    const isThisPcHost = (rawHost) => {
+      let h = String(rawHost || "").trim().toLowerCase().replace(/\.+$/, "");
+      if (!h) return false;
+      if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+      if (h === "localhost" || h.endsWith(".localhost")) return true;
+      const comp = String(process.env.COMPUTERNAME || "").trim().toLowerCase().replace(/\.+$/, "");
+      if (comp && h === comp) return true;
+      try {
+        const hn = String(osMod.hostname() || "").trim().toLowerCase().replace(/\.+$/, "");
+        if (hn && h === hn) return true;
+      } catch {
+        /* ignore */
+      }
+      if (h.endsWith(".ipv6-literal.net")) {
+        let lit = h.slice(0, -".ipv6-literal.net".length);
+        const zoneIdx = lit.indexOf("s");
+        if (zoneIdx !== -1) lit = lit.slice(0, zoneIdx);
+        const cand = lit.replace(/-/g, ":");
+        return (
+          isLoopbackOrUnspecIpv6(cand) ||
+          /^(?:0+:)*0*[01]$/.test(cand) ||
+          /^(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}$/.test(cand)
+        );
+      }
+      if (h.includes(":")) {
+        return isLoopbackOrUnspecIpv6(h);
+      }
+      const packed = parseLenientIpv4(h);
+      return packed !== null && (((packed >>> 24) & 0xff) === 127 || packed === 0);
+    };
     const stripWinAdsAndTrailing = (v) => {
       if (typeof v !== "string" || !v) return v;
       let rest = v;
@@ -8169,6 +8412,10 @@ async function quickReadFile(p, stateHomeOverride) {
         lowNorm.startsWith("\\??\\")
       ) {
         rest = rest.slice(4);
+      }
+      const adminShare = /^[\\/]{2}([^\\/]+)[\\/]([A-Za-z])\$(?:[\\/](.*)|$)/.exec(rest);
+      if (adminShare && isThisPcHost(adminShare[1])) {
+        rest = `${adminShare[2].toUpperCase()}:\\${adminShare[3] || ""}`;
       }
       let prefix = "";
       const driveMatch = /^([A-Za-z]:)([\\/]*)/.exec(rest);
@@ -8231,10 +8478,12 @@ async function quickReadFile(p, stateHomeOverride) {
       const base = path.basename(cmpTarget).toLowerCase();
       if (
         base === "token.txt" ||
+        base === "phone_secure_address.json" ||
         base.startsWith(".secrets.key") ||
         base.startsWith(".vault.key") ||
         base.startsWith("ironjarvis.db") ||
-        base.startsWith("iron_jarvis.db")
+        base.startsWith("iron_jarvis.db") ||
+        base.startsWith("filesearch_cache.db")
       ) {
         blocked = true;
         break;
@@ -8251,7 +8500,7 @@ async function quickReadFile(p, stateHomeOverride) {
     }
     if (!blocked && home) {
       const homes = new Set([path.resolve(home), realNative(home)]);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "shell-logs", "terminals-scrollback", "trash"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const dirPath of dirs) {

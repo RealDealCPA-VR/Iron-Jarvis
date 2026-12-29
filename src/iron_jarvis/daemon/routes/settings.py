@@ -501,7 +501,14 @@ def register(app: FastAPI, d) -> None:
         row keeps, so the line under the reply lists it and its Undo all puts
         it back. A save without them (Connections, the chat box's paste
         guard) belongs to no reply, as before."""
+        from ...phone.context import from_phone
         from ...settings.credentials import CredentialError, card_stamp
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Secrets and keys are typed on your PC only, on its secure card. Open this on your PC: Settings › Connections.",
+            )
 
         try:
             body = await request.json()
@@ -1029,6 +1036,13 @@ def register(app: FastAPI, d) -> None:
         the common infrastructure problems a daily driver hits, without dropping to
         a shell. Each action is logged and safe to re-run."""
         from sqlalchemy import text
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Database repair and maintenance run on your PC only. Open this on your PC: Settings › System.",
+            )
 
         action = body.action
         if action in ("db_vacuum", "prune_events"):

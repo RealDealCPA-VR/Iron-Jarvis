@@ -77,7 +77,13 @@ def _files_listing(path: str, depth: int, limit: int, show_hidden: bool) -> dict
             if _memo_fresh(hit, stamp):
                 return hit[1]
         try:
-            out = list_files_recursive(path, depth=depth, limit=limit, show_hidden=show_hidden)
+            out = list_files_recursive(
+                path,
+                depth=depth,
+                limit=limit,
+                show_hidden=show_hidden,
+                is_protected=is_protected_path,
+            )
         except BaseException:
             # A walk that raised (a 404 folder) leaves no memo entry, and the
             # memo's overflow prune is the only other place a lock is dropped
@@ -97,15 +103,74 @@ def _files_listing(path: str, depth: int, limit: int, show_hidden: bool) -> dict
         return out
 
 
+def _is_unc_or_device_spelling(raw: str) -> bool:
+    """True when *raw* is spelled as a UNC/network share or Windows device path
+    (lexical check BEFORE any ``resolve()``/``stat()``; C15-C9)."""
+    from ...tools.base import _network_spelling
+
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+        return True
+    return bool(_network_spelling(s))
+
+
+def _unc_allowed_for_fsbrowse(raw: str) -> bool:
+    """True when a UNC share path lies lexically under an explicitly configured
+    allowed folder or a persistent mapped network drive returned by
+    ``fsbrowser.drives()`` (C15-C9)."""
+    from ...core.fs_policy import _share_form, allowlist_roots, setting_folders
+    from ...fsbrowser import drives as _fs_drives
+
+    norm_target = _share_form(raw).casefold().rstrip("\\")
+    allowed_unc: list[str] = []
+    for root in setting_folders():
+        if str(root).strip().startswith(("\\\\", "//", "\\??\\", "/??/")):
+            allowed_unc.append(str(root))
+    for root_path in allowlist_roots():
+        rs = str(root_path).strip()
+        if rs.startswith(("\\\\", "//", "\\??\\", "/??/")):
+            allowed_unc.append(rs)
+    try:
+        for drv in _fs_drives():
+            dp = str(drv.get("path") or "").strip()
+            if drv.get("kind") == "network" and dp.startswith(("\\\\", "//")):
+                allowed_unc.append(dp)
+    except Exception:  # noqa: BLE001 — fail closed if drive probe fails
+        pass
+    for base in allowed_unc:
+        norm_base = _share_form(base).casefold().rstrip("\\")
+        if norm_target == norm_base or norm_target.startswith(norm_base + "\\"):
+            return True
+    return False
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
+    from ...fsbrowser.browser import set_protected_checker
+    from ...phone.context import from_phone
+
+    set_protected_checker(is_protected_path)
+
     @app.post("/fs/mkdir")
     def fs_mkdir(body: FsMkdirBody) -> dict[str, Any]:
         """Create a folder (e.g. a fresh subfolder for a generation batch).
         Absolute path, parent must already exist — no silent deep trees."""
         from pathlib import Path
 
-        p = Path((body.path or "").strip())
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local folders are created on your PC only. Open this on your PC: Documents.",
+            )
+        raw = (body.path or "").strip()
+        if _is_unc_or_device_spelling(raw) and not _unc_allowed_for_fsbrowse(raw):
+            raise HTTPException(
+                status_code=403,
+                detail="Network share folders must be added to your allowed folders or mapped on your PC first.",
+            )
+        p = Path(raw)
         if not p.is_absolute():
             raise HTTPException(status_code=400, detail="absolute path required")
         # WRITE-side guard: mkdir MODIFIES the tree, so an explicit protected-
@@ -134,12 +199,22 @@ def register(app: FastAPI, d) -> None:
     def fs_drives() -> dict[str, Any]:
         from ...fsbrowser import drives
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local folders and drives are browsed on your PC only. Open this on your PC: Documents.",
+            )
         return {"drives": drives()}
 
     @app.get("/fs/home")
     def fs_home() -> dict[str, Any]:
         from ...fsbrowser import home
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local folders and drives are browsed on your PC only. Open this on your PC: Documents.",
+            )
         return {"home": home()}
 
     @app.get("/fs/list")
@@ -148,11 +223,26 @@ def register(app: FastAPI, d) -> None:
     ) -> dict[str, Any]:
         from ...fsbrowser import list_dir
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local folders and drives are browsed on your PC only. Open this on your PC: Documents.",
+            )
+        if _is_unc_or_device_spelling(path) and not _unc_allowed_for_fsbrowse(path):
+            raise HTTPException(
+                status_code=403,
+                detail="Network share folders must be added to your allowed folders or mapped on your PC first.",
+            )
         ok, reason = fs_read_ok(path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
         try:
-            return list_dir(path, show_hidden=show_hidden, dirs_only=dirs_only)
+            return list_dir(
+                path,
+                show_hidden=show_hidden,
+                dirs_only=dirs_only,
+                is_protected=is_protected_path,
+            )
         except (FileNotFoundError, NotADirectoryError) as exc:
             raise HTTPException(status_code=404, detail=plain_failure("That folder was not found.", exc))
 
@@ -177,6 +267,16 @@ def register(app: FastAPI, d) -> None:
         ``def`` on purpose: the walk runs on the threadpool, off the loop."""
         from .sessions import _etagged_json
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local folders and drives are browsed on your PC only. Open this on your PC: Documents.",
+            )
+        if _is_unc_or_device_spelling(path) and not _unc_allowed_for_fsbrowse(path):
+            raise HTTPException(
+                status_code=403,
+                detail="Network share folders must be added to your allowed folders or mapped on your PC first.",
+            )
         ok, reason = fs_read_ok(path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)

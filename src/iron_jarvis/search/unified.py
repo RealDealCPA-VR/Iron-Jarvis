@@ -188,10 +188,14 @@ def find_files(platform: Any, words: list[str], project_id: str = "") -> tuple[l
         max_walk=FILE_WALK_CAP,
         deadline_s=FILES_DEADLINE_S,
     )
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+
     owner = {str(r).lower(): pid for r, pid in roots}
     rows: list[dict[str, Any]] = []
     for h in hits:
         p = Path(h["path"])
+        if is_protected_path(p) or not fs_read_ok(p)[0]:
+            continue
         if wall_ctx is not None:
             try:
                 from ..workmap.clients import wall as _wall

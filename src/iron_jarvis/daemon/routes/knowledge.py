@@ -380,22 +380,67 @@ def register(app: FastAPI, d) -> None:
             "content_note": note,
         }
 
+    def _unc_root_allowed(raw_root: str) -> bool:
+        """True when a UNC/network share root is explicitly configured in
+        ``readable_folders`` or ``search_roots`` (lexical check only, never
+        touches SMB; C15-C8)."""
+        from ...core.fs_policy import _share_form, setting_folders
+
+        norm_target = _share_form(raw_root).casefold().rstrip("\\")
+        cfg = getattr(d.platform, "config", None)
+        configured: list[str] = list(setting_folders())
+        extra = getattr(cfg, "search_roots", None) if cfg is not None else None
+        if isinstance(extra, (list, tuple)):
+            configured.extend(str(r) for r in extra if isinstance(r, str) and r.strip())
+        for cand in configured:
+            cs = str(cand).strip()
+            if not cs.startswith(("\\\\", "//", "\\??\\", "/??/")):
+                continue
+            norm_cfg = _share_form(cs).casefold().rstrip("\\")
+            if norm_target == norm_cfg or norm_target.startswith(norm_cfg + "\\"):
+                return True
+        return False
+
     @app.get("/filesearch/drives")
     def filesearch_drives() -> dict[str, Any]:
         from ...filesearch.service import list_drives
+        from ...phone.context import from_phone
 
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local files and drives are searched directly on your PC only. Open this on your PC: Documents.",
+            )
         return {"drives": list_drives()}
 
     @app.get("/filesearch")
     def filesearch(
         q: str, mode: str = "content", limit: int = 50, root: str | None = None
     ) -> dict[str, Any]:
+        from ...phone.context import from_phone
+        from ...tools.base import _network_spelling
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local files and drives are searched directly on your PC only. Open this on your PC: Documents.",
+            )
+        clamped_limit = max(1, min(int(limit), 500))
         if root:
-            ok, reason = fs_read_ok(root)
+            raw_root = str(root).strip()
+            if (
+                raw_root.startswith(("\\\\", "//", "\\??\\", "/??/"))
+                or _network_spelling(raw_root)
+            ) and not _unc_root_allowed(raw_root):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Network share folders must be added to your allowed folders on your PC before searching them.",
+                )
+            ok, reason = fs_read_ok(raw_root)
             if not ok:
                 raise HTTPException(status_code=403, detail=reason)
         roots = [Path(root)] if root else None
-        results = d.platform.filesearch.search(q, mode=mode, limit=limit, roots=roots)
+        results = d.platform.filesearch.search(q, mode=mode, limit=clamped_limit, roots=roots)
         # Filter protected/out-of-allowlist hits (a default-root search can reach
         # them) — same as the agent file_search tool.
         results = [

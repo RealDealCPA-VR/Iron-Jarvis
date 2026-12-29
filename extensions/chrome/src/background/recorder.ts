@@ -34,6 +34,19 @@ export const ARRIVE_AFTER_STEP_MS = 4000;
 /** The sign's id inside the page; its style element is `${RECORDING_SIGN_ID}-style`. */
 export const RECORDING_SIGN_ID = "ij-recording-sign";
 
+/** Kept target description forwarded from content/recorder.ts (C15-C6). */
+export interface KeptStepTarget {
+  role: string;
+  name: string;
+  text: string;
+  tag: string;
+  input_type: string;
+  css: string;
+  unique_name: boolean;
+  autocomplete?: string;
+  [key: string]: unknown;
+}
+
 /** One kept step: the page reader's, or a page the tab moved to. */
 export interface KeptStep {
   kind: string;
@@ -41,7 +54,7 @@ export interface KeptStep {
   url?: string;
   key?: string;
   sensitive?: boolean;
-  target?: Record<string, unknown>;
+  target?: KeptStepTarget;
 }
 
 /** The running (or just-ended) recording. */
@@ -91,7 +104,8 @@ export function cleanStep(raw: unknown, now: number): KeptStep | null {
   if (t && typeof t === "object") {
     const tt = t as Record<string, unknown>;
     const s = (k: string, n: number): string => String(tt[k] ?? "").slice(0, n);
-    out.target = {
+    const ac = s("autocomplete", 80).trim();
+    const target: KeptStepTarget = {
       role: s("role", 40),
       name: s("name", 200),
       text: s("text", 300),
@@ -100,6 +114,10 @@ export function cleanStep(raw: unknown, now: number): KeptStep | null {
       css: s("css", 300),
       unique_name: tt["unique_name"] === true,
     };
+    if (ac) {
+      target.autocomplete = ac;
+    }
+    out.target = target;
   }
   return out;
 }

@@ -582,7 +582,155 @@ def git_go_ahead(command: Any) -> bool:
         return False
 
 
-def _git_line_alone(command: str, workspace: "Path | None") -> bool:
+#: C15-C2: runner executables checked for planted workspace/cwd binaries in
+#: ``test_command_call`` (matching ``check_command_call``'s defense).
+_TEST_RUNNERS: frozenset[str] = frozenset({
+    "pytest", "python", "python3", "py", "uv", "npm", "pnpm", "yarn", "bun",
+    "npx", "pnpx", "bunx", "cargo", "go", "dotnet", "jest", "vitest", "mocha",
+    "tox", "nox", "poetry", "make", "node",
+})
+
+
+def _is_unc_or_device(raw: str) -> bool:
+    """True when *raw* is spelled as a UNC/network share or Windows device path
+    (checked lexically BEFORE any ``resolve()``/``stat()``; C15-C2)."""
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+        return True
+    if os.name == "nt":
+        try:
+            from ..tools.base import _network_spelling
+
+            return bool(_network_spelling(s))
+        except Exception:  # noqa: BLE001 — fail closed on unexpected spelling
+            return True
+    return False
+
+
+def _effective_command_dirs(args: Any, workspace: "Path | None") -> "list[Path] | None":
+    """Return the validated directories (workspace, cwd, and any intermediate
+    ancestors) a command runs in, or ``None`` (fail closed to JUDGE) when
+    ``args["cwd"]`` escapes ``workspace``, uses UNC/device syntax, traverses a
+    symlink/junction, targets a protected root, or lacks a ``workspace`` (C15-C2)."""
+    if not isinstance(args, dict):
+        return None
+    cwd = args.get("cwd")
+    has_cwd = cwd not in (None, "")
+    raw_cwd = ""
+    if has_cwd:
+        if not isinstance(cwd, str):
+            return None
+        raw_cwd = cwd.strip()
+        if not raw_cwd:
+            has_cwd = False
+    if not has_cwd:
+        if workspace is None:
+            return []
+        try:
+            ws_path = Path(workspace)
+            ws_res = ws_path.resolve()
+        except OSError:
+            return None
+        out = [ws_path]
+        if ws_res not in out:
+            out.append(ws_res)
+        return out
+    if workspace is None:
+        return None
+    if "\x00" in raw_cwd or raw_cwd.startswith("~") or _is_unc_or_device(raw_cwd):
+        return None
+    try:
+        from .fs_policy import is_protected_path
+
+        ws_path = Path(workspace)
+        ws_res = ws_path.resolve()
+        p = Path(raw_cwd)
+        target_raw = p if p.is_absolute() else (ws_path / p)
+        target_res = target_raw.resolve()
+        if target_res != ws_res and ws_res not in target_res.parents:
+            return None
+        if is_protected_path(target_res):
+            return None
+        is_junc = getattr(os.path, "isjunction", lambda _: False)
+        dirs: list[Path] = [ws_path]
+        if ws_res not in dirs:
+            dirs.append(ws_res)
+        # Walk lexical path from target_raw up to ws_path to catch symlinks/junctions
+        # planted inside workspace even when their target happens to be inside ws.
+        if target_raw == ws_path or ws_path in target_raw.parents:
+            cur = target_raw
+            for _ in range(64):
+                if cur == ws_path:
+                    break
+                if os.path.lexists(cur) and (os.path.islink(cur) or is_junc(cur)):
+                    return None
+                if cur not in dirs:
+                    dirs.append(cur)
+                parent = cur.parent
+                if parent == cur:
+                    break
+                cur = parent
+        cur_res = target_res
+        for _ in range(64):
+            if cur_res == ws_res:
+                break
+            if os.path.lexists(cur_res) and (os.path.islink(cur_res) or is_junc(cur_res)):
+                return None
+            if cur_res not in dirs:
+                dirs.append(cur_res)
+            parent = cur_res.parent
+            if parent == cur_res:
+                break
+            cur_res = parent
+        return dirs
+    except Exception:  # noqa: BLE001 — fail closed
+        return None
+
+
+def _has_planted_binaries(
+    progs: "Iterable[str]",
+    check_dirs: "Iterable[Path]",
+    *,
+    check_node_modules: bool = False,
+) -> bool:
+    """True when any executable in *progs* is planted in any dir of *check_dirs*
+    (or inside ``node_modules/.bin`` when *check_node_modules* is True; C15-C2)."""
+    is_junc = getattr(os.path, "isjunction", lambda _: False)
+    planted_exts = _planted_exts()
+    bin_exts = tuple(dict.fromkeys((*planted_exts, ".ps1", ".sh")))
+    prog_list = [p for p in dict.fromkeys(progs) if p]
+    for folder in check_dirs:
+        if folder is None:
+            continue
+        fp = Path(folder)
+        if check_node_modules:
+            nm_bin = fp / "node_modules" / ".bin"
+            try:
+                if os.path.lexists(nm_bin) and (os.path.islink(nm_bin) or is_junc(nm_bin)):
+                    return True
+            except OSError:
+                return True
+        for prog in prog_list:
+            for ext in planted_exts:
+                try:
+                    if os.path.lexists(fp / f"{prog}{ext}"):
+                        return True
+                except OSError:
+                    return True
+            if check_node_modules:
+                nm_bin = fp / "node_modules" / ".bin"
+                for ext in bin_exts:
+                    try:
+                        if os.path.lexists(nm_bin / f"{prog}{ext}"):
+                            return True
+                    except OSError:
+                        return True
+    return False
+
+
+def _git_line_alone(command: str, workspace: "Path | None", *, folders: "Iterable[Path]" = ()) -> bool:
     """Is the line git and gh only, apart from commands that only read
     (``| head -5``, ``; echo "EXIT:$?"``)? Anything else glued to it is the
     quick check's to read."""
@@ -594,20 +742,22 @@ def _git_line_alone(command: str, workspace: "Path | None") -> bool:
         return False
     if others is None:
         return False
+    check_dirs: list[Path] = []
+    if workspace is not None:
+        check_dirs.append(Path(workspace))
+    for f in folders or ():
+        if f is not None:
+            pf = Path(f)
+            if pf not in check_dirs:
+                check_dirs.append(pf)
     # cmd.exe runs a ``git.bat`` / ``gh.cmd`` sitting in the current folder
-    # before the real program: a line that would run one is never passed.
-    for prog in ("git", "gh"):
-        for ext in _planted_exts():
-            try:
-                if workspace is not None and (Path(workspace) / f"{prog}{ext}").exists():
-                    return False
-            except OSError:
-                return False
-    folders = (workspace,) if workspace else ()
+    # before the real program: a line that would run one in workspace OR cwd is never passed.
+    if _has_planted_binaries(("git", "gh"), check_dirs):
+        return False
     # ``$?`` is the last command's exit code and nothing else; every other
     # ``$`` keeps the line for the quick check.
     return all(
-        read_only_command(piece.replace("$?", "0"), folders=folders, git_ok=False) for piece in others
+        read_only_command(piece.replace("$?", "0"), folders=tuple(check_dirs), git_ok=False) for piece in others
     )
 
 
@@ -713,6 +863,66 @@ def is_test_command(command: str, *, posix: "bool | None" = None) -> bool:
                 return False
         return _plain_test_words(text)
     except Exception:  # noqa: BLE001 — cannot tell ⇒ not a known test
+        return False
+
+
+def test_command_call(
+    name: str,
+    args: Any,
+    workspace: "Path | None",
+    *,
+    posix: "bool | None" = None,
+) -> bool:
+    """Validate a command tool call for :func:`is_test_command`, enforcing
+    ``args["cwd"]`` confinement inside ``workspace`` and planted runner-binary
+    checks across ``workspace``, ``cwd``, and any ``cd <subdir>`` targets (C15-C2)."""
+    if name not in COMMAND_TOOLS or not isinstance(args, dict):
+        return False
+    cmd = command_of(args)
+    if not is_test_command(cmd, posix=posix):
+        return False
+    cmd_dirs = _effective_command_dirs(args, workspace)
+    if cmd_dirs is None:
+        return False
+    if not cmd_dirs:
+        return True
+    try:
+        from ..harness.finish import _segments, _words
+
+        progs: set[str] = set()
+        check_dirs: list[Path] = list(cmd_dirs)
+        ws_res = Path(workspace).resolve() if workspace is not None else None
+        is_junc = getattr(os.path, "isjunction", lambda _: False)
+        for px in (False, True):
+            cur_dir = cmd_dirs[-1]
+            for seg in _segments(cmd, posix=px):
+                words = _words(seg)
+                if not words:
+                    continue
+                first = _program(words[0])
+                if first == "cd" and len(words) >= 2 and ws_res is not None:
+                    sub_raw = words[1].strip()
+                    if sub_raw and not _leaves_folder(sub_raw) and not _is_unc_or_device(sub_raw):
+                        cand = cur_dir / sub_raw
+                        if os.path.lexists(cand) and (os.path.islink(cand) or is_junc(cand)):
+                            return False
+                        cand_res = cand.resolve()
+                        if cand_res != ws_res and ws_res not in cand_res.parents:
+                            return False
+                        cur_dir = cand_res
+                        if cand_res not in check_dirs:
+                            check_dirs.append(cand_res)
+                    continue
+                if first:
+                    progs.add(first)
+                for w in words[1:]:
+                    pw = _program(w)
+                    if pw in _TEST_RUNNERS:
+                        progs.add(pw)
+        if _has_planted_binaries(progs, check_dirs, check_node_modules=True):
+            return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
         return False
 
 
@@ -2130,10 +2340,11 @@ def _classify(name, args, *, mode, tool, workspace, forced, low_trust, quarantin
         if command_sends(cmd):
             return Verdict(ASK, "sends")
         if git_ok:
-            if _git_line_alone(cmd, workspace):
+            cmd_dirs = _effective_command_dirs(args, workspace)
+            if cmd_dirs is not None and _git_line_alone(cmd, workspace, folders=cmd_dirs):
                 return Verdict(PASS, "git_go_ahead")
             return Verdict(JUDGE, JUDGE_RULE)
-        if is_test_command(cmd, posix=posix):
+        if test_command_call(name, args, workspace, posix=posix):
             # v1.406.0 part 2 follow-ups: a test run after this turn changed
             # a file it executes as setup (conftest.py, package.json, a
             # runner-named script…) is judged, never a free pass.

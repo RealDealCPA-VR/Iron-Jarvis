@@ -193,6 +193,8 @@ class CredentialStore:
         if len(value) > 8192:
             raise CredentialError("That is too long to be a key or token.")
         sdef, arg, vault = resolve_secret(name)
+        if name == "calendar_ics_url" or vault == "calendar_ics_url":
+            value = self._validate_calendar_ics_url(value)
         if name.startswith("channel.") and self._webhook_channel(arg) is not None:
             return self._store_webhook(name, arg, value, sdef, actor, stamp)
         if name.startswith("connection."):
@@ -292,6 +294,39 @@ class CredentialStore:
             # and plain words only; never a value.
             out.update(self._app_outcome(arg))
         return out
+
+    def _validate_calendar_ics_url(self, raw_url: str) -> str:
+        """Validate ``calendar_ics_url`` against SSRF / unsafe schemes before
+        storing in the vault or re-arming polling (C15-C11).
+
+        Requires ``https://`` (or ``webcal://``, normalized to ``https://``),
+        refuses embedded URL credentials, refuses loopback/private/link-local/
+        metadata/IPv4-mapped IPv6/non-canonical IPv4 and local-suffix hosts.
+        """
+        from urllib.parse import urlsplit
+
+        from ..triggers.calendar import validate_calendar_url
+
+        candidate = (raw_url or "").strip()
+        if candidate.lower().startswith("webcal://"):
+            candidate = "https://" + candidate[len("webcal://"):]
+        parts = urlsplit(candidate)
+        scheme = (parts.scheme or "").lower()
+        if scheme != "https":
+            raise CredentialError("Calendar feed URL must be a valid public https:// or webcal:// address.")
+        if parts.username is not None or parts.password is not None:
+            raise CredentialError("Calendar feed URL must not include a username or password.")
+        try:
+            host = (parts.hostname or "").strip().lower().rstrip(".")
+        except ValueError:
+            raise CredentialError("Calendar feed URL must be a valid public https:// or webcal:// address.") from None
+        if not host or host.endswith(".ipv6-literal.net"):
+            raise CredentialError("Calendar feed URL must be a valid public https:// or webcal:// address.")
+        try:
+            validate_calendar_url(candidate, resolve_dns=False)
+        except ValueError:
+            raise CredentialError("Calendar feed URL must be a valid public https:// or webcal:// address.") from None
+        return candidate
 
     def _rearm_calendar(self) -> None:
         """Schedule the daemon's live calendar loop re-arm when ``calendar_ics_url``

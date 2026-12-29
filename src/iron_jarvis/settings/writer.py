@@ -148,10 +148,11 @@ PHONE_PLACE_WORDS = (
 PHONE_STOP_WORDS = (
     "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
 )
-#: C8-C1 + C14-C6: settings that widen PC-only security posture (filesystem
-#: roots, sandbox runtime, self-dev, extra skill paths, MCP auto-approve,
-#: coding/default/routing model configuration, device auto-tools) — never
-#: mutated from a paired phone.
+#: C8-C1 + C14-C6 + C15-C3: settings that widen PC-only security posture
+#: (filesystem roots, sandbox runtime, self-dev, extra/default skill paths,
+#: MCP auto-approve, coding/default/routing model configuration, unsealed
+#: nightly test folders, cloud voice/recording egress, background triggers,
+#: autonomy caps/timeouts, device auto-tools) — never mutated from a paired phone.
 PHONE_PC_ONLY_KEYS = frozenset({
     "readable_folders",
     "sandbox_runtime",
@@ -173,6 +174,16 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "model_roles",
     "routing_local_ladder",
     "device.auto_tools",
+    "nightly_test_folders",
+    "voice_backend",
+    "recording_transcriber",
+    "default_skills",
+    "sentinels_enabled",
+    "calendar_trigger_enabled",
+    "skill_learning_enabled",
+    "tool_call_timeout_s",
+    "autonomy_max_actions_per_day",
+    "autonomy_max_tokens_per_day",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
@@ -186,6 +197,8 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
     - ``PHONE_REFUSED_KEYS`` (LAN/phone door exposure, MCP passthrough)
     - ``d.destination`` mutations (where user data goes; unchanged no-ops stay allowed)
     - turning ``autonomy_kill_switch`` off
+    - widening ``browser_access`` / ``jarvis_browser_access`` (only ``"off"`` allowed)
+      or ``voice_speak_backend`` (only ``"this_pc"`` / ``"system"`` allowed)
     - every ``ask-floor`` setting, every ``floor_when`` widening value
       (``d.tier_for(value) == "ask-floor"``), every ``not d.put`` setting,
       ``PHONE_PC_ONLY_KEYS``, and ``sandbox.*`` / ``permissions.*`` keys.
@@ -201,6 +214,10 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
     if key == "autonomy_kill_switch" and not value:
         return PHONE_STOP_WORDS
     if key == "device.approval_mode" and str(value or "").strip().lower() == "accept_edits":
+        return PHONE_SECURITY_WORDS.format(label=_label(key))
+    if key in ("browser_access", "jarvis_browser_access") and str(value or "").strip().lower() != "off":
+        return PHONE_SECURITY_WORDS.format(label=_label(key))
+    if key == "voice_speak_backend" and str(value or "").strip().lower() not in ("this_pc", "system"):
         return PHONE_SECURITY_WORDS.format(label=_label(key))
     if (
         d.tier == "ask-floor"
