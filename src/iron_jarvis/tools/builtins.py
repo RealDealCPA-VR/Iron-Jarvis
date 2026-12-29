@@ -589,7 +589,59 @@ _ELSEWHERE_DEADLINE_S = 1.5
 _ELSEWHERE_SHOWN = 3
 
 
-def same_name_elsewhere(workspace: "Path | None", raw: str) -> str:
+def _builtins_hint_filters(
+    wall_active: bool, turn: Any, cmap: Any
+) -> tuple[Any, Any, Any]:
+    """C16-A2 (P0): Build ``(prune_dir, allow_file, allow_entry)`` filters that
+    enforce both ``core.fs_policy.fs_read_ok`` and the active Client Wall on
+    error-hint walks (`same_name_elsewhere`) and directory listings
+    (`unreadable_reason`), failing closed on any unreadable entry."""
+    from ..core.fs_policy import fs_read_ok
+
+    def _prune_dir(d: Path) -> bool:
+        try:
+            ok, _ = fs_read_ok(str(d))
+            if not ok:
+                return True
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+        if wall_active and not _builtins_wall_path_ok(d, turn, cmap, is_dir=True):
+            return True
+        return False
+
+    def _allow_file(f: Path) -> bool:
+        try:
+            ok, _ = fs_read_ok(str(f))
+            if not ok:
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if wall_active and not _builtins_wall_path_ok(f, turn, cmap, is_dir=False):
+            return False
+        return True
+
+    def _allow_entry(p: Path) -> bool:
+        try:
+            is_d = p.is_dir()
+            ok, _ = fs_read_ok(str(p))
+            if not ok:
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if wall_active and not _builtins_wall_path_ok(p, turn, cmap, is_dir=is_d):
+            return False
+        return True
+
+    return _prune_dir, _allow_file, _allow_entry
+
+
+def same_name_elsewhere(
+    workspace: "Path | None",
+    raw: str,
+    *,
+    prune_dir: Any = None,
+    allow_file: Any = None,
+) -> str:
     """One sentence naming where a file called like *raw* really is, or "".
 
     THE MEASURED FAILURE (v1.462.0). In two weeks of real coding work 78
@@ -613,7 +665,11 @@ def same_name_elsewhere(workspace: "Path | None", raw: str) -> str:
             return ""
         name = asked[-1].lower()
         files, _ = _walk_files(
-            base, limit=_ELSEWHERE_FILES, deadline_s=_ELSEWHERE_DEADLINE_S
+            base,
+            limit=_ELSEWHERE_FILES,
+            deadline_s=_ELSEWHERE_DEADLINE_S,
+            prune_dir=prune_dir,
+            allow_file=allow_file,
         )
         hits: list[tuple[int, int, str]] = []
         for f in files:
@@ -642,19 +698,37 @@ def same_name_elsewhere(workspace: "Path | None", raw: str) -> str:
         return ""
 
 
-def missing_file_reason(target: Path, raw: str, workspace: "Path | None") -> "str | None":
+def missing_file_reason(
+    target: Path,
+    raw: str,
+    workspace: "Path | None",
+    *,
+    prune_dir: Any = None,
+    allow_file: Any = None,
+    allow_entry: Any = None,
+) -> "str | None":
     """:func:`unreadable_reason`, and for a file that is simply not there, where
     a file of that name really is (:func:`same_name_elsewhere`). A separate
     function on purpose: ``unreadable_reason`` keeps its two arguments (tests
     and other callers stand in for it), and it is looked up when called so a
     stand-in is honoured. BLOCKING: call it off the event loop."""
-    reason = unreadable_reason(target, raw)
+    if allow_entry is None:
+        reason = unreadable_reason(target, raw)
+    else:
+        try:
+            reason = unreadable_reason(target, raw, allow_entry=allow_entry)
+        except TypeError:
+            reason = unreadable_reason(target, raw)
     if reason == f"no such file: {raw}":
-        reason += same_name_elsewhere(workspace, raw)
+        reason += same_name_elsewhere(
+            workspace, raw, prune_dir=prune_dir, allow_file=allow_file
+        )
     return reason
 
 
-def unreadable_reason(target: Path, raw: str) -> "str | None":
+def unreadable_reason(
+    target: Path, raw: str, *, allow_entry: Any = None
+) -> "str | None":
     """WHY *target* cannot be read as a file, or ``None`` when it can.
 
     THE MEASURED FAILURE (v1.177.0). Every reader answered
@@ -679,7 +753,10 @@ def unreadable_reason(target: Path, raw: str) -> "str | None":
             return None
         if target.is_dir():
             try:
-                names = sorted(p.name + ("/" if p.is_dir() else "") for p in target.iterdir())
+                entries = list(target.iterdir())
+                if allow_entry is not None:
+                    entries = [p for p in entries if allow_entry(p)]
+                names = sorted(p.name + ("/" if p.is_dir() else "") for p in entries)
             except OSError:
                 names = []
             shown = ", ".join(names[:_DIR_HINT_ENTRIES])
@@ -1461,7 +1538,15 @@ class ReadFileTool(Tool):
                             )
                         ),
                     )
-            reason = missing_file_reason(path, str(raw_path), ctx.workspace)
+            prune_dir, allow_file, allow_entry = _builtins_hint_filters(wall_active, turn, cmap)
+            reason = missing_file_reason(
+                path,
+                str(raw_path),
+                ctx.workspace,
+                prune_dir=prune_dir,
+                allow_file=allow_file,
+                allow_entry=allow_entry,
+            )
             if reason is not None:
                 return ("done", _as_own_source(ToolResult(ok=False, error=reason)))
             try:
@@ -1495,11 +1580,38 @@ class ReadFileTool(Tool):
                     hashed=hashed, line_hashes=line_hashes,
                 )
                 if wall_active and wall_check_text:
-                    # Check the full file when small enough so slicing offset>1
-                    # cannot skip a client header on line 1.
+                    # C16-A2 (P0): Fail closed on files larger than the bounded
+                    # full-file Client Wall scan cap (matching
+                    # `_builtins_wall_file_text_ok`), so slicing offset>1 can
+                    # never skip a client header on line 1.
                     try:
-                        full_text = path.read_text(encoding="utf-8") if path.stat().st_size <= 4_000_000 else out
+                        file_size = path.stat().st_size
                     except OSError:
+                        return (
+                            "done",
+                            _as_own_source(
+                                ToolResult(
+                                    ok=False,
+                                    error="That file could not be verified against the Client Wall.",
+                                )
+                            ),
+                        )
+                    if file_size > _WALL_FILE_SCAN_MAX_BYTES:
+                        return (
+                            "done",
+                            _as_own_source(
+                                ToolResult(
+                                    ok=False,
+                                    error=(
+                                        "That file is too large to verify against the Client Wall "
+                                        "and cannot be shared here."
+                                    ),
+                                )
+                            ),
+                        )
+                    try:
+                        full_text = path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
                         return (
                             "done",
                             _as_own_source(
@@ -2032,7 +2144,15 @@ class EditFileTool(Tool):
                             error="That file belongs to a client and cannot be changed here.",
                         ),
                     )
-            reason = missing_file_reason(path, where, ctx.workspace)
+            prune_dir, allow_file, allow_entry = _builtins_hint_filters(wall_active, turn, cmap)
+            reason = missing_file_reason(
+                path,
+                where,
+                ctx.workspace,
+                prune_dir=prune_dir,
+                allow_file=allow_file,
+                allow_entry=allow_entry,
+            )
             if reason is not None:
                 return ("error", ToolResult(ok=False, error=reason))
             gated = edit_memory.gate(ctx, path, where)
@@ -2504,7 +2624,15 @@ class RenameFileTool(Tool):
         )
         if wall_err_msg is not None:
             return ToolResult(ok=False, error=wall_err_msg)
-        reason = await asyncio.to_thread(unreadable_reason, src, str(args["path"]))
+        _prune_d, _allow_f, _allow_e = _builtins_hint_filters(wall_active, wall_turn, wall_cmap)
+
+        def _check_src_unreadable() -> "str | None":
+            try:
+                return unreadable_reason(src, str(args["path"]), allow_entry=_allow_e)
+            except TypeError:
+                return unreadable_reason(src, str(args["path"]))
+
+        reason = await asyncio.to_thread(_check_src_unreadable)
         if reason is not None:
             return ToolResult(ok=False, error=reason)
         if wall_active and wall_check_text:

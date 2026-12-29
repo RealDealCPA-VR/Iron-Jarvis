@@ -395,14 +395,74 @@ def _is_blocked_ip(
     )
 
 
+_IPV4_PART_RX = re.compile(r"0[xX][0-9A-Fa-f]+|[0-9]+")
+_BLOCKED_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "ipv6-literal.net",
+})
+_BLOCKED_HOST_SUFFIXES = (".internal", ".ipv6-literal.net")
+
+
+def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """C16-A5 (P1): Parse 1-to-4-part legacy/shorthand/hex/octal IPv4 spellings
+    (e.g. ``127.1``, ``0x7f.0.0.1``, ``0x7f000001``, ``2130706433``,
+    ``169.254.43518``, ``0xa9fea9fe``, ``10.1``, ``192.168.1``)."""
+    pieces = str(host or "").split(".")
+    if not (1 <= len(pieces) <= 4):
+        return None
+    vals: list[int] = []
+    for part in pieces:
+        if not part or not part.isascii() or not _IPV4_PART_RX.fullmatch(part):
+            return None
+        try:
+            if part[:2].lower() == "0x":
+                v = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                if any(ch not in "01234567" for ch in part):
+                    return None
+                v = int(part, 8)
+            else:
+                v = int(part, 10)
+        except ValueError:
+            return None
+        vals.append(v)
+    try:
+        if len(vals) == 1:
+            num = vals[0]
+            if not (0 <= num <= 0xFFFFFFFF):
+                return None
+        elif len(vals) == 2:
+            a, b = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
+                return None
+            num = (a << 24) | b
+        elif len(vals) == 3:
+            a, b, c = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
+                return None
+            num = (a << 24) | (b << 16) | c
+        else:
+            a, b, c, d = vals
+            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
+                return None
+            num = (a << 24) | (b << 16) | (c << 8) | d
+        return ipaddress.IPv4Address(num)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
+
+
 def _check_url(url: str, *, allow_http: bool) -> str:
     """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
     itself on this PC), with no name or password in it, one a request can be
     built to (:func:`_buildable`), and never a link-local/IMDS, private
-    RFC1918, CGNAT, multicast, reserved, or unspecified IP literal (even when
-    ``allow_http=True``, C5-A7); loopback hosts/IPs are exempt ONLY when
-    ``allow_http=True``; else :class:`SignInError`."""
+    RFC1918, CGNAT, multicast, reserved, unspecified, cloud metadata /
+    ``ipv6-literal.net``, or non-canonical numeric IPv4 literal (even when
+    ``allow_http=True``, C5-A7 / C16-A5); loopback hosts/IPs are exempt ONLY
+    when ``allow_http=True``; else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
@@ -417,6 +477,8 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     if not _buildable(url):
         raise SignInError(UNREADABLE_ADDRESS)
     low_host = host.strip("[]").lower().rstrip(".")
+    if low_host in _BLOCKED_HOSTNAMES or low_host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise SignInError(NOT_SAFE.format(host=host))
     if not allow_http:
         if _is_loopback_host(low_host) or low_host.endswith(".localhost"):
             raise SignInError(NOT_SAFE.format(host=host))
@@ -424,7 +486,13 @@ def _check_url(url: str, *, allow_http: bool) -> str:
         ip = ipaddress.ip_address(low_host)
     except ValueError:
         ip = None
-    if ip is not None and _is_blocked_ip(ip, allow_loopback=allow_http):
+    if ip is None:
+        legacy_ip = _parse_numeric_ipv4(low_host)
+        if legacy_ip is not None:
+            # Always refuse non-canonical numeric IPv4 spellings (127.1, hex,
+            # octal, packed integers, shorthand RFC1918/IMDS).
+            raise SignInError(NOT_SAFE.format(host=host))
+    elif _is_blocked_ip(ip, allow_loopback=allow_http):
         raise SignInError(NOT_SAFE.format(host=host))
     return str(url)
 
@@ -880,6 +948,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
         # RFC 8414 §3.3: a description that names another issuer is not used.
         raise SignInError(OTHER_HOST.format(host=_host_of(_str_field(meta, "issuer")) or "another address"), status=502)
     authorize = _check_url(_str_field(meta, "authorization_endpoint"), allow_http=allow_http)
+    _check_resolved_ips(authorize, allow_http=allow_http)
     token_url = _check_url(_str_field(meta, "token_endpoint"), allow_http=allow_http)
     register = _str_field(meta, "registration_endpoint")
     if register:
@@ -1187,6 +1256,8 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
     }
     if disc.scope:
         params["scope"] = disc.scope
+    allow_http_auth = _is_loopback_host(_host_of(url))
+    _check_url(disc.authorization_endpoint, allow_http=allow_http_auth)
     ap = urlparse(disc.authorization_endpoint)
     reserved_oauth = {k.lower() for k in params} | {
         "response_type",

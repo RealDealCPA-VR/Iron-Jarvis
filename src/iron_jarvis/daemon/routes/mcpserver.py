@@ -66,6 +66,7 @@ from ...mcpserver.external_tokens import (
 )
 from ...mcpserver.jsonrpc import (
     INTERNAL_ERROR,
+    INVALID_REQUEST,
     JSON_CONTENT_TYPE,
     METHOD_NOT_FOUND,
     SSE_CONTENT_TYPE,
@@ -80,6 +81,30 @@ from ...mcpserver.server import SUPPORTED_METHODS, dispatch
 from ...mcpserver.session import SESSION_HEADER, session_id_from_headers
 
 logger = get_logger(__name__)
+
+#: C16-A14 (P1): Hard request body cap for ``POST /mcp`` (2 MiB) so an
+#: authenticated pane/external token cannot OOM the daemon with unbounded bodies.
+MCP_MAX_BODY_BYTES = 2 * 1024 * 1024
+
+
+async def _read_capped_mcp_body(request: Request, max_bytes: int) -> bytes | None:
+    """Stream *request* incrementally up to *max_bytes*, returning ``None`` as
+    soon as declared ``Content-Length`` or cumulative streamed bytes exceed the cap."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > max_bytes:
+        return None
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
 
 #: What a request that reaches this route before the coordinator has wired the
 #: store is told. 503, not 401: refusing a credential we never looked at would
@@ -352,7 +377,17 @@ def register(app: FastAPI, d) -> None:
         if refusal is not None:
             return refusal
         accept = request.headers.get("accept", "")
-        raw = await request.body()
+        raw = await _read_capped_mcp_body(request, MCP_MAX_BODY_BYTES)
+        if raw is None:
+            return _envelope_response(
+                error_response(
+                    None,
+                    INVALID_REQUEST,
+                    "That request is too large for the MCP server.",
+                ),
+                413,
+                accept,
+            )
         try:
             parsed = parse_body(raw)
         except JsonRpcError as exc:

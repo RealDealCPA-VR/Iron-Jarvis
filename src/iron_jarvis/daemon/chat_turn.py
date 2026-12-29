@@ -9216,8 +9216,46 @@ def _scratch_variant_of(raw_path: str) -> "tuple[str, str] | None":
     return (base, basename.lower())
 
 
+_READONLY_SHELL_HEADS: frozenset[str] = frozenset({
+    "ls", "dir", "cat", "type", "head", "tail", "stat", "file", "wc",
+    "find", "grep", "rg", "egrep", "fgrep", "findstr", "echo", "printf",
+    "get-childitem", "gci", "get-content", "gc", "test-path", "select-string",
+    "pwd", "tree", "du", "df",
+})
+_READONLY_GIT_SUBS: frozenset[str] = frozenset({
+    "status", "diff", "log", "show", "ls-files", "branch", "rev-parse",
+})
+_SHELL_WRITE_REDIR_RE = _re.compile(r"(?:>>?|\btee\b|Out-File|Set-Content|Add-Content)", _re.IGNORECASE)
+_SHA_MAX_BYTES = 8 * 1024 * 1024
+_SHELL_SCRATCH_PER_CALL_CAP = 2
+
+
+def _is_readonly_shell_command(cmd: str) -> bool:
+    s = str(cmd or "").strip()
+    if not s or _SHELL_WRITE_REDIR_RE.search(s):
+        return False
+    if any(sep in s for sep in (";", "&&", "||", "`", "$(")):
+        return False
+    parts = s.split()
+    if not parts:
+        return False
+    head = parts[0].strip("\"'").rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    if head.endswith(".exe"):
+        head = head[:-4]
+    if head in _READONLY_SHELL_HEADS:
+        return True
+    if head == "git" and len(parts) >= 2 and parts[1].lower() in _READONLY_GIT_SUBS:
+        return True
+    return False
+
+
 def _scratch_candidates(name: str, args: Any, result: Any) -> list[str]:
-    """Extract candidate output filenames touched by a mutating tool call."""
+    """Extract candidate output filenames touched by a mutating tool call.
+
+    C16-A6 (P1): Never scrape arbitrary stdout (``result.output``) from
+    ``shell``/``run_code``, and skip read-only shell inspection commands so a
+    single directory listing can never abort a plain-chat turn.
+    """
     out: list[str] = []
     if result is not None:
         out.extend(reported_document_paths(name, getattr(result, "data", None)))
@@ -9226,15 +9264,14 @@ def _scratch_candidates(name: str, args: Any, result: Any) -> list[str]:
             v = args.get(k)
             if isinstance(v, str) and v.strip():
                 out.append(v.strip())
-        if name in ("shell", "run_code"):
-            for k in ("command", "cmd", "code"):
-                v = args.get(k)
-                if isinstance(v, str) and v:
-                    out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(v[:8000]))
-    if name in ("shell", "run_code") and result is not None:
-        txt = getattr(result, "output", None)
-        if isinstance(txt, str) and txt:
-            out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(txt[:8000]))
+        if name == "shell":
+            cmd = str(args.get("command") or args.get("cmd") or "")
+            if cmd and not _is_readonly_shell_command(cmd):
+                out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(cmd[:8000]))
+        elif name == "run_code":
+            code = str(args.get("code") or "")
+            if code:
+                out.extend(_SCRATCH_FILE_IN_TEXT_RE.findall(code[:8000]))
     return out
 
 
@@ -9304,7 +9341,13 @@ class TurnLoopGuard:
         return self._thrash_reason
 
     def _path_stat_stamp(self, name: str, args: Any) -> "tuple[int, int] | None":
-        """Best-effort ``(st_mtime_ns, st_size)`` for single-file/folder reads."""
+        """Best-effort ``(st_mtime_ns, st_size)`` for single-file/folder reads.
+
+        C16-A6 (P1): Checks ``_network_spelling`` BEFORE ``Path.is_absolute()``,
+        walks links/junctions top-down via ``_walk_links_safe`` BEFORE
+        ``resolve()``, rejects symlinks/junctions and protected roots
+        (``fs_read_ok``), and is invoked off the event loop by both chat lanes.
+        """
         if name not in ("read_file", "file_outline", "read_document", "extract_pdf", "list_folder"):
             return None
         if not isinstance(args, dict) or args.get("paths") is not None:
@@ -9313,29 +9356,59 @@ class TurnLoopGuard:
         if not isinstance(raw, str) or not raw.strip():
             return None
         raw_s = raw.strip()
-        # Never stat a UNC / network share path synchronously on the event loop.
-        if raw_s.startswith(("\\\\", "//")):
+        from ..core.fs_policy import fs_read_ok
+        from ..tools.base import _is_link_or_junction, _network_spelling, _walk_links_safe, safe_path
+
+        # Check _network_spelling BEFORE Path.is_absolute() (POSIX + Windows).
+        if _network_spelling(raw_s):
+            return None
+        if self._workspace is not None and _network_spelling(str(self._workspace)):
             return None
         try:
-            p = Path(raw_s)
+            is_win_abs = len(raw_s) >= 2 and raw_s[0].isalpha() and raw_s[1] == ":"
             if name in ("read_document", "extract_pdf", "list_folder"):
-                if p.is_absolute():
-                    target = p.resolve()
+                p = Path(raw_s)
+                if is_win_abs or p.is_absolute():
+                    walked, hops = _walk_links_safe(p, label=raw_s)
+                    if hops > 0 or _is_link_or_junction(p):
+                        return None
+                    if not fs_read_ok(raw_s)[0]:
+                        return None
+                    target = walked.resolve()
                 elif self._workspace is not None:
-                    target = (self._workspace.resolve() / p).resolve()
+                    ws_walked, ws_hops = _walk_links_safe(self._workspace, label=str(self._workspace))
+                    if ws_hops > 0:
+                        return None
+                    cand = ws_walked / p
+                    walked, hops = _walk_links_safe(cand, label=raw_s)
+                    if hops > 0 or _is_link_or_junction(cand):
+                        return None
+                    target = safe_path(self._workspace, raw_s)
                 else:
                     return None
-                st = target.stat()
+                if not fs_read_ok(str(target))[0]:
+                    return None
+                st = target.lstat()
                 return (int(st.st_mtime_ns), int(st.st_size))
             if self._workspace is None:
                 return None
-            root = self._workspace.resolve()
-            target = (p if p.is_absolute() else root / p).resolve()
+            ws_walked, ws_hops = _walk_links_safe(self._workspace, label=str(self._workspace))
+            if ws_hops > 0:
+                return None
+            p = Path(raw_s)
+            cand = p if (is_win_abs or p.is_absolute()) else (ws_walked / p)
+            walked, hops = _walk_links_safe(cand, label=raw_s)
+            if hops > 0 or _is_link_or_junction(cand):
+                return None
+            target = safe_path(self._workspace, raw_s)
+            root = ws_walked.resolve()
             if not target.is_relative_to(root):
                 return None
-            st = target.stat()
+            if not fs_read_ok(str(target))[0]:
+                return None
+            st = target.lstat()
             return (int(st.st_mtime_ns), int(st.st_size))
-        except (OSError, ValueError):
+        except (OSError, ValueError, PermissionError):
             return None
 
     def dedup_read(self, name: str, args: Any, *, round_index: int) -> str | None:
@@ -9356,23 +9429,82 @@ class TurnLoopGuard:
                 self._read_seen.pop(key, None)
                 return None
         return (
-            f"[already read in round {prev + 1} above; file unchanged — "
+            f"[already read in round {prev + 1} above; file unchanged; "
+            "refer to the earlier output]"
+        )
+
+    async def dedup_read_async(self, name: str, args: Any, *, round_index: int) -> str | None:
+        """Off-loop async variant of :meth:`dedup_read` used by both chat lanes
+        (C16-A6) so filesystem ``stat()`` never runs on the asyncio event loop."""
+        if not self._enable_read_dedup or name not in _DEDUP_READ_TOOLS:
+            return None
+        key = _repeat_key(name, args)
+        rec = self._read_seen.get(key)
+        if rec is None:
+            return None
+        prev, prev_stamp = rec
+        if prev >= round_index:
+            return None
+        if prev_stamp is not None:
+            cur_stamp = await asyncio.to_thread(self._path_stat_stamp, name, args)
+            if cur_stamp != prev_stamp:
+                self._read_seen.pop(key, None)
+                return None
+        return (
+            f"[already read in round {prev + 1} above; file unchanged; "
             "refer to the earlier output]"
         )
 
     def _record_sha_sync(self, rels: list[str]) -> list[str]:
         import hashlib
+        import stat as _stat
+
+        from ..tools.base import _is_link_or_junction, _network_spelling, _walk_links_safe, safe_path
 
         warnings_out: list[str] = []
-        if self._workspace is None:
+        if self._workspace is None or _network_spelling(str(self._workspace)):
+            return warnings_out
+        try:
+            ws_walked, ws_hops = _walk_links_safe(self._workspace, label=str(self._workspace))
+            if ws_hops > 0:
+                return warnings_out
+            root = ws_walked.resolve()
+        except (OSError, ValueError, PermissionError):
             return warnings_out
         for rel in rels:
+            raw_rel = str(rel or "").strip()
+            if not raw_rel or _network_spelling(raw_rel):
+                continue
             try:
-                p = (self._workspace / rel).resolve()
-                if not p.is_file():
+                cand = Path(raw_rel)
+                is_win_abs = len(raw_rel) >= 2 and raw_rel[0].isalpha() and raw_rel[1] == ":"
+                full_cand = cand if (is_win_abs or cand.is_absolute()) else (ws_walked / cand)
+                _walked, hops = _walk_links_safe(full_cand, label=raw_rel)
+                if hops > 0 or _is_link_or_junction(full_cand):
                     continue
-                digest = hashlib.sha256(p.read_bytes()).hexdigest()
-            except OSError:
+                p = safe_path(self._workspace, raw_rel)
+                if not p.is_relative_to(root) or _is_link_or_junction(p):
+                    continue
+                st = p.lstat()
+                if not _stat.S_ISREG(st.st_mode) or st.st_size > _SHA_MAX_BYTES:
+                    continue
+                h = hashlib.sha256()
+                total = 0
+                too_big = False
+                with open(p, "rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _SHA_MAX_BYTES:
+                            too_big = True
+                            break
+                        h.update(chunk)
+                if too_big:
+                    continue
+                digest = h.hexdigest()
+            except (OSError, ValueError, PermissionError):
                 continue
             key = os.path.normcase(str(p))
             hist = self._file_sha_history.setdefault(key, [])
@@ -9407,7 +9539,7 @@ class TurnLoopGuard:
             self._read_seen.clear()
         elif ok and name in _DEDUP_READ_TOOLS:
             key = _repeat_key(name, args)
-            stamp = self._path_stat_stamp(name, args)
+            stamp = await asyncio.to_thread(self._path_stat_stamp, name, args)
             self._read_seen.setdefault(key, (round_index, stamp))
 
         # 2. Target failure streak (ported from agents/runtime.target_streak_note).
@@ -9436,9 +9568,10 @@ class TurnLoopGuard:
             if rels:
                 notes.extend(await asyncio.to_thread(self._record_sha_sync, rels))
 
-        # 4. Scratch-variant thrashing detector (v1.820.0).
-        if not is_finish_owned and name in _SCRATCH_MUTATE_TOOLS:
+        # 4. Scratch-variant thrashing detector (v1.820.0 + C16-A6).
+        if ok and not is_finish_owned and name in _SCRATCH_MUTATE_TOOLS:
             seen_split_bases: set[str] = set()
+            shell_base_counts: dict[str, int] = {}
             for cand in _scratch_candidates(name, args, result):
                 parsed = _scratch_variant_of(cand)
                 if parsed is None:
@@ -9451,6 +9584,10 @@ class TurnLoopGuard:
                         continue
                     seen_split_bases.add(base)
                     norm_name = f"{norm_name}#split{round_index}"
+                elif name in ("shell", "run_code"):
+                    if shell_base_counts.get(base, 0) >= _SHELL_SCRATCH_PER_CALL_CAP:
+                        continue
+                    shell_base_counts[base] = shell_base_counts.get(base, 0) + 1
                 variants = self._scratch_stems.setdefault(base, set())
                 variants.add(norm_name)
                 if len(variants) >= SCRATCH_STOP_VARIANTS and not self._thrash_reason:
@@ -16721,7 +16858,9 @@ async def run_chat_turn(
                     # calls across later rounds while workspace is unchanged.
                     # MIRROR NOTE (lock-step): routes/chat.py.
                     if not _deny_kw and tc.name in _gate_now:
-                        _dedup_ptr = _loop_guard.dedup_read(tc.name, tc.arguments, round_index=_round)
+                        _dedup_ptr = await _loop_guard.dedup_read_async(
+                            tc.name, tc.arguments, round_index=_round
+                        )
                         if _dedup_ptr is not None:
                             from ..tools.builtins import OWN_SOURCE_KEY as _OWN_SRC_KEY
 

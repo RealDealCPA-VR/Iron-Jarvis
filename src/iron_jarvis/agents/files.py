@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import shutil
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -402,11 +403,97 @@ def _in_model_turn() -> bool:
         return False
 
 
-def _atomic_write(path: Path, text: str) -> None:
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _reject_symlink_path(path: Path, *, root: Path | None = None) -> None:
+    """C16-A3 (P0): Refuse writing through a symlinked/junctioned target or
+    ancestor directory (skipping OS-managed POSIX /var, /tmp, /etc)."""
+    if _is_link_or_junction(path):
+        raise ValueError(f"refusing to write through a symbolic link or junction: {path.name}")
+    stop = Path(os.path.abspath(str(root))) if root is not None else None
+    cur = Path(os.path.abspath(str(path.parent)))
+    while True:
+        if not (os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS):
+            if _is_link_or_junction(cur):
+                raise ValueError(
+                    f"refusing to write inside a symbolic link or junction: {cur.name}"
+                )
+        if stop is not None and cur == stop:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+
+
+def _combine_preserving_hidden(
+    hidden_lines: list[str],
+    visible_text: str,
+    cap: int,
+    *,
+    trailing_nl: bool = False,
+) -> str:
+    """C16-A3 (P0): Trim ONLY the current turn's visible notes to the remaining
+    byte budget so hidden cross-client or Local-only notes are never evicted."""
+    if not hidden_lines:
+        out = visible_text
+        if trailing_nl and out and not out.endswith("\n"):
+            out += "\n"
+        return _trim_to_bytes(out, cap)
+    hidden_text = "\n".join(hidden_lines)
+    nl = "\n" if trailing_nl else ""
+    vis = visible_text.rstrip("\n") if trailing_nl else visible_text
+    if not vis:
+        return hidden_text + nl
+    hidden_bytes = len(hidden_text.encode("utf-8"))
+    remaining = cap - hidden_bytes - 1 - len(nl.encode("utf-8"))
+    if remaining <= 0:
+        return hidden_text + nl
+    trimmed_vis = _trim_to_bytes(vis, remaining)
+    if not trimmed_vis:
+        return hidden_text + nl
+    return f"{hidden_text}\n{trimmed_vis}{nl}"
+
+
+def _atomic_write(path: Path, text: str, *, root: Path | None = None) -> None:
+    _reject_symlink_path(path, root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    _reject_symlink_path(path, root=root)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    encoded = text.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(tmp), flags, 0o600)
+        try:
+            fh = os.fdopen(fd, "wb")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(encoded)
+            fh.flush()
+        if _is_link_or_junction(path):
+            raise ValueError(f"refusing to replace a symbolic link or junction: {path.name}")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists() or tmp.is_symlink():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 @dataclass(frozen=True)
@@ -500,7 +587,7 @@ class AgentFiles:
         revision = ""
         if previous is not None:
             revision = self._write_revision(name, previous, reason)
-        _atomic_write(path, text)
+        _atomic_write(path, text, root=self.root)
         return RevisionInfo(
             slug=slug, path=str(path), text=text, revision=revision,
             reason=reason, changed=True,
@@ -522,7 +609,7 @@ class AgentFiles:
             f"at: {at.isoformat()}\n"
             "\n"
         )
-        _atomic_write(rdir / f"{rid}.md", header + previous)
+        _atomic_write(rdir / f"{rid}.md", header + previous, root=self.root)
         self._prune_revisions(rdir)
         return rid
 
@@ -642,7 +729,7 @@ class AgentFiles:
             for (_k, _loc, lines, raw), ok in zip(entries, verdicts):
                 if ok:
                     raw_of.setdefault(lines[0], raw[0])
-                else:
+                elif any(ln.strip() for ln in raw):
                     hidden.extend(raw)
             key = _turn_folder()
             rebuilt: list[str] = []
@@ -659,13 +746,19 @@ class AgentFiles:
                 else:
                     rebuilt.append(_marked(clean, key, local_only=local_only))
             body = "\n".join(rebuilt)
-            text = "\n".join([*hidden, body]) if hidden else body
-        _atomic_write(path, _trim_to_bytes(text, NOTES_CAP_BYTES))
+            final = _combine_preserving_hidden(
+                hidden, body, NOTES_CAP_BYTES, trailing_nl=False
+            )
+            _atomic_write(path, final, root=self.root)
+            return str(path)
+        _atomic_write(path, _trim_to_bytes(text, NOTES_CAP_BYTES), root=self.root)
         return str(path)
 
-    def append_notes(self, name: str, line: str) -> str:
+    def append_notes(self, name: str, line: str, *, engine=None) -> str:
         """Add one line (or block) to the notebook; when the result is over the
-        cap the OLDEST lines go. Never raises on the cap.
+        cap the OLDEST visible lines go, while notes hidden from this turn
+        (another client's or Local-only notes) are preserved intact (C16-A3).
+        Never raises on the cap.
 
         v1.501.0 (north-star 1.3) & C9-A4: secrets are masked, any spoofed
         comment markers are stripped, and added lines carry the active turn's
@@ -690,10 +783,70 @@ class AgentFiles:
         addition = "\n".join(parts)
         if not addition:
             return str(self._notes_path(name))
+        path = self._notes_path(name)
+        if current:
+            entries = _notes_entries(current)
+            if engine is None:
+                # Production callers such as NotebookTool invoke append_notes()
+                # without an engine. Keep the current turn's own matching notes
+                # oldest-first trimmable so rotation keeps working past
+                # NOTES_CAP_BYTES while other clients', orphan, unmarked (under
+                # a strict/folder wall), and Local-only-on-cloud notes stay
+                # preserved in `hidden` (C16-A3).
+                try:
+                    from ..workmap.clients import wall
+
+                    turn = wall.current()
+                    turn_ok = bool(getattr(turn, "ok", True))
+                    outside = bool(getattr(turn, "outside", False))
+                    strict = bool(
+                        outside
+                        or getattr(turn, "owner", None) is not None
+                        or getattr(turn, "spans", False)
+                        or bool(getattr(turn, "folder_key", ""))
+                    )
+                except Exception:  # noqa: BLE001 — fail closed on wall error
+                    turn_ok = False
+                    outside = True
+                    strict = True
+                if not turn_ok:
+                    verdicts = [False] * len(entries)
+                elif key:
+                    can_trim_local = local_only and not outside
+                    verdicts = [
+                        (k == key and (not is_local or can_trim_local))
+                        for (k, is_local, _lines, _raw) in entries
+                    ]
+                elif not strict:
+                    verdicts = [
+                        (k == "" and (not is_local or local_only))
+                        for (k, is_local, _lines, _raw) in entries
+                    ]
+                else:
+                    verdicts = [False] * len(entries)
+            else:
+                verdicts = _told_verdicts(entries, engine=engine)
+            hidden: list[str] = []
+            visible: list[str] = []
+            for (_k, _loc, _lines, raw), ok in zip(entries, verdicts):
+                if not any(ln.strip() for ln in raw):
+                    continue
+                if ok:
+                    visible.extend(raw)
+                else:
+                    hidden.extend(raw)
+            if hidden:
+                vis_text = "\n".join([*visible, addition])
+                final = _combine_preserving_hidden(
+                    hidden, vis_text, NOTES_CAP_BYTES, trailing_nl=True
+                )
+                _atomic_write(path, final, root=self.root)
+                return str(path)
         if current and not current.endswith("\n"):
             current += "\n"
-        path = self._notes_path(name)
-        _atomic_write(path, _trim_to_bytes(current + addition + "\n", NOTES_CAP_BYTES))
+        _atomic_write(
+            path, _trim_to_bytes(current + addition + "\n", NOTES_CAP_BYTES), root=self.root
+        )
         return str(path)
 
     def told_notes(self, name: str, *, engine=None) -> str:

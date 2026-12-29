@@ -9179,7 +9179,9 @@ async def chat_stream(
                     # calls across later rounds while workspace is unchanged.
                     # MIRROR NOTE (lock-step): chat_turn.py.
                     if not _deny_reason and tc.name in _turn_tools:
-                        _dedup_ptr = _loop_guard.dedup_read(tc.name, tc.arguments, round_index=_round)
+                        _dedup_ptr = await _loop_guard.dedup_read_async(
+                            tc.name, tc.arguments, round_index=_round
+                        )
                         if _dedup_ptr is not None:
                             from ...tools.builtins import OWN_SOURCE_KEY as _OWN_SRC_KEY
 

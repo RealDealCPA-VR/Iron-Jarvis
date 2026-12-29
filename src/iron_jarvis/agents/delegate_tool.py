@@ -377,13 +377,15 @@ def _routed_member(route: Any, record: Any, provider: Any, model: Any) -> dict[s
 
 def _local_only_now() -> bool:
     """Is the run this tool call belongs to Local only? (The runtime sets the
-    scope around a local-only run's whole body.) Never raises."""
+    scope around a local-only run's whole body.) C16-A12 (P1): honours
+    ``scope.unread`` and fails closed to ``True`` on error."""
     try:
         from ..providers.egress import current_scope
 
-        return bool(current_scope().on)
-    except Exception:  # noqa: BLE001
-        return False
+        scope = current_scope()
+        return bool(scope.on or getattr(scope, "unread", False))
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
 
 
 class DelegateTool(Tool):

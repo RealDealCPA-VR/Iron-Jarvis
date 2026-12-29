@@ -107,8 +107,15 @@ _MAX_PDF_PAGES = 300
 #: The reading runs on a worker thread; the call stops waiting after this.
 _PDF_READ_SECONDS = 30.0
 
-# Hostname suffixes that always mean "this machine / this LAN" (mDNS etc.).
-_PRIVATE_HOST_SUFFIXES = (".local", ".localhost")
+# Hostname suffixes that always mean "this machine / this LAN / cloud metadata" (mDNS, internal, Windows ipv6-literal).
+_PRIVATE_HOST_SUFFIXES = (".local", ".localhost", ".internal", ".ipv6-literal.net")
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "ipv6-literal.net",
+})
 
 # Content inside these elements is never readable prose — dropped entirely.
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head", "template", "iframe"})
@@ -147,11 +154,62 @@ def _norm(text: str | None) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+_IPV4_PART_RX = re.compile(r"0[xX][0-9A-Fa-f]+|[0-9]+")
+
+
+def _parse_numeric_ipv4(host: str) -> "ipaddress.IPv4Address | None":
+    """C16-A5 (P1): Parse 1-to-4-part legacy/shorthand/hex/octal IPv4 literals."""
+    pieces = str(host or "").split(".")
+    if not (1 <= len(pieces) <= 4):
+        return None
+    vals: list[int] = []
+    for part in pieces:
+        if not part or not part.isascii() or not _IPV4_PART_RX.fullmatch(part):
+            return None
+        try:
+            if part[:2].lower() == "0x":
+                v = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                if any(ch not in "01234567" for ch in part):
+                    return None
+                v = int(part, 8)
+            else:
+                v = int(part, 10)
+        except ValueError:
+            return None
+        vals.append(v)
+    try:
+        if len(vals) == 1:
+            num = vals[0]
+            if not (0 <= num <= 0xFFFFFFFF):
+                return None
+        elif len(vals) == 2:
+            a, b = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
+                return None
+            num = (a << 24) | b
+        elif len(vals) == 3:
+            a, b, c = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
+                return None
+            num = (a << 24) | (b << 16) | c
+        else:
+            a, b, c, d = vals
+            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
+                return None
+            num = (a << 24) | (b << 16) | (c << 8) | d
+        return ipaddress.IPv4Address(num)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
+
+
 def _refusal_reason(url: str) -> str | None:
     """SSRF guard: return WHY ``url`` must not be fetched, or ``None`` when it's fine.
 
     Rejects non-http(s) schemes (``file:``, ``ftp:``, ...) and private /
-    loopback / link-local / reserved hosts. Applied to the requested URL before
+    loopback / link-local / reserved hosts (including non-canonical numeric
+    IPv4 literals such as ``127.1``, ``0x7f.0.0.1``, ``0x7f000001``,
+    ``2130706433``, ``169.254.43518``). Applied to the requested URL before
     any I/O AND to the final URL after redirects.
     """
     try:
@@ -163,14 +221,19 @@ def _refusal_reason(url: str) -> str | None:
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
         return "URL has no host"
-    if host == "localhost" or host.endswith(_PRIVATE_HOST_SUFFIXES):
+    if host == "localhost" or host.endswith((".local", ".localhost")):
         return f"host {host!r} is local/loopback"
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith((".internal", ".ipv6-literal.net")):
+        return f"host {host!r} is internal/metadata"
     try:
-        # ``ipaddress`` covers 127.*, 10.*, 172.16-31.*, 192.168.*, 169.254.*,
-        # ::1, fc00::/7, 0.0.0.0 ... far more robustly than string prefixes.
-        # Pure-decimal hosts (http://2130706433/) are decoded too.
-        ip = ipaddress.ip_address(int(host)) if host.isdigit() else ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(host)
     except ValueError:
+        legacy_ip = _parse_numeric_ipv4(host)
+        if legacy_ip is not None:
+            why = _ip_refusal(legacy_ip)
+            if why:
+                return f"IP {host!r} ({legacy_ip}) is {why}"
+            return f"non-canonical IPv4 host {host!r} is not allowed"
         return None  # a hostname: vetted by DNS in the production fetch (_vet_url)
     why = _ip_refusal(ip)
     if why:

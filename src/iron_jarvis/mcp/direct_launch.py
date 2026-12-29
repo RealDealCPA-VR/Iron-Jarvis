@@ -75,6 +75,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -242,6 +243,57 @@ _KEY_ENV_RX = re.compile(
     r"virtual_env|conda_prefix|python.*)$",
     re.IGNORECASE,
 )
+_SECRET_LAUNCHER_KEY_RX = re.compile(
+    r"(token|secret|password|passwd|apikey|api_key|auth|credential|private_key|_key$)",
+    re.IGNORECASE,
+)
+
+
+class _ScrubbedEnvView(Mapping[str, str]):
+    """Read-through scrubbed view over a launcher environment dict (C16-A7).
+
+    Reflects non-secret updates to the backing dict while ensuring secrets and
+    daemon tokens are never visible on ``spec.env`` or passed to probe runners.
+    """
+
+    def __init__(self, source: Mapping[str, str] | None) -> None:
+        self._source = source
+
+    def _materialized(self) -> dict[str, str]:
+        return _launcher_env(self._source)
+
+    def __getitem__(self, key: str) -> str:
+        return self._materialized()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._materialized())
+
+    def __len__(self) -> int:
+        return len(self._materialized())
+
+    def copy(self) -> dict[str, str]:
+        return self._materialized()
+
+    def __repr__(self) -> str:
+        return f"_ScrubbedEnvView(keys={len(self)})"
+
+
+def _launcher_env(env: Mapping[str, str] | None) -> dict[str, str]:
+    """C16-A7 (P1): Scrubbed launcher-only environment for ``npx``/``uvx``/
+    ``npm pack`` probes. Delegates to ``sandbox.native.build_env(env)`` so
+    ``None`` scrubs daemon ``os.environ`` (never inheriting raw daemon tokens)
+    and any passed mapping is stripped of secret-named/secret-valued entries
+    while keeping non-secret launcher vars (PATH, npm/uv/cache, proxy, etc.)."""
+    from ..sandbox.native import build_env as _clean_base
+
+    if isinstance(env, _ScrubbedEnvView):
+        env = env._source
+    cleaned = _clean_base(dict(env) if env is not None else None)
+    return {
+        k: v
+        for k, v in cleaned.items()
+        if not _SECRET_LAUNCHER_KEY_RX.search(k)
+    }
 
 
 def _key_for(kind: str, launcher: str, launcher_args: tuple[str, ...], spec: str,
@@ -280,6 +332,7 @@ def parse(
     if suffix in _CMD_SUFFIXES and any(ch in _CMD_SPECIAL for a in argv for ch in a):
         return None  # cmd.exe would change these words; never imitate cmd
     view = _env_view(env)
+    probe_env: Any = _ScrubbedEnvView(env) if env is not None else _launcher_env(None)
     if stem in _NPX_STEMS:
         i, saw_yes = 0, False
         while i < len(argv) and argv[i].startswith("-"):
@@ -296,7 +349,7 @@ def parse(
         return LaunchSpec(
             kind="npx", launcher=command, launcher_args=(), spec=spec,
             name=m.group("name"), version=m.group("ver") or "",
-            server_args=tuple(argv[i + 1:]), cwd=cwd, env=env,
+            server_args=tuple(argv[i + 1:]), cwd=cwd, env=probe_env,
             key=_key_for("npx", command, (), spec, cwd, view),
         )
     launcher_args: tuple[str, ...] = ()
@@ -338,7 +391,7 @@ def parse(
         return LaunchSpec(
             kind="uvx", launcher=command, launcher_args=launcher_args, spec=spec,
             name=m.group("name"), version=version, server_args=rest_args,
-            cwd=cwd, env=env,
+            cwd=cwd, env=probe_env,
             key=_key_for("uvx", command, launcher_args, spec, cwd, view, entry=entry),
             entry=entry,
         )
@@ -352,7 +405,7 @@ def parse(
     return LaunchSpec(
         kind="uvx", launcher=command, launcher_args=launcher_args, spec=spec,
         name=m.group("name"), version=version, server_args=tuple(argv[1:]),
-        cwd=cwd, env=env, key=_key_for("uvx", command, launcher_args, spec, cwd, view),
+        cwd=cwd, env=probe_env, key=_key_for("uvx", command, launcher_args, spec, cwd, view),
     )
 
 
@@ -1006,7 +1059,8 @@ def _run_ask_default(argv: list[str], *, env: dict[str, str] | None, cwd: str | 
                      timeout: float) -> tuple[int, str]:
     from ..core import procs
 
-    res = procs.run(argv, timeout=timeout, env=env, cwd=cwd, background=True)
+    safe_env = _launcher_env(env)
+    res = procs.run(argv, timeout=timeout, env=safe_env, cwd=cwd, background=True)
     if res.timed_out:
         return -1, ""
     return res.returncode, procs.text(res.stdout, "utf-8")
@@ -1020,7 +1074,9 @@ def ask(spec: LaunchSpec) -> dict[str, Any] | None:
     """Ask the launcher where it runs the package from; keep the answer.
     Blocking (a background thread calls it); never raises."""
     try:
-        rc, out = ask_runner(ask_argv(spec), env=spec.env, cwd=spec.cwd, timeout=ASK_TIMEOUT_S)
+        rc, out = ask_runner(
+            ask_argv(spec), env=_launcher_env(spec.env), cwd=spec.cwd, timeout=ASK_TIMEOUT_S
+        )
     except Exception as exc:  # noqa: BLE001
         log.info("mcp direct-launch: asking %s about %s failed: %s", spec.launcher_name, spec.spec, exc)
         return None
@@ -1123,7 +1179,9 @@ def check(spec: LaunchSpec) -> bool | None:
     want = None
     if argv is not None and have is not None:
         try:
-            rc, out = check_runner(argv, env=spec.env, cwd=spec.cwd, timeout=CHECK_TIMEOUT_S)
+            rc, out = check_runner(
+                argv, env=_launcher_env(spec.env), cwd=spec.cwd, timeout=CHECK_TIMEOUT_S
+            )
         except Exception as exc:  # noqa: BLE001
             log.info("mcp direct-launch: npm could not check %s: %s", spec.spec, exc)
             rc, out = -1, ""

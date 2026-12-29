@@ -180,7 +180,8 @@ def _capture_isolation(
         try:
             from ..providers import egress
 
-            local_only = bool(egress.current_scope().on)
+            scope = egress.current_scope()
+            local_only = bool(scope.on or getattr(scope, "unread", False))
         except Exception:  # noqa: BLE001 — fail closed to local_only
             local_only = True
     turn = None
