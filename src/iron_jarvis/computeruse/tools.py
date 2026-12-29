@@ -470,6 +470,8 @@ class WebActionTool(_GatedTool):
 
         allow_sensitive = False
         if getattr(decision, "requires_approval", False):
+            field_for = getattr(self.cu.policy, "_field_for", ComputerUsePolicy._field_for)
+            pre_field = field_for(action, page)
             blocked = await self._require_approval(action, decision.reason, args, ctx)
             if blocked is not None:
                 return blocked
@@ -495,6 +497,40 @@ class WebActionTool(_GatedTool):
                     ),
                     data={"expected_url": page.url, "current_url": live_page.url},
                 )
+            # C21-C8: scan live page text for prompt injection and verify the
+            # target element's DOM attributes did not mutate during approval wait.
+            inj = detect_injection(live_page.text)
+            if inj.get("flagged"):
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        "The page showed a suspected prompt-injection instruction while waiting "
+                        "for approval, so nothing was done."
+                    ),
+                    data={"injection": inj},
+                )
+            if pre_field is not None:
+                live_field = field_for(action, live_page)
+                if live_field is None:
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            "The target element disappeared while waiting for approval, "
+                            "so nothing was done. Read the current page and try again."
+                        ),
+                    )
+                for attr in ("name", "role", "type", "autocomplete", "label", "title"):
+                    old_v = str(pre_field.get(attr, "") or "").strip().lower()
+                    new_v = str(live_field.get(attr, "") or "").strip().lower()
+                    if old_v != new_v:
+                        return ToolResult(
+                            ok=False,
+                            error=(
+                                "The target element changed while waiting for approval, "
+                                "so nothing was done. Read the current page and try again."
+                            ),
+                            data={"changed_attr": attr, "before": old_v, "after": new_v},
+                        )
             recheck = self.cu.policy.check(action, live_page)
             if not recheck.allowed:
                 return ToolResult(ok=False, error=f"policy denied: {recheck.reason}")

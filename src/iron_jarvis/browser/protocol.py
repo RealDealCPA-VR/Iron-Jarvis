@@ -1903,18 +1903,23 @@ def unsupported_page_scheme(url: str) -> str:
     can say which one, per section 9.7's message. Host-closed pages report
     their parsed scheme (``https:`` or ``http:``) because that is what the user
     sees in the address bar; naming a scheme the URL does not have would read as
-    a bug in the answer. Also unwraps nested ``blob:`` / ``filesystem:`` /
+    a bug in the answer. Unwraps nested ``blob:`` / ``filesystem:`` /
     ``view-source:`` layers so wrapped forbidden schemes or hosts cannot slip
-    past navigation gates (C17-C9).
+    past navigation gates (C17-C9), and enforces an explicit ``http`` / ``https``
+    scheme allowlist so OS protocol handlers and internal browser schemes are
+    refused fail-closed (C21-C5).
     """
     text = url_host.clean(url)
     pos = 0
     n = len(text)
     low = text.lower()
+    outer_wrapper = ""
     while True:
         while pos < n and ord(low[pos]) <= 0x20:
             pos += 1
         layer = text[pos:]
+        if not layer:
+            break
         layer_low = layer.lower()
         for scheme in UNSUPPORTED_SCHEMES:
             if layer_low.startswith(scheme):
@@ -1925,14 +1930,22 @@ def unsupported_page_scheme(url: str) -> str:
             if norm_host in UNSUPPORTED_HOSTS:
                 return f"{parsed.scheme}:"
         if low.startswith("blob:", pos):
+            if not outer_wrapper:
+                outer_wrapper = "blob:"
             pos += 5
         elif low.startswith("filesystem:", pos):
+            if not outer_wrapper:
+                outer_wrapper = "filesystem:"
             pos += 11
         elif low.startswith("view-source:", pos):
+            if not outer_wrapper:
+                outer_wrapper = "view-source:"
             pos += 12
         else:
+            if parsed.scheme and parsed.scheme not in ("http", "https"):
+                return f"{parsed.scheme}:"
             break
-    return ""
+    return outer_wrapper
 
 
 # --------------------------------------------------------------------------- #

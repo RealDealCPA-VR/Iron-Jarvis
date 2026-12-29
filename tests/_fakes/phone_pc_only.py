@@ -263,6 +263,10 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('DELETE', '/tools/custom/{name}'): 'apps',
     ('POST', '/templates/skill-bundles/github/load'): 'apps',
     ('POST', '/templates/skill-bundles/github/preview'): 'apps',
+    ('POST', '/templates/skill-bundles/{bundle_id}/load'): 'apps',
+    ('POST', '/templates/skill-bundles/{bundle_id}/remove'): 'apps',
+    ('POST', '/capability/proposals/{proposal_id}/approve'): 'apps',
+    ('POST', '/skills/proposals/{proposal_id}/approve'): 'apps',
     # model_servers
     ('POST', '/connections/local-servers/{key}/connect'): 'model_servers',
     ('PUT', '/fleet/code-route'): 'model_servers',
@@ -286,6 +290,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/agents/remote/{name}/inbound'): 'accounts',
     ('POST', '/agents/remote/{name}/inbound/disable'): 'accounts',
     ('POST', '/agents/remote/{name}/inbound/enable'): 'accounts',
+    ('POST', '/agents/remote/{name}/run'): 'accounts',
+    ('POST', '/agents/remote/{name}/test'): 'accounts',
     ('POST', '/brain/profiles'): 'accounts',
     ('DELETE', '/brain/profiles/{profile_id}'): 'accounts',
     ('PATCH', '/brain/profiles/{profile_id}'): 'accounts',
@@ -366,6 +372,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/webhooks/{slug}'): 'other_doors',
     # programs
     ('POST', '/agents/{name}/files/open'): 'programs',
+    ('GET', '/audit/export'): 'programs',
+    ('GET', '/sessions/{session_id}/export'): 'programs',
     ('DELETE', '/backgrounds/{bg_id}'): 'programs',
     ('POST', '/backgrounds/{bg_id}/download'): 'programs',
     ('POST', '/browser/disconnect'): 'programs',

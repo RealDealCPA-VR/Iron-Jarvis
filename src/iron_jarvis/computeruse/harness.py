@@ -471,6 +471,10 @@ class ComputerUseHarness:
         if kind == "click":
             if action.selector is None:
                 return ActionResult(action, ok=False, error="click requires a selector")
+            # C21-C7: verify the live page domain BEFORE delivering the click.
+            live = await self.browser.read()
+            self._page = live
+            self._check_page_allowed(live, where="click")
             page = await self.browser.click(action.selector, fallback=fallback)
             self._page = page
             self._check_page_allowed(page, where="click")
@@ -483,6 +487,10 @@ class ComputerUseHarness:
         if kind == "type":
             if action.selector is None:
                 return ActionResult(action, ok=False, error="type requires a selector")
+            # C21-C7: verify the live page domain BEFORE typing text onto the page.
+            live = await self.browser.read()
+            self._page = live
+            self._check_page_allowed(live, where="type")
             type_fn = self.browser.type
             try:
                 accepts_allow = "allow_sensitive" in inspect.signature(type_fn).parameters

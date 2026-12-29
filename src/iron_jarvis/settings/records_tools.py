@@ -339,15 +339,24 @@ def _secret_args(args: dict[str, Any], declared: frozenset[str]) -> list[str]:
 
 
 def _network_spelling(text: Any) -> bool:
-    """A UNC share, a ``//host`` spelling without a scheme, or a device path
-    (``\\\\?\\``, ``\\\\.\\``) — refused by its TEXT, never looked at (the
-    v1.379.0 rule: resolving a share opens an SMB connection)."""
-    t = str(text or "").strip()
+    """A UNC share, mixed-slash UNC, a ``//host`` spelling without a scheme, a
+    device/NT namespace path (``\\\\?\\``, ``\\\\.\\``, ``\\??\\``), or a NUL
+    byte — refused by its TEXT, never looked at (v1.379.0 + C21-C12)."""
+    raw = str(text or "")
+    if "\x00" in raw:
+        return True
+    t = raw.strip()
     if not t:
         return False
-    if t.startswith(("\\\\", "//")) and "://" not in t[:10]:
+    low = t.lower()
+    if low.startswith(("file:", "smb:", "unc:")):
         return True
-    return "\\\\?\\" in t or "\\\\.\\" in t or t.lower().startswith(("file:", "smb:", "unc:"))
+    norm = t.replace("/", "\\")
+    if norm.startswith("\\\\") and not low.startswith(("http://", "https://")):
+        return True
+    if norm.startswith("\\??\\"):
+        return True
+    return "\\\\?\\" in norm or "\\\\.\\" in norm or "\\??\\" in norm
 
 
 # =========================================================================== #
@@ -656,6 +665,15 @@ class Plan:
         missing = [m for m in missing if m not in self.fill_slots]
         if missing:
             self.problem = VALUE_NEEDED.format(names=", ".join(missing))
+            return
+        # C21-C12: re-check network/device/NUL spellings AFTER placeholder
+        # substitution so values={folder: r"\\host\share"} cannot bypass NETWORK_FOLDER.
+        if (
+            _network_spelling(filled.cwd)
+            or any(_network_spelling(a) for a in filled.args)
+            or any(_network_spelling(v) for v in self.values.values())
+        ):
+            self.problem = NETWORK_FOLDER
             return
         for i, a in enumerate(filled.args):
             if i not in self.vaulted_args and a and _looks_like_a_secret(a):

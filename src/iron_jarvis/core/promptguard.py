@@ -67,8 +67,8 @@ _PARA_SEP = re.compile(r"(\n[ \t]*\n+)")
 #: Sentence / line boundaries inside an oversized paragraph, captured too.
 _SENT_SEP = re.compile(r"((?<=[.!?])[ \t]+|\n)")
 #: The fence markers the app's own untrusted wrapper uses (``computeruse/
-#: safety.wrap_untrusted``); copied from ``memory/steward._FENCE_MARKER``.
-_FENCE_MARKER = re.compile(r"\[\s*(?:/\s*)?(?:END\s+)?UNTRUSTED\s+CONTENT", re.IGNORECASE)
+#: safety.wrap_untrusted``); kept in lockstep with ``computeruse/safety._FENCE_MARKER``.
+_FENCE_MARKER = re.compile(r"\[[\s_]*(?:/[\s_]*)?(?:END[\s_]+)?UNTRUSTED[\s_]+CONTENT", re.IGNORECASE)
 #: What a removed piece reads as.
 _PLACEHOLDER = "[BLOCKED: {category} — removed from {source}]"
 
@@ -135,9 +135,16 @@ def cap_text(text: str, cap: int | None = CONTEXT_CAP) -> tuple[str, bool]:
 
 
 def defang(text: str) -> str:
-    """Neutralise fence markers inside context text: ``[`` → ``(`` on each
-    marker. Nothing is hidden; the marker just stops being a delimiter."""
-    return _FENCE_MARKER.sub(lambda m: "(" + m.group(0)[1:], text or "")
+    """Neutralise fence markers and app-prefix delimiters inside context text:
+    ``[`` → ``(`` on each marker. Nothing is hidden; the marker just stops
+    being a delimiter (C21-C10)."""
+    out = _FENCE_MARKER.sub(lambda m: "(" + m.group(0)[1:], text or "")
+    try:
+        from ..computeruse.safety import defang_fence_markers
+
+        return defang_fence_markers(out)
+    except Exception:  # noqa: BLE001 — keep defang resilient
+        return out
 
 
 def _sentences(piece: str) -> list[str]:

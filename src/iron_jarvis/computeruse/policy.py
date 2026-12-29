@@ -281,7 +281,7 @@ class ComputerUsePolicy:
                 ]
             )
         raw_hay = " ".join(hay_parts).lower()
-        hay = f"{raw_hay} {raw_hay.replace('_', ' ').replace('-', ' ')}"
+        hay = f"{raw_hay} {re.sub(r'[_-]+', ' ', raw_hay)}"
         field_type = str(field.get("type", "")).lower() if field else ""
 
         # 1) Typing, clicking, pressing keys, or choosing options on a credential /
@@ -485,15 +485,18 @@ def escalate_browser(
 
     label = str(target_label or "").strip().lower()
     if label:
+        # C21-C9: normalize underscores and hyphens to spaces (matching classify())
+        # so multi-word labels like close_account / social-security cannot slip past.
+        label_hay = f"{label} {re.sub(r'[_-]+', ' ', label)}"
         for word in _DESTRUCTIVE_WORDS:
-            if word in label:
+            if word in label_hay:
                 return Decision(
                     allowed=True,
                     requires_approval=True,
                     reason=f"destructive/transactional target ({word!r})",
                 )
         for word in _PAYMENT_WORDS:
-            if word in label:
+            if word in label_hay:
                 return Decision(
                     allowed=True,
                     requires_approval=True,
@@ -511,14 +514,14 @@ def escalate_browser(
         # resolves. A field the user reads as "Password" must ask whatever the
         # markup underneath it says.
         for word in _PASSWORD_WORDS:
-            if word in label:
+            if word in label_hay:
                 return Decision(
                     allowed=True,
                     requires_approval=True,
                     reason=f"credential target ({word!r})",
                 )
         for word in _PII_WORDS:
-            if word in label:
+            if word in label_hay:
                 return Decision(
                     allowed=True,
                     requires_approval=True,

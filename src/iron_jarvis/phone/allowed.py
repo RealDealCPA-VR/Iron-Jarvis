@@ -263,6 +263,9 @@ REFUSED: tuple[Refusal, ...] = (
        _CONNECTIONS),
     _r("accounts", WRITES, r"^/agents/remote(/\{name\}(/inbound(/(enable|disable))?)?)?$",
        "Remote agents are added, changed and removed on your PC. Open this on your PC: Agents.", "/agents"),
+    # C21-C15: running/testing remote agents stays on the PC alongside add/edit/remove.
+    _r("accounts", {"POST"}, r"^/agents/remote/\{name\}/(run|test)$",
+       "Remote agents are tested and run on your PC. Open this on your PC: Agents.", "/agents"),
     # C13-C1: close paired-phone census drift across LTM sources (stdio MCP RCE
     # + vault write), night sealed room disable, standing goal grants, remote
     # GitHub skill installs, host file write/copy/read/open/mkdir, external CLI
@@ -284,6 +287,14 @@ REFUSED: tuple[Refusal, ...] = (
        "Standing permissions for a goal are changed on your PC. Open this on your PC: Goals.", "/goals"),
     _r("apps", WRITES, r"^/templates/skill-bundles/github/(load|preview)$",
        "Remote skill bundles are previewed and installed on your PC. Open this on your PC: Skills.", "/skills"),
+    # C21-C15: close paired-phone census drift across skill-bundle load/remove,
+    # capability/skill proposal approval, and bulk audit/session export.
+    _r("apps", {"POST"}, r"^/templates/skill-bundles/\{bundle_id\}/(load|remove)$",
+       "Skill bundles are installed and removed on your PC. Open this on your PC: Skills.", "/skills"),
+    _r("apps", {"POST"}, r"^/(capability|skills)/proposals/\{proposal_id\}/approve$",
+       "Capability and skill proposals are approved on your PC. Open this on your PC: Skills.", "/skills"),
+    _r("programs", {"GET"}, r"^/(audit|sessions/\{session_id\})/export$",
+       "Audit and session exports are downloaded on your PC only. Open this on your PC: Settings.", "/settings"),
     # C18-C3: close paired-phone census drift across public CDN publish, host
     # background downloads/deletes, file watchers, live Excel control, memory
     # profile mutations, self-fix queueing/keeping, and PC browser disconnect.

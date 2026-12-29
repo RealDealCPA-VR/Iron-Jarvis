@@ -340,17 +340,32 @@ def _replace_keeping_old(source: Path, target: Path, trash: Path | None, rel: Pa
     copy never outlives the attempt."""
     if trash is None:
         raise PermissionError("no trash folder to keep the older copy in")
+    # C21-C13: refuse symlinks or NTFS junctions on source, target, parent, or trash.
+    if (
+        _is_link_or_junction(source)
+        or _is_link_or_junction(target)
+        or _is_link_or_junction(target.parent)
+        or _is_link_or_junction(trash)
+    ):
+        raise PermissionError("symbolic link or junction refused during carry replace")
     kept = trash / rel
+    _check_no_links_between(kept, trash)
     kept.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(target, kept)
     tmp = target.with_name(f".{target.name}.ij-carry-{os.getpid()}")
+    if os.path.lexists(tmp) and _is_link_or_junction(tmp):
+        raise PermissionError("symbolic link or junction refused on carry temp file")
     try:
         shutil.copy2(source, tmp)
         for attempt in range(_REPLACE_TRIES):
             try:
+                if _is_link_or_junction(target):
+                    raise PermissionError("symbolic link or junction refused on carry target")
                 os.replace(tmp, target)
                 return
             except PermissionError:
+                if _is_link_or_junction(target):
+                    raise
                 if attempt + 1 == _REPLACE_TRIES:
                     raise CarryBusy(str(target)) from None
                 time.sleep(_REPLACE_PAUSE_S)
@@ -378,15 +393,40 @@ def _is_link_or_junction(path: Path) -> bool:
     return False
 
 
+def _check_no_links_between(path: Path, base: Path) -> None:
+    """Refuse any existing symlink or NTFS junction from *base* down to *path* (C21-C13)."""
+    cur = base
+    if os.path.lexists(cur) and _is_link_or_junction(cur):
+        raise PermissionError("symbolic link or junction refused in destination")
+    try:
+        rel = path.relative_to(base)
+    except ValueError:
+        raise PermissionError("destination path escapes target directory") from None
+    for part in rel.parts:
+        cur = cur / part
+        if os.path.lexists(cur) and _is_link_or_junction(cur):
+            raise PermissionError("symbolic link or junction refused in destination")
+
+
 def _copy_missing_tree(
     src: Path, dest: Path, root: Path, trash: Path | None = None, rel_base: Path = Path()
 ) -> None:
     """Copy ``src`` into ``dest`` file by file: a file that is new is copied,
     one whose destination is an older byte-prefix of it replaces that (the old
     copy kept in ``trash``), a DIVERGED one is never overwritten. Never follows
-    a symlink or Windows NTFS junction; every destination confined to ``root``."""
+    a symlink or Windows NTFS junction on either source or destination; every
+    destination stays strictly inside ``dest`` and ``root`` (C21-C13)."""
     if _is_link_or_junction(src):
         return
+    if _is_link_or_junction(root):
+        raise PermissionError("symbolic link or junction refused on next account root")
+    if not _inside(dest, root):
+        raise PermissionError("outside the next account's folder")
+    _check_no_links_between(dest, root)
+    dest.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest.resolve()
+    if not _inside(dest_resolved, root):
+        raise PermissionError("outside the next account's folder")
     src_resolved = src.resolve()
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
         cur = Path(dirpath)
@@ -399,9 +439,12 @@ def _copy_missing_tree(
             continue
         rel = cur.relative_to(src)
         target_dir = dest / rel
+        _check_no_links_between(target_dir, dest)
         if not _inside(target_dir, root):
             raise PermissionError("outside the next account's folder")
         target_dir.mkdir(parents=True, exist_ok=True)
+        if not target_dir.resolve().is_relative_to(dest_resolved):
+            raise PermissionError("destination directory escapes carry target")
         dirnames[:] = [d for d in dirnames if not _is_link_or_junction(cur / d)]
         for name in filenames:
             source = cur / name
@@ -413,9 +456,14 @@ def _copy_missing_tree(
                     continue
             except OSError:
                 continue
+            _check_no_links_between(target, dest)
             if not _inside(target, root):
                 raise PermissionError("outside the next account's folder")
-            if not target.exists():
+            if not target.parent.resolve().is_relative_to(dest_resolved):
+                raise PermissionError("destination parent escapes carry target")
+            if os.path.lexists(target) and not target.resolve().is_relative_to(dest_resolved):
+                raise PermissionError("destination file escapes carry target")
+            if not os.path.lexists(target):
                 shutil.copy2(source, target)
             elif _is_prefix(target, source):
                 try:

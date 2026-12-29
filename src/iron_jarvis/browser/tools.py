@@ -1927,10 +1927,12 @@ class _ActingTool(_BrowserTool):
             value = f"***REDACTED*** (sha256:{_text_digest(str(args.get('text') or ''))})"
         elif self.approval_kind == "navigate":
             value = str(args.get("url") or "")
-        # v1.511.0 (second review B6): the TAB and the SITE are part of the
-        # signature, so an approval is for this action on this site in this
-        # tab. One given later on the Browser page for a card nobody could
-        # answer used to be spent by the next identical click ANYWHERE.
+        # v1.511.0 (second review B6) + C21-C6: the TAB, SITE, TOOL, KEY, and
+        # type submission flags are part of the signature so an approval is
+        # bound to this exact action without leaking typed secrets.
+        key = str(args.get("key") or "").strip() if self.name == "browser_press_key" else ""
+        clear = bool(args.get("clear")) if self.name == "browser_type" else False
+        press_enter = bool(args.get("press_enter")) if self.name == "browser_type" else False
         return _SitedAction(
             kind=self.approval_kind,
             selector=selector,
@@ -1938,6 +1940,10 @@ class _ActingTool(_BrowserTool):
             tab_id=plan.tab_id,
             site=P.page_origin(plan.page_url),
             browser=self._bound_to or browser_of(args) or YOURS,
+            tool=self.name,
+            key=key,
+            clear=clear,
+            press_enter=press_enter,
         )
 
     async def _require_approval(
@@ -2490,12 +2496,22 @@ class _SitedAction(Action):
     #: before 07-a has no ``browser`` key and so matches no new call (fail
     #: closed, as with ``tab_id`` and ``site``).
     browser: str = YOURS
+    #: C21-C6: disambiguate tools sharing ``approval_kind`` (e.g. click vs
+    #: press_key, navigate vs create_tab) and bind key/clear/press_enter flags.
+    tool: str = ""
+    key: str = ""
+    clear: bool = False
+    press_enter: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         row = super().to_dict()
         row["tab_id"] = self.tab_id
         row["site"] = self.site
         row["browser"] = self.browser
+        row["tool"] = self.tool
+        row["key"] = self.key
+        row["clear"] = self.clear
+        row["press_enter"] = self.press_enter
         return row
 
 

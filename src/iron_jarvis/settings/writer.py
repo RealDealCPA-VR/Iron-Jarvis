@@ -239,6 +239,26 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "fleet_sampling_seconds",
     "code_editor",
     "ocr_enabled",
+    # C21-C14: headless-browser reply snapshots, compaction/context windows,
+    # task decomposition, background skill curator/recaps/reflect/review LLM spend,
+    # unattended approval window, and OCR/media resource budgets stay PC-only.
+    "reply_pictures",
+    "model_context_windows",
+    "context_compaction",
+    "decompose_all_tasks",
+    "decompose_local_tasks",
+    "curator_enabled",
+    "curator_min_age_days",
+    "curator_stale_after_days",
+    "curator_interval_hours",
+    "build_reflect",
+    "work_recaps",
+    "work_recaps_runs",
+    "night_review_requests",
+    "night_card_wait_minutes",
+    "ocr_max_pages",
+    "media_inline_wait_s",
+    "media_job_max_s",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
