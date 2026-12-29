@@ -730,10 +730,14 @@ export default function ToolsPage() {
   const removingServersRef = useRef<Set<string>>(new Set());
   const [removingServers, setRemovingServers] = useState<Set<string>>(() => new Set());
   const sugBusyRef = useRef(false);
+  const confirmBusyRef = useRef(false);
+  const confirmGenRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      confirmGenRef.current += 1;
+      confirmBusyRef.current = false;
       removingToolsRef.current.clear();
       removingServersRef.current.clear();
       sugBusyRef.current = false;
@@ -1504,6 +1508,8 @@ export default function ToolsPage() {
               title={`Review and enable "${entry.name}"`}
               testId={`pack-add-${entry.id}`}
               onClick={() => {
+                if (confirmBusyRef.current) return;
+                confirmGenRef.current += 1;
                 setPendingError(null);
                 setPending(planForPack(entry));
               }}
@@ -1673,12 +1679,14 @@ export default function ToolsPage() {
     | { kind: "pack"; entry: McpCatalogEntry; plan: EnablePlan };
   const [pending, setPending] = useState<Pending | null>(null);
   const [pendingError, setPendingError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const pendingBusy =
-    pending?.kind === "suite"
+    confirming ||
+    (pending?.kind === "suite"
       ? adding === pending.tool.name
       : pending?.kind === "pack"
         ? mcpBusy === pending.entry.id
-        : false;
+        : false);
 
   function planForSuite(t: SuiteTool, replacing: boolean): Pending {
     const caps = suiteCaps(t.name);
@@ -1748,21 +1756,22 @@ export default function ToolsPage() {
     };
   }
 
-  const confirmBusyRef = useRef(false);
-
   /** The dialog's one primary button. */
   async function confirmEnable(values: Record<string, string>, auto: boolean) {
     if (!pending || confirmBusyRef.current) return;
+    const target = pending;
+    const mine = ++confirmGenRef.current;
     confirmBusyRef.current = true;
+    setConfirming(true);
     setPendingError(null);
     try {
-      if (pending.kind === "suite") {
-        await addFromSuite(pending.tool, pending.replacing);
-        if (!mountedRef.current) return;
+      if (target.kind === "suite") {
+        await addFromSuite(target.tool, target.replacing);
+        if (!mountedRef.current || confirmGenRef.current !== mine) return;
         setPending(null);
         return;
       }
-      const entry = pending.entry;
+      const entry = target.entry;
       const phValues: Record<string, string> = {};
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(values)) {
@@ -1784,7 +1793,7 @@ export default function ToolsPage() {
             env,
             entry.id,
           );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || confirmGenRef.current !== mine) return;
       if (!ok) {
         setPendingError("The extension could not be connected — see the note above.");
         return;
@@ -1798,10 +1807,10 @@ export default function ToolsPage() {
           await patch(`/mcp/servers/${encodeURIComponent(entry.id)}`, {
             auto_approve: true,
           });
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || confirmGenRef.current !== mine) return;
           reloadServers();
         } catch (e) {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || confirmGenRef.current !== mine) return;
           // v1.226.0: the server IS connected, but the grant the user just
           // ticked did not land — closing as success would leave them believing
           // it did. Keep the dialog open and say exactly what happened.
@@ -1814,9 +1823,13 @@ export default function ToolsPage() {
           return;
         }
       }
+      if (!mountedRef.current || confirmGenRef.current !== mine) return;
       setPending(null);
     } finally {
-      confirmBusyRef.current = false;
+      if (confirmGenRef.current === mine) {
+        confirmBusyRef.current = false;
+        if (mountedRef.current) setConfirming(false);
+      }
     }
   }
 
@@ -2036,6 +2049,8 @@ export default function ToolsPage() {
                             }
                             testId={`suite-add-${t.name}`}
                             onClick={() => {
+                              if (confirmBusyRef.current) return;
+                              confirmGenRef.current += 1;
                               setPendingError(null);
                               setPending(planForSuite(t, stale));
                             }}
@@ -2183,6 +2198,8 @@ export default function ToolsPage() {
                       void removeServer(probe.id);
                       return;
                     }
+                    if (confirmBusyRef.current) return;
+                    confirmGenRef.current += 1;
                     setPendingError(null);
                     setPending(planForPack(probe));
                   }}
@@ -3387,6 +3404,8 @@ export default function ToolsPage() {
           busy={pendingBusy}
           error={pendingError}
           onCancel={() => {
+            if (confirmBusyRef.current) return;
+            confirmGenRef.current += 1;
             setPending(null);
             setPendingError(null);
           }}

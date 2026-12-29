@@ -367,17 +367,7 @@ export function PaneRail({
         if (!row) return;
         const merged = fullCapabilities(row.capabilities);
         setOverlay((o) => {
-          const existing = o[id];
-          const nextMap = { ...merged };
-          if (existing) {
-            for (const cap of PANE_CAPABILITIES) {
-              const held = existing[cap.key];
-              if (capBusyRef.current.has(`${id}:${cap.key}`) && typeof held === "boolean") {
-                nextMap[cap.key] = held;
-              }
-            }
-          }
-          const next = { ...o, [id]: nextMap };
+          const next = { ...o, [id]: merged };
           overlayRef.current = next;
           return next;
         });

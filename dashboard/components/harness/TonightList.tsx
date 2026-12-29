@@ -216,6 +216,7 @@ export function TaskForm({
       prevFolderRef.current = path;
       makeRepoGenRef.current += 1;
       makeRepoBusyRef.current = false;
+      setRepoState({ kind: "unknown", busy: false, note: "", error: "" });
     }
     const n = ++repoAsk.current;
     if (!path) {
@@ -223,8 +224,9 @@ export function TaskForm({
       return;
     }
     const timer = setTimeout(() => {
+      if (!mountedRef.current || makeRepoBusyRef.current) return;
       void fetchFolderGit(path).then((info) => {
-        if (!mountedRef.current || n !== repoAsk.current || folderRef.current !== path) return;
+        if (!mountedRef.current || n !== repoAsk.current || folderRef.current !== path || makeRepoBusyRef.current) return;
         setRepoState(repoKindOf(info));
       });
     }, REPO_CHECK_MS);
@@ -235,6 +237,7 @@ export function TaskForm({
     const path = folder.trim();
     if (!path || makeRepoBusyRef.current || repoState.busy) return;
     const mine = ++makeRepoGenRef.current;
+    repoAsk.current += 1;
     makeRepoBusyRef.current = true;
     setRepoState((s) => ({ ...s, busy: true, error: "" }));
     try {
@@ -244,6 +247,7 @@ export function TaskForm({
       setRepoState({ kind: made.canBranch ? "made" : "cannot_branch", busy: false, note: repoMadeWords(made), error: "" });
     } catch (e) {
       if (!mountedRef.current || makeRepoGenRef.current !== mine || folderRef.current !== path) return;
+      repoAsk.current++;
       setRepoState((s) => ({ ...s, busy: false, error: errorWords(e) }));
     } finally {
       if (makeRepoGenRef.current === mine) {
@@ -596,12 +600,15 @@ function TaskRow({
           models={models}
           submitLabel="Save"
           onSubmit={async (draft) => {
+            const mine = genRef.current;
             try {
               await editNight(task.id, draft);
+              if (!mountedRef.current || genRef.current !== mine) return null;
               setEditing(false);
               onChanged();
               return null;
             } catch (e) {
+              if (!mountedRef.current || genRef.current !== mine) return null;
               return errorWords(e);
             }
           }}
@@ -637,7 +644,7 @@ function TaskRow({
             {task.issueUrl ? (
               <>
                 {" "}
-                <a href={task.issueUrl} target="_blank" rel="noreferrer" className="hover:text-zinc-300">
+                <a href={task.issueUrl} target="_blank" rel="noopener noreferrer" className="hover:text-zinc-300">
                   On GitHub
                 </a>
               </>

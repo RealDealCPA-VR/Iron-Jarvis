@@ -204,7 +204,7 @@ import { CodeCouncilAsk, CodeCouncilCard } from "@/components/council/CodeCounci
 import BrowserPage from "@/components/settings/pages/BrowserPage";
 import { EnableDialog, type EnablePlan } from "@/components/tools/EnableDialog";
 import ToolsPage from "@/components/settings/pages/ToolsPage";
-import { decodeCodeSession, getToolLinks, type CodeSession, type CodingTool } from "@/lib/buildApp";
+import { decodeCodeSession, getToolLinks, type CodeEvent, type CodeSession, type CodingTool } from "@/lib/buildApp";
 import { decodeAppGit, openAppPr } from "@/lib/buildAppGit";
 import { decodeOtherTools } from "@/lib/otherTools";
 import { decodeSecure, decodeView } from "@/lib/yourPhone";
@@ -759,6 +759,7 @@ describe("C19-D3 (P0): lib/prComments URL safety & PrCommentsLine lifecycle", ()
 
 describe("C19-D4 (P0): CodeCouncilAsk & CodeCouncilCard race hardening", () => {
   it("CodeCouncilAsk locks same-tick double Start, unlocks on rejection, and drops cross-session onStarted", async () => {
+    let planCalls = 0;
     let startCalls = 0;
     const startGate = deferred<Response>();
     const onStarted = vi.fn();
@@ -784,8 +785,12 @@ describe("C19-D4 (P0): CodeCouncilAsk & CodeCouncilCard race hardening", () => {
           });
         }
         if (p.endsWith("/council/plan") && init?.method === "POST") {
+          planCalls += 1;
+          if (planCalls === 1) {
+            throw new Error("Planner unavailable");
+          }
           return jsonRes({
-            plan_id: "plan-1",
+            plan_id: `plan-${planCalls}`,
             task: "Fix auth",
             folder: "C:\\repo",
             mode: "worktree",
@@ -799,6 +804,9 @@ describe("C19-D4 (P0): CodeCouncilAsk & CodeCouncilCard race hardening", () => {
         }
         if (p.endsWith("/council/start") && init?.method === "POST") {
           startCalls += 1;
+          if (startCalls === 1) {
+            return jsonRes({ detail: "Start rejected by daemon" }, 500);
+          }
           return startGate.promise;
         }
         return jsonRes({});
@@ -815,17 +823,34 @@ describe("C19-D4 (P0): CodeCouncilAsk & CodeCouncilCard race hardening", () => {
     fireEvent.click(await screen.findByText("OpenAI API"));
     fireEvent.click(await screen.findByText("GPT-5"));
     fireEvent.click(screen.getByTestId("harness-try-on-done"));
-    fireEvent.click(screen.getByTestId("code-council-show"));
 
+    // 1. Rejected plan surfaces error, unlocks busyRef, and allows retry.
+    fireEvent.click(screen.getByTestId("code-council-show"));
+    expect(await screen.findByTestId("code-council-refused")).toHaveTextContent(/not responding|isn't responding/i);
+    expect(screen.getByTestId("code-council-show")).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("code-council-show"));
+    const firstStartBtn = await screen.findByTestId("council-start");
+    expect(planCalls).toBe(2);
+
+    // 2. Rejected start surfaces error, clears plan, unlocks busyRef, and allows retry.
+    fireEvent.click(firstStartBtn);
+    expect(await screen.findByTestId("code-council-refused")).toHaveTextContent(/Start rejected by daemon/i);
+    expect(screen.getByTestId("code-council-show")).not.toBeDisabled();
+    expect(startCalls).toBe(1);
+
+    fireEvent.click(screen.getByTestId("code-council-show"));
     const startBtn = await screen.findByTestId("council-start");
-    // Same-tick double click MUST fire only 1 POST /council/start.
+    expect(planCalls).toBe(3);
+
+    // 3. Same-tick double click MUST fire only 1 POST /council/start (total 2).
     act(() => {
       startBtn.click();
       startBtn.click();
     });
-    expect(startCalls).toBe(1);
+    expect(startCalls).toBe(2);
 
-    // Switch sessionId mid-flight -> resolving sess-a's start MUST NOT call onStarted.
+    // 4. Switch sessionId mid-flight -> resolving sess-a's start MUST NOT call onStarted.
     rerender(<CodeCouncilAsk sessionId="sess-b" onClose={vi.fn()} onStarted={onStarted} />);
     await act(async () => {
       startGate.resolve(jsonRes({ thread: "th-a", turn: "tu-a" }));
@@ -1116,6 +1141,91 @@ describe("C19-D6 (P0): EnableDialog mount/ABA safety & ToolsPage confirmBusyRef"
     });
     expect(addCalls).toBe(1);
   });
+
+  it("ToolsPage.confirmEnable keeps EnableDialog locked across POST /mcp/servers and auto=true PATCH /mcp/servers/{id}", async () => {
+    modalState.sync = true;
+    const patchGate = deferred<Response>();
+    let addCalls = 0;
+    let patchCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = reqPath(input);
+        if (p === "/mcp/servers" && init?.method === "POST") {
+          addCalls += 1;
+          return jsonRes({ ok: true, tools_loaded: 2 });
+        }
+        if (p === "/mcp/servers/fs-ext" && init?.method === "PATCH") {
+          patchCalls += 1;
+          return patchGate.promise;
+        }
+        if (p === "/mcp/servers") return jsonRes({ servers: [] });
+        if (p === "/mcp/catalog") {
+          return jsonRes({
+            catalog: [
+              {
+                id: "fs-ext",
+                name: "Filesystem",
+                description: "Read files",
+                command: "npx",
+                args: ["-y", "mcp-fs"],
+                official: true,
+              },
+              {
+                id: "git-ext",
+                name: "Git",
+                description: "Inspect repo",
+                command: "npx",
+                args: ["-y", "mcp-git"],
+                official: true,
+              },
+            ],
+          });
+        }
+        if (p === "/tools") return jsonRes({ tools: [] });
+        if (p === "/tools/custom") return jsonRes({ tools: [] });
+        if (p === "/tools/suite") return jsonRes({ tools: [] });
+        if (p === "/packs") return jsonRes({ packs: [] });
+        if (p === "/skills") return jsonRes({ skills: [] });
+        return jsonRes({});
+      }),
+    );
+
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByTestId("pack-add-fs-ext"));
+    fireEvent.click(await screen.findByTestId("enable-allow"));
+    fireEvent.click(screen.getByTestId("enable-confirm"));
+
+    // addMcpServer has already resolved and cleared mcpBusy, while PATCH auto_approve is STILL pending.
+    await waitFor(() => expect(patchCalls).toBe(1));
+    expect(addCalls).toBe(1);
+
+    // Dialog MUST stay busy/locked (Cancel & Enable disabled) so user cannot cancel or clobber another dialog!
+    const confirmBtn = screen.getByTestId("enable-confirm");
+    const cancelBtn = within(screen.getByTestId("enable-dialog")).getByRole("button", { name: /^Cancel$/i });
+    expect(confirmBtn).toBeDisabled();
+    expect(cancelBtn).toBeDisabled();
+
+    // Even programmatic clicks on Cancel, Enable, or another pack's Add button MUST NOT close or clobber the dialog.
+    fireEvent.click(cancelBtn);
+    fireEvent.click(confirmBtn);
+    fireEvent.click(screen.getByTestId("pack-add-git-ext"));
+    expect(screen.getByTestId("enable-dialog")).toHaveAttribute("aria-label", "Enable Filesystem");
+    expect(addCalls).toBe(1);
+    expect(patchCalls).toBe(1);
+
+    // Resolving PATCH closes the dialog cleanly and allows opening Git next.
+    await act(async () => {
+      patchGate.resolve(jsonRes({ ok: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByTestId("enable-dialog")).toBeNull());
+
+    fireEvent.click(screen.getByTestId("pack-add-git-ext"));
+    expect(await screen.findByTestId("enable-dialog")).toHaveAttribute("aria-label", "Enable Git");
+  });
 });
 
 /* ========================================================================== */
@@ -1348,28 +1458,65 @@ describe("C19-D9 (P1): TonightList TaskRow lock, makeRepo folder guard & refresh
     });
   });
 
-  it("TaskForm.makeRepo drops stale Folder A initRepo result after switching to Folder B", async () => {
-    const initGate = deferred<Response>();
+  it("TaskForm.makeRepo clears stale repoState immediately on folder switch, resists epoch clobber, and TaskRow edit guards unmount", async () => {
+    let fakeNow = 40_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
     let initCalls = 0;
+    const initGate1 = deferred<Response>();
+    const initGate2 = deferred<Response>();
+    const editGate = deferred<Response>();
+    let nightReads = 0;
+    let editCalls = 0;
 
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const p = reqPath(input);
         if (p === "/models") return jsonRes({ models: [] });
-        if (p === "/build/night") return jsonRes({ window: { words: "Tonight" }, tasks: [] });
+        if (p === "/build/night" && (!init?.method || init.method === "GET")) {
+          nightReads += 1;
+          return jsonRes({
+            window: { words: "Tonight" },
+            tasks: [
+              {
+                id: "t-edit",
+                folder: "C:\\FolderA",
+                words: "Fix tests",
+                state: "queued",
+                source: "github_issue",
+                issue: 42,
+                source_title: "Fix tests",
+                source_url: "https://github.com/org/repo/issues/42",
+              },
+            ],
+          });
+        }
+        if (p === "/build/night/t-edit" && init?.method === "PATCH") {
+          editCalls += 1;
+          return editGate.promise;
+        }
         if (p === "/build/git/folder") {
           return jsonRes({ git: true, repo: false, can_branch: false, branch: "", note: "not a git repo" });
         }
         if (p === "/build/git/init" && init?.method === "POST") {
           initCalls += 1;
-          return initGate.promise;
+          return initCalls === 1 ? initGate1.promise : initGate2.promise;
         }
         return jsonRes({});
       }),
     );
 
-    render(<TonightList folders={["C:\\FolderA", "C:\\FolderB"]} onOpenSession={vi.fn()} />);
+    const { rerender, unmount } = render(
+      <DaemonEpochContext.Provider value={1}>
+        <TonightList folders={["C:\\FolderA", "C:\\FolderB"]} onOpenSession={vi.fn()} />
+      </DaemonEpochContext.Provider>,
+    );
+
+    // Issue link uses rel="noopener noreferrer".
+    const ghLink = await screen.findByRole("link", { name: /On GitHub/i });
+    expect(ghLink).toHaveAttribute("rel", "noopener noreferrer");
+
     const addBtn = await screen.findByTestId("tonight-add");
     fireEvent.click(addBtn);
 
@@ -1382,17 +1529,62 @@ describe("C19-D9 (P1): TonightList TaskRow lock, makeRepo folder guard & refresh
       makeBtn.click();
     });
     expect(initCalls).toBe(1);
+    expect(screen.getByTestId("tonight-make-repo")).toBeDisabled();
 
-    // Switch folder to Folder B before initRepo(A) resolves.
-    fireEvent.change(folderInput, { target: { value: "C:\\FolderB" } });
+    // Bump daemon epoch while makeRepo(FolderA) is in flight -> debounced fetchFolderGit MUST NOT overwrite busy:true!
+    fakeNow += 2_000;
+    rerender(
+      <DaemonEpochContext.Provider value={2}>
+        <TonightList folders={["C:\\FolderA", "C:\\FolderB"]} onOpenSession={vi.fn()} />
+      </DaemonEpochContext.Provider>,
+    );
     await act(async () => {
-      initGate.resolve(jsonRes({ made: true, can_branch: true, branch: "main", skipped: [] }));
+      await new Promise((r) => setTimeout(r, 500));
+    });
+    expect(screen.getByTestId("tonight-make-repo")).toBeDisabled();
+
+    // Resolve makeRepo(FolderA) -> renders tonight-repo-made banner.
+    await act(async () => {
+      initGate1.resolve(jsonRes({ made: true, can_branch: true, branch: "main", skipped: [] }));
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(await screen.findByTestId("tonight-repo-made")).toBeInTheDocument();
 
-    // Folder A's "made" receipt MUST NOT be stamped onto Folder B!
+    // Switching from FolderA -> FolderB MUST clear FolderA's tonight-repo-made IMMEDIATELY (before REPO_CHECK_MS)!
+    fireEvent.change(folderInput, { target: { value: "C:\\FolderB" } });
     expect(screen.queryByTestId("tonight-repo-made")).toBeNull();
+
+    // Now start makeRepo(FolderB), then switch back to FolderA mid-flight -> busy clears immediately & stale initGate2 is dropped!
+    const makeBtnB = await screen.findByTestId("tonight-make-repo", {}, { timeout: 3000 });
+    fireEvent.click(makeBtnB);
+    expect(initCalls).toBe(2);
+    expect(screen.getByTestId("tonight-make-repo")).toBeDisabled();
+
+    fireEvent.change(folderInput, { target: { value: "C:\\FolderA" } });
+    expect(screen.queryByTestId("tonight-make-repo")).toBeNull();
+    await act(async () => {
+      initGate2.resolve(jsonRes({ made: true, can_branch: true, branch: "main", skipped: [] }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("tonight-repo-made")).toBeNull();
+
+    // TaskRow edit onSubmit drops post-unmount settlement without calling onChanged / refresh.
+    fireEvent.click(screen.getByTestId("tonight-edit-t-edit"));
+    const saveBtn = await screen.findByRole("button", { name: /^Save$/i });
+    const readsBeforeEdit = nightReads;
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(editCalls).toBe(1));
+    unmount();
+    fakeNow += 2_000;
+    await act(async () => {
+      editGate.resolve(jsonRes({ ok: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(nightReads).toBe(readsBeforeEdit);
+    nowSpy.mockRestore();
   });
 });
 
@@ -1436,7 +1628,8 @@ describe("C19-D10 (P1): MemoryUsed & NotBroughtUp hardening", () => {
     expect(ex?.items[2].href).toBe("https://notion.so/page-2");
   });
 
-  it("MemoryUsed guards [turnId, sessionId] reset with prevContextKeyRef and defeats turnId A->B->A ABA", async () => {
+  it("MemoryUsed preserves in-flight fix across React 19 mount effect flush and defeats turnId A->B->A ABA", async () => {
+    const fixGateMount = deferred<Response>();
     const fixGateA1 = deferred<Response>();
     let fixCalls = 0;
 
@@ -1445,7 +1638,7 @@ describe("C19-D10 (P1): MemoryUsed & NotBroughtUp hardening", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         if (reqPath(input) === "/memory/used/fix" && init?.method === "POST") {
           fixCalls += 1;
-          return fixGateA1.promise;
+          return fixCalls === 1 ? fixGateMount.promise : fixGateA1.promise;
         }
         return jsonRes({});
       }),
@@ -1463,21 +1656,86 @@ describe("C19-D10 (P1): MemoryUsed & NotBroughtUp hardening", () => {
       },
     ];
 
+    // Step through line -> That's wrong -> Don't bring up synchronously inside commitLayoutEffects
+    // BEFORE React 19's passive useEffect([contextKey]) ever runs on mount!
+    function PreEffectMemoryFix({ children }: { children: React.ReactNode }) {
+      const [step, setStep] = React.useState(0);
+      useLayoutEffect(() => {
+        if (step === 0) {
+          const line = document.querySelector<HTMLButtonElement>('[data-testid="memory-used-line"]');
+          if (line) {
+            line.click();
+            setStep(1);
+          }
+          return;
+        }
+        if (step === 1) {
+          const wrong = document.querySelector<HTMLButtonElement>('[data-testid="memory-used-wrong"]');
+          if (wrong) {
+            wrong.click();
+            setStep(2);
+          }
+          return;
+        }
+        if (step === 2) {
+          const forget = document.querySelector<HTMLButtonElement>('[data-testid="memory-used-forget"]');
+          if (forget) {
+            forget.click();
+            setStep(3);
+          }
+        }
+      }, [step]);
+      return <>{children}</>;
+    }
+
     const { rerender } = render(
-      <MemoryUsed items={items} turnId="turn-a" threadId="th-1" />,
+      <PreEffectMemoryFix>
+        <MemoryUsed items={items} turnId="turn-mount" threadId="th-1" />
+      </PreEffectMemoryFix>,
     );
-    fireEvent.click(screen.getByTestId("memory-used-line"));
+
+    // Passive mount useEffect([contextKey]) has now flushed!
+    // Without prevContextKeyRef, it would have wiped fixing/pendingRef and bumped genRef.
+    expect(fixCalls).toBe(1);
+    const forgetMountBtn = screen.getByTestId("memory-used-forget");
+    expect(forgetMountBtn).toBeDisabled();
+    fireEvent.click(forgetMountBtn);
+    expect(fixCalls).toBe(1);
+
+    // Resolving fixGateMount MUST land memory-used-done (genRef was NOT bumped on mount!).
+    await act(async () => {
+      fixGateMount.resolve(jsonRes({ state: "excluded", action_id: "act-mount" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("memory-used-done")).toBeInTheDocument();
+
+    // Now test real in-place turnId change (turn-mount -> turn-a) + A->B->A ABA on the same mounted instance.
+    rerender(
+      <PreEffectMemoryFix>
+        <MemoryUsed items={items} turnId="turn-a" threadId="th-1" />
+      </PreEffectMemoryFix>,
+    );
+    expect(screen.queryByTestId("memory-used-done")).toBeNull();
     fireEvent.click(await screen.findByTestId("memory-used-wrong"));
     const excludeBtn = await screen.findByTestId("memory-used-forget");
     act(() => {
       excludeBtn.click();
       excludeBtn.click();
     });
-    expect(fixCalls).toBe(1);
+    expect(fixCalls).toBe(2);
 
     // ABA: turn-a -> turn-b -> turn-a while turn-a #1 is still pending.
-    rerender(<MemoryUsed items={items} turnId="turn-b" threadId="th-1" />);
-    rerender(<MemoryUsed items={items} turnId="turn-a" threadId="th-1" />);
+    rerender(
+      <PreEffectMemoryFix>
+        <MemoryUsed items={items} turnId="turn-b" threadId="th-1" />
+      </PreEffectMemoryFix>,
+    );
+    rerender(
+      <PreEffectMemoryFix>
+        <MemoryUsed items={items} turnId="turn-a" threadId="th-1" />
+      </PreEffectMemoryFix>,
+    );
 
     // Resolve stale turn-a #1 -> MUST NOT stamp done state onto fresh turn-a #2!
     await act(async () => {
@@ -1486,10 +1744,6 @@ describe("C19-D10 (P1): MemoryUsed & NotBroughtUp hardening", () => {
       await Promise.resolve();
     });
     expect(screen.queryByTestId("memory-used-done")).toBeNull();
-    // Verify prevContextKeyRef mount-safety guard in source.
-    expect(readDash("components/chat/MemoryUsed.tsx")).toContain(
-      "if (prevContextKeyRef.current === contextKey) return;",
-    );
   });
 
   it("NotBroughtUp slow cold-start failure never wipes newer daemonEpoch-loaded list", async () => {
@@ -1619,12 +1873,157 @@ describe("C19-D11 (P1): CodePanes React 19 mount safety across Terminal, Changes
     expect(await screen.findByTestId("mock-terminal-pane-term-99")).toBeInTheDocument();
   });
 
-  it("CodeChangesPane and CodeSessionPane guard keyed resets with prevKeyRef/prevSessionIdRef and mountedRef", () => {
-    const src = readDash("components/buildCode/CodePanes.tsx");
-    expect(src).toContain("if (prevKeyRef.current === changeKey) return;");
-    expect(src).toContain("if (prevSessionIdRef.current === session.id) return;");
-    expect(src).toContain("if (!mountedRef.current || gen !== revertGenRef.current) return;");
-    expect(src).toContain("if (mountedRef.current && gen === openPathGenRef.current) setOpenError");
+  it("SessionPaneTab keeps openPathBusyRef locked and surfaces result across React 19 mount flush, and drops cross-session errors", async () => {
+    const openGate1 = deferred<Response>();
+    const openGate2 = deferred<Response>();
+    let openCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = reqPath(input);
+        if (p === "/documents/open" && init?.method === "POST") {
+          openCalls += 1;
+          return openCalls === 1 ? openGate1.promise : openGate2.promise;
+        }
+        return jsonRes({ changes: [], session_id: "code-s1" });
+      }),
+    );
+
+    const events = [
+      {
+        type: "user",
+        id: "u1",
+        text: "Check notes",
+        files: ["C:\\work\\app\\notes.txt"],
+        at: "2026-12-29T00:00:00Z",
+      },
+    ] as unknown as CodeEvent[];
+
+    const { rerender } = render(
+      <CodePanes session={session} tools={[]} events={events} running={false} />,
+    );
+
+    const sessionTab = screen.getByRole("tab", { name: /^Session$/i });
+    await act(async () => {
+      flushSync(() => {
+        sessionTab.click();
+      });
+      // SessionPaneTab just committed with Last attachment Open button BEFORE passive useEffect([session.id]) flushes!
+      const openBtn = within(screen.getByTestId("code-session-attachment")).getByRole("button", { name: /^Open$/i });
+      openBtn.click();
+    });
+
+    // Passive mount effect has flushed: button MUST stay disabled and second click blocked!
+    const openBtnAfter = within(screen.getByTestId("code-session-attachment")).getByRole("button", { name: /^Open$/i });
+    expect(openCalls).toBe(1);
+    expect(openBtnAfter).toBeDisabled();
+    fireEvent.click(openBtnAfter);
+    expect(openCalls).toBe(1);
+
+    // Rejecting openGate1 MUST surface openError (proving openPathGenRef was NOT bumped on mount!).
+    await act(async () => {
+      openGate1.resolve(jsonRes({ detail: "Cannot open file" }, 500));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Cannot open file/i)).toBeInTheDocument();
+    expect(openBtnAfter).not.toBeDisabled();
+
+    // Start a second open, switch session.id mid-flight -> stale rejection MUST NOT render on session 2!
+    fireEvent.click(openBtnAfter);
+    expect(openCalls).toBe(2);
+    rerender(
+      <CodePanes session={{ ...session, id: "code-s2" }} tools={[]} events={events} running={false} />,
+    );
+    await act(async () => {
+      openGate2.resolve(jsonRes({ detail: "Stale session open error" }, 500));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/Stale session open error/i)).toBeNull();
+  });
+
+  it("ChangesPane locks double Revert, survives StrictMode mount, and drops stale revert across scope & session switch", async () => {
+    const revertGate1 = deferred<Response>();
+    const revertGate2 = deferred<Response>();
+    let revertCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = reqPath(input);
+        if (p.endsWith("/changes/revert") && init?.method === "POST") {
+          revertCalls += 1;
+          return revertCalls === 1 ? revertGate1.promise : revertGate2.promise;
+        }
+        if (p.includes("/changes")) {
+          return jsonRes({
+            source: "git",
+            scope: p.includes("scope=turn") ? "turn" : "session",
+            turn: 1,
+            words: "1 file changed",
+            can_revert: true,
+            changes: [
+              {
+                path: "C:\\work\\app\\a.ts",
+                rel: "a.ts",
+                name: "a.ts",
+                kind: "modified",
+                diff: "+const x = 1;",
+              },
+            ],
+          });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    const { rerender } = render(
+      <React.StrictMode>
+        <CodePanes session={session} tools={[]} events={[]} running={false} />
+      </React.StrictMode>,
+    );
+
+    // Wait for Changes tab to load revert row under StrictMode.
+    const revertWrap = await screen.findByTestId("code-revert-0");
+    // ConfirmButton: first click arms, second click confirms revert().
+    fireEvent.click(within(revertWrap).getByRole("button"));
+    const confirmRevert = within(revertWrap).getByRole("button");
+    act(() => {
+      confirmRevert.click();
+      confirmRevert.click();
+    });
+    expect(revertCalls).toBe(1);
+
+    await act(async () => {
+      revertGate1.resolve(jsonRes({ words: "a.ts was put back." }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("code-changes-revert-note")).toHaveTextContent("a.ts was put back.");
+
+    // Trigger a second revert, then switch scope to "turn" mid-flight -> stale result MUST be dropped!
+    fireEvent.click(within(screen.getByTestId("code-revert-0")).getByRole("button"));
+    fireEvent.click(within(screen.getByTestId("code-revert-0")).getByRole("button"));
+    expect(revertCalls).toBe(2);
+
+    fireEvent.click(screen.getByTestId("code-changes-scope-turn"));
+    expect(screen.queryByTestId("code-changes-revert-note")).toBeNull();
+    await act(async () => {
+      revertGate2.resolve(jsonRes({ words: "Stale session-scope revert note" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("code-changes-revert-note")).toBeNull();
+
+    // Switching session.id cleanly resets scope/revert state without errors.
+    rerender(
+      <React.StrictMode>
+        <CodePanes session={{ ...session, id: "code-s2" }} tools={[]} events={[]} running={false} />
+      </React.StrictMode>,
+    );
+    expect(screen.queryByTestId("code-changes-revert-note")).toBeNull();
   });
 });
 
@@ -2391,7 +2790,10 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
     expect(signals.at(-1)?.aborted).toBe(true);
   });
 
-  it("PaneRail preserves in-flight capBusyRef across /terminals refresh and drops ABA close/reopen rollback", async () => {
+  it("PaneRail drops stale /terminals after toggleCap and drops ABA close/reopen rollback on failed PATCH", async () => {
+    let fakeNow = 70_000;
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
     const termsGate = deferred<Response>();
     const patchGate = deferred<Response>();
     let termsCalls = 0;
@@ -2405,7 +2807,7 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
           termsCalls += 1;
           if (termsCalls === 1) return termsGate.promise;
           return jsonRes({
-            terminals: [{ id: "p1", capabilities: { browser: false, shell: false } }],
+            terminals: [{ id: "p1", capabilities: { browser: false, shell: true } }],
           });
         }
         if (p === "/terminals/p1" && init?.method === "PATCH") {
@@ -2440,17 +2842,29 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
     fireEvent.click(shellBox);
     expect(shellBox).toHaveAttribute("aria-checked", "true");
 
-    // Close and reopen same pane p1 (ABA) while patchGate is still pending.
+    // (a) Stale /terminals from before toggleCap resolves with shell:false -> MUST NOT clobber in-flight toggle!
+    await act(async () => {
+      termsGate.resolve(jsonRes({ terminals: [{ id: "p1", capabilities: { browser: false, shell: false } }] }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(shellBox).toHaveAttribute("aria-checked", "true");
+
+    // (b) Advance past GET coalesce window, close and reopen same pane p1 (ABA) while patchGate is still pending.
+    fakeNow += 2_000;
     fireEvent.keyDown(document, { key: "Escape" });
     fireEvent.click(capBtn);
-    await screen.findByTestId("rail-cap-p1-shell");
+    await waitFor(() => expect(termsCalls).toBe(2));
+    const reopenedShell = await screen.findByTestId("rail-cap-p1-shell");
+    await waitFor(() => expect(reopenedShell).toHaveAttribute("aria-checked", "true"));
 
-    // Stale patchGate rejects -> MUST NOT inject error or roll back reopened popover!
+    // Stale patchGate rejects -> MUST NOT roll back reopened shell:true OR inject error!
     await act(async () => {
       patchGate.resolve(jsonRes({ detail: "stale fail" }, 500));
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(screen.getByTestId("rail-cap-p1-shell")).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByText(/Could not save that/i)).toBeNull();
   });
 
@@ -2585,8 +2999,12 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
   });
 
   it("YourPhone press() drops post-await callbacks after unmount", async () => {
+    let fakeNow = 60_000;
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
     const toggleGate = deferred<Response>();
     let phoneReads = 0;
+    let putCalls = 0;
 
     vi.stubGlobal(
       "fetch",
@@ -2609,7 +3027,8 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
             link_lines: [],
           });
         }
-        if (p === "/phone/on" && init?.method === "POST") {
+        if (p === "/settings/values" && init?.method === "PUT") {
+          putCalls += 1;
           return toggleGate.promise;
         }
         return jsonRes({});
@@ -2619,11 +3038,15 @@ describe("C19-D15 (P1): chatRefs, PaneRail, NaturalVoiceLine, BrainProfiles & Yo
     const { unmount } = render(<YourPhone />);
     const toggle = await screen.findByRole("switch");
     const readsBefore = phoneReads;
+    expect(readsBefore).toBeGreaterThanOrEqual(1);
     fireEvent.click(toggle);
+    expect(putCalls).toBe(1);
     unmount();
 
+    // Advance past api.ts 500ms GET coalesce window so a leaked load() WOULD hit fetch!
+    fakeNow += 2_000;
     await act(async () => {
-      toggleGate.resolve(jsonRes({ on: true, running: true, port: 8789, phones: [] }));
+      toggleGate.resolve(jsonRes({ ok: true }));
       await Promise.resolve();
       await Promise.resolve();
     });
