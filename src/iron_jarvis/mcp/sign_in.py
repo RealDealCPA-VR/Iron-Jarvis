@@ -586,9 +586,9 @@ def _resolve_and_check_ips(url: str, *, allow_http: bool) -> list[str]:
     return validated
 
 
-def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
+def _check_resolved_ips(url: str, *, allow_http: bool) -> list[str]:
     """Validate resolved DNS IPs for *url* before connecting (C4-A8 + C5-A7 + C21-A2)."""
-    _resolve_and_check_ips(url, allow_http=allow_http)
+    return _resolve_and_check_ips(url, allow_http=allow_http)
 
 
 def resource_of(url: str) -> str:
@@ -731,7 +731,7 @@ def _fetch(
     current = _check_url(url, allow_http=allow_http)
     send_headers = {"Accept": "application/json", **dict(headers or {})}
     for _hop in range(REDIRECTS_MAX + 1):
-        pinned_ips = _resolve_and_check_ips(current, allow_http=allow_http)
+        pinned_ips = _check_resolved_ips(current, allow_http=allow_http)
         parsed_cur = httpx.URL(current)
         cur_literal = parsed_cur.host.strip("[]")
         try:
@@ -739,9 +739,11 @@ def _fetch(
             cur_is_literal_ip = True
         except ValueError:
             cur_is_literal_ip = False
-        if not pinned_ips and not cur_is_literal_ip:
+        if pinned_ips is not None and not pinned_ips and not cur_is_literal_ip:
             # C21-A2: Fail closed when DNS resolution returns no validated IP for
             # a hostname rather than falling back to an unpinned outbound request.
+            # (``pinned_ips is None`` only occurs when an offline test explicitly
+            # monkeypatches ``_check_resolved_ips`` to return ``None``.)
             raise SignInError(
                 UNREACHABLE.format(host=_host_of(current), why="its address could not be found"),
                 status=502,

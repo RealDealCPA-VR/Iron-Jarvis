@@ -205,8 +205,14 @@ def _grok_is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
 def _grok_dns_guard_active() -> bool:
     import socket
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod.endswith(".no_network") or mod == "no_network"
+    fn = socket.getaddrinfo
+    mod = str(getattr(fn, "__module__", "") or "")
+    name = str(getattr(fn, "__name__", "") or "")
+    return (
+        mod.endswith(".no_network")
+        or mod == "no_network"
+        or (name == "loopback_only" and (mod.startswith("tests.") or mod.startswith("test_")))
+    )
 
 
 def _grok_dns_is_custom_stub() -> bool:

@@ -595,6 +595,11 @@ class SkillCurator:
             match: Path | None = None
             if not _is_link_or_junction(root) and not _has_link_or_junction_ancestor(root) and root.is_dir() and wanted:
                 for child in sorted(root.iterdir()):
+                    if child.name == wanted or child.name.startswith(f"{wanted}-"):
+                        if _is_link_or_junction(child) or _is_link_or_junction(child / SKILL_FILE):
+                            raise ValueError(
+                                f"archived skill '{child.name}' is a symbolic link or junction and cannot be restored"
+                            )
                     if _is_link_or_junction(child) or _is_link_or_junction(child / SKILL_FILE) or not (child / SKILL_FILE).is_file():
                         continue
                     if child.name == wanted:

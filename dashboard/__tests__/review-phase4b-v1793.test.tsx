@@ -773,7 +773,7 @@ describe("Phase 4B Track 6 — Unified ProjectWorkspaceTabs & components/project
       sessions: [{ id: "s1", project_id: "proj_1", task: "Review ledger", status: "completed", created_at: new Date().toISOString() }],
     };
     H.responses["/creative/items?project_id=proj_1&limit=200"] = {
-      items: [{ name: "img1", media: "image", filename: "chart.png", url: "/files/chart.png" }],
+      items: [{ name: "img1", media: "image", filename: "chart.png", url: "/creative/file/chart.png" }],
     };
 
     const codingItems = [
@@ -822,7 +822,7 @@ describe("Phase 4B Track 6 — Unified ProjectWorkspaceTabs & components/project
 
   it("never leaks Project A's media into Project B when switching projectId (keyed panes)", async () => {
     H.responses["/creative/items?project_id=proj_a&limit=200"] = {
-      items: [{ name: "a-img", media: "image", filename: "secret-a.png", url: "/files/secret-a.png" }],
+      items: [{ name: "a-img", media: "image", filename: "secret-a.png", url: "/creative/file/secret-a.png" }],
     };
     H.responses["/creative/items?project_id=proj_b&limit=200"] = new H.FakeApiError("unavailable", 500);
 

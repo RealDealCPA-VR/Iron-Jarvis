@@ -1943,7 +1943,21 @@ def unsupported_page_scheme(url: str) -> str:
             pos += 12
         else:
             if parsed.scheme and parsed.scheme not in ("http", "https"):
-                return f"{parsed.scheme}:"
+                # Scheme-less ``host:port`` spellings (e.g. ``localhost:3000``)
+                # have no ``//`` and a purely numeric TCP port right after ``:``;
+                # leave them to ``local_page_kind`` / ``own_app_refusal`` rather
+                # than misreading the host as an OS protocol handler (C21-C5).
+                after_colon = layer[len(parsed.scheme) + 1 :]
+                port_seg = after_colon.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+                is_host_port = (
+                    not parsed.has_authority
+                    and bool(port_seg)
+                    and port_seg.isascii()
+                    and port_seg.isdigit()
+                    and int(port_seg) <= 65535
+                )
+                if not is_host_port:
+                    return f"{parsed.scheme}:"
             break
     return outer_wrapper
 

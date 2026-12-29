@@ -68,6 +68,7 @@ door's refusal (off, wrong token, Emergency stop, too many) is said in words.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -259,7 +260,7 @@ async def _read_bounded_response(
         try:
             cm = stream_fn(method, url, **req_kw)
         except TypeError:
-            if isinstance(client, httpx.AsyncClient):
+            if real_cls is not None and isinstance(client, real_cls):
                 raise
             req_kw.pop("extensions", None)
             try:

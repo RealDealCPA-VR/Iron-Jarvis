@@ -374,7 +374,7 @@ def _sse_adapter(chunks: list[dict]) -> OpenAIAdapter:
         "qwen3-32b",
         api_key="sk-test",
         http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        base_url="http://fleet.test/v1/chat/completions",
+        base_url="https://fleet.test/v1/chat/completions",
         provider_name="custom",
     )
 

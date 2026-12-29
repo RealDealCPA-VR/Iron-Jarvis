@@ -327,13 +327,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         1, "the delegate_remote tool's own call: a tool that changes things, so the registry holds it"),
     ("agents/remote.py", "http_client"): (
         3, "the pooled AsyncClient helper (core.http.ssl_context import/call and AsyncClient "
-           "monkeypatch seam check) backing the remote agent's request, reply files, and answer "
-           "through _make_async_client: reached only through the remote_agent doors listed here, "
-           "each held or out of a rehearsal's reach"),
-    ("agents/remote.py", "direct_send"): (
-        2, "the remote agent's request itself (pooled.post and its monkeypatched client.post "
-           "fallback, counted under http_client): reached only through the remote_agent doors "
-           "listed here"),
+           "monkeypatch seam check) backing the remote agent's bounded streamed request "
+           "(_read_bounded_response), reply files, and answer through _make_async_client: "
+           "reached only through the remote_agent doors listed here, each held or out of a "
+           "rehearsal's reach"),
     ("agents/roster.py", "remote_agent"): (
         1, "reads the list of remote agents for the roster; sends nothing"),
     ("agents/task_door.py", "http_client"): (
@@ -341,11 +338,11 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "deciding whether to run live DNS-rebinding checks before the remote_task reply POST; "
            "sends nothing itself and is reached only through the remote_task reply path listed below"),
     ("agents/task_door.py", "direct_send"): (
-        7, "that answer's own post (pooled.post and its monkeypatched client.post fallback on "
-           "the client counted under http_client), and the five calls and hand-offs in this "
-           "file that lead to it (send_reply to _send_once, send_reply_soon to send_reply or "
-           "send_reply_in_thread, _start_send): the same reply, only for a run of origin "
-           "remote_task with its reply address (reply_spec_of)"),
+        5, "the five calls and hand-offs in this file that lead to the remote_task reply "
+           "(_read_bounded_response on the pooled/fallback client counted under http_client: "
+           "send_reply to _send_once, send_reply_soon to send_reply or send_reply_in_thread, "
+           "_start_send): the same reply, only for a run of origin remote_task with its reply "
+           "address (reply_spec_of)"),
     ("agents/threads.py", "remote_agent"): (
         2, "a round table's remote speaker: reached from a person's post in a room "
            "(the Agents page, the phone), never from a run"),

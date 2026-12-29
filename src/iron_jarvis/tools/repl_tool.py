@@ -414,7 +414,8 @@ class ReplTool(Tool):
             return None, "the REPL cannot run in a protected folder"
         ok, why = fs_read_ok(ws_res)
         if not ok:
-            return None, f"the REPL cannot run in this folder: {why}"
+            why_clean = (why[0].lower() + why[1:]) if why else why
+            return None, f"the REPL cannot run in this folder: {why_clean}"
 
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
@@ -449,6 +450,16 @@ class ReplTool(Tool):
                 ):
                     return None, "That folder spans client folders and the REPL cannot run there from this turn."
         return ws, ""
+
+    preflight_state_tests: tuple[str, ...] = ()
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b + C21-A9: check workspace policy and Client Wall in a rehearsal."""
+        _ = (args, after_held)
+        _ws, err = self._validate_workspace(ctx)
+        return err
 
     # -- execute -----------------------------------------------------------
 

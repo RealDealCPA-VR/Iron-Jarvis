@@ -1514,6 +1514,11 @@ class _ActingTool(_BrowserTool):
             try:
                 dest = self.jarvis_destination(args)
             except BrowserError as exc:
+                if (
+                    exc.code == BrowserErrorCode.UNSUPPORTED_PAGE.value
+                    and str(exc.fmt.get("scheme") or "").lower() not in P.UNSUPPORTED_SCHEMES
+                ):
+                    return _jarvis_refusal(JARVIS_WEB_ONLY)
                 return self._refusal_from(exc)
             return await _jarvis_open_verdict(self.browser, dest)
         if self.method not in _JARVIS_PAGE_METHODS:

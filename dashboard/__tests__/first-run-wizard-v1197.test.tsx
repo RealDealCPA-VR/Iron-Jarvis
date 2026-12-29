@@ -267,7 +267,7 @@ describe("the honest pointers", () => {
     const a = (await screen.findByText("Download Ollama")) as HTMLAnchorElement;
     expect(a.getAttribute("href")).toBe("https://ollama.com/download");
     expect(a.getAttribute("target")).toBe("_blank");
-    expect(a.getAttribute("rel")).toBe("noreferrer");
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
     // v1.355.0 (G73), changed on purpose: there is no pull snippet to copy
     // any more; step 2 is one "Download a starter model" press (a Build pane
     // runs the download — model-doors-v13550 pins the press). The honest

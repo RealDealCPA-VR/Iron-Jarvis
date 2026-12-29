@@ -179,7 +179,6 @@ ORDINARY = [
     "http://[2001:db8::1]/x",
     "https://xn--exmple-4nf.com/",
     "https://sub.example.co.uk/a/b/c.html",
-    "file:///C:/Users/someone/page.html",
 ]
 
 
@@ -187,6 +186,17 @@ ORDINARY = [
 def test_ordinary_addresses_pass_unchanged(url: str) -> None:
     assert P.navigate_params(url)["url"] == url
     assert P.create_tab_params(url)["url"] == url
+
+
+def test_file_url_is_cleaned_but_refused_for_navigation() -> None:
+    # C21-C5 / C17-A10: sent_address cleans file: without crashing, while
+    # navigate_params/create_tab_params enforce the http(s) allowlist.
+    url = "file:///C:/Users/someone/page.html"
+    assert P.sent_address(url) == url
+    for build in (lambda: P.navigate_params(url), lambda: P.create_tab_params(url)):
+        with pytest.raises(BrowserError) as caught:
+            build()
+        assert caught.value.code == BrowserErrorCode.UNSUPPORTED_PAGE.value
 
 
 def test_ordinary_hosts_and_origins_read_as_before() -> None:

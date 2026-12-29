@@ -273,7 +273,6 @@ def _local_page(url: str) -> ScriptedBrowser:
         "http://0x7f.1:4000/",
         "http://2130706433:4000/",
         "localhost:3000",
-        "file:///C:/Users/someone/report.html",
     ],
 )
 def test_a_navigation_to_a_page_on_this_computer_asks_under_auto_allow(tmp_path, url):
@@ -282,6 +281,21 @@ def test_a_navigation_to_a_page_on_this_computer_asks_under_auto_allow(tmp_path,
     result = _run(BrowserNavigateTool(runtime), _ctx(tmp_path), {"url": url})
     said = _asked(result, runtime, P.METHOD_NAVIGATE)
     assert "on your own computer" in said
+
+
+def test_a_navigation_to_a_file_url_is_refused_outright(tmp_path):
+    # C21-C5 / C17-A10: browser navigation enforces an explicit http(s) allowlist,
+    # refusing file: outright with UNSUPPORTED_PAGE before reaching the browser.
+    runtime = _runtime(_local_page("https://example.com/"))
+    _everything_allowed(runtime)
+    result = _run(
+        BrowserNavigateTool(runtime),
+        _ctx(tmp_path),
+        {"url": "file:///C:/Users/someone/report.html"},
+    )
+    assert not result.ok
+    assert "UNSUPPORTED_PAGE" in (result.error or "")
+    assert _sent(runtime, P.METHOD_NAVIGATE) == []
 
 
 def test_an_ordinary_navigation_still_does_not_ask(tmp_path):
