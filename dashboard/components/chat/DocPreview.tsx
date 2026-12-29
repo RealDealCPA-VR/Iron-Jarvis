@@ -42,7 +42,8 @@ import {
   type SourceAt,
 } from "@/lib/sourceLink";
 import { diffLines, type DiffLine } from "@/lib/diff";
-import { DocFigure, DocLinkedMarkdown, DocLinkedText } from "@/components/DocLinkedText";
+import { DocFigure, DocLinkedMarkdown, DocLinkedText, docMarkdownLink } from "@/components/DocLinkedText";
+import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
 import {
   allowedIds,
   FIGURES_WITH_SOURCE,
@@ -58,6 +59,8 @@ import { MediaPreview } from "@/components/chat/MediaPreview";
 import { PageQuestion, usePageQuestion } from "@/components/PageQuestion";
 
 /** A common save destination offered by GET /documents/places. */
+const LINKED_MD_COMPONENTS = { img: MarkdownMedia };
+const PLAIN_MD_COMPONENTS = { img: MarkdownMedia, a: docMarkdownLink(new Set()) };
 interface SavePlace {
   key: string;
   label: string;
@@ -768,11 +771,16 @@ export function DocPreview({
   // mount; the page remounts the panel for another place).
   const firstAt = useRef(at);
   const dismissReplace = replaceQuestion.answer;
+  const dismissReplaceRef = useRef(dismissReplace);
+  dismissReplaceRef.current = dismissReplace;
+  const prevPathRef = useRef(path);
   useEffect(() => {
+    if (prevPathRef.current === path) return;
+    prevPathRef.current = path;
     compareGen.current += 1;
     saveGenRef.current += 1;
     saveBusyRef.current = false;
-    dismissReplace(false);
+    dismissReplaceRef.current(false);
     setSaving(null);
     setSavedNote(null);
     setSaveError(null);
@@ -785,7 +793,7 @@ export function DocPreview({
     setOpenNote(null);
     setImgError(false);
     setShowWhole(false);
-  }, [path, dismissReplace]);
+  }, [path]);
   useEffect(() => {
     const place = firstAt.current;
     void load(place?.sheet ?? "", startFor(place, path));
@@ -1359,9 +1367,18 @@ export function DocPreview({
             <div className={MD_PAGE_CLASS}>
               {data.linked_content ? (
                 // Idea 30-c: the figures Iron Jarvis wrote that it read, as presses.
-                <DocLinkedMarkdown text={data.linked_content} allowed={allowedIds(data.links)} />
+                <DocLinkedMarkdown
+                  text={data.linked_content}
+                  allowed={allowedIds(data.links)}
+                  components={LINKED_MD_COMPONENTS}
+                  urlTransform={mediaUrlTransform}
+                />
               ) : (
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={PLAIN_MD_COMPONENTS as never}
+                  urlTransform={mediaUrlTransform}
+                >
                   {data.content ?? ""}
                 </ReactMarkdown>
               )}

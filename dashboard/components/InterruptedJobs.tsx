@@ -191,13 +191,25 @@ export function InterruptedJobActions({
   onGone: (id: string) => void;
 }) {
   const busyRef = useRef(false);
-  const jobIdRef = useRef(job.id);
-  jobIdRef.current = job.id;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevJobIdRef = useRef(job.id);
   const [busy, setBusy] = useState<"continue" | "dismiss" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useOptionalRouter();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevJobIdRef.current === job.id) return;
+    prevJobIdRef.current = job.id;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
     setError(null);
@@ -206,6 +218,7 @@ export function InterruptedJobActions({
   async function act(kind: "continue" | "dismiss") {
     if (busyRef.current) return;
     const startId = job.id;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(kind);
     setError(null);
@@ -223,16 +236,16 @@ export function InterruptedJobActions({
           // this restart note as its objective.
           { message: CONTINUE_AFTER_RESTART, wait: false, resume: true },
         );
-        if (jobIdRef.current !== startId) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
         if (row && typeof row.id === "string" && row.id && isMissionRow(row)) {
           goTo = sessionHref({ id: row.id, origin: row.origin, project_id: row.project_id });
         }
       } else {
         await post(`/sessions/${encodeURIComponent(startId)}/interrupted/dismiss`, {});
-        if (jobIdRef.current !== startId) return;
+        if (!mountedRef.current || genRef.current !== mine) return;
       }
     } catch (e) {
-      if (jobIdRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // 404: the session is gone (cleared elsewhere) — the offer goes with it.
       if (e instanceof ApiError && e.status === 404) {
         onGone(startId);
@@ -243,6 +256,7 @@ export function InterruptedJobActions({
       setBusy(null); // a daemon blip keeps the buttons live
       return;
     }
+    if (!mountedRef.current || genRef.current !== mine) return;
     if (goTo) {
       if (router) router.push(goTo);
       else window.location.assign(goTo);

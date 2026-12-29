@@ -155,6 +155,8 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   const restoringRef = useRef(false);
   const openingRef = useRef(false);
   const mountedRef = useRef(true);
+  const pathGenRef = useRef(0);
+  const prevPathRef = useRef(path);
   const loadSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
   const requestedSheetRef = useRef("");
@@ -166,10 +168,24 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pathGenRef.current += 1;
       loadSeqRef.current += 1;
       versionSeqRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (prevPathRef.current === path) return;
+    prevPathRef.current = path;
+    pathGenRef.current += 1;
+    savingRef.current = false;
+    restoringRef.current = false;
+    pendingReloadRef.current = false;
+    setTyping(null);
+    setSaving(false);
+    setRestoring(false);
+    setTypeError(null);
+    setCopied(false);
+  }, [path]);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const { compare, setCompare, comparing, compareAt } = useVersionCompare(path, listing, setError);
 
@@ -240,8 +256,10 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   // The version list carries the file's sha256: the sheet itself is read
   // again only when the file changed (34-c review, light on the PC).
   const reloadIfChanged = useCallback(async () => {
+    const mine = pathGenRef.current;
     try {
       const l = await get<CanvasListing>(`/documents/versions?path=${encodeURIComponent(path)}`);
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       if (typeof l?.current_sha256 === "string" && l.current_sha256 === shaRef.current) setListing(l);
       else await load(sheetRef.current);
     } catch {
@@ -355,20 +373,24 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
       stopTyping();
       return;
     }
+    const mine = pathGenRef.current;
+    const savePath = path;
     savingRef.current = true;
     setSaving(true);
     try {
       await post("/documents/sheet/edit", {
-        path,
+        path: savePath,
         sheet: start.sheet,
         cell: cellName(at.row, at.col),
         text: draft,
         base_sha256: start.sha,
       });
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       pendingReloadRef.current = false;
       setTyping(null);
       await load(start.sheet);
     } catch (e) {
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       setTypeError({ words: errorWords(e), text: draft });
       setTyping(null);
       if ((e instanceof ApiError && e.status === 409) || pendingReloadRef.current) {
@@ -376,8 +398,10 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
         await load(start.sheet);
       }
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      if (pathGenRef.current === mine) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   }
 
@@ -433,17 +457,20 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
 
   async function restore(v: CanvasVersion | null) {
     if (!v || restoringRef.current) return;
+    const mine = pathGenRef.current;
     restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       await load(sheetRef.current);
     } catch (e) {
-      if (mountedRef.current) setError(errorWords(e));
+      if (mountedRef.current && pathGenRef.current === mine) setError(errorWords(e));
     } finally {
-      restoringRef.current = false;
-      if (mountedRef.current) setRestoring(false);
+      if (pathGenRef.current === mine) {
+        restoringRef.current = false;
+        if (mountedRef.current) setRestoring(false);
+      }
     }
   }
 

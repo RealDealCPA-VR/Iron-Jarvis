@@ -39,6 +39,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   PR_COMMENTS_ADD_REASON,
   PR_COMMENTS_BRING_BACK,
@@ -131,11 +132,11 @@ export function PrCommentsLine({
   const [unsent, setUnsent] = useState<Set<string>>(() => new Set());
   const [noReason, setNoReason] = useState<Set<string>>(() => new Set());
   const seq = useRef(0);
+  const genRef = useRef(0);
   const workingRef = useRef(false);
   const mountedRef = useRef(true);
-  // 26-b: one step per read while Answer these works (re-arms the next read
-  // even when a read was skipped because the tab was hidden).
-  const [step, setStep] = useState(0);
+  const prevThreadIdRef = useRef(threadId);
+  const wasRunning = useRef(false);
   const stopped = !line || line.stopped || line.ids.length === 0;
   const drawn = card && !stopped;
 
@@ -144,18 +145,38 @@ export function PrCommentsLine({
     return () => {
       mountedRef.current = false;
       seq.current += 1;
+      genRef.current += 1;
     };
   }, []);
 
+  useEffect(() => {
+    if (prevThreadIdRef.current === threadId) return;
+    prevThreadIdRef.current = threadId;
+    genRef.current += 1;
+    seq.current += 1;
+    workingRef.current = false;
+    wasRunning.current = false;
+    setView(null);
+    setTicks(null);
+    setWorking("");
+    setError("");
+    setLoadError("");
+    setShowAway(false);
+    setTexts({});
+    setUnsent(new Set());
+    setNoReason(new Set());
+  }, [threadId]);
+
   const load = useCallback(async () => {
     const mine = ++seq.current;
+    const myGen = genRef.current;
     try {
       const got = await getPrComments(threadId);
-      if (!mountedRef.current || mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current || myGen !== genRef.current) return;
       setView(got);
       setLoadError("");
     } catch (e) {
-      if (!mountedRef.current || mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current || myGen !== genRef.current) return;
       setLoadError(errorText(e, "The review comments could not be loaded."));
     }
   }, [threadId]);
@@ -171,18 +192,17 @@ export function PrCommentsLine({
   // one commit each), read again every few seconds — only while the card is
   // on screen — so its commits and replies appear as they are made.
   const running = !!view?.answeringRun;
-  useEffect(() => {
-    if (!drawn || !running) return;
-    const t = setTimeout(() => {
-      if (typeof document === "undefined" || document.visibilityState !== "hidden") void load();
-      setStep((n) => n + 1);
-    }, ANSWER_RUN_READ_MS);
-    return () => clearTimeout(t);
-  }, [drawn, running, step, load]);
+  useVisibleInterval(
+    () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void load();
+    },
+    ANSWER_RUN_READ_MS,
+    drawn && running,
+  );
 
   // 26-b: each read while the run works, and the first read after it ended,
   // tell the page (never on a read of a card that saw no run).
-  const wasRunning = useRef(false);
   const runRead = useRef(onRunRead);
   runRead.current = onRunRead;
   useEffect(() => {
@@ -246,19 +266,23 @@ export function PrCommentsLine({
     setTicks(next);
   }
 
-  async function act(name: string, fn: () => Promise<void>, fallback: string) {
+  async function act(name: string, fn: (stillCurrent: () => boolean) => Promise<void>, fallback: string) {
     if (workingRef.current) return;
+    const myGen = genRef.current;
+    const stillCurrent = () => mountedRef.current && genRef.current === myGen;
     workingRef.current = true;
     setWorking(name);
     setError("");
     try {
-      await fn();
+      await fn(stillCurrent);
     } catch (e) {
-      if (mountedRef.current) setError(errorText(e, fallback));
+      if (stillCurrent()) setError(errorText(e, fallback));
     } finally {
-      if (mountedRef.current) await load();
-      workingRef.current = false;
-      if (mountedRef.current) setWorking("");
+      if (stillCurrent()) await load();
+      if (genRef.current === myGen) {
+        workingRef.current = false;
+        if (mountedRef.current) setWorking("");
+      }
     }
   }
 
@@ -311,7 +335,7 @@ export function PrCommentsLine({
                       <a
                         href={c.url}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-[12px] text-accent underline-offset-2 hover:underline"
                       >
                         {PR_COMMENTS_OPEN}
@@ -448,39 +472,36 @@ export function PrCommentsLine({
               onClick={() =>
                 void act(
                   "send",
-                  async () => {
+                  async (stillCurrent) => {
                     const sentIds = new Set(sending.map((c) => c.id));
                     const got = await sendPrReplies(
                       threadId,
                       sending.map((c) => ({ id: c.id, body: finalText(c) })),
                     );
+                    if (!stillCurrent()) return;
                     if (got.failed.length > 0) {
                       const postedSet = new Set(got.posted);
                       const failedIds = new Set(got.failed.map((f) => f.id));
-                      if (mountedRef.current) {
-                        setTexts((prev) => {
-                          const next: Record<string, string> = {};
-                          for (const [k, v] of Object.entries(prev)) {
-                            if (failedIds.has(k) || !postedSet.has(k)) next[k] = v;
-                          }
-                          return next;
-                        });
-                      }
+                      setTexts((prev) => {
+                        const next: Record<string, string> = {};
+                        for (const [k, v] of Object.entries(prev)) {
+                          if (failedIds.has(k) || !postedSet.has(k)) next[k] = v;
+                        }
+                        return next;
+                      });
                       const n = got.failed.length;
                       throw new Error(
                         `The branch was pushed, but ${n} ${n === 1 ? "reply was" : "replies were"} not posted. ` +
                           `Each says why; press ${PR_COMMENTS_PUSH_AND_REPLY} again to send ${n === 1 ? "it" : "them"}.`,
                       );
                     }
-                    if (mountedRef.current) {
-                      setTexts((prev) => {
-                        const next: Record<string, string> = {};
-                        for (const [k, v] of Object.entries(prev)) {
-                          if (!sentIds.has(k)) next[k] = v;
-                        }
-                        return next;
-                      });
-                    }
+                    setTexts((prev) => {
+                      const next: Record<string, string> = {};
+                      for (const [k, v] of Object.entries(prev)) {
+                        if (!sentIds.has(k)) next[k] = v;
+                      }
+                      return next;
+                    });
                   },
                   "Nothing was pushed or posted.",
                 )
@@ -517,9 +538,9 @@ export function PrCommentsLine({
             onClick={() =>
               void act(
                 "answer",
-                async () => {
+                async (stillCurrent) => {
                   const turn = await answerPrComments(threadId, chosen);
-                  if (!mountedRef.current) return;
+                  if (!stillCurrent()) return;
                   setTicks(null);
                   if (turn) onAnswered?.(turn);
                 },

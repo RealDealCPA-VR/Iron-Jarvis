@@ -33,7 +33,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { get, post, put, del, ApiError } from "@/lib/api";
+import { get, post, put, del, ApiError, API_BASE } from "@/lib/api";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { hasOpenModal } from "@/components/Modal";
 import { AntigravityRow } from "@/components/connections/AntigravityRow";
@@ -49,6 +49,38 @@ import { OLLAMA_LOCAL_URL, isDemoDefault, providerDisplay, type HealthRow, type 
 /** v1.449.0 (item 25): what the card says under a key that failed its
  *  pre-save check (the chat door's own sentence). */
 export const KEY_NOT_SAVED_NOTE = "Nothing was saved, and what answers you didn't change. Fix the key and press Connect again.";
+
+const OAUTH_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const OAUTH_ORIGIN_CTRL_RE = /[\u0000-\u001f\u007f]/;
+
+function isAllowedOAuthOrigin(rawOrigin: string): boolean {
+  if (!rawOrigin || rawOrigin === "null" || OAUTH_ORIGIN_CTRL_RE.test(rawOrigin)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (!parsed.origin || parsed.origin === "null" || parsed.origin !== rawOrigin) return false;
+  if (API_BASE) {
+    try {
+      const apiOrigin = new URL(API_BASE).origin;
+      if (apiOrigin && apiOrigin !== "null" && parsed.origin === apiOrigin) return true;
+    } catch {
+      /* ignore non-URL API_BASE */
+    }
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.location?.origin &&
+    window.location.origin !== "null" &&
+    parsed.origin === window.location.origin
+  ) {
+    return true;
+  }
+  return OAUTH_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+}
 import { subscriptionCliFor } from "@/lib/cliSignIn";
 import { CliSignInPress } from "@/components/connections/CliSignInPress";
 import { CliInstallPress, OllamaStarterPress, hasInstallJob } from "@/components/connections/InstallPresses";
@@ -941,6 +973,7 @@ function ConnectionCard({
   useEffect(() => {
     if (!canOAuth) return;
     function onMessage(ev: MessageEvent) {
+      if (!isAllowedOAuthOrigin(ev.origin)) return;
       const d = ev.data;
       if (!d || d.type !== "ironjarvis-oauth" || d.provider !== conn.provider) return;
       clearCompletionPoll();
@@ -953,7 +986,7 @@ function ConnectionCard({
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [conn.method, conn.provider, conn.display_name, onChanged]);
+  }, [canOAuth, conn.method, conn.provider, conn.display_name, onChanged]);
 
   // v1.355.0 (G46): the account-login block, lifted into a value so a card
   // whose PRIMARY way is a key (Google Gemini: an AI Studio key) can show it

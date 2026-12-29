@@ -20,6 +20,18 @@ import { get, post } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card } from "@/components/ui";
 import { KIND_WORDS, NO_UNDO, whenWords, type MemoryKind } from "@/lib/memoryUsed";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+const EXCLUDED_CTRL_RE = /[\u0000-\u001f\u007f]/;
+
+function safeExcludedHref(raw: unknown): string {
+  if (typeof raw !== "string" || EXCLUDED_CTRL_RE.test(raw)) return "";
+  if (raw.startsWith("/")) {
+    return !raw.startsWith("//") && !raw.includes("\\") ? raw : "";
+  }
+  const safe = safeExternalUrl(raw);
+  return safe && safe.startsWith("https://") ? safe : "";
+}
 
 export const TITLE = "Not brought up again";
 export const NOTE =
@@ -52,12 +64,11 @@ export function decodeExcluded(raw: unknown): { count: number; items: ExcludedRo
     const kind = typeof x.kind === "string" && KINDS.has(x.kind) ? (x.kind as MemoryKind) : null;
     const label = typeof x.label === "string" ? x.label.slice(0, 80) : "";
     if (!id || !kind || !label) continue;
-    const href = typeof x.href === "string" ? x.href : "";
     items.push({
       id,
       kind,
       label,
-      href: (href.startsWith("/") && !href.startsWith("//")) || href.startsWith("https://") ? href : "",
+      href: safeExcludedHref(x.href),
       created_at: typeof x.created_at === "string" ? x.created_at : "",
     });
   }
@@ -69,14 +80,28 @@ export function NotBroughtUp() {
   const daemonEpoch = useDaemonEpoch();
   const [list, setList] = useState<{ count: number; items: ExcludedRow[] } | null>(null);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [back, setBack] = useState<Record<string, string>>({});
   const [error, setError] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setList(decodeExcluded(await get<unknown>("/memory/excluded")));
+      const next = decodeExcluded(await get<unknown>("/memory/excluded"));
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setList(next);
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setList(null); // no answer is not a list
     }
   }, []);
@@ -92,12 +117,14 @@ export function NotBroughtUp() {
     setError((m) => ({ ...m, [row.id]: "" }));
     try {
       const res = await post<{ action_id?: unknown }>(`/memory/excluded/${encodeURIComponent(row.id)}/use-again`, {});
+      if (!mountedRef.current) return;
       setBack((m) => ({ ...m, [row.id]: typeof res?.action_id === "string" ? res.action_id : "" }));
     } catch (e) {
+      if (!mountedRef.current) return;
       setError((m) => ({ ...m, [row.id]: (e as { message?: string })?.message || "That did not go through." }));
     } finally {
       busyRef.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -108,6 +135,7 @@ export function NotBroughtUp() {
     setBusy(row.id);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(actionId)}`, {});
+      if (!mountedRef.current) return;
       setBack((m) => {
         const next = { ...m };
         delete next[row.id];
@@ -115,10 +143,11 @@ export function NotBroughtUp() {
       });
       await load();
     } catch (e) {
+      if (!mountedRef.current) return;
       setError((m) => ({ ...m, [row.id]: (e as { message?: string })?.message || "That did not go through." }));
     } finally {
       busyRef.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   }
 

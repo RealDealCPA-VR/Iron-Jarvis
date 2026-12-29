@@ -38,10 +38,22 @@ export function GoalMarkDone({
   const [actionId, setActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
-  const activeGoalIdRef = useRef(goal.id);
-  activeGoalIdRef.current = goal.id;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevGoalIdRef = useRef(goal.id);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevGoalIdRef.current === goal.id) return;
+    prevGoalIdRef.current = goal.id;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setActionId(null);
@@ -51,44 +63,45 @@ export function GoalMarkDone({
   async function markDone() {
     if (busyRef.current || busy) return;
     const startedGoalId = goal.id;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const res = await post<{ action_id?: string }>(`/goals/${encodeURIComponent(startedGoalId)}/done`);
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setActionId(typeof res?.action_id === "string" && res.action_id ? res.action_id : null);
       onChanged?.();
     } catch (e) {
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The daemon's own sentence ("…ends it when its check passes…").
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (activeGoalIdRef.current === startedGoalId) {
+      if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
 
   async function undo() {
     if (busyRef.current || busy || !actionId) return;
-    const startedGoalId = goal.id;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(actionId)}`, {});
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setActionId(null);
       onChanged?.();
     } catch (e) {
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (activeGoalIdRef.current === startedGoalId) {
+      if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

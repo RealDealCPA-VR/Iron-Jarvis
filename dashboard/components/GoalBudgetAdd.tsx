@@ -39,12 +39,25 @@ export function GoalBudgetAdd({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
-  const activeGoalIdRef = useRef(goal.id);
-  activeGoalIdRef.current = goal.id;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevGoalIdRef = useRef(goal.id);
   const maxDollars = goal.budget?.max_dollars;
   const spentDollars = goal.spent?.dollars;
+  const budgetKey = `${goal.id}\0${maxDollars ?? ""}\0${spentDollars ?? ""}`;
+  const prevBudgetKeyRef = useRef(budgetKey);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevBudgetKeyRef.current === budgetKey) return;
+    prevBudgetKeyRef.current = budgetKey;
     setValue(
       String(
         suggestedBudget({
@@ -54,9 +67,12 @@ export function GoalBudgetAdd({
       ),
     );
     setError(null);
-  }, [goal.id, maxDollars, spentDollars]);
+  }, [budgetKey, maxDollars, spentDollars]);
 
   useEffect(() => {
+    if (prevGoalIdRef.current === goal.id) return;
+    prevGoalIdRef.current = goal.id;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
   }, [goal.id]);
@@ -68,6 +84,7 @@ export function GoalBudgetAdd({
   async function add() {
     if (!ok || busyRef.current || busy) return;
     const startedGoalId = goal.id;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -76,16 +93,16 @@ export function GoalBudgetAdd({
       delete budget.unlimited;
       budget.max_dollars = n;
       await patch(`/goals/${encodeURIComponent(startedGoalId)}`, { budget });
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       onChanged?.();
     } catch (e) {
-      if (activeGoalIdRef.current !== startedGoalId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The daemon's own sentence ("…not more than this goal has already used…").
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (activeGoalIdRef.current === startedGoalId) {
+      if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

@@ -31,6 +31,14 @@
  */
 
 import { get, post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+function safeHttpsUrl(raw: unknown, max = 500): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
 
 export type PrAuthorKind = "owner" | "member" | "collaborator" | "outside" | "bot";
 export type PrCommentState = "new" | "answering" | "answered" | "unchanged" | "set_aside";
@@ -185,7 +193,6 @@ export function decodeComment(raw: unknown): PrComment | null {
     ? (r.author_kind as PrAuthorKind)
     : "outside";
   const state = (STATES as readonly string[]).includes(String(r.state)) ? (r.state as PrCommentState) : "new";
-  const url = str(r.url, 500);
   return {
     id,
     kind,
@@ -200,8 +207,8 @@ export function decodeComment(raw: unknown): PrComment | null {
     outdated: r.outdated === true,
     body: str(r.body, 4200),
     quote: str(r.quote, 4200),
-    // Only GitHub's own https address is ever a link.
-    url: /^https:\/\/[^\s/]+\//.test(url) ? url : "",
+    // Only a validated https address is ever a link.
+    url: safeHttpsUrl(r.url, 500),
     state,
     answerFiles: Array.isArray(r.answer_files)
       ? r.answer_files.filter((f): f is string => typeof f === "string").slice(0, 20)
@@ -224,7 +231,7 @@ export function decodePrCommentsView(raw: unknown): PrCommentsView {
     if (d) comments.push(d);
   }
   return {
-    prUrl: str(r.pr_url, 500),
+    prUrl: safeHttpsUrl(r.pr_url, 500),
     comments: comments.slice(0, 200),
     quiet: r.quiet === true,
     done: str(r.done, 20),

@@ -211,20 +211,19 @@ export function NaturalVoiceLine() {
       activeUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = () => {
-        if (activeUrlRef.current === url) {
-          activeUrlRef.current = null;
-          URL.revokeObjectURL(url);
-        }
-      };
-      try {
-        await audio.play();
-      } catch (playErr) {
+      const releaseSample = () => {
         if (activeUrlRef.current === url) {
           activeUrlRef.current = null;
           URL.revokeObjectURL(url);
         }
         if (audioRef.current === audio) audioRef.current = null;
+      };
+      audio.onended = releaseSample;
+      audio.onerror = releaseSample;
+      try {
+        await audio.play();
+      } catch (playErr) {
+        releaseSample();
         throw playErr;
       }
     } catch (e) {

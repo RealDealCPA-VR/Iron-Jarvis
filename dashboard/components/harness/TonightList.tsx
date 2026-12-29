@@ -39,6 +39,7 @@ import { toolPick, type CouncilTool } from "@/lib/council";
 import { modelPickWords } from "@/lib/onboarding";
 import { pickEntry, tryOnGroups } from "@/lib/tryOnMenu";
 import { useModels } from "@/lib/useModels";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import type { ModelOption } from "@/lib/types";
 import {
@@ -169,40 +170,53 @@ export function TaskForm({
   const [words, setWords] = useState(initial.words);
   const [how, setHow] = useState<How>(howOf(initial));
   const [tryOn, setTryOn] = useState<NightPick[]>(initial.tryOn ?? []);
+  const epoch = useDaemonEpoch();
   // 23-e: the coding tools the council may ask (installed and signed in),
   // read when the council is picked; one the night's rules refuse is shown
   // unpickable with the daemon's reason (review: never a pick that can only fail).
   const [tools, setTools] = useState<NightCouncilTool[]>([]);
-  useEffect(() => {
-    if (how !== "try") return;
-    let live = true;
-    void nightCouncilTools().then((t) => {
-      if (live) setTools(t);
-    });
-    return () => {
-      live = false;
-    };
-  }, [how]);
   // v1.424.0 (D6): the account its session runs on ("" = its vendor's Default).
   const [account, setAccount] = useState(initial.account ?? "");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const folderRef = useRef(folder.trim());
+  folderRef.current = folder.trim();
+  const repoAsk = useRef(0);
+  const makeRepoBusyRef = useRef(false);
+  const makeRepoGenRef = useRef(0);
+  const prevFolderRef = useRef(folder.trim());
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      repoAsk.current += 1;
+      makeRepoGenRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (how !== "try") return;
+    let live = true;
+    void nightCouncilTools().then((t) => {
+      if (live && mountedRef.current) setTools(t);
+    });
+    return () => {
+      live = false;
+    };
+  }, [how, epoch]);
   const picker = useFolderPicker({ folder: folder.trim() || null, onPick: setFolder, testId: "tonight-folder-picker" });
   // v1.449.0 (Wave D item 36): is the folder a repository a night task can
   // branch from? Read a moment after the folder settles (GET
   // /build/git/folder); "not a repository" offers ONE press that makes it one.
   const [repoState, setRepoState] = useState<RepoState>({ kind: "unknown", busy: false, note: "", error: "" });
-  const repoAsk = useRef(0);
   useEffect(() => {
     const path = folder.trim();
+    if (prevFolderRef.current !== path) {
+      prevFolderRef.current = path;
+      makeRepoGenRef.current += 1;
+      makeRepoBusyRef.current = false;
+    }
     const n = ++repoAsk.current;
     if (!path) {
       setRepoState({ kind: "unknown", busy: false, note: "", error: "" });
@@ -210,23 +224,31 @@ export function TaskForm({
     }
     const timer = setTimeout(() => {
       void fetchFolderGit(path).then((info) => {
-        if (n !== repoAsk.current) return;
+        if (!mountedRef.current || n !== repoAsk.current || folderRef.current !== path) return;
         setRepoState(repoKindOf(info));
       });
     }, REPO_CHECK_MS);
     return () => clearTimeout(timer);
-  }, [folder]);
+  }, [folder, epoch]);
 
   async function makeRepo() {
     const path = folder.trim();
-    if (!path || repoState.busy) return;
+    if (!path || makeRepoBusyRef.current || repoState.busy) return;
+    const mine = ++makeRepoGenRef.current;
+    makeRepoBusyRef.current = true;
     setRepoState((s) => ({ ...s, busy: true, error: "" }));
     try {
       const made = await initRepo(path);
+      if (!mountedRef.current || makeRepoGenRef.current !== mine || folderRef.current !== path) return;
       repoAsk.current++;
       setRepoState({ kind: made.canBranch ? "made" : "cannot_branch", busy: false, note: repoMadeWords(made), error: "" });
     } catch (e) {
+      if (!mountedRef.current || makeRepoGenRef.current !== mine || folderRef.current !== path) return;
       setRepoState((s) => ({ ...s, busy: false, error: errorWords(e) }));
+    } finally {
+      if (makeRepoGenRef.current === mine) {
+        makeRepoBusyRef.current = false;
+      }
     }
   }
   // A night task never runs on Local only (it has no such switch); the demo
@@ -506,18 +528,53 @@ function TaskRow({
   onOpenSession: (threadId: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevTaskIdRef = useRef(task.id);
   const words = nightStateWords(task.state);
   const nameOf = (p: NightPick) => pickName(p, models);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevTaskIdRef.current === task.id) return;
+    prevTaskIdRef.current = task.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setEditing(false);
+    setProblem(null);
+  }, [task.id]);
+
   async function act(fn: () => Promise<unknown>) {
+    if (busyRef.current || busy) return;
+    const mine = genRef.current;
+    busyRef.current = true;
+    setBusy(true);
     setProblem(null);
     try {
       await fn();
+      if (!mountedRef.current || genRef.current !== mine) return;
+      onChanged();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setProblem(errorWords(e));
+      onChanged();
+    } finally {
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
-    onChanged();
   }
 
   if (editing) {
@@ -647,6 +704,7 @@ function TaskRow({
           <>
             <button
               type="button"
+              disabled={busy}
               data-testid={`tonight-start-anyway-${task.id}`}
               onClick={() => void act(() => chooseForecast(task.id, "anyway"))}
               className={QUIET_BUTTON}
@@ -656,6 +714,7 @@ function TaskRow({
             {asksWait(task) ? (
               <button
                 type="button"
+                disabled={busy}
                 data-testid={`tonight-wait-reset-${task.id}`}
                 onClick={() => void act(() => chooseForecast(task.id, "wait"))}
                 className={QUIET_BUTTON}
@@ -669,7 +728,7 @@ function TaskRow({
           <>
             <button
               type="button"
-              disabled={first}
+              disabled={first || busy}
               aria-label={`Move “${taskTitle(task.words)}” up`}
               data-testid={`tonight-up-${task.id}`}
               onClick={() => void act(() => moveNight(task.id, "up"))}
@@ -679,7 +738,7 @@ function TaskRow({
             </button>
             <button
               type="button"
-              disabled={last}
+              disabled={last || busy}
               aria-label={`Move “${taskTitle(task.words)}” down`}
               data-testid={`tonight-down-${task.id}`}
               onClick={() => void act(() => moveNight(task.id, "down"))}
@@ -687,11 +746,12 @@ function TaskRow({
             >
               <ArrowDown size={12} aria-hidden /> Down
             </button>
-            <button type="button" data-testid={`tonight-edit-${task.id}`} onClick={() => setEditing(true)} className={QUIET_BUTTON}>
+            <button type="button" disabled={busy} data-testid={`tonight-edit-${task.id}`} onClick={() => setEditing(true)} className={QUIET_BUTTON}>
               Edit
             </button>
             <button
               type="button"
+              disabled={busy}
               data-testid={`tonight-cancel-${task.id}`}
               onClick={() => void act(() => cancelNight(task.id))}
               className={QUIET_BUTTON}
@@ -715,10 +775,11 @@ function TaskRow({
             variant="calm"
             label="Stop"
             confirmLabel="Stop it?"
+            disabled={busy}
             onConfirm={() => act(() => cancelNight(task.id))}
           />
         ) : (
-          <ConfirmButton variant="calm" label="Remove" confirmLabel="Remove it?" onConfirm={() => act(() => removeNight(task.id))} />
+          <ConfirmButton variant="calm" label="Remove" confirmLabel="Remove it?" disabled={busy} onConfirm={() => act(() => removeNight(task.id))} />
         )}
       </div>
       {problem ? (
@@ -738,16 +799,31 @@ export function TonightList({
   folders: readonly string[];
   onOpenSession: (threadId: string) => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [list, setList] = useState<NightList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const { usable } = useModels();
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
-      setList(await listNight());
+      const next = await listNight();
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
+      setList(next);
       setLoadError(null);
     } catch (e) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       setLoadError(
         e && typeof e === "object" && "status" in e && (e as { status?: number }).status === 404
           ? "This version of Iron Jarvis has no night list yet."
@@ -758,7 +834,7 @@ export function TonightList({
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, epoch]);
   useVisibleInterval(() => void refresh(), NIGHT_POLL_MS);
 
   const queued = useMemo(() => (list?.tasks ?? []).filter((t) => t.state === "queued"), [list]);

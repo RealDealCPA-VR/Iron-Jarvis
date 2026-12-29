@@ -50,6 +50,7 @@ import {
 import Link from "next/link";
 import { ArrowUp, Check, ChevronDown, Code2, GitBranch, Loader2, UserRound } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { CliSignInPress } from "@/components/connections/CliSignInPress";
 import { subscriptionCliFor } from "@/lib/cliSignIn";
 import { CODE_VIEW_LINK } from "@/lib/buildLinks";
@@ -168,14 +169,14 @@ type CatalogRow = { id: string; url?: string };
  *  when none is on this PC, and Chat › Code (Jarvis writes the code). */
 function NoToolHelp({ tools }: { tools: readonly CodingTool[] }) {
   const none = noToolInstalled(tools);
+  const epoch = useDaemonEpoch();
   const [catalog, setCatalog] = useState<CatalogRow[] | null>(null);
   useEffect(() => {
     if (!none) return;
     let cancelled = false;
     // The daemon's own install pages (the Launch catalog). Read only here:
     // the catalog looks for every CLI on this PC, which takes a moment.
-    Promise.resolve()
-      .then(() => get<{ clis?: CatalogRow[] }>("/terminals/ai-clis"))
+    get<{ clis?: CatalogRow[] }>("/terminals/ai-clis")
       .then((r) => {
         if (!cancelled && Array.isArray(r?.clis)) setCatalog(r.clis);
       })
@@ -185,7 +186,7 @@ function NoToolHelp({ tools }: { tools: readonly CodingTool[] }) {
     return () => {
       cancelled = true;
     };
-  }, [none]);
+  }, [none, epoch]);
   const links = none
     ? getToolLinks(catalog, (cli) => subscriptionCliFor(`${cli}-cli`)?.installUrl)
     : [];
@@ -201,7 +202,7 @@ function NoToolHelp({ tools }: { tools: readonly CodingTool[] }) {
               <a
                 href={l.url}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 data-testid={`code-start-get-${l.harness}`}
                 className={QUIET_LINK}
               >

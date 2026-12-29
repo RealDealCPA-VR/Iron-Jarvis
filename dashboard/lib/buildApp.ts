@@ -32,6 +32,14 @@ import { decodeProofMark, type ProofMark } from "./buildAppProof";
 import { decodePictures } from "./replyPictures";
 import { decodeCiMark, type CiMark } from "./buildCodeCi";
 import { branchLine, decodeSessionGit, type SessionGit } from "./buildGit";
+import { safeExternalUrl } from "./safeExternalUrl";
+
+function safeHttpsUrl(raw: unknown, max = 1_000): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
 
 // ── the view and the address ────────────────────────────────────────────────
 
@@ -604,8 +612,10 @@ export function getToolLinks(
 ): { harness: string; label: string; url: string }[] {
   const out: { harness: string; label: string; url: string }[] = [];
   for (const g of GET_TOOL_LINKS) {
-    const url = (catalog?.find((c) => c.id === g.cli)?.url ?? "").trim() || (fallback(g.cli) ?? "").trim();
-    if (/^https?:\/\//i.test(url)) out.push({ harness: g.harness, label: g.label, url });
+    const url =
+      safeExternalUrl(catalog?.find((c) => c.id === g.cli)?.url) ||
+      safeExternalUrl(fallback(g.cli));
+    if (url) out.push({ harness: g.harness, label: g.label, url });
   }
   return out;
 }
@@ -961,8 +971,8 @@ function gitOf(r: Record<string, unknown>): Pick<CodeSession, "git" | "pullReque
   const g = decodeSessionGit(r.git);
   if (g) out.git = g;
   const pr = obj(r.pull_request);
-  const url = pr ? str(pr.url, 1_000) : "";
-  if (/^https:\/\//.test(url)) out.pullRequestUrl = url;
+  const url = pr ? safeHttpsUrl(pr.url, 1_000) : "";
+  if (url) out.pullRequestUrl = url;
   return out;
 }
 

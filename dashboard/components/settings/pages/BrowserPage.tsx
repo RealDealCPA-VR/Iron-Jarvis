@@ -215,8 +215,9 @@ function ApprovalCard({
   onResolved: (verdict: "approve" | "deny") => void;
 }) {
   const busyRef = useRef(false);
-  const approvalIdRef = useRef(approval.id);
-  approvalIdRef.current = approval.id;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevApprovalIdRef = useRef(approval.id);
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -224,6 +225,17 @@ function ApprovalCard({
   const screenshot = approval.screenshot_b64 ?? "";
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevApprovalIdRef.current === approval.id) return;
+    prevApprovalIdRef.current = approval.id;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
     setErr(null);
@@ -233,15 +245,16 @@ function ApprovalCard({
   async function resolve(verdict: "approve" | "deny") {
     if (busyRef.current) return;
     const startId = approval.id;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(verdict);
     setErr(null);
     try {
       await post(`/computeruse/approvals/${encodeURIComponent(startId)}/${verdict}`);
-      if (approvalIdRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       onResolved(verdict);
     } catch (e) {
-      if (approvalIdRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setErr(e instanceof ApiError ? e.message : String(e));
       busyRef.current = false;
       setBusy(null);

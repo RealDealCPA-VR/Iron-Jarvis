@@ -68,25 +68,29 @@ export function BrainProfiles() {
   // v1.408.0: an older Iron Jarvis has no check routes (404): no buttons.
   const [noCheck, setNoCheck] = useState(false);
 
+  const loadSeqRef = useRef(0);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadSeqRef.current += 1;
     };
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadError("");
     try {
       const s = decodeBrainState(await get<unknown>("/brain"));
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (!s) {
         setGone(true);
         return;
       }
       setState(s);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setLoadError(msg(e, "The profiles couldn't load."));
     }
@@ -106,16 +110,24 @@ export function BrainProfiles() {
 
   useEffect(() => {
     if (editing === null || skills.length) return;
+    let cancelled = false;
     get<{ skills?: { name?: unknown }[] }>("/skills")
-      .then((d) =>
+      .then((d) => {
+        if (cancelled || !mountedRef.current) return;
         setSkills(
           (Array.isArray(d?.skills) ? d.skills : [])
             .map((s) => (typeof s?.name === "string" ? s.name : ""))
             .filter(Boolean),
-        ),
-      )
-      .catch(() => setSkills([]));
-  }, [editing, skills.length]);
+        );
+      })
+      .catch(() => {
+        if (cancelled || !mountedRef.current) return;
+        setSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editing, skills.length, epoch]);
 
   if (gone) return null;
   if (!state) {

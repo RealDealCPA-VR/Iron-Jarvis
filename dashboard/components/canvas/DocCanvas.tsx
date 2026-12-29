@@ -395,6 +395,8 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   const pendingReloadRef = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const pathGenRef = useRef(0);
+  const prevPathRef = useRef(path);
   const loadSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
   const compareSeqRef = useRef(0);
@@ -405,11 +407,25 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pathGenRef.current += 1;
       loadSeqRef.current += 1;
       versionSeqRef.current += 1;
       compareSeqRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (prevPathRef.current === path) return;
+    prevPathRef.current = path;
+    pathGenRef.current += 1;
+    savingRef.current = false;
+    restoringRef.current = false;
+    pendingReloadRef.current = false;
+    setTyping(null);
+    setSaving(false);
+    setRestoring(false);
+    setTypeError(null);
+    setCopied(false);
+  }, [path]);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
   const load = useCallback(async () => {
@@ -457,8 +473,10 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   const shaRef = useRef("");
   shaRef.current = tree?.sha256 ?? "";
   const reloadIfChanged = useCallback(async () => {
+    const mine = pathGenRef.current;
     try {
       const t = await get<CanvasTree>(`/documents/blocks?path=${encodeURIComponent(path)}`);
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       if (t.sha256 !== shaRef.current) await load();
     } catch {
       /* the next open reads it again */
@@ -559,17 +577,20 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
 
   async function restore(v: CanvasVersion | null = viewing) {
     if (!v || restoringRef.current) return;
+    const mine = pathGenRef.current;
     restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       await load();
     } catch (e) {
-      if (mountedRef.current) setError(errorWords(e));
+      if (mountedRef.current && pathGenRef.current === mine) setError(errorWords(e));
     } finally {
-      restoringRef.current = false;
-      if (mountedRef.current) setRestoring(false);
+      if (pathGenRef.current === mine) {
+        restoringRef.current = false;
+        if (mountedRef.current) setRestoring(false);
+      }
     }
   }
 
@@ -706,20 +727,24 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       stopTyping();
       return;
     }
+    const mine = pathGenRef.current;
+    const savePath = path;
     savingRef.current = true;
     setSaving(true);
     try {
       await post("/documents/blocks/edit", {
-        path,
+        path: savePath,
         block: t.id,
         text,
         base_sha256: start.sha,
         ...(t.row ? { row: t.row, column: t.column } : {}),
       });
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       pendingReloadRef.current = false;
       setTyping(null);
       await load();
     } catch (e) {
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       // Nothing was saved: say why, keep what was typed to copy, and show the
       // file as it is now when it changed under the typing.
       setTypeError({ words: errorWords(e), text });
@@ -729,8 +754,10 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
         await load();
       }
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      if (pathGenRef.current === mine) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   }
 

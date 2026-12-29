@@ -61,11 +61,23 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState("");
   const [note, setNote] = useState<string | null>(null);
-  const activeIdRef = useRef(question.id);
-  activeIdRef.current = question.id;
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevIdRef = useRef(question.id);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === question.id) return;
+    prevIdRef.current = question.id;
+    genRef.current += 1;
     inFlightRef.current = false;
     setLocal(null);
     setText("");
@@ -86,7 +98,7 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
     const words = answer.trim();
     if (!words || inFlightRef.current || pending) return;
     const snap = q;
-    const startedId = snap.id;
+    const mine = genRef.current;
     inFlightRef.current = true;
     setPending(words);
     setError(null);
@@ -97,12 +109,12 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
         question_id: snap.id,
         text: words,
       });
-      if (activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setSaid(typeof res?.said === "string" && res.said ? res.said : sentWords(snap.peer));
       settle({ ...snap, state: "answered", answer: words });
       setText("");
     } catch (e) {
-      if (activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const f = failureOf(e);
       const message = (f.message ?? "").trim();
       if (f.status === 410 || f.status === 404) {
@@ -119,9 +131,9 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
       // answer did not reach that computer: its words, never engine text).
       setError((serverSentence(f) || f.status === 502) && message ? message : PEER_ANSWER_FAILED);
     } finally {
-      if (activeIdRef.current === startedId) {
+      if (genRef.current === mine) {
         inFlightRef.current = false;
-        setPending(null);
+        if (mountedRef.current) setPending(null);
       }
     }
   }

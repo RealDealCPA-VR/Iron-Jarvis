@@ -79,10 +79,28 @@ export function EnableDialog({
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activePlanIdRef = useRef(plan.id);
-  activePlanIdRef.current = plan.id;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevPlanIdRef = useRef(plan.id);
+  const prevBusyRef = useRef(busy);
+  const prevErrorRef = useRef(error);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      if (unlockTimerRef.current !== null) {
+        clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevPlanIdRef.current === plan.id) return;
+    prevPlanIdRef.current = plan.id;
+    genRef.current += 1;
     if (unlockTimerRef.current !== null) {
       clearTimeout(unlockTimerRef.current);
       unlockTimerRef.current = null;
@@ -93,17 +111,14 @@ export function EnableDialog({
   }, [plan.id]);
 
   useEffect(() => {
-    if (!busy) submittingRef.current = false;
+    const wasBusy = prevBusyRef.current;
+    const prevError = prevErrorRef.current;
+    prevBusyRef.current = busy;
+    prevErrorRef.current = error;
+    if ((wasBusy && !busy) || (!busy && error && error !== prevError)) {
+      submittingRef.current = false;
+    }
   }, [busy, error]);
-
-  useEffect(() => {
-    return () => {
-      if (unlockTimerRef.current !== null) {
-        clearTimeout(unlockTimerRef.current);
-        unlockTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const fields = plan.fields ?? [];
   const ready = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
@@ -111,26 +126,26 @@ export function EnableDialog({
 
   function handleEnable() {
     if (busy || !ready || submittingRef.current) return;
-    const startedPlanId = plan.id;
+    const mine = genRef.current;
     submittingRef.current = true;
     try {
       const maybe = onEnable(values, auto) as unknown;
       if (maybe && typeof (maybe as PromiseLike<unknown>).then === "function") {
         const unlock = () => {
-          if (activePlanIdRef.current === startedPlanId) submittingRef.current = false;
+          if (mountedRef.current && genRef.current === mine) submittingRef.current = false;
         };
         Promise.resolve(maybe).then(unlock, unlock);
       } else {
         if (unlockTimerRef.current !== null) clearTimeout(unlockTimerRef.current);
         unlockTimerRef.current = setTimeout(() => {
           unlockTimerRef.current = null;
-          if (!busyRef.current && activePlanIdRef.current === startedPlanId) {
+          if (mountedRef.current && !busyRef.current && genRef.current === mine) {
             submittingRef.current = false;
           }
         }, 0);
       }
     } catch (err) {
-      if (activePlanIdRef.current === startedPlanId) submittingRef.current = false;
+      if (mountedRef.current && genRef.current === mine) submittingRef.current = false;
       throw err;
     }
   }

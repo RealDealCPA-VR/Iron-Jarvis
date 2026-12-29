@@ -47,6 +47,7 @@
  */
 
 import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   ChartGantt,
   FileDiff,
@@ -547,6 +548,7 @@ function SessionChanges({
   focusPath?: string | null;
   focusKey?: number;
 }) {
+  const epoch = useDaemonEpoch();
   const [changes, setChanges] = useState<FileChange[] | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -554,6 +556,15 @@ function SessionChanges({
   const since = view.messages.find((m) => typeof m.at === "string")?.at ?? null;
   const onCountRef = useRef(onCountChange);
   onCountRef.current = onCountChange;
+  const prevSessionIdRef = useRef(view.sessionId);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === view.sessionId) return;
+    prevSessionIdRef.current = view.sessionId;
+    setChanges(null);
+    setMore(false);
+    setError(null);
+  }, [view.sessionId]);
 
   useEffect(() => {
     let live = true;
@@ -576,7 +587,7 @@ function SessionChanges({
     return () => {
       live = false;
     };
-  }, [since, view.sessionId, refreshKey, round]);
+  }, [since, view.sessionId, refreshKey, round, epoch]);
   // v1.420.0 (C2.10): read again while the reply works; the turn's end bumps
   // `refreshKey` for the read after it.
   useVisibleInterval(() => setRound((n) => n + 1), CHANGES_POLL_MS, busy && !!since);

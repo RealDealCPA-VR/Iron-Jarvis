@@ -45,6 +45,8 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   const [picked, setPicked] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const mountedRef = useRef(true);
+  const pathGenRef = useRef(0);
+  const prevPathRef = useRef(path);
   const loadSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
   const restoringRef = useRef(false);
@@ -52,10 +54,26 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pathGenRef.current += 1;
       loadSeqRef.current += 1;
       versionSeqRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (prevPathRef.current === path) return;
+    prevPathRef.current = path;
+    pathGenRef.current += 1;
+    loadSeqRef.current += 1;
+    versionSeqRef.current += 1;
+    restoringRef.current = false;
+    setFile(null);
+    setListing(null);
+    setViewing(null);
+    setViewFile(null);
+    setError("");
+    setPicked(false);
+    setRestoring(false);
+  }, [path]);
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
   const { compare, setCompare, comparing, compareAt } = useVersionCompare(path, listing, setError);
 
@@ -104,15 +122,21 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
   useEffect(() => {
     if (!newest || newest.id === seenRef.current) return;
     seenRef.current = newest.id;
+    let cancelled = false;
+    const mine = pathGenRef.current;
     if (newest.type === "document.version" && samePath(String(newest.payload?.path ?? ""), path)) {
       void load();
     } else if (newest.type === "action.reverted") {
       void get<ChartFile>(`/documents/chart?path=${encodeURIComponent(path)}`)
         .then((f) => {
+          if (cancelled || !mountedRef.current || pathGenRef.current !== mine) return;
           if (f.sha256 !== shaRef.current) void load();
         })
         .catch(() => undefined);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [newest, path, load]);
 
   useEffect(() => {
@@ -144,17 +168,20 @@ export function ChartCanvas({ path, onClose }: { path: string; onClose: () => vo
 
   async function restore(v: CanvasVersion | null) {
     if (!v || restoringRef.current) return;
+    const mine = pathGenRef.current;
     restoringRef.current = true;
     setRestoring(true);
     try {
       await post(`/documents/versions/${encodeURIComponent(v.id)}/restore`, {});
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || pathGenRef.current !== mine) return;
       await load();
     } catch (e) {
-      if (mountedRef.current) setError(errorWords(e));
+      if (mountedRef.current && pathGenRef.current === mine) setError(errorWords(e));
     } finally {
-      restoringRef.current = false;
-      if (mountedRef.current) setRestoring(false);
+      if (pathGenRef.current === mine) {
+        restoringRef.current = false;
+        if (mountedRef.current) setRestoring(false);
+      }
     }
   }
 

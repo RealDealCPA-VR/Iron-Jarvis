@@ -157,8 +157,20 @@ export function SessionRail({
   const [openError, setOpenError] = useState<string | null>(null);
   const openingPathsRef = useRef<Set<string>>(new Set());
   const openGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevViewIdRef = useRef(view.id);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevViewIdRef.current === view.id) return;
+    prevViewIdRef.current = view.id;
     openGenRef.current += 1;
     setOpenError(null);
   }, [view.id]);
@@ -172,12 +184,12 @@ export function SessionRail({
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      if (openGenRef.current === myGen) {
+      if (mountedRef.current && openGenRef.current === myGen) {
         setOpenError(e instanceof Error ? e.message : String(e));
       }
     } finally {
       openingPathsRef.current.delete(path);
-      setOpening((cur) => (cur === path ? null : cur));
+      if (mountedRef.current) setOpening((cur) => (cur === path ? null : cur));
     }
   }
 
@@ -285,13 +297,26 @@ function WhatAnswers({
   const [defaultError, setDefaultError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const answerKey = `${view.id}\0${account?.id ?? ""}`;
+  const prevKeyRef = useRef(answerKey);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === answerKey) return;
+    prevKeyRef.current = answerKey;
     genRef.current += 1;
     busyRef.current = false;
     setDefaulting(false);
     setDefaultError(null);
-  }, [view.id, account?.id]);
+  }, [answerKey]);
 
   async function makeDefault(a: BuildAccount) {
     if (!onMakeDefault || busyRef.current || defaulting) return;
@@ -301,15 +326,15 @@ function WhatAnswers({
     setDefaultError(null);
     try {
       const refusal = await onMakeDefault(a);
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setDefaultError(refusal);
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setDefaultError(e instanceof Error && e.message ? e.message : String(e));
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setDefaulting(false);
+        if (mountedRef.current) setDefaulting(false);
       }
     }
   }

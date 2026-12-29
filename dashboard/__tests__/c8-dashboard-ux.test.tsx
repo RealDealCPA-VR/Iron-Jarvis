@@ -394,6 +394,7 @@ describe("C8-D1 (P0): ConnectionsPage HTTP 500 LoadFailedLine, Add menu honesty 
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "http://127.0.0.1:8787",
           data: { type: "ironjarvis-oauth", provider: "openai", ok: false },
         }),
       );
