@@ -218,9 +218,6 @@ class InboundWebhooks:
         after a restart can still verify. Otherwise the legacy in-memory cache
         keyed by slug is used.
         """
-        if self._secret_resolver is None:
-            secret = self._secrets.get(slug)
-            return (secret is not None, secret)
         with session_scope(self.engine) as db:
             rec = db.exec(
                 select(WebhookRecord).where(WebhookRecord.slug == slug)
@@ -230,6 +227,12 @@ class InboundWebhooks:
             if slug in self._secrets:
                 return (True, self._secrets[slug])
             return (False, None)
+        if self._secret_resolver is None:
+            # C21-B6: persisted secret_name with no resolver must fail closed
+            # unless an in-memory secret was explicitly registered for this slug.
+            if slug in self._secrets:
+                return (True, self._secrets[slug])
+            return (True, None)
         try:
             return (True, self._secret_resolver(secret_name))
         except Exception:
@@ -249,13 +252,16 @@ class InboundWebhooks:
             secret_name = rec.secret_name if rec else ""
         if not enabled:
             return (False, False, None)
-        if self._secret_resolver is None:
-            secret = self._secrets.get(slug)
-            return (True, secret is not None, secret)
         if not secret_name:
             if slug in self._secrets:
                 return (True, True, self._secrets[slug])
             return (True, False, None)
+        if self._secret_resolver is None:
+            # C21-B6: persisted secret_name with no resolver must fail closed
+            # (never treat as unsigned when a secret was configured).
+            if slug in self._secrets:
+                return (True, True, self._secrets[slug])
+            return (True, True, None)
         try:
             return (True, True, self._secret_resolver(secret_name))
         except Exception:

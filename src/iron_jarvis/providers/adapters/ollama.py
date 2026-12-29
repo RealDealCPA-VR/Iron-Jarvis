@@ -679,6 +679,7 @@ class OllamaAdapter(OpenAIAdapter):
             if not self._can_prewarm(self._native_endpoint):
                 return False
             key_val = await asyncio.to_thread(self._resolve_key)
+            await self._preflight_endpoint(key_val, url=self._native_endpoint)
             headers: dict[str, str] = {"Content-Type": "application/json"}
             if key_val:
                 headers["Authorization"] = f"Bearer {key_val}"
@@ -833,6 +834,7 @@ class OllamaAdapter(OpenAIAdapter):
         format: str | dict[str, Any] | None = None,
     ) -> LLMResponse:
         key = await asyncio.to_thread(self._resolve_key)
+        await self._preflight_endpoint(key, url=self._native_endpoint)
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -997,6 +999,7 @@ class OllamaAdapter(OpenAIAdapter):
         format: str | dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         key = await asyncio.to_thread(self._resolve_key)
+        await self._preflight_endpoint(key, url=self._native_endpoint)
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"

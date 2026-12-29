@@ -361,33 +361,151 @@ def _check_size(p: Path, label: str) -> None:
         )
 
 
-def _check_ooxml_unpacked_size(
-    p: Path, label: str, *, max_bytes: int | None = None
+#: Only Stored and Deflate are valid OOXML (ECMA-376) compression methods;
+#: LZMA/BZIP2 lack bounded max_length decompression in CPython ZipExtFile (C21-B10).
+_ALLOWED_OOXML_COMPRESS = frozenset({0, 8})  # ZIP_STORED=0, ZIP_DEFLATED=8
+_OOXML_RATIO_FLOOR_BYTES = 4 * 1024 * 1024
+_OOXML_MAX_RATIO = 200
+_OOXML_READ_CHUNK = 65536
+
+
+def _check_ooxml_zip_bounds(
+    zf: Any,
+    label: str,
+    *,
+    max_bytes: int | None = None,
+    strict_integrity: bool = True,
 ) -> None:
-    """Guard OOXML zip containers (.docx/.xlsx/.pptx) against zip bombs before
-    handing them to python-docx/openpyxl/python-pptx (C17-B12). Reads only the
-    zip central directory."""
+    """Validate an open OOXML :class:`zipfile.ZipFile` against member count,
+    unsupported compression methods (LZMA/BZIP2), extreme compression ratio,
+    and spoofed-header zip bombs via bounded chunked streaming (C17-B12,
+    C21-B10)."""
     import zipfile
+    import zlib
 
     limit = _MAX_BYTES if max_bytes is None else max_bytes
-    try:
-        with zipfile.ZipFile(p, "r") as zf:
-            infos = zf.infolist()
-    except (zipfile.BadZipFile, OSError):
-        return
+    infos = zf.infolist()
     if len(infos) > _MAX_OOXML_MEMBERS:
         raise ValueError(
             f"{label} contains too many archive entries to read safely "
             f"({len(infos)} > {_MAX_OOXML_MEMBERS})"
         )
-    total = sum(max(0, int(i.file_size)) for i in infos)
-    if total > limit:
-        mb = total / (1024 * 1024)
+    declared_total = 0
+    compressed_total = 0
+    for info in infos:
+        if getattr(info, "flag_bits", 0) & 0x1:
+            raise ValueError(
+                f"{label} contains encrypted archive entries and cannot be read safely"
+            )
+        ctype = getattr(info, "compress_type", zipfile.ZIP_DEFLATED)
+        if ctype not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError(
+                f"{label} uses an unsupported archive compression method and cannot be read safely"
+            )
+        declared_total += max(0, int(getattr(info, "file_size", 0) or 0))
+        compressed_total += max(0, int(getattr(info, "compress_size", 0) or 0))
+    if declared_total > limit:
+        mb = declared_total / (1024 * 1024)
         limit_mb = limit / (1024 * 1024)
         raise ValueError(
             f"{label} is too large once unpacked to read safely "
             f"({mb:.1f} MB > {limit_mb:.0f} MB)"
         )
+    if (
+        declared_total > _OOXML_RATIO_FLOOR_BYTES
+        and compressed_total > 0
+        and (declared_total / compressed_total) > _OOXML_MAX_RATIO
+    ):
+        raise ValueError(
+            f"{label} has an unsafe archive compression ratio and cannot be read safely"
+        )
+    actual_total = 0
+    for info in infos:
+        if info.is_dir():
+            continue
+        declared_member = max(0, int(getattr(info, "file_size", 0) or 0))
+        member_actual = 0
+        stream: Any = None
+        try:
+            with zf.open(info, "r") as stream:
+                while True:
+                    chunk = stream.read(_OOXML_READ_CHUNK)
+                    if not chunk:
+                        break
+                    n = len(chunk)
+                    member_actual += n
+                    actual_total += n
+                    if member_actual > declared_member:
+                        raise ValueError(
+                            f"{label} has inconsistent archive size metadata and cannot be read safely"
+                        )
+                    if actual_total > limit:
+                        mb = actual_total / (1024 * 1024)
+                        limit_mb = limit / (1024 * 1024)
+                        raise ValueError(
+                            f"{label} is too large once unpacked to read safely "
+                            f"({mb:.1f} MB > {limit_mb:.0f} MB)"
+                        )
+                    if (
+                        actual_total > _OOXML_RATIO_FLOOR_BYTES
+                        and compressed_total > 0
+                        and (actual_total / compressed_total) > _OOXML_MAX_RATIO
+                    ):
+                        raise ValueError(
+                            f"{label} has an unsafe archive compression ratio and cannot be read safely"
+                        )
+                # Python's ZipExtFile truncates reads at info.file_size, so a
+                # spoofed-header Deflate bomb (even with matching spoofed CRC)
+                # leaves the zlib stream unfinished after EOF (C21-B10).
+                decomp = getattr(stream, "_decompressor", None)
+                if decomp is not None and (
+                    not getattr(decomp, "eof", True)
+                    or bool(getattr(decomp, "unconsumed_tail", b""))
+                ):
+                    raise ValueError(
+                        f"{label} has inconsistent archive size metadata and cannot be read safely"
+                    )
+        except ValueError:
+            raise
+        except RuntimeError:
+            # Office encryption is OLE EncryptedPackage, never per-entry ZIP
+            # encryption; never abort scanning remaining members (C21-B10).
+            raise ValueError(
+                f"{label} contains encrypted archive entries and cannot be read safely"
+            ) from None
+        except zipfile.BadZipFile:
+            decomp = getattr(stream, "_decompressor", None) if stream is not None else None
+            truncated_deflate = decomp is not None and (
+                not getattr(decomp, "eof", True)
+                or bool(getattr(decomp, "unconsumed_tail", b""))
+            )
+            if strict_integrity or truncated_deflate:
+                raise ValueError(
+                    f"{label} has inconsistent or damaged archive size metadata and cannot be read safely"
+                ) from None
+            continue
+        except (zlib.error, EOFError):
+            if strict_integrity:
+                raise ValueError(
+                    f"{label} has inconsistent or damaged archive size metadata and cannot be read safely"
+                ) from None
+            continue
+        except OSError:
+            continue
+
+
+def _check_ooxml_unpacked_size(
+    p: Path, label: str, *, max_bytes: int | None = None
+) -> None:
+    """Guard OOXML zip containers (.docx/.xlsx/.pptx) against zip bombs before
+    handing them to python-docx/openpyxl/python-pptx (C17-B12, C21-B10)."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            _check_ooxml_zip_bounds(zf, label, max_bytes=max_bytes)
+    except (zipfile.BadZipFile, OSError):
+        return
 
 
 def _read_unknown(p: Path) -> str:

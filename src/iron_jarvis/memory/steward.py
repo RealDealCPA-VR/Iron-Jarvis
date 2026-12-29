@@ -1009,6 +1009,7 @@ class MemorySteward:
 
         chat_ids: list[str] = []
         session_ids: list[str] = []
+        round_ids: list[str] = []
         project_ids: set[str] = set()
         for key in order:
             g = groups[key]
@@ -1024,6 +1025,91 @@ class MemorySteward:
                     chat_ids.append(cid)
             elif kind == "session" and ref:
                 session_ids.append(ref)
+            elif kind == "round":
+                rid = tid or ref
+                if rid:
+                    round_ids.append(rid)
+
+        # C21-B2: batch-resolve round-table rooms -> linked chat threads + project_id
+        # so Client A's folder-bound round-table discussions never enter curation.
+        round_meta: dict[str, tuple[tuple[str, ...], str, str]] = {}
+        if round_ids:
+            from sqlalchemy import bindparam
+            from sqlalchemy import text as _sql_text
+
+            from ..core.db import session_scope
+
+            wanted_rounds = sorted(set(round_ids))
+            queries = (
+                (
+                    "SELECT id, chat_thread_id, home_chat_id, project_id, title "
+                    "FROM agentthreadrecord WHERE id IN :ids",
+                    5,
+                ),
+                (
+                    "SELECT id, chat_thread_id, project_id, title "
+                    "FROM agentthreadrecord WHERE id IN :ids",
+                    4,
+                ),
+                (
+                    "SELECT id, chat_thread_id "
+                    "FROM agentthreadrecord WHERE id IN :ids",
+                    2,
+                ),
+            )
+            resolved_rounds = False
+            for sql, ncols in queries:
+                try:
+                    round_meta.clear()
+                    stmt = _sql_text(sql).bindparams(bindparam("ids", expanding=True))
+                    with session_scope(engine) as db:
+                        for i in range(0, len(wanted_rounds), 400):
+                            rows = db.execute(
+                                stmt, {"ids": wanted_rounds[i : i + 400]}
+                            ).all()
+                            for r in rows:
+                                rid = str(r[0] or "")
+                                if not rid:
+                                    continue
+                                cids: list[str] = []
+                                rpid = ""
+                                rtitle = ""
+                                if ncols == 5:
+                                    for c in (r[1], r[2]):
+                                        cs = str(c or "").strip()
+                                        if cs and cs not in cids:
+                                            cids.append(cs)
+                                    rpid = str(r[3] or "").strip()
+                                    rtitle = str(r[4] or "").strip()
+                                elif ncols == 4:
+                                    cs = str(r[1] or "").strip()
+                                    if cs:
+                                        cids.append(cs)
+                                    rpid = str(r[2] or "").strip()
+                                    rtitle = str(r[3] or "").strip()
+                                else:
+                                    cs = str(r[1] or "").strip()
+                                    if cs:
+                                        cids.append(cs)
+                                round_meta[rid] = (tuple(cids), rpid, rtitle)
+                    resolved_rounds = True
+                    break
+                except Exception as exc:  # noqa: BLE001 — fail closed on DB error
+                    low = str(exc).lower()
+                    if "no such table" in low:
+                        resolved_rounds = True
+                        break
+                    if "no such column" in low:
+                        continue
+                    log.warning("memory steward: round-table links could not be read", exc_info=True)
+                    return None
+            if not resolved_rounds:
+                return None
+            for cids, rpid, _rtitle in round_meta.values():
+                for cid in cids:
+                    chat_ids.append(cid)
+                if rpid:
+                    project_ids.add(rpid)
 
         chat_folders = wall.thread_owners(engine, cmap, chat_ids) if chat_ids else {}
         session_folders = wall.session_owners(engine, cmap, session_ids) if session_ids else {}
@@ -1038,6 +1124,7 @@ class MemorySteward:
             return None
 
         proj_roots: dict[str, str] = {}
+        proj_names: dict[str, str] = {}
         if project_ids:
             try:
                 from sqlmodel import select
@@ -1048,12 +1135,14 @@ class MemorySteward:
                 wanted = sorted(project_ids)
                 with session_scope(engine) as db:
                     for i in range(0, len(wanted), 400):
-                        stmt = select(Project.id, Project.root).where(
+                        stmt = select(Project.id, Project.root, Project.name).where(
                             Project.id.in_(wanted[i : i + 400])  # type: ignore[attr-defined]
                         )
-                        for pid, root in db.exec(stmt):
+                        for pid, root, pname in db.exec(stmt):
                             if str(root or "").strip():
                                 proj_roots[str(pid)] = str(root).strip()
+                            if str(pname or "").strip():
+                                proj_names[str(pid)] = str(pname).strip()
             except Exception:  # noqa: BLE001 — fail closed on project lookup failure
                 log.warning("memory steward: project folders could not be read", exc_info=True)
                 return None
@@ -1067,16 +1156,52 @@ class MemorySteward:
             ref = str(g.get("ref") or "")
             tid = str(g.get("thread_id") or "")
             pid = str(g.get("project_id") or "").strip()
+            extra_folders: list[str] = []
+            extra_titles: list[str] = []
             if kind in ("chat", "comm"):
                 cid = tid or ref
                 folder = chat_folders.get(cid, "") or proj_roots.get(pid, "")
                 files = chat_files.get(cid, ())
+                if pid and proj_roots.get(pid, "") and proj_roots.get(pid, "") != folder:
+                    extra_folders.append(proj_roots[pid])
+                if pid and proj_names.get(pid, ""):
+                    extra_titles.append(proj_names[pid])
             elif kind == "session":
                 folder = session_folders.get(ref, "") or proj_roots.get(pid, "")
                 files = session_files.get(ref, ())
+                if pid and proj_roots.get(pid, "") and proj_roots.get(pid, "") != folder:
+                    extra_folders.append(proj_roots[pid])
+                if pid and proj_names.get(pid, ""):
+                    extra_titles.append(proj_names[pid])
+            elif kind == "round":
+                rid = tid or ref
+                cids, rpid, rtitle = round_meta.get(rid, ((), "", ""))
+                cand_folders: list[str] = []
+                merged_files: list[Any] = []
+                for cid in cids:
+                    cf = chat_folders.get(cid, "")
+                    if cf and cf not in cand_folders:
+                        cand_folders.append(cf)
+                    for fl in chat_files.get(cid, ()):
+                        merged_files.append(fl)
+                for eff_pid in (pid, rpid):
+                    if eff_pid:
+                        pr = proj_roots.get(eff_pid, "")
+                        if pr and pr not in cand_folders:
+                            cand_folders.append(pr)
+                        pn = proj_names.get(eff_pid, "")
+                        if pn and pn not in extra_titles:
+                            extra_titles.append(pn)
+                if rtitle and rtitle not in extra_titles:
+                    extra_titles.append(rtitle)
+                folder = cand_folders[0] if cand_folders else ""
+                extra_folders.extend(cand_folders[1:])
+                files = tuple(merged_files)
             else:
                 folder = proj_roots.get(pid, "")
                 files = ()
+                if pid and proj_names.get(pid, ""):
+                    extra_titles.append(proj_names[pid])
             all_texts = [t for t in (g.get("texts") or ()) if t]
             full_text = "\n".join(all_texts) if all_texts else _preview(g.get("parts") or [])
             owners = wall.owners_of(
@@ -1088,6 +1213,21 @@ class MemorySteward:
                 waiting=False,
             )
             if owners is None or bool(owners):
+                owned.add(key)
+                continue
+            extra_owned = False
+            for ef in extra_folders:
+                eo = wall.owners_of(cmap, folder=ef, title="", files=(), snippet="", waiting=False)
+                if eo is None or bool(eo):
+                    extra_owned = True
+                    break
+            if not extra_owned:
+                for et in extra_titles:
+                    eo = wall.owners_of(cmap, folder="", title=et, files=(), snippet="", waiting=False)
+                    if eo is None or bool(eo):
+                        extra_owned = True
+                        break
+            if extra_owned:
                 owned.add(key)
                 continue
             if len(full_text) > chunk_chars:

@@ -14,6 +14,7 @@ import ipaddress
 import json
 import math
 import mimetypes
+import os
 import re
 import socket
 from pathlib import Path
@@ -720,6 +721,13 @@ class TelegramChannel(Channel):
         path = str((result or {}).get("file_path") or "")
         if not path:
             raise FileNotTaken("Telegram did not hand the file over")
+        # C21-B13: strictly validate Telegram file_path so traversal/query
+        # payloads cannot pivot /file/bot<token>/<path> into authenticated Bot API calls.
+        if (
+            not _TG_FILE_PATH_RE.fullmatch(path)
+            or any(seg in (".", "..") for seg in path.split("/"))
+        ):
+            raise FileNotTaken("Telegram sent an unsafe file path")
         told = _int_or_none((result or {}).get("file_size"))
         if told is not None and told > max_bytes:
             raise FileTooLarge(too_large_words(told, max_bytes))
@@ -863,6 +871,8 @@ def _dns_is_custom_mock() -> bool:
     if fn is _ORIG_GETADDRINFO or mod == "socket" or mod.endswith(".no_network"):
         return False
     return True
+_TG_FILE_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
 _MAIL_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*$"
 )
@@ -876,17 +886,31 @@ _MAIL_METADATA_HOSTS = frozenset({
     "169.254.169.254",
     "169.254.170.2",
     "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 _MAIL_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_MAIL_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 _MAIL_UNSPEC_V6 = ipaddress.IPv6Address("::")
 _MAIL_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _MAIL_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
 _MAIL_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _MAIL_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
+_MAIL_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
 _MAIL_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
 _MAIL_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")
-_MAIL_DAEMON_PORTS = frozenset({8787, 8788})
+_MAIL_DAEMON_PORTS = frozenset({8787, 8788, 8765})
+
+
+def _mail_daemon_ports() -> frozenset[int]:
+    ports = set(_MAIL_DAEMON_PORTS)
+    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
 
 
 def _is_noncanonical_mail_ipv4(host: str) -> bool:
@@ -924,6 +948,7 @@ def _mail_ip_candidates(
             (ip in _MAIL_IPV4_COMPAT and ip not in (_MAIL_UNSPEC_V6, _MAIL_LOOPBACK_V6))
             or ip in _MAIL_SIIT_NET
             or ip in _MAIL_NAT64_WK
+            or ip in _MAIL_NAT64_LOCAL
         ):
             cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return cands
@@ -935,8 +960,11 @@ def _check_mail_ip(
     port: int,
     allow_private: bool,
 ) -> str | None:
+    daemon_ports = _mail_daemon_ports()
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _MAIL_NAT64_LOCAL:
+        return "cloud metadata or link-local address is not allowed"
     for cand in _mail_ip_candidates(ip):
-        if cand == _MAIL_IMDS_V6 or cand.is_link_local:
+        if cand == _MAIL_IMDS_V6 or cand == _MAIL_ALIBABA_IMDS_V4 or cand.is_link_local:
             return "cloud metadata or link-local address is not allowed"
         if cand.is_loopback:
             return "loopback address is not allowed for a mail server"
@@ -947,7 +975,7 @@ def _check_mail_ip(
         if cand.is_multicast or cand.is_reserved:
             return "reserved or multicast address is not allowed for a mail server"
         is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _MAIL_CGNAT_V4
-        if port in _MAIL_DAEMON_PORTS and (cand.is_private or is_cgnat or not cand.is_global):
+        if port in daemon_ports and (cand.is_private or is_cgnat or not cand.is_global):
             return "that local port cannot be used as a mail server"
         if not allow_private and (cand.is_private or is_cgnat or not cand.is_global):
             return "private or internal network address is not allowed for a mail server"

@@ -573,10 +573,10 @@ def build_base(
     kw: dict[str, Any] = {"http": http}
     if timeout is not None:
         kw["timeout"] = timeout
-    if kind == KIND_OLLAMA:
-        return OllamaEmbedder(where, model=model, **kw)
     if upstream_place is not None:
         kw["upstream_place"] = upstream_place
+    if kind == KIND_OLLAMA:
+        return OllamaEmbedder(where, model=model, **kw)
     return OpenAICompatEmbedder(where, model, headers=headers, **kw)
 
 
@@ -1949,7 +1949,7 @@ def reread_pass(platform: Any, *, limit: int = REREAD_BATCH,
 
     from ..core.db import session_scope
     from ..core.models import ProjectKnowledge
-    from .embeddings import EmbedderError, embed_with_model
+    from .embeddings import EmbedderError, _resolve_upstream_place, embed_with_model
     from .models import MemoryRecord
     from .retrieval import decode_embedding, encode_embedding
 
@@ -1967,11 +1967,21 @@ def reread_pass(platform: Any, *, limit: int = REREAD_BATCH,
         if type(live_base).__name__ == "OllamaEmbedder"
         else KIND_OPENAI
     )
-    up_place = str(getattr(live_base, "_upstream_place", None) or "").strip().lower()
+    up_places = (
+        _resolve_upstream_place(
+            getattr(live_base, "_upstream_place", None), where, model
+        ),
+        _resolve_upstream_place(
+            getattr(sw, "_upstream_place", None), where, model
+        ),
+        _resolve_upstream_place(
+            getattr(emb, "_upstream_place", None), where, model
+        ),
+    )
     if (
         not where
         or model in ("", "mock")
-        or up_place == "cloud"
+        or "cloud" in up_places
         or not _stays_local(live_kind, model, where, d=_deps_of(platform))
     ):
         return {"skipped": "not on this network", "read": 0, "more": False}

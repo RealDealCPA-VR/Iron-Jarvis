@@ -202,12 +202,50 @@ def _grok_is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
     return False
 
 
-def _validate_grok_base_url(base_url: Any) -> str:
-    """Validate Grok CLI session ``base_url`` before sending Bearer tokens (C18-B8).
+def _grok_dns_guard_active() -> bool:
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod.endswith(".no_network") or mod == "no_network"
+
+
+def _grok_dns_is_custom_stub() -> bool:
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod not in ("socket", "_socket") and not _grok_dns_guard_active()
+
+
+def _grok_should_resolve_dns(owns_http: bool) -> bool:
+    """Resolve DNS in production and whenever a test monkeypatches
+    ``socket.getaddrinfo``, while avoiding live network DNS lookups during
+    offline tests with injected ``http`` doubles, patched ``core.http.async_client``,
+    or pytest's ``no_network`` guard (C21-B15)."""
+    from ...core import http as _core_http
+
+    if _grok_dns_is_custom_stub():
+        return True
+    if not owns_http or _grok_dns_guard_active():
+        return False
+    import httpx
+
+    if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
+        return False
+    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+    if not (ac_mod.endswith(".http") or ac_mod == "http"):
+        return False
+    return True
+
+
+def _validate_grok_base_url(base_url: Any, *, resolve_dns: bool = True) -> str:
+    """Validate Grok CLI session ``base_url`` before sending Bearer tokens
+    (C18-B8, C21-B15).
 
     Requires ``https://``, rejects control chars/whitespace/backslashes,
     URL credentials, query/fragment, IMDS/link-local/private/loopback/internal
-    targets, and non-canonical IPv4 spellings. Never echoes the URL in errors.
+    targets, non-canonical IPv4 spellings, and (when *resolve_dns* is True)
+    DNS-rebound or unresolvable hostnames. Never echoes the URL or resolved
+    IPs in errors.
     """
     raw = str(base_url or "").strip()
     if (
@@ -222,7 +260,7 @@ def _validate_grok_base_url(base_url: Any) -> str:
     try:
         parts = urlsplit(raw)
         has_name = parts.username is not None or parts.password is not None
-        _ = parts.port
+        port = parts.port
         host = (parts.hostname or "").strip().lower().rstrip(".")
     except ValueError:
         raise ProviderError(
@@ -269,6 +307,35 @@ def _validate_grok_base_url(base_url: Any) -> str:
             "grok-cli: refusing invalid or unsafe session base_url",
             transient=False,
         )
+    elif resolve_dns and not _grok_dns_guard_active():
+        import socket
+
+        try:
+            infos = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+        except OSError:
+            raise ProviderError(
+                "grok-cli: refusing invalid or unsafe session base_url",
+                transient=False,
+            ) from None
+        if not infos:
+            raise ProviderError(
+                "grok-cli: refusing invalid or unsafe session base_url",
+                transient=False,
+            )
+        for info in infos:
+            raw_ip = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved = ipaddress.ip_address(raw_ip)
+            except ValueError:
+                raise ProviderError(
+                    "grok-cli: refusing invalid or unsafe session base_url",
+                    transient=False,
+                ) from None
+            if _grok_is_blocked_ip(resolved):
+                raise ProviderError(
+                    "grok-cli: refusing invalid or unsafe session base_url",
+                    transient=False,
+                )
     return raw.rstrip("/")
 
 
@@ -735,7 +802,11 @@ class GrokCliAdapter(LLMAdapter):
             raise RuntimeError(f"grok-cli: {_sign_in_fix()} (its sign-in expired)")
         token = session["token"]
         version = session.get("version") or "0.2.82"
-        base_url = _validate_grok_base_url(session.get("base_url") or self._base_url)
+        base_url = await asyncio.to_thread(
+            _validate_grok_base_url,
+            session.get("base_url") or self._base_url,
+            resolve_dns=_grok_should_resolve_dns(self._http is None),
+        )
 
         headers = {
             "Content-Type": "application/json",
@@ -862,7 +933,11 @@ class GrokCliAdapter(LLMAdapter):
             raise RuntimeError(f"grok-cli: {_sign_in_fix()} (its sign-in expired)")
         token = session["token"]
         version = session.get("version") or "0.2.82"
-        base_url = _validate_grok_base_url(session.get("base_url") or self._base_url)
+        base_url = await asyncio.to_thread(
+            _validate_grok_base_url,
+            session.get("base_url") or self._base_url,
+            resolve_dns=_grok_should_resolve_dns(self._http is None),
+        )
 
         headers = {
             "Content-Type": "application/json",

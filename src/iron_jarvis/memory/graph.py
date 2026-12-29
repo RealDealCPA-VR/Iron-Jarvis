@@ -52,9 +52,133 @@ def _cosine(u: list[float], v: list[float]) -> float:
     return dot / (nu * nv)
 
 
-def _lesson_nodes(platform) -> list[dict[str, Any]]:
+def _local_only_sets(
+    engine: Any,
+) -> tuple[frozenset[str] | None, frozenset[str] | None, frozenset[str] | None]:
+    """Collect Local-only chat thread ids, session ids, and round-table ids.
+    Each element is ``None`` when its table could not be read (fail closed,
+    C21-B3)."""
+    if engine is None:
+        return frozenset(), frozenset(), frozenset()
+    from ..providers import egress as _egress
+    from .fabric import _session_is_local_only
+
+    try:
+        local_threads: frozenset[str] | None = _egress.local_only_thread_ids(engine)
+    except Exception:  # noqa: BLE001 — fail closed
+        local_threads = None
+
+    local_sessions: frozenset[str] | None = frozenset()
+    try:
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            rows = list(db.exec(select(Session)))
+        local_sessions = frozenset(
+            str(s.id) for s in rows if _session_is_local_only(s)
+        )
+    except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
+        if "no such table" not in str(exc).lower():
+            local_sessions = None
+
+    local_rounds: frozenset[str] | None = frozenset()
+    if local_threads is None:
+        local_rounds = None
+    elif local_threads:
+        from sqlalchemy import text as _sql_text
+
+        try:
+            with session_scope(engine) as db:
+                rows = db.execute(
+                    _sql_text(
+                        "SELECT id, chat_thread_id, home_chat_id FROM agentthreadrecord "
+                        "WHERE (chat_thread_id IS NOT NULL AND chat_thread_id != '') "
+                        "OR (home_chat_id IS NOT NULL AND home_chat_id != '')"
+                    )
+                ).all()
+            local_rounds = frozenset(
+                str(r[0])
+                for r in rows
+                if str(r[1] or "") in local_threads or str(r[2] or "") in local_threads
+            )
+        except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
+            low = str(exc).lower()
+            if "no such table" in low:
+                local_rounds = frozenset()
+            elif "no such column" in low:
+                try:
+                    with session_scope(engine) as db:
+                        rows = db.execute(
+                            _sql_text(
+                                "SELECT id, chat_thread_id FROM agentthreadrecord "
+                                "WHERE chat_thread_id IS NOT NULL AND chat_thread_id != ''"
+                            )
+                        ).all()
+                    local_rounds = frozenset(
+                        str(r[0]) for r in rows if str(r[1] or "") in local_threads
+                    )
+                except Exception as exc2:  # noqa: BLE001
+                    local_rounds = frozenset() if "no such table" in str(exc2).lower() else None
+            else:
+                local_rounds = None
+    return local_threads, local_sessions, local_rounds
+
+
+def _ref_is_local_only(
+    ref: Any,
+    local_threads: frozenset[str] | None,
+    local_sessions: frozenset[str] | None,
+    local_rounds: frozenset[str] | None,
+) -> bool:
+    """True when *ref* (a lesson source or memory origin/scope) points to a
+    Local-only chat, session, or round table — or when the corresponding table
+    could not be read (fail closed, C21-B3)."""
+    text = str(ref or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    if low.startswith("chat:"):
+        cid = text.split(":", 1)[1].strip()
+        return bool(cid) and (local_threads is None or cid in local_threads)
+    if low.startswith(("session:", "run:")):
+        sid = text.split(":", 1)[1].strip()
+        return bool(sid) and (local_sessions is None or sid in local_sessions)
+    if low.startswith("round:"):
+        rid = text.split(":", 1)[1].strip()
+        return bool(rid) and (local_rounds is None or rid in local_rounds)
+    if local_threads is None or local_sessions is None or local_rounds is None:
+        return True
+    return text in local_threads or text in local_sessions or text in local_rounds
+
+
+def _lesson_nodes(
+    platform,
+    *,
+    local_sets: tuple[frozenset[str] | None, frozenset[str] | None, frozenset[str] | None] | None = None,
+) -> list[dict[str, Any]]:
+    from .fabric import _lesson_marked_local_only, _lesson_sources
+
+    if local_sets is None:
+        local_sets = _local_only_sets(getattr(platform, "engine", None))
+    local_threads, local_sessions, local_rounds = local_sets
     out = []
     for r in platform.learning.lessons(scope=None, limit=MAX_NODES_PER_GROUP):
+        is_lo = bool(getattr(r, "local_only", False)) or _lesson_marked_local_only(r)
+        if not is_lo and _ref_is_local_only(
+            getattr(r, "source", None), local_threads, local_sessions, local_rounds
+        ):
+            is_lo = True
+        if not is_lo:
+            for kind, ref_id in _lesson_sources(r):
+                if kind == "chat" and (local_threads is None or ref_id in local_threads):
+                    is_lo = True
+                    break
+                if kind == "session" and (local_sessions is None or ref_id in local_sessions):
+                    is_lo = True
+                    break
+                if kind == "round" and (local_rounds is None or ref_id in local_rounds):
+                    is_lo = True
+                    break
         out.append(
             {
                 "id": f"lesson:{r.id}",
@@ -63,12 +187,20 @@ def _lesson_nodes(platform) -> list[dict[str, Any]]:
                 "snippet": (r.text or "")[:_SNIPPET],
                 "meta": {"source": r.source, "weight": r.effective_weight},
                 "_text": r.text or "",
+                "_local_only": is_lo,
             }
         )
     return out
 
 
-def _working_memory_nodes(platform) -> list[dict[str, Any]]:
+def _working_memory_nodes(
+    platform,
+    *,
+    local_sets: tuple[frozenset[str] | None, frozenset[str] | None, frozenset[str] | None] | None = None,
+) -> list[dict[str, Any]]:
+    if local_sets is None:
+        local_sets = _local_only_sets(getattr(platform, "engine", None))
+    local_threads, local_sessions, local_rounds = local_sets
     out = []
     mem = platform.memory
     for layer in mem.LAYERS:
@@ -83,6 +215,21 @@ def _working_memory_nodes(platform) -> list[dict[str, Any]]:
             if len(out) >= MAX_NODES_PER_GROUP:
                 return out
             scope = r.scope_id or "-"
+            is_lo = (
+                bool(getattr(r, "local_only", False))
+                or _ref_is_local_only(
+                    getattr(r, "origin_session", None),
+                    local_threads,
+                    local_sessions,
+                    local_rounds,
+                )
+                or _ref_is_local_only(
+                    getattr(r, "scope_id", None),
+                    local_threads,
+                    local_sessions,
+                    local_rounds,
+                )
+            )
             out.append(
                 {
                     "id": f"wm:{r.layer}:{scope}:{r.key}",
@@ -91,6 +238,7 @@ def _working_memory_nodes(platform) -> list[dict[str, Any]]:
                     "snippet": (r.text or "")[:_SNIPPET],
                     "meta": {"layer": r.layer, "scope": r.scope_id},
                     "_text": f"{r.key}. {r.text or ''}",
+                    "_local_only": is_lo,
                 }
             )
     return out
@@ -155,18 +303,72 @@ def _ltm_nodes(platform) -> list[dict[str, Any]]:
     return out
 
 
-def _embed_all(platform, nodes: list[dict[str, Any]]) -> tuple[list[list[float]], str]:
-    """One vector per node via the SHARED embedder (platform.embedder — real
-    when connected, mock offline); memory's own embedder is the last resort."""
-    embedder = getattr(platform, "embedder", None) or platform.memory.embedder
-    name = str(getattr(embedder, "model", type(embedder).__name__))
-    texts = [node["_text"][:2000] for node in nodes]
+def _embedder_stays_local(embedder: Any) -> bool:
+    """True only when *embedder* is verified local (mock, built-in local model,
+    or private-network non-cloud server whose upstream is not cloud). Fails
+    closed (False) on any doubt or error (C21-B3)."""
+    if embedder is None:
+        return False
+    try:
+        from ..fleet.library import is_cloud_name
+        from ..providers import egress as _egress
+        from .embeddings import MockEmbedder, _resolve_upstream_place
+
+        # Traverse BOTH .base and .current() so CachingEmbedder -> SwitchableEmbedder
+        # -> leaf embedder checks every wrapper layer's _upstream_place (C21-B3).
+        layers: list[Any] = []
+        seen_ids: set[int] = set()
+        queue: list[Any] = [embedder]
+        while queue and len(layers) < 10:
+            cur = queue.pop(0)
+            if cur is None or id(cur) in seen_ids:
+                continue
+            seen_ids.add(id(cur))
+            layers.append(cur)
+            nxt_base = getattr(cur, "base", None)
+            if nxt_base is not None and id(nxt_base) not in seen_ids:
+                queue.append(nxt_base)
+            current_fn = getattr(cur, "current", None)
+            if callable(current_fn):
+                nxt_cur = current_fn()
+                if nxt_cur is not None and id(nxt_cur) not in seen_ids:
+                    queue.append(nxt_cur)
+        top_current = getattr(embedder, "current", None)
+        base = top_current() if callable(top_current) else layers[-1]
+        if base is None:
+            return False
+        if (
+            isinstance(base, MockEmbedder)
+            or getattr(base, "builtin", False) is True
+            or str(getattr(base, "model", "") or "").strip().lower() == "mock"
+        ):
+            return True
+        model = str(getattr(base, "model", "") or "").strip()
+        where = str(getattr(base, "base_url", "") or "").strip()
+        if not where:
+            return False
+        if not _egress.private_host(where):
+            return False
+        if model and is_cloud_name(model):
+            return False
+        for layer in layers:
+            up = getattr(layer, "_upstream_place", None)
+            if _resolve_upstream_place(up, where, model) == "cloud":
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+def _embed_subset(embedder: Any, texts: list[str]) -> list[list[float]]:
+    if not texts:
+        return []
     em = getattr(embedder, "embed_many", None)
-    if callable(em) and texts:
+    if callable(em):
         try:
             raw = em(texts)
-            if isinstance(raw, list) and len(raw) == len(nodes):
-                return [list(v) if v is not None else [] for v in raw], name
+            if isinstance(raw, list) and len(raw) == len(texts):
+                return [list(v) if v is not None else [] for v in raw]
         except Exception:  # noqa: BLE001 — fall back to per-node embed
             pass
     vectors: list[list[float]] = []
@@ -175,6 +377,39 @@ def _embed_all(platform, nodes: list[dict[str, Any]]) -> tuple[list[list[float]]
             vectors.append(list(embedder.embed(t)))
         except Exception:  # noqa: BLE001 — an embed failure = an isolated node
             vectors.append([])
+    return vectors
+
+
+def _embed_all(platform, nodes: list[dict[str, Any]]) -> tuple[list[list[float]], str]:
+    """One vector per node via the SHARED embedder (platform.embedder — real
+    when connected, mock offline); memory's own embedder is the last resort.
+
+    C21-B3: Local-only memories and lessons are NEVER sent to a remote/cloud or
+    cloud-routed embedder (they receive empty vectors instead). When the
+    embedder is verified local, Local-only nodes are still embedded inside
+    ``local_only_scope(True)`` as defense-in-depth."""
+    embedder = getattr(platform, "embedder", None) or platform.memory.embedder
+    name = str(getattr(embedder, "model", type(embedder).__name__))
+    if not nodes:
+        return [], name
+    has_local_only = any(bool(node.get("_local_only")) for node in nodes)
+    if not has_local_only:
+        texts = [node["_text"][:2000] for node in nodes]
+        return _embed_subset(embedder, texts), name
+
+    if _embedder_stays_local(embedder):
+        from ..providers.egress import local_only_scope
+
+        texts = [node["_text"][:2000] for node in nodes]
+        with local_only_scope(True):
+            return _embed_subset(embedder, texts), name
+
+    public_idx = [i for i, node in enumerate(nodes) if not node.get("_local_only")]
+    public_texts = [nodes[i]["_text"][:2000] for i in public_idx]
+    public_vecs = _embed_subset(embedder, public_texts) if public_texts else []
+    vectors: list[list[float]] = [[] for _ in nodes]
+    for i, vec in zip(public_idx, public_vecs):
+        vectors[i] = vec
     return vectors, name
 
 
@@ -183,7 +418,12 @@ def build_memory_graph(
 ) -> dict[str, Any]:
     """Assemble the full graph payload: nodes, similarity+manual edges, and
     which embedder scored the similarities (so the UI can say so)."""
-    nodes = _lesson_nodes(platform) + _working_memory_nodes(platform) + _ltm_nodes(platform)
+    local_sets = _local_only_sets(getattr(platform, "engine", None))
+    nodes = (
+        _lesson_nodes(platform, local_sets=local_sets)
+        + _working_memory_nodes(platform, local_sets=local_sets)
+        + _ltm_nodes(platform)
+    )
     ids = {n["id"] for n in nodes}
 
     with session_scope(platform.engine) as db:
@@ -242,6 +482,7 @@ def build_memory_graph(
 
     for n in nodes:
         n.pop("_text", None)
+        n.pop("_local_only", None)
     payload: dict[str, Any] = {
         "nodes": nodes,
         "edges": edges,

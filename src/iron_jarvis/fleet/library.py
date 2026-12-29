@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import os
 import re
 import threading
 import time
@@ -781,6 +782,274 @@ def server_root(base_url: str) -> str:
     return normalize_root(base_url)
 
 
+#: Hard cap on bytes buffered from a single fleet library HTTP response (C21-B11).
+_MAX_LIBRARY_RESPONSE_BYTES = 4 * 1024 * 1024
+_LIBRARY_RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
+
+
+def _library_reserved_loopback_ports() -> frozenset[int]:
+    ports = set(_LIBRARY_RESERVED_LOOPBACK_PORTS)
+    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _library_is_loopback_literal(url: str) -> bool:
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        return True
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _library_address_problem(
+    root: str, *, keyed: bool = False, resolve_dns: bool | None = None
+) -> str:
+    """Validate a fleet library / pull target root against IMDS, link-local,
+    DNS rebinding, reserved control-plane loopback ports, and plaintext keys
+    over non-local HTTP before opening any socket (C21-B11)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    from ..core import http as _http
+    from .anthropic_compat import address_problem
+    from .probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+    if resolve_dns is None:
+        if _library_is_loopback_literal(root):
+            eff_dns = False
+        elif _probe_dns_is_custom_stub():
+            eff_dns = True
+        elif _probe_dns_guard_active():
+            eff_dns = False
+        else:
+            import httpx as _httpx
+
+            client_mod = str(getattr(_http.client, "__module__", "") or "")
+            httpx_ok = str(getattr(_httpx.Client, "__module__", "") or "").startswith("httpx")
+            eff_dns = httpx_ok and (client_mod.endswith(".http") or client_mod == "http")
+    else:
+        eff_dns = bool(resolve_dns)
+
+    problem = address_problem(root, keyed=keyed, resolve_dns=eff_dns)
+    if problem:
+        return problem
+    try:
+        parts = urlsplit(str(root or "").strip())
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return "That is not a web address this app can open."
+    if port is not None and port in _library_reserved_loopback_ports():
+        if _library_is_loopback_literal(root):
+            return "That local port is reserved by Iron Jarvis and cannot be used here."
+        if eff_dns and not _probe_dns_guard_active():
+            bare = host.split("%", 1)[0] if ":" in host else host
+            is_lit = False
+            try:
+                ipaddress.ip_address(bare)
+                is_lit = True
+            except ValueError:
+                pass
+            if not is_lit and host:
+                try:
+                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                except OSError:
+                    infos = []
+                for info in infos:
+                    raw_ip = str(info[4][0]).split("%", 1)[0]
+                    try:
+                        ip = ipaddress.ip_address(raw_ip)
+                    except ValueError:
+                        continue
+                    mapped = getattr(ip, "ipv4_mapped", None)
+                    if ip.is_loopback or (mapped is not None and mapped.is_loopback):
+                        return "That local port is reserved by Iron Jarvis and cannot be used here."
+    return ""
+
+
+def _hdr_value(headers_raw: Any, name: str) -> str:
+    low = name.lower()
+    if hasattr(headers_raw, "get"):
+        val = headers_raw.get(name)
+        if val is None:
+            val = headers_raw.get(low)
+        if val is not None:
+            return str(val)
+    try:
+        for k, v in dict(headers_raw or {}).items():
+            if str(k).lower() == low:
+                return str(v)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _read_bounded_sync_response(resp: Any, max_bytes: int) -> Any:
+    """Read a streaming sync HTTP response capping BOTH compressed wire bytes
+    and incrementally decompressed gzip/deflate bytes at *max_bytes* so a tiny
+    gzip bomb cannot spike RAM before hitting the limit (C21-B11)."""
+    import httpx
+    import zlib
+
+    hdrs = getattr(resp, "headers", None) or {}
+    req = getattr(resp, "request", None)
+    status = int(getattr(resp, "status_code", 200))
+
+    def _too_large() -> Any:
+        return httpx.ReadError(f"response exceeded {max_bytes} bytes", request=req)
+
+    declared = _hdr_value(hdrs, "content-length").strip()
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise _too_large()
+
+    ce_raw = _hdr_value(hdrs, "content-encoding").strip().lower()
+    encodings = [p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"]
+
+    iter_raw_fn = getattr(resp, "iter_raw", None)
+    iter_bytes_fn = getattr(resp, "iter_bytes", None)
+    body = bytearray()
+    decoded_here = False
+    already_buffered = (
+        bool(getattr(resp, "is_stream_consumed", False))
+        and isinstance(getattr(resp, "_content", None), (bytes, bytearray))
+    )
+
+    if encodings and not (len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate")):
+        raise httpx.ReadError(
+            f"unsupported or stacked Content-Encoding: {ce_raw}", request=req
+        )
+    if already_buffered:
+        cached = getattr(resp, "_content")
+        if len(cached) > max_bytes:
+            raise _too_large()
+        body.extend(cached)
+        decoded_here = bool(encodings)
+    elif not encodings:
+        src_iter = iter_raw_fn if callable(iter_raw_fn) else iter_bytes_fn
+        if not callable(src_iter):
+            raise AttributeError("response lacks streaming iterator")
+        for chunk in src_iter():
+            if len(body) + len(chunk) > max_bytes:
+                raise _too_large()
+            body.extend(chunk)
+    else:
+        if not callable(iter_raw_fn):
+            raise httpx.ReadError("cannot safely bound compressed response without iter_raw", request=req)
+        is_gzip = encodings[0] in ("gzip", "x-gzip")
+        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+        decomp = zlib.decompressobj(wbits)
+        raw_fallback_tried = False
+        raw_total = 0
+
+        def _feed_zlib(data_chunk: bytes) -> None:
+            nonlocal decomp, raw_fallback_tried
+            pending = data_chunk
+            while pending:
+                remaining = max_bytes - len(body)
+                try:
+                    out = decomp.decompress(pending, remaining + 1)
+                except zlib.error as exc:
+                    if not is_gzip and not raw_fallback_tried and not body:
+                        raw_fallback_tried = True
+                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                        try:
+                            out = decomp.decompress(pending, remaining + 1)
+                        except zlib.error as exc2:
+                            raise httpx.DecodingError(str(exc2), request=req) from exc2
+                    else:
+                        raise httpx.DecodingError(str(exc), request=req) from exc
+                if len(body) + len(out) > max_bytes or decomp.unconsumed_tail:
+                    raise _too_large()
+                body.extend(out)
+                if is_gzip and decomp.eof and decomp.unused_data:
+                    pending = decomp.unused_data
+                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                else:
+                    pending = b""
+
+        for chunk in iter_raw_fn():
+            raw_total += len(chunk)
+            if raw_total > max_bytes:
+                raise _too_large()
+            if chunk:
+                _feed_zlib(chunk)
+        try:
+            tail = decomp.flush(max(1, max_bytes - len(body) + 1))
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc), request=req) from exc
+        if len(body) + len(tail) > max_bytes:
+            raise _too_large()
+        body.extend(tail)
+        decoded_here = True
+
+    if decoded_here:
+        raw_items = hdrs.multi_items() if hasattr(hdrs, "multi_items") else dict(hdrs).items()
+        out_headers: Any = [
+            (k, v)
+            for k, v in raw_items
+            if str(k).lower() not in ("content-encoding", "content-length")
+        ]
+    else:
+        out_headers = hdrs
+    return httpx.Response(status, headers=out_headers, content=bytes(body), request=req)
+
+
+def _bounded_library_http(
+    client: Any,
+    method: str,
+    url: str,
+    *,
+    headers: "dict[str, str] | None" = None,
+    json_body: Any = None,
+    max_bytes: int = _MAX_LIBRARY_RESPONSE_BYTES,
+) -> Any:
+    """Execute one HTTP request with a hard wire + decompressed response-body
+    ceiling so an untrusted/corrupt server or gzip bomb cannot exhaust daemon
+    RAM (C21-B11)."""
+    import httpx
+
+    req_headers = dict(headers or {})
+    if not any(str(k).lower() == "accept-encoding" for k in req_headers):
+        req_headers["Accept-Encoding"] = "gzip, deflate"
+    kw: dict[str, Any] = {"headers": req_headers}
+    if json_body is not None:
+        kw["json"] = json_body
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        try:
+            with stream_fn(method, url, **kw) as resp:
+                return _read_bounded_sync_response(resp, max_bytes)
+        except (AttributeError, NotImplementedError):
+            pass
+    if method.upper() == "GET" and json_body is None and callable(getattr(client, "get", None)):
+        r = client.get(url, headers=headers or {})
+    else:
+        r = client.request(method, url, **kw)
+    raw = getattr(r, "content", None)
+    if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
+        raise httpx.ReadError(f"response exceeded {max_bytes} bytes")
+    return r
+
+
 def installed_on(target: "Target", headers: "dict[str, str] | None" = None) -> tuple[list[dict[str, Any]], str]:
     """``(models, why)``: what an Ollama server has installed (``/api/tags``,
     one bounded GET), each ``{id, size_bytes}``; ``([], why)`` when it did not
@@ -797,11 +1066,13 @@ def installed_on(target: "Target", headers: "dict[str, str] | None" = None) -> t
     root = server_root(target.base_url)
     if not root:
         return [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], "its address is not allowed"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=TAGS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}/api/tags", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}/api/tags", headers=headers or {})
         if r.status_code != 200:
             return [], f"it answered {r.status_code}"
         rows = (r.json() or {}).get("models") or []
@@ -1663,11 +1934,13 @@ def loaded_on(target: "Target", headers: "dict[str, str] | None" = None) -> tupl
     root = server_root(target.base_url)
     if not root:
         return [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], "its address is not allowed"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=PS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}/api/ps", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}/api/ps", headers=headers or {})
         if r.status_code != 200:
             return [], f"it answered {r.status_code}"
         rows = (r.json() or {}).get("models") or []
@@ -1712,12 +1985,14 @@ def native_lists(
     root = server_root(target.base_url)
     if not root:
         return [], [], "it has no address"
+    if _library_address_problem(root, keyed=bool(headers)):
+        return [], [], "its address is not allowed"
     path = "/api/v1/models" if target.kind == "lmstudio" else "/models"
     try:
         from ..core import http as _http
 
         with _http.client(timeout=TAGS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{root}{path}", headers=headers or {})
+            r = _bounded_library_http(c, "GET", f"{root}{path}", headers=headers or {})
         if r.status_code != 200:
             return [], [], f"it answered {r.status_code}"
         payload = r.json()
@@ -1811,11 +2086,17 @@ def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[st
     root = server_root(target.base_url)
     if not root:
         raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why="it has no address"), status=502)
+    hdrs = auth_headers(d, target)
+    problem = _library_address_problem(root, keyed=bool(hdrs))
+    if problem:
+        raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why=problem), status=502)
     try:
         from ..core import http as _http
 
         with _http.client(timeout=timeout, follow_redirects=False, trust_env=False) as c:
-            r = c.request(method, f"{root}{path}", json=body, headers=auth_headers(d, target))
+            r = _bounded_library_http(
+                c, method, f"{root}{path}", headers=hdrs, json_body=body
+            )
     except Exception:  # noqa: BLE001
         raise LibraryProblem(
             NOT_ANSWERING_WORDS.format(server=target.label, why="it could not be reached"), status=502
@@ -1831,7 +2112,18 @@ def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[st
         err = data.get("error")
         if isinstance(err, dict):  # LM Studio: {"error": {"message": ...}}
             err = err.get("message") or err.get("type")
-        said = server_words(err or f"it answered {r.status_code}")
+        said = server_words(err or f"it answered {r.status_code}", resp=r)
+        # Defense-in-depth if a minimal response double lacked .request: scrub
+        # any credential header values that were sent on this call.
+        for hk, hv in (hdrs or {}).items():
+            if hk.lower() in ("authorization", "x-api-key", "api-key") and hv:
+                raw_v = str(hv).strip()
+                if len(raw_v) >= 6:
+                    said = said.replace(raw_v, "[redacted]")
+                if " " in raw_v:
+                    tok = raw_v.split(" ", 1)[1].strip()
+                    if len(tok) >= 6:
+                        said = said.replace(tok, "[redacted]")
         raise LibraryProblem(f"{target.label} did not do it. It said: {said}", status=502)
     return data
 

@@ -114,6 +114,49 @@ class MockEmbedder:
 _LEGACY_OLLAMA_EMBED_HOSTS: set[str] = set()
 
 
+def _resolve_upstream_place(
+    upstream_place: Any,
+    base_url: str,
+    model: str,
+    *,
+    fail_closed: bool = True,
+) -> str | None:
+    """Resolve an embedder's ``_upstream_place`` value (``None``, a
+    ``"local"``/``"cloud"`` string, or a callable ``(base_url, model)`` /
+    ``(model,)``) into ``"local"``, ``"cloud"``, or ``None`` (C21-B1).
+
+    When *fail_closed* is True, callable errors or unexpected values return
+    ``"cloud"``. When False, exceptions propagate so callers can distinguish an
+    unverifiable oracle from an explicit ``"cloud"`` verdict.
+    """
+    if upstream_place is None:
+        return None
+    if isinstance(upstream_place, str):
+        low = upstream_place.strip().lower()
+        if not low:
+            return None
+        return "local" if low == "local" else "cloud"
+    if callable(upstream_place):
+        try:
+            try:
+                raw = upstream_place(base_url, model)
+            except TypeError:
+                raw = upstream_place(model)
+        except Exception:  # noqa: BLE001 — fail closed when requested
+            if fail_closed:
+                return "cloud"
+            raise
+        if raw is None:
+            return None
+        if isinstance(raw, str):
+            low = raw.strip().lower()
+            if not low:
+                return None
+            return "local" if low == "local" else "cloud"
+        return "cloud"
+    return "cloud"
+
+
 def _check_embedder_egress(
     base_url: str,
     model: str,
@@ -141,10 +184,9 @@ def _check_embedder_egress(
         )
     if upstream_place is not None:
         try:
-            try:
-                place = upstream_place(base_url, model)
-            except TypeError:
-                place = upstream_place(model)
+            place = _resolve_upstream_place(
+                upstream_place, base_url, model, fail_closed=False
+            )
         except Exception as exc:  # noqa: BLE001 — fail closed
             raise EmbedderError(
                 f"this chat is local only and the {label}'s upstream"

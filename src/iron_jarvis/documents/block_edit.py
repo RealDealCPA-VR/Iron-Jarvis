@@ -656,9 +656,17 @@ def write_scoped_docx(
     """Write *dst* as *src* with each run of selected blocks swapped for its
     new elements, from the ORIGINAL bytes: every other byte of the document
     part, and every other part of the file, is copied as it was."""
+    import tempfile
+
+    from .readers import _check_ooxml_zip_bounds
+
     partname = str(doc.part.partname).lstrip("/")
     root_nsmap = dict(doc.element.nsmap)
     with zipfile.ZipFile(src) as zin:
+        try:
+            _check_ooxml_zip_bounds(zin, src.name)
+        except ValueError as exc:
+            raise ScopeError(f"{exc}, so it was not changed") from exc
         infos = zin.infolist()
         names = [i.filename for i in infos]
         if partname not in names:
@@ -700,7 +708,9 @@ def write_scoped_docx(
             new_part, parser=etree.XMLParser(resolve_entities=False, no_network=True)
         )
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+        os.close(fd)
+        tmp = Path(tmp_name)
         try:
             with zipfile.ZipFile(tmp, "w") as zout:
                 for info in infos:

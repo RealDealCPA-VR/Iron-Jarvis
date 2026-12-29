@@ -24,10 +24,12 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import threading
 import time
 from collections.abc import AsyncIterator
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from .base import (
     LLMAdapter,
@@ -651,6 +653,121 @@ def _incomplete_for_tokens(response: Any) -> bool:
     return isinstance(details, dict) and details.get("reason") == "max_output_tokens"
 
 
+def _safe_nonneg_int(val: Any) -> int:
+    """Coerce a usage token count to a non-negative int; invalid/bool/NaN -> 0."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    if isinstance(val, float) and not math.isfinite(val):
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+_RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
+
+
+def _reserved_loopback_ports() -> frozenset[int]:
+    ports = set(_RESERVED_LOOPBACK_PORTS)
+    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _is_loopback_literal(url: str) -> bool:
+    import ipaddress
+
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        return True
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _should_resolve_endpoint_dns(url: str, owns_http: bool) -> bool:
+    from ...core import http as _core_http
+    from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+    if _is_loopback_literal(url):
+        return False
+    if _probe_dns_is_custom_stub():
+        return True
+    if not owns_http or _probe_dns_guard_active():
+        return False
+    import httpx
+
+    if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
+        return False
+    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+    if not (ac_mod.endswith(".http") or ac_mod == "http"):
+        return False
+    return True
+
+
+def _openai_endpoint_problem(
+    url: str, *, keyed: bool = False, resolve_dns: bool = False
+) -> str:
+    """Validate an OpenAI/Ollama adapter endpoint against IMDS, link-local,
+    DNS-rebinding, reserved control-plane loopback ports, and plaintext keys
+    over non-local HTTP (C21-B7)."""
+    import ipaddress
+    import socket
+
+    from ...fleet.anthropic_compat import address_problem
+    from ...fleet.probes import _probe_dns_guard_active
+
+    problem = address_problem(url, keyed=keyed, resolve_dns=resolve_dns)
+    if problem:
+        return problem
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return "That is not a web address this app can open."
+    if port is not None and port in _reserved_loopback_ports():
+        if _is_loopback_literal(url):
+            return "That local port is reserved by Iron Jarvis and cannot be used as a model endpoint."
+        if resolve_dns and not _probe_dns_guard_active():
+            bare = host.split("%", 1)[0] if ":" in host else host
+            is_lit = False
+            try:
+                ipaddress.ip_address(bare)
+                is_lit = True
+            except ValueError:
+                pass
+            if not is_lit and host:
+                try:
+                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                except OSError:
+                    infos = []
+                for info in infos:
+                    raw_ip = str(info[4][0]).split("%", 1)[0]
+                    try:
+                        ip = ipaddress.ip_address(raw_ip)
+                    except ValueError:
+                        continue
+                    mapped = getattr(ip, "ipv4_mapped", None)
+                    if ip.is_loopback or (mapped is not None and mapped.is_loopback):
+                        return "That local port is reserved by Iron Jarvis and cannot be used as a model endpoint."
+    return ""
+
+
 class OpenAIAdapter(LLMAdapter):
     provider = "openai"
 
@@ -981,6 +1098,13 @@ class OpenAIAdapter(LLMAdapter):
             if not self._can_prewarm(self._endpoint):
                 return False
             key_val = await asyncio.to_thread(self._resolve_key)
+            if await asyncio.to_thread(
+                _openai_endpoint_problem,
+                self._endpoint,
+                keyed=bool(key_val),
+                resolve_dns=_should_resolve_endpoint_dns(self._endpoint, self._owns_http),
+            ):
+                return False
             headers: dict[str, str] = {"Content-Type": "application/json"}
             if key_val:
                 headers["Authorization"] = f"Bearer {key_val}"
@@ -1139,18 +1263,42 @@ class OpenAIAdapter(LLMAdapter):
         # their per-request read timeout to 180.0 s via ``_complete_kw()``.
         return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
+    async def _preflight_endpoint(
+        self, key: str | None, *, url: str | None = None
+    ) -> None:
+        """Refuse IMDS, link-local, DNS-rebound, reserved control-plane loopback
+        ports, and plaintext keys over non-local HTTP before opening any socket
+        or attaching Bearer tokens (C21-B7)."""
+        target = url or self._endpoint
+        problem = await asyncio.to_thread(
+            _openai_endpoint_problem,
+            target,
+            keyed=bool(key),
+            resolve_dns=_should_resolve_endpoint_dns(target, self._owns_http),
+        )
+        if problem:
+            err = ProviderError(f"{self.provider}: {problem}", transient=False)
+            err.no_failover = True  # type: ignore[attr-defined]
+            raise err
+
     def probe_headers(self) -> dict[str, str]:
         """The headers a background read of this endpoint carries — the
         router's liveness probe (the gateway-key fix). This adapter's OWN key
         (``_resolve_key``: the very credential its chat calls send), as a
-        Bearer token; ``{}`` for a keyless endpoint. BLOCKING (the credential
-        may read the vault): callers hop off the loop. Never raises."""
+        Bearer token; ``{}`` for a keyless or unsafe endpoint (C21-B7).
+        BLOCKING (the credential may read the vault): callers hop off the loop.
+        Never raises."""
         from ...fleet.endpoint_auth import auth_headers
 
         try:
             key = self._resolve_key() or ""
         except Exception:  # noqa: BLE001 — no key, never a crash
             key = ""
+        if _openai_endpoint_problem(self._endpoint, keyed=bool(key), resolve_dns=False):
+            return {}
+        native = str(getattr(self, "_native_endpoint", "") or "")
+        if native and _openai_endpoint_problem(native, keyed=bool(key), resolve_dns=False):
+            return {}
         return auth_headers(key, "openai")
 
     # -- request shaping ----------------------------------------------------
@@ -1240,9 +1388,23 @@ class OpenAIAdapter(LLMAdapter):
     # -- response parsing ---------------------------------------------------
     @staticmethod
     def _parse(data: dict[str, Any], *, model: str = "") -> LLMResponse:
-        choice = (data.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        text = message.get("content") or ""
+        if not isinstance(data, dict):
+            data = {}
+        raw_choices = data.get("choices")
+        raw_choice = (
+            raw_choices[0]
+            if isinstance(raw_choices, list) and raw_choices
+            else {}
+        )
+        choice = raw_choice if isinstance(raw_choice, dict) else {}
+        raw_message = choice.get("message")
+        message = raw_message if isinstance(raw_message, dict) else {}
+        raw_content = message.get("content")
+        text = (
+            raw_content
+            if isinstance(raw_content, str)
+            else ("" if raw_content is None else str(raw_content))
+        )
         tool_calls: list[ToolCall] = []
         # v1.387.0: a reply the server stopped for running out of output
         # tokens may end INSIDE a tool call's arguments. Such a call is never
@@ -1255,24 +1417,40 @@ class OpenAIAdapter(LLMAdapter):
         # Release 9: a call whose arguments had to be recovered from broken
         # JSON was not answered in a usable form (router._note_form).
         repaired = False
-        for raw in message.get("tool_calls") or []:
-            fn = raw.get("function") or {}
-            args_str = fn.get("arguments") or ""
-            if length_cut and complete_arguments(args_str) is None:
-                cut_calls.append(str(fn.get("name") or ""))
+        raw_tool_calls = message.get("tool_calls")
+        for raw in raw_tool_calls if isinstance(raw_tool_calls, list) else []:
+            if not isinstance(raw, dict):
                 continue
-            try:
-                args = json.loads(args_str) if args_str else {}
-            except json.JSONDecodeError:
-                # v1.225.0: a local model behind an OpenAI-compatible endpoint
-                # emits slightly broken argument JSON (a trailing comma, a
-                # fence, prose) often enough that `{}` here was the single
-                # most common way a workflow_draft call arrived EMPTY and the
-                # card never rendered. Recover what is recoverable; `{}` only
-                # when nothing parses.
-                from ...core.jsonish import loads_object
+            raw_fn = raw.get("function")
+            fn = raw_fn if isinstance(raw_fn, dict) else {}
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                # C21-B14: local gateways/Ollama shims may return already-decoded dict args.
+                args: Any = dict(raw_args)
+            elif raw_args is None or raw_args == "":
+                args = {}
+            elif isinstance(raw_args, str):
+                if length_cut and complete_arguments(raw_args) is None:
+                    cut_calls.append(str(fn.get("name") or ""))
+                    continue
+                try:
+                    args = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    # v1.225.0: a local model behind an OpenAI-compatible endpoint
+                    # emits slightly broken argument JSON (a trailing comma, a
+                    # fence, prose) often enough that `{}` here was the single
+                    # most common way a workflow_draft call arrived EMPTY and the
+                    # card never rendered. Recover what is recoverable; `{}` only
+                    # when nothing parses.
+                    from ...core.jsonish import loads_object
 
-                args = loads_object(args_str) or {}
+                    args = loads_object(raw_args) or {}
+                    repaired = True
+            else:
+                if length_cut:
+                    cut_calls.append(str(fn.get("name") or ""))
+                    continue
+                args = {}
                 repaired = True
             # v1.228.0 (T2): a local model may wrap the real arguments in an
             # ``{"arguments": "<json>"}`` envelope — valid JSON, so the
@@ -1283,7 +1461,11 @@ class OpenAIAdapter(LLMAdapter):
             if not isinstance(args, dict):
                 args = {}
             tool_calls.append(
-                ToolCall(id=raw.get("id", ""), name=fn.get("name", ""), arguments=args)
+                ToolCall(
+                    id=str(raw.get("id") or ""),
+                    name=str(fn.get("name") or ""),
+                    arguments=args,
+                )
             )
         # v1.323.0: "length" is the server stopping the answer for running out
         # of output tokens — `max_tokens`, so the chat lanes can say so.
@@ -1320,10 +1502,11 @@ class OpenAIAdapter(LLMAdapter):
             finish = "max_tokens"
         else:
             finish = "stop"
-        usage = data.get("usage") or {}
+        raw_usage = data.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
         usage_dict = {
-            "input_tokens": int(usage.get("prompt_tokens", 0) or 0),
-            "output_tokens": int(usage.get("completion_tokens", 0) or 0),
+            "input_tokens": _safe_nonneg_int(usage.get("prompt_tokens", 0)),
+            "output_tokens": _safe_nonneg_int(usage.get("completion_tokens", 0)),
         }
         extra: dict[str, Any] = {}
         engine_timings = _extract_engine_timings(data)
@@ -1788,6 +1971,7 @@ class OpenAIAdapter(LLMAdapter):
                 token=key, system=system, messages=messages, tools=tools,
                 reasoning=reasoning,
             )
+        await self._preflight_endpoint(key)
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -1955,8 +2139,21 @@ class OpenAIAdapter(LLMAdapter):
             # blank successful reply. Transport/timeout errors propagate as their
             # native httpx types, which the router also classifies as transient.
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
-        _data = resp.json()
-        if isinstance(_data, dict) and _data.get("error"):
+        try:
+            _data = resp.json()
+        except ValueError as exc:
+            raise ProviderError(
+                f"{self.provider}: invalid JSON in HTTP 200 response",
+                status_code=502,
+                transient=True,
+            ) from exc
+        if not isinstance(_data, dict):
+            raise ProviderError(
+                f"{self.provider}: invalid JSON in HTTP 200 response",
+                status_code=502,
+                transient=True,
+            )
+        if _data.get("error"):
             raise _stream_error(self.provider, _data["error"], resp)
         return self._stamp_budget(
             self._note_reuse(self._parse(_data, model=self.model), _data), body
@@ -2073,6 +2270,7 @@ class OpenAIAdapter(LLMAdapter):
             ):
                 yield frame
             return
+        await self._preflight_endpoint(key)
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"

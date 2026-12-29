@@ -1519,6 +1519,83 @@ class MemoryFabric:
             return []
         return [h for h, ok in zip(hits, verdicts) if ok][:k]
 
+    def _round_wall_meta(
+        self, round_ids: "list[str]"
+    ) -> "dict[str, tuple[tuple[str, ...], str, str]] | None":
+        """Batch-resolve ``agentthreadrecord`` rows for ``kind == 'round'``
+        passages into ``{round_id: ((chat_id, ...), project_id, title)}``.
+        Returns ``{}`` if the table is absent, or ``None`` (fail closed) on
+        any other DB read error (C21-B2)."""
+        if not round_ids:
+            return {}
+        if self.engine is None:
+            return None
+        from sqlalchemy import bindparam
+        from sqlalchemy import text as _sql_text
+
+        wanted = sorted({str(r) for r in round_ids if r})
+        if not wanted:
+            return {}
+        out: dict[str, tuple[tuple[str, ...], str, str]] = {}
+        queries = (
+            (
+                "SELECT id, chat_thread_id, home_chat_id, project_id, title "
+                "FROM agentthreadrecord WHERE id IN :ids",
+                5,
+            ),
+            (
+                "SELECT id, chat_thread_id, project_id, title "
+                "FROM agentthreadrecord WHERE id IN :ids",
+                4,
+            ),
+            (
+                "SELECT id, chat_thread_id "
+                "FROM agentthreadrecord WHERE id IN :ids",
+                2,
+            ),
+        )
+        for sql, ncols in queries:
+            try:
+                out.clear()
+                stmt = _sql_text(sql).bindparams(bindparam("ids", expanding=True))
+                with session_scope(self.engine) as db:
+                    for i in range(0, len(wanted), 400):
+                        rows = db.execute(stmt, {"ids": wanted[i : i + 400]}).all()
+                        for r in rows:
+                            rid = str(r[0] or "")
+                            if not rid:
+                                continue
+                            cids: list[str] = []
+                            pid = ""
+                            rtitle = ""
+                            if ncols == 5:
+                                for c in (r[1], r[2]):
+                                    cs = str(c or "").strip()
+                                    if cs and cs not in cids:
+                                        cids.append(cs)
+                                pid = str(r[3] or "").strip()
+                                rtitle = str(r[4] or "").strip()
+                            elif ncols == 4:
+                                cs = str(r[1] or "").strip()
+                                if cs:
+                                    cids.append(cs)
+                                pid = str(r[2] or "").strip()
+                                rtitle = str(r[3] or "").strip()
+                            else:
+                                cs = str(r[1] or "").strip()
+                                if cs:
+                                    cids.append(cs)
+                            out[rid] = (tuple(cids), pid, rtitle)
+                return out
+            except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
+                low = str(exc).lower()
+                if "no such table" in low:
+                    return {}
+                if "no such column" in low:
+                    continue
+                return None
+        return None
+
     def _walled(self, passages: "list[tuple[str, str, str, str]]") -> "list[bool] | None":
         """THE CLIENT WALL (v1.499.0) over chat and run passages: one verdict
         per ``(kind, id, title, snippet)`` for the turn in flight
@@ -1531,11 +1608,102 @@ class MemoryFabric:
         EVERY chat and run passage (fail closed). Runs in the store's job
         thread, which carries the caller's context. Never raises."""
         try:
+            from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
             if wall.on_owner_screen():
                 return [True] * len(passages)
-            return wall.tell_passages(self.engine, wall.current(), passages)
+            turn = wall.current()
+            verdicts = wall.tell_passages(self.engine, turn, passages)
+            if verdicts is None:
+                return None
+            # C21-B2: round-table conversations ("round") are not resolved by
+            # wall.tell_passages; resolve each round's AgentThreadRecord ->
+            # linked chat threads + project root/name and fail closed on error.
+            round_indices = [
+                idx
+                for idx, (p, ok) in enumerate(zip(passages, verdicts))
+                if ok and str(p[0] or "") == "round"
+            ]
+            if not round_indices:
+                return verdicts
+            out = list(verdicts)
+            if not getattr(turn, "ok", True):
+                for idx in round_indices:
+                    out[idx] = False
+                return out
+            cmap = client_store.load_wall_map(self.engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                return None
+            wmap = wall.map_for(turn, cmap)
+            round_ids = [str(passages[idx][1] or "") for idx in round_indices if passages[idx][1]]
+            meta = self._round_wall_meta(round_ids)
+            if meta is None:
+                return None
+            linked_checks: list[tuple[int, tuple[str, str, str, str]]] = []
+            proj_ids: set[str] = set()
+            for idx in round_indices:
+                rid = str(passages[idx][1] or "")
+                cids, pid, rtitle = meta.get(rid, ((), "", ""))
+                if rtitle and not wall.may_tell(turn, wmap, folder="", title=rtitle):
+                    out[idx] = False
+                    continue
+                for cid in cids:
+                    linked_checks.append(
+                        (
+                            idx,
+                            (
+                                wall.PASSAGE_CHAT,
+                                cid,
+                                str(passages[idx][2] or ""),
+                                str(passages[idx][3] or ""),
+                            ),
+                        )
+                    )
+                if pid:
+                    proj_ids.add(pid)
+            if linked_checks:
+                chat_verdicts = wall.tell_passages(
+                    self.engine, turn, [item[1] for item in linked_checks]
+                )
+                if chat_verdicts is None:
+                    return None
+                for (idx, _passage), ok in zip(linked_checks, chat_verdicts):
+                    if not ok:
+                        out[idx] = False
+            if proj_ids:
+                from sqlmodel import select
+
+                from ..core.models import Project
+
+                proj_info: dict[str, tuple[str, str]] = {}
+                wanted_pids = sorted(proj_ids)
+                try:
+                    with session_scope(self.engine) as db:
+                        for i in range(0, len(wanted_pids), 400):
+                            stmt = select(Project.id, Project.root, Project.name).where(
+                                Project.id.in_(wanted_pids[i : i + 400])  # type: ignore[attr-defined]
+                            )
+                            for pid_val, proot, pname in db.exec(stmt):
+                                proj_info[str(pid_val)] = (
+                                    str(proot or "").strip(),
+                                    str(pname or "").strip(),
+                                )
+                except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
+                    if "no such table" not in str(exc).lower():
+                        return None
+                for idx in round_indices:
+                    if not out[idx]:
+                        continue
+                    rid = str(passages[idx][1] or "")
+                    _cids, pid, _rtitle = meta.get(rid, ((), "", ""))
+                    if pid and pid in proj_info:
+                        p_root, p_name = proj_info[pid]
+                        if (p_root or p_name) and not wall.may_tell(
+                            turn, wmap, folder=p_root, title=p_name
+                        ):
+                            out[idx] = False
+            return out
         except Exception:  # noqa: BLE001 — unsure: nothing from past work
             log.debug("memory fabric: the client wall could not be read", exc_info=True)
             return None
@@ -1862,6 +2030,52 @@ class MemoryFabric:
         ])
         if verdicts is None:
             return []
+        # C21-B2: also enforce project root/name on any hit carrying project_id
+        # (e.g. round-table hits whose AgentThreadRecord was deleted or absent).
+        from ..workmap.clients import store as _cs
+        from ..workmap.clients import wall as _cw
+
+        hit_pids = sorted({
+            str(h.project_id or "").strip()
+            for (_ref, h), ok in zip(picked, verdicts)
+            if ok and str(h.project_id or "").strip()
+        })
+        if hit_pids and not _cw.on_owner_screen():
+            try:
+                _turn = _cw.current()
+                _cmap = _cs.load_wall_map(self.engine)
+                if not isinstance(_cmap, _cs.ClientMap):
+                    return []
+                _wmap = _cw.map_for(_turn, _cmap)
+                from sqlmodel import select
+
+                from ..core.models import Project
+
+                _pinfo: dict[str, tuple[str, str]] = {}
+                with session_scope(self.engine) as db:
+                    for i in range(0, len(hit_pids), 400):
+                        stmt = select(Project.id, Project.root, Project.name).where(
+                            Project.id.in_(hit_pids[i : i + 400])  # type: ignore[attr-defined]
+                        )
+                        for pid_val, proot, pname in db.exec(stmt):
+                            _pinfo[str(pid_val)] = (
+                                str(proot or "").strip(),
+                                str(pname or "").strip(),
+                            )
+                verdicts = list(verdicts)
+                for idx, ((_ref, h), ok) in enumerate(zip(picked, verdicts)):
+                    if not ok:
+                        continue
+                    hpid = str(h.project_id or "").strip()
+                    if hpid and hpid in _pinfo:
+                        p_root, p_name = _pinfo[hpid]
+                        if (p_root or p_name) and not _cw.may_tell(
+                            _turn, _wmap, folder=p_root, title=p_name
+                        ):
+                            verdicts[idx] = False
+            except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
+                if "no such table" not in str(exc).lower():
+                    return []
         out: list[FabricHit] = []
         for (ref, h), ok in zip(picked, verdicts):
             if not ok:

@@ -286,11 +286,43 @@ async def transcribe_clip(
             ),
         )
     label, url, key = backend
+    from ...providers import egress as _egress
+
+    # C21-B12: honor ambient local_only_scope (both on and unread) at every gate.
+    local_only = bool(local_only) or _egress.local_only_now()
     override = (getattr(d.platform.config, "voice_transcribe_model", "") or "").strip()
     if local_only:
         # LOCAL ONLY (v1.502.0, north-star 2.12; C6-B14): the chat's words never
         # leave this network unasked, and dictation IS the chat's words.
         _refuse_off_network(label, url, platform=d.platform, model=override)
+
+    # C21-B12: validate transcription endpoint against IMDS, link-local,
+    # DNS-rebinding, reserved loopback control ports, and plaintext keys over
+    # non-local HTTP BEFORE opening any socket or attaching Bearer auth.
+    from ...fleet.library import _library_address_problem
+
+    def _voice_url_problem(target_url: str, *, keyed: bool) -> str:
+        import httpx as _httpx
+
+        from ...core import http as _core_http
+        from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+        ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+        ac_patched = not (ac_mod.endswith(".http") or ac_mod == "http")
+        httpx_patched = not str(
+            getattr(_httpx.AsyncClient, "__module__", "") or ""
+        ).startswith("httpx")
+        if _probe_dns_is_custom_stub():
+            resolve: bool | None = True
+        elif _probe_dns_guard_active() or ac_patched or httpx_patched:
+            resolve = False
+        else:
+            resolve = None
+        return _library_address_problem(target_url, keyed=keyed, resolve_dns=resolve)
+
+    addr_problem = await asyncio.to_thread(_voice_url_problem, url, keyed=bool(key))
+    if addr_problem:
+        raise HTTPException(status_code=400, detail=addr_problem)
     import base64
 
     if data is None:
@@ -330,14 +362,178 @@ async def transcribe_clip(
     #    or any server that names its model differently, only ever 404'd).
     last_err = "transcription failed"
     from ...core import http as _http  # v1.332.0: the shared TLS context
-    from ...providers import egress as _egress
 
     # C7-B1: disable ambient proxy env vars for Local-only dictation and for
     # any on-network speech server so audio & auth keys never leak to HTTP_PROXY.
     no_proxy = bool(local_only or _egress.local_only_now() or _egress.private_host(url))
-    client_kw: dict[str, Any] = {"timeout": 60.0}
+    client_kw: dict[str, Any] = {"timeout": 60.0, "follow_redirects": False}
     if no_proxy:
         client_kw["trust_env"] = False
+    _VOICE_MAX_RESP_BYTES = 4 * 1024 * 1024
+
+    async def _bounded_voice_request(
+        client: Any, method: str, target_url: str, **req_kw: Any
+    ) -> Any:
+        import zlib
+
+        req_headers = dict(req_kw.get("headers") or {})
+        if not any(str(k).lower() == "accept-encoding" for k in req_headers):
+            req_headers["Accept-Encoding"] = "gzip, deflate"
+        stream_kw = {**req_kw, "headers": req_headers}
+        stream_fn = getattr(client, "stream", None)
+        if callable(stream_fn):
+            try:
+                async with stream_fn(method, target_url, **stream_kw) as r:
+                    hdrs = getattr(r, "headers", None) or {}
+                    req = getattr(r, "request", None)
+
+                    def _hdr(name: str) -> str:
+                        low = name.lower()
+                        if hasattr(hdrs, "get"):
+                            val = hdrs.get(name)
+                            if val is None:
+                                val = hdrs.get(low)
+                            if val is not None:
+                                return str(val)
+                        try:
+                            for k, v in dict(hdrs).items():
+                                if str(k).lower() == low:
+                                    return str(v)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return ""
+
+                    def _too_large() -> Any:
+                        return httpx.ReadError(
+                            f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes",
+                            request=req,
+                        )
+
+                    declared = _hdr("content-length").strip()
+                    if declared.isdigit() and int(declared) > _VOICE_MAX_RESP_BYTES:
+                        raise _too_large()
+
+                    ce_raw = _hdr("content-encoding").strip().lower()
+                    encodings = [
+                        p.strip()
+                        for p in ce_raw.split(",")
+                        if p.strip() and p.strip() != "identity"
+                    ]
+                    aiter_raw = getattr(r, "aiter_raw", None)
+                    aiter_bytes = getattr(r, "aiter_bytes", None)
+                    buf = bytearray()
+                    decoded_here = False
+                    already_buffered = (
+                        bool(getattr(r, "is_stream_consumed", False))
+                        and isinstance(getattr(r, "_content", None), (bytes, bytearray))
+                    )
+
+                    if encodings and not (
+                        len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate")
+                    ):
+                        raise httpx.ReadError(
+                            f"unsupported or stacked Content-Encoding: {ce_raw}",
+                            request=req,
+                        )
+                    if already_buffered:
+                        cached = getattr(r, "_content")
+                        if len(cached) > _VOICE_MAX_RESP_BYTES:
+                            raise _too_large()
+                        buf.extend(cached)
+                        decoded_here = bool(encodings)
+                    elif not encodings:
+                        src_iter = aiter_raw if callable(aiter_raw) else aiter_bytes
+                        if not callable(src_iter):
+                            raise AttributeError("response lacks async stream iterator")
+                        async for chunk in src_iter():
+                            if len(buf) + len(chunk) > _VOICE_MAX_RESP_BYTES:
+                                raise _too_large()
+                            buf.extend(chunk)
+                    else:
+                        if not callable(aiter_raw):
+                            raise httpx.ReadError(
+                                "cannot safely bound compressed voice response without aiter_raw",
+                                request=req,
+                            )
+                        is_gzip = encodings[0] in ("gzip", "x-gzip")
+                        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+                        decomp = zlib.decompressobj(wbits)
+                        raw_fallback_tried = False
+                        raw_total = 0
+
+                        def _feed_zlib(data_chunk: bytes) -> None:
+                            nonlocal decomp, raw_fallback_tried
+                            pending = data_chunk
+                            while pending:
+                                remaining = _VOICE_MAX_RESP_BYTES - len(buf)
+                                try:
+                                    out_b = decomp.decompress(pending, remaining + 1)
+                                except zlib.error as exc:
+                                    if not is_gzip and not raw_fallback_tried and not buf:
+                                        raw_fallback_tried = True
+                                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                                        try:
+                                            out_b = decomp.decompress(pending, remaining + 1)
+                                        except zlib.error as exc2:
+                                            raise httpx.DecodingError(str(exc2), request=req) from exc2
+                                    else:
+                                        raise httpx.DecodingError(str(exc), request=req) from exc
+                                if len(buf) + len(out_b) > _VOICE_MAX_RESP_BYTES or decomp.unconsumed_tail:
+                                    raise _too_large()
+                                buf.extend(out_b)
+                                if is_gzip and decomp.eof and decomp.unused_data:
+                                    pending = decomp.unused_data
+                                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                else:
+                                    pending = b""
+
+                        async for chunk in aiter_raw():
+                            raw_total += len(chunk)
+                            if raw_total > _VOICE_MAX_RESP_BYTES:
+                                raise _too_large()
+                            if chunk:
+                                _feed_zlib(chunk)
+                        try:
+                            tail = decomp.flush(max(1, _VOICE_MAX_RESP_BYTES - len(buf) + 1))
+                        except zlib.error as exc:
+                            raise httpx.DecodingError(str(exc), request=req) from exc
+                        if len(buf) + len(tail) > _VOICE_MAX_RESP_BYTES:
+                            raise _too_large()
+                        buf.extend(tail)
+                        decoded_here = True
+
+                    if decoded_here:
+                        raw_items = (
+                            hdrs.multi_items()
+                            if hasattr(hdrs, "multi_items")
+                            else dict(hdrs).items()
+                        )
+                        out_headers: Any = [
+                            (k, v)
+                            for k, v in raw_items
+                            if str(k).lower() not in ("content-encoding", "content-length")
+                        ]
+                    else:
+                        out_headers = hdrs
+                    return httpx.Response(
+                        int(getattr(r, "status_code", 200)),
+                        headers=out_headers,
+                        content=bytes(buf),
+                        request=req,
+                    )
+            except (AttributeError, NotImplementedError):
+                pass
+        if method.upper() == "GET":
+            r = await client.get(target_url, **req_kw)
+        else:
+            r = await client.post(target_url, **req_kw)
+        raw = getattr(r, "content", None)
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > _VOICE_MAX_RESP_BYTES:
+            raise httpx.ReadError(
+                f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
+            )
+        return r
+
     async with _http.async_client(**client_kw) as client:
         if override:
             models = [override]
@@ -347,13 +543,19 @@ async def transcribe_clip(
             discovered: list[str] = []
             try:
                 models_url = url.rsplit("/audio/transcriptions", 1)[0] + "/models"
-                mr = await client.get(models_url, headers=headers, timeout=8.0)
-                if mr.status_code == 200:
-                    for m in mr.json().get("data") or []:
-                        mid = str(m.get("id") or "")
-                        low = mid.lower()
-                        if mid and ("whisper" in low or "transcrib" in low):
-                            discovered.append(mid)
+                models_problem = await asyncio.to_thread(
+                    _voice_url_problem, models_url, keyed=bool(key)
+                )
+                if not models_problem:
+                    mr = await _bounded_voice_request(
+                        client, "GET", models_url, headers=headers, timeout=8.0
+                    )
+                    if mr.status_code == 200:
+                        for m in mr.json().get("data") or []:
+                            mid = str(m.get("id") or "")
+                            low = mid.lower()
+                            if mid and ("whisper" in low or "transcrib" in low):
+                                discovered.append(mid)
             except Exception:  # noqa: BLE001 — discovery is best-effort
                 pass
             ladder = [
@@ -384,7 +586,9 @@ async def transcribe_clip(
                 if with_times:
                     form["response_format"] = "verbose_json"
                 try:
-                    resp = await client.post(
+                    resp = await _bounded_voice_request(
+                        client,
+                        "POST",
                         url,
                         headers=headers,
                         data=form,

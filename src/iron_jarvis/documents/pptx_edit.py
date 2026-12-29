@@ -178,7 +178,12 @@ def _not_a_deck(name: str, original: bytes) -> "PptxEditError":
     (its own message names an in-memory file and a content type)."""
     try:
         with zipfile.ZipFile(io.BytesIO(original)) as z:
-            types = z.read("[Content_Types].xml")
+            info = z.getinfo("[Content_Types].xml")
+            if info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                with z.open(info, "r") as stream:
+                    types = stream.read(1024 * 1024)
+            else:
+                types = b""
     except Exception:  # noqa: BLE001 — then it is simply not a deck this opens
         types = b""
     what = (
@@ -233,9 +238,17 @@ def too_big(path: Path) -> "str | None":
 
 
 def _unpacked_words(name: str, infos: "list[zipfile.ZipInfo]") -> "str | None":
-    """Words refusing a deck whose parts unpack to more than
-    :data:`MAX_BYTES`, read from the zip's own list of sizes, before any
-    member is unpacked."""
+    """Words refusing a deck whose parts unpack to more than :data:`MAX_BYTES`,
+    exceed safe OOXML entry counts, or use unsupported compression methods
+    (LZMA/BZIP2) before any member is unpacked (C21-B10)."""
+    from .readers import _MAX_OOXML_MEMBERS
+
+    if len(infos) > _MAX_OOXML_MEMBERS:
+        return f"{name} contains too many archive entries ({len(infos)} > {_MAX_OOXML_MEMBERS})"
+    for info in infos:
+        ctype = getattr(info, "compress_type", zipfile.ZIP_DEFLATED)
+        if ctype not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            return f"{name} uses an unsupported archive compression method and cannot be edited here"
     total = sum(max(0, int(i.file_size)) for i in infos)
     if total <= MAX_BYTES:
         return None
@@ -702,11 +715,30 @@ def _hollow(deck: "bytes | Path") -> "io.BytesIO":
     read-back compares it there. So the deck is never unpacked whole. It
     fails closed: a member python-pptx needs as XML that was emptied does
     not open, and nothing is written."""
+    from .readers import _check_ooxml_zip_bounds
+
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(deck) if isinstance(deck, bytes) else deck) as z, \
             zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as hollow:
+        _check_ooxml_zip_bounds(z, "deck", max_bytes=MAX_BYTES, strict_integrity=False)
+        total_xml = 0
         for info in z.infolist():
-            hollow.writestr(info.filename, z.read(info) if _is_xml(info.filename) else b"")
+            if not _is_xml(info.filename):
+                hollow.writestr(info.filename, b"")
+                continue
+            buf = bytearray()
+            with z.open(info, "r") as stream:
+                while True:
+                    chunk = stream.read(_CHUNK)
+                    if not chunk:
+                        break
+                    total_xml += len(chunk)
+                    if total_xml > MAX_BYTES:
+                        raise PptxEditError(
+                            f"deck holds too much XML once unpacked (over {_size(MAX_BYTES)}): nothing was changed"
+                        )
+                    buf.extend(chunk)
+            hollow.writestr(info.filename, bytes(buf))
     out.seek(0)
     return out
 
@@ -734,8 +766,12 @@ def _write(src_name: str, original: bytes, infos: "list[zipfile.ZipInfo]",
            changed: "dict[str, bytes]", dst: Path, shown: "list[tuple[bytes, bytes | None]]") -> None:
     """Write *dst* from the original file's members, in their order, with
     only *changed* written anew; read it back before it takes *dst*'s place."""
+    import tempfile
+
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    os.close(fd)
+    tmp = Path(tmp_name)
     try:
         with zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(tmp, "w") as out:
             for info in infos:
@@ -823,7 +859,7 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
     Returns one plain line per operation. Raises :class:`PptxEditError`, with
     NOTHING written, when any operation cannot be applied or the written file
     would differ from the original anywhere an operation did not change."""
-    from .readers import _guard_office_encrypted
+    from .readers import _check_ooxml_zip_bounds, _guard_office_encrypted
 
     if not operations:
         raise PptxEditError("nothing to do — pass at least one operation")
@@ -849,14 +885,18 @@ def edit_pptx(src: Path, dst: Path, operations: "list[dict[str, Any]]") -> "list
     try:
         with zipfile.ZipFile(io.BytesIO(original)) as z:
             infos = z.infolist()
+            names = {i.filename for i in infos}
+            if len(names) != len(infos):
+                raise PptxEditError(f"{src.name} holds one of its pieces twice — nothing was changed")
+            unpacked = _unpacked_words(src.name, infos)
+            if unpacked:
+                raise PptxEditError(f"{unpacked} — nothing was changed")
+            try:
+                _check_ooxml_zip_bounds(z, src.name, max_bytes=MAX_BYTES, strict_integrity=False)
+            except ValueError as exc:
+                raise PptxEditError(f"{exc}: nothing was changed") from exc
     except zipfile.BadZipFile as exc:
         raise PptxEditError(f"{src.name} is not a PowerPoint deck this can open — nothing was changed") from exc
-    names = {i.filename for i in infos}
-    if len(names) != len(infos):
-        raise PptxEditError(f"{src.name} holds one of its pieces twice — nothing was changed")
-    unpacked = _unpacked_words(src.name, infos)
-    if unpacked:
-        raise PptxEditError(f"{unpacked} — nothing was changed")
     lines, changed, shown = _apply(src.name, original, names, operations)
     _write(src.name, original, infos, changed, dst, shown)
     return lines
