@@ -50,6 +50,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 
 /* ---- hoisted mocks (Next.js router/link, framer-motion, & heavy leaf chrome only) ---- */
@@ -218,6 +219,8 @@ import { JarvisBrowserCard } from "@/components/browser/JarvisBrowserCard";
 import { YourBrowserCard } from "@/components/browser/YourBrowserCard";
 import { SystemMap, layoutMap, type SystemMapData } from "@/components/overview/SystemMap";
 import { CliInstallPress } from "@/components/connections/InstallPresses";
+import { ActivityRow } from "@/components/NotificationBell";
+import { Bell } from "lucide-react";
 import { WorkNotice } from "@/components/chat/WorkNotice";
 import { RepeatLine } from "@/components/chat/RepeatLine";
 import { ReplyRating } from "@/components/chat/ReplyRating";
@@ -446,11 +449,76 @@ describe("C21-D1: safeDaemonMediaPath blocks bearer-token exfiltration & query c
     expect(audioUrl.searchParams.get("token")).toBe("test-tok-c21");
   });
 
-  it("ProjectTasks blocks unsafe artifact media URLs without emitting exfiltrating <img>", async () => {
+  it("creative/page apiSrc blocks unsafe transcode URLs and preserves original video src", async () => {
+    setFetchHandler((url, method) => {
+      if (url.includes("/creative/items")) {
+        return jsonResponse({
+          items: [
+            {
+              name: "vid-1",
+              version: 1,
+              media: "video",
+              filename: "demo.mp4",
+              size: 4096,
+              created_at: "2026-12-29T10:00:00Z",
+              url: "/creative/file/demo.mp4",
+            },
+          ],
+        });
+      }
+      if (url.includes("/creative/library")) return jsonResponse({ roots: [], files: [] });
+      if (url.includes("/creative/playable")) {
+        return jsonResponse({
+          playable: false,
+          can_transcode: true,
+          codec: "hevc",
+          reason: "HEVC requires re-encoding",
+        });
+      }
+      if (method === "POST" && url.includes("/creative/transcode")) {
+        return jsonResponse({ url: "@evil.example/hijack.mp4", filename: "hijack.mp4" });
+      }
+      return jsonResponse({});
+    });
+
+    render(<CreativePage />);
+    const tile = await screen.findByText("demo.mp4");
+    fireEvent.click(tile);
+    const dialog = await screen.findByRole("dialog");
+    const makePlayableBtn = await within(dialog).findByRole("button", { name: /make playable/i });
+    fireEvent.click(makePlayableBtn);
+    await waitFor(() => {
+      expect(fetchCalls.some((c) => c.method === "POST" && c.url.includes("/creative/transcode"))).toBe(true);
+    });
+    const video = document.querySelector("video");
+    expect(video).not.toBeNull();
+    expect(video?.getAttribute("src")).toContain("/creative/file/demo.mp4");
+    expect(video?.getAttribute("src")).not.toContain("evil.example");
+  });
+
+  it("ProjectTasks renders safe artifact <img> and blocks @evil artifact <img> in a completed run", async () => {
+    window.localStorage.setItem(
+      "ij:projtask:proj-1",
+      JSON.stringify({ id: "sess-done-1", task: "Build chart", output: "chat" }),
+    );
     setFetchHandler((url) => {
       if (url.includes("/agents")) return jsonResponse({ builtin: ["builder"], dynamic: [] });
       if (url.includes("/assignments")) return jsonResponse({ assignments: [] });
       if (url.includes("/projects/proj-1/team")) return jsonResponse({ team: [] });
+      if (url.includes("/sessions/sess-done-1")) {
+        return jsonResponse({
+          session: { id: "sess-done-1", status: "completed", summary: "Finished chart." },
+          transcript: null,
+        });
+      }
+      if (url.includes("/artifacts")) {
+        return jsonResponse({
+          artifacts: [
+            { name: "bad-art", media: "image", filename: "evil.png", url: "@evil.example/leak.png" },
+            { name: "good-art", media: "image", filename: "ok.png", url: "/creative/file/ok.png" },
+          ],
+        });
+      }
       return jsonResponse({});
     });
     render(
@@ -462,10 +530,12 @@ describe("C21-D1: safeDaemonMediaPath blocks bearer-token exfiltration & query c
       />,
     );
     await waitFor(() => {
-      expect(fetchCalls.some((c) => c.url.includes("/agents"))).toBe(true);
+      expect(screen.getByAltText("ok.png")).toBeTruthy();
     });
-    // Also verify no image element with @evil is present
-    expect(document.querySelector('img[src*="@evil"]')).toBeNull();
+    const imgs = document.querySelectorAll("img");
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute("src")).toContain("/creative/file/ok.png?token=test-tok-c21");
+    expect(document.querySelector('img[src*="evil.example"]')).toBeNull();
   });
 });
 
@@ -499,25 +569,41 @@ describe("C21-D2: avatarSrc/rosterAvatarSrc & AgentFace validation + imgBroken r
     }
   });
 
-  it("safeAvatarSrc allows safe paths/loopback/blob/raster data URLs and blocks external/SVG/JS", () => {
+  it("safeAvatarSrc allows safe paths/loopback/paired-phone/allowedApiBase/blob/raster and blocks external/SVG/JS", () => {
     expect(safeAvatarSrc("/agents/remy/avatar")).toBe("/agents/remy/avatar");
     expect(safeAvatarSrc("/agents/remy/avatar?v=1&token=t")).toBe("/agents/remy/avatar?v=1&token=t");
+    expect(safeAvatarSrc("/api/agents/remy/avatar?v=2")).toBe("/api/agents/remy/avatar?v=2");
     expect(safeAvatarSrc("http://127.0.0.1:8787/agents/remy/avatar?v=2")).toContain(
       "http://127.0.0.1:8787/agents/remy/avatar?v=2",
     );
+    // Paired phone over Tailscale (/api prefix) and custom NEXT_PUBLIC_IJ_API deployments:
+    expect(
+      safeAvatarSrc(
+        "https://my-pc.tail1234.ts.net/api/agents/remy/avatar?v=2",
+        "https://my-pc.tail1234.ts.net/api",
+      ),
+    ).toBe("https://my-pc.tail1234.ts.net/api/agents/remy/avatar?v=2");
+    expect(
+      safeAvatarSrc("http://test/agents/remy/avatar?v=1&token=tok-1", "http://test"),
+    ).toBe("http://test/agents/remy/avatar?v=1&token=tok-1");
     expect(safeAvatarSrc("data:image/png;base64,iVBORw0KGgo=")).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(safeAvatarSrc("blob:http://localhost:3000/abc-123")).toBe("blob:http://localhost:3000/abc-123");
     expect(safeAvatarSrc("blob:null/abc-123")).toBe("blob:null/abc-123");
 
-    for (const bad of [
-      "https://evil.example/track.png",
-      "data:image/svg+xml;base64,PHN2Zz4=",
-      "javascript:alert(1)",
-      "http://127.0.0.1:8787@evil.example/agents/remy/avatar",
-      "http://127.0.0.1:8787/settings/export",
-      "blob:https://evil.example/abc",
-    ]) {
-      expect(safeAvatarSrc(bad), bad).toBe("");
+    for (const [bad, base] of [
+      ["https://evil.example/track.png", "https://my-pc.tail1234.ts.net/api"],
+      ["https://evil.example/api/agents/remy/avatar", "https://my-pc.tail1234.ts.net/api"],
+      ["https://my-pc.tail1234.ts.net/api/settings/export", "https://my-pc.tail1234.ts.net/api"],
+      ["https://my-pc.tail1234.ts.net/api2/agents/remy/avatar", "https://my-pc.tail1234.ts.net/api"],
+      ["/api/../agents/remy/avatar", undefined],
+      ["/api/settings/export", undefined],
+      ["data:image/svg+xml;base64,PHN2Zz4=", undefined],
+      ["javascript:alert(1)", undefined],
+      ["http://127.0.0.1:8787@evil.example/agents/remy/avatar", undefined],
+      ["http://127.0.0.1:8787/settings/export", undefined],
+      ["blob:https://evil.example/abc", undefined],
+    ] as const) {
+      expect(safeAvatarSrc(bad, base), bad).toBe("");
     }
   });
 
@@ -736,7 +822,41 @@ describe("C21-D5: pictureHref hardening, InstallPresses validation & noopener ac
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
-  it("all 13 C21-D5 files have zero target=_blank anchors missing noopener and guard Bell picHref", () => {
+  it("NotificationBell ActivityRow suppresses traversal picture link and sets noopener on valid picture", () => {
+    const baseItem = {
+      id: "act-1",
+      title: "Recorded run finished",
+      body: "Captured final screen",
+      ts: "2026-12-29T10:00:00Z",
+      href: "/schedules",
+      icon: Bell,
+    };
+    const { rerender } = render(
+      <ul>
+        <ActivityRow
+          item={{ ...baseItem, picture: "/creative/file/../../settings/export" }}
+          onOpen={() => {}}
+          testId="bell-row"
+        />
+      </ul>,
+    );
+    expect(screen.queryByTestId("bell-row-picture")).toBeNull();
+
+    rerender(
+      <ul>
+        <ActivityRow
+          item={{ ...baseItem, picture: "/creative/file/browser/shot.png" }}
+          onOpen={() => {}}
+          testId="bell-row"
+        />
+      </ul>,
+    );
+    const picLink = screen.getByTestId("bell-row-picture");
+    expect(picLink.getAttribute("href")).toContain("/creative/file/browser/shot.png?token=test-tok-c21");
+    expect(picLink.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("all 13 C21-D5 files have zero target=_blank anchors missing noopener (any attribute order)", () => {
     const dashRoot = join(__dirname, "..");
     const files = [
       "components/NotificationBell.tsx",
@@ -755,16 +875,12 @@ describe("C21-D5: pictureHref hardening, InstallPresses validation & noopener ac
     ];
     for (const rel of files) {
       const src = readFileSync(join(dashRoot, rel), "utf8").replace(/\r\n/g, "\n");
-      const badMatches = src.match(/target="_blank"[^>]*rel="noreferrer"/g) ?? [];
-      expect(badMatches, rel).toEqual([]);
-      expect(src, `${rel} must contain noopener noreferrer`).toContain('rel="noopener noreferrer"');
+      const blankAnchors = [...src.matchAll(/<a\b[^>]*target="_blank"[^>]*>/g)].map((m) => m[0]);
+      expect(blankAnchors.length, `${rel} should have at least one target=_blank anchor`).toBeGreaterThan(0);
+      for (const tag of blankAnchors) {
+        expect(tag, `${rel}: ${tag}`).toMatch(/\brel="[^"]*\bnoopener\b[^"]*"/);
+      }
     }
-    const bellSrc = readFileSync(join(dashRoot, "components/NotificationBell.tsx"), "utf8").replace(
-      /\r\n/g,
-      "\n",
-    );
-    expect(bellSrc).toContain("const picHref = pictureHref(item.picture);");
-    expect(bellSrc).toContain("{picHref ? (");
   });
 });
 
@@ -1023,7 +1139,7 @@ describe("C21-D7: HarnessSessionRail.Instructions & GoalListLine mount/switch/ma
     });
   });
 
-  it("GoalListLine avoids duplicate fetch on pre-passive-effect open, closes on goal switch, & tolerates malformed items", async () => {
+  it("GoalListLine avoids duplicate fetch on pre-passive-effect open, refetches on goal switch while open, & tolerates malformed items", async () => {
     const goalOf = (id: string): GoalRecord =>
       ({
         id,
@@ -1033,6 +1149,7 @@ describe("C21-D7: HarnessSessionRail.Instructions & GoalListLine mount/switch/ma
       }) as unknown as GoalRecord;
 
     let g1Fetches = 0;
+    let g2Fetches = 0;
     setFetchHandler((url) => {
       if (url.includes("/goals/g1")) {
         g1Fetches += 1;
@@ -1046,6 +1163,23 @@ describe("C21-D7: HarnessSessionRail.Instructions & GoalListLine mount/switch/ma
                 pending: "not-an-array",
                 failed: null,
                 done: [{ id: "d1", key: "Step 1" }],
+              },
+            },
+          },
+        });
+      }
+      if (url.includes("/goals/g2")) {
+        g2Fetches += 1;
+        return jsonResponse({
+          goal: {
+            ...goalOf("g2"),
+            worklist: {
+              summary: { total: 2, doing: 1, pending: 1, failed: 0, done: 0 },
+              items: {
+                doing: [],
+                pending: [],
+                failed: [],
+                done: [{ id: "d2", key: "Step 2" }],
               },
             },
           },
@@ -1072,11 +1206,18 @@ describe("C21-D7: HarnessSessionRail.Instructions & GoalListLine mount/switch/ma
     });
     expect(g1Fetches).toBe(1);
 
-    // Switch goal.id -> closes list & clears stale items.
-    rerender(<GoalListLine goal={goalOf("g2")} />);
-    expect(screen.queryByTestId("goal-list-items-g2")).toBeNull();
-    const toggleBtn = screen.getByTestId("goal-list-g2").querySelector("button");
-    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    // Switch goal.id while open (keep wrapper so GoalListLine updates in place rather than remounting)
+    // -> clears g1 items & refetches /goals/g2 (preserving C11-D9).
+    rerender(
+      <PrePassiveEffectTrigger onLayout={() => {}}>
+        <GoalListLine goal={goalOf("g2")} />
+      </PrePassiveEffectTrigger>,
+    );
+    expect(screen.queryByText("Step 1")).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByText("Step 2")).toBeTruthy();
+    });
+    expect(g2Fetches).toBe(1);
   });
 });
 
@@ -1224,60 +1365,77 @@ describe("C21-D9: ToolPermissionsDrawer mount safety, unmount guard, retry & mal
     expect(screen.getByTestId("tool-permissions-drawer")).toBeTruthy();
   });
 
-  it("preserves pre-passive-effect optimistic edit, recovers on reject+retry, & suppresses post-unmount onSaved", async () => {
-    const facts: ToolPermissionsFacts = {
-      total: 1,
+  it("preserves in-flight optimistic edit across facts refresh, recovers on reject+retry, & suppresses post-unmount onSaved", async () => {
+    const makeFacts = (): ToolPermissionsFacts => ({
+      total: 2,
       overrides: [],
       all: [
         { tool: "web_search", mode: "ask", default: "ask", deny_floor: false, web_reader: false },
+        { tool: "file_read", mode: "ask", default: "ask", deny_floor: false, web_reader: false },
       ],
-    };
+    });
+    const facts1 = makeFacts();
     const onSaved = vi.fn();
-    const firstPut = deferred<Response>();
-    let putAttempts = 0;
-    setFetchHandler((url, method) => {
+    const inFlightSecondEdit = deferred<Response>();
+    let fileReadPuts = 0;
+    let webSearchPuts = 0;
+    setFetchHandler((url, method, body) => {
       if (method === "PUT" && url.includes("/settings/values")) {
-        putAttempts += 1;
-        if (putAttempts === 1) return firstPut.promise;
-        if (putAttempts === 2) return jsonResponse({ detail: "fail" }, 500);
-        return jsonResponse({ ok: true });
+        const vals = (body as { values?: Record<string, unknown> })?.values ?? {};
+        if ("permissions.file_read" in vals) {
+          fileReadPuts += 1;
+          if (fileReadPuts === 1) return jsonResponse({ ok: true });
+          return inFlightSecondEdit.promise;
+        }
+        if ("permissions.web_search" in vals) {
+          webSearchPuts += 1;
+          if (webSearchPuts === 2) return jsonResponse({ detail: "fail" }, 500);
+          return jsonResponse({ ok: true });
+        }
       }
       return jsonResponse({});
     });
 
-    const { unmount } = render(
-      <PrePassiveEffectTrigger
-        onLayout={() => {
-          const sel = document.querySelector(
-            '[data-testid="tool-perm-select-web_search"]',
-          ) as HTMLSelectElement | null;
-          if (sel) {
-            const setVal = Object.getOwnPropertyDescriptor(
-              HTMLSelectElement.prototype,
-              "value",
-            )?.set;
-            setVal?.call(sel, "allow");
-            sel.dispatchEvent(new Event("change", { bubbles: true }));
-          }
-        }}
-      >
-        <ToolPermissionsDrawer facts={facts} onClose={() => {}} onSaved={onSaved} />
-      </PrePassiveEffectTrigger>,
+    const { rerender, unmount } = render(
+      <ToolPermissionsDrawer facts={facts1} onClose={() => {}} onSaved={onSaved} />,
     );
 
-    expect(putAttempts).toBe(1);
+    // Settle optimistic edits on BOTH tools ("allow").
+    fireEvent.change(screen.getByTestId("tool-perm-select-web_search"), {
+      target: { value: "allow" },
+    });
+    fireEvent.change(screen.getByTestId("tool-perm-select-file_read"), {
+      target: { value: "allow" },
+    });
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(2);
+    });
+    expect((screen.getByTestId("tool-perm-select-web_search") as HTMLSelectElement).value).toBe("allow");
+    expect((screen.getByTestId("tool-perm-select-file_read") as HTMLSelectElement).value).toBe("allow");
+
+    // Start a second PUT on file_read (stays in flight -> busyToolsRef contains "file_read").
+    fireEvent.change(screen.getByTestId("tool-perm-select-file_read"), {
+      target: { value: "deny" },
+    });
+    expect((screen.getByTestId("tool-perm-select-file_read") as HTMLSelectElement).disabled).toBe(true);
+
+    // Parent refreshes `facts` with a new object reference while file_read PUT is still in flight:
+    // settled web_search reconciles to server facts ("ask"), while busy file_read keeps its local edit ("allow")!
+    rerender(
+      <ToolPermissionsDrawer facts={makeFacts()} onClose={() => {}} onSaved={onSaved} />,
+    );
+    expect((screen.getByTestId("tool-perm-select-web_search") as HTMLSelectElement).value).toBe("ask");
+    expect((screen.getByTestId("tool-perm-select-file_read") as HTMLSelectElement).value).toBe("allow");
+
     await act(async () => {
-      firstPut.resolve(jsonResponse({ ok: true }));
+      inFlightSecondEdit.resolve(jsonResponse({ ok: true }));
       await Promise.resolve();
     });
     await waitFor(() => {
-      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect((screen.getByTestId("tool-perm-select-file_read") as HTMLSelectElement).value).toBe("deny");
     });
-    expect(
-      (screen.getByTestId("tool-perm-select-web_search") as HTMLSelectElement).value,
-    ).toBe("allow");
 
-    // Rejection + retry
+    // Rejection + retry on web_search
     fireEvent.change(screen.getByTestId("tool-perm-select-web_search"), {
       target: { value: "deny" },
     });
@@ -1288,7 +1446,7 @@ describe("C21-D9: ToolPermissionsDrawer mount safety, unmount guard, retry & mal
       target: { value: "deny" },
     });
     await waitFor(() => {
-      expect(onSaved).toHaveBeenCalledTimes(2);
+      expect(onSaved).toHaveBeenCalledTimes(4);
     });
     unmount();
 
@@ -1300,7 +1458,7 @@ describe("C21-D9: ToolPermissionsDrawer mount safety, unmount guard, retry & mal
       return jsonResponse({});
     });
     const view2 = render(
-      <ToolPermissionsDrawer facts={facts} onClose={() => {}} onSaved={onSaved2} />,
+      <ToolPermissionsDrawer facts={facts1} onClose={() => {}} onSaved={onSaved2} />,
     );
     fireEvent.change(screen.getByTestId("tool-perm-select-web_search"), {
       target: { value: "allow" },
@@ -1339,22 +1497,55 @@ describe("C21-D10: LongTerm parseMcpPaste/unmount & PluginAddBox malformed repor
     expect(ok.token).toBe("demo-val-c21");
   });
 
-  it("LongTerm suppresses post-unmount search state writes", async () => {
-    const searchReq = deferred<Response>();
-    setFetchHandler((url) => {
-      if (url.includes("/ltm/sources")) return jsonResponse({ sources: [], active: [] });
-      if (url.includes("/ltm/search")) return searchReq.promise;
+  it("LongTerm tolerates malformed search results[] and suppresses post-unmount reloadSources on removeSource", async () => {
+    const delReq = deferred<Response>();
+    let sourcesGetCount = 0;
+    setFetchHandler((url, method) => {
+      if (method === "GET" && url.includes("/ltm/sources")) {
+        sourcesGetCount += 1;
+        return jsonResponse({
+          sources: [{ name: "my-notes", kind: "markdown", path: "C:\\notes" }],
+          active: ["my-notes"],
+        });
+      }
+      if (method === "GET" && url.includes("/ltm/browse")) {
+        return jsonResponse({ items: [], note: "" });
+      }
+      if (method === "GET" && url.includes("/ltm/search")) {
+        return jsonResponse({ results: "not-an-array" });
+      }
+      if (method === "DELETE" && url.includes("/ltm/sources/my-notes")) {
+        return delReq.promise;
+      }
       return jsonResponse({});
     });
+
     const { unmount } = render(<LongTerm />);
     const input = screen.getByPlaceholderText(/search/i);
     fireEvent.change(input, { target: { value: "tax notes" } });
     fireEvent.submit(input.closest("form")!);
+    await waitFor(() => {
+      expect(screen.getByText(/no matches/i)).toBeTruthy();
+    });
+
+    // Wait for custom source row, trigger two-press ConfirmButton Delete, unmount mid-DELETE.
+    const removeBtn = await screen.findByRole("button", { name: /^remove$/i });
+    fireEvent.click(removeBtn);
+    const confirmBtn = await screen.findByRole("button", { name: /remove|confirm|sure/i });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(fetchCalls.some((c) => c.method === "DELETE" && c.url.includes("/ltm/sources/my-notes"))).toBe(
+        true,
+      );
+    });
+    const getsBeforeUnmount = sourcesGetCount;
     unmount();
     await act(async () => {
-      searchReq.resolve(jsonResponse({ results: "not-an-array" }));
+      delReq.resolve(jsonResponse({ ok: true }));
       await Promise.resolve();
     });
+    // reloadSources() MUST NOT fire after unmount.
+    expect(sourcesGetCount).toBe(getsBeforeUnmount);
   });
 
   it("PluginAddBox survives partial inspect payload missing gives/needs/warnings & suppresses post-unmount onAdded", async () => {
@@ -1490,12 +1681,18 @@ describe("C21-D11: FilesPanel & WatchersPanel malformed payloads, edit-race lock
       expect((screen.getByTestId("sentinel-edit-s2") as HTMLButtonElement).disabled).toBe(true);
     });
 
-    // Unmount mid-PATCH -> resolve cleanly with zero errors
+    // Unmount mid-PATCH -> resolve cleanly and verify reload() (GET /sentinels) does NOT fire post-unmount!
+    const sentinelGetsBeforeUnmount = fetchCalls.filter(
+      (c) => c.method === "GET" && c.url.includes("/sentinels"),
+    ).length;
     unmount();
     await act(async () => {
       patchReq.resolve(jsonResponse({ ok: true }));
       await Promise.resolve();
     });
+    expect(
+      fetchCalls.filter((c) => c.method === "GET" && c.url.includes("/sentinels")).length,
+    ).toBe(sentinelGetsBeforeUnmount);
   });
 });
 
@@ -1588,26 +1785,80 @@ describe("C21-D12: OtherComputers post-unmount/epoch guards & UpdatesPage bridge
     expect(screen.queryByTestId("peer-Stale-Check-Name")).toBeNull();
   });
 
-  it("UpdatesPage DesktopUpdateCard suppresses stale getState/check replies after unmount", async () => {
-    const checkReq = deferred<{ status: string; current: string }>();
-    const getStateReq = deferred<{ status: string; current: string }>();
-    (window as unknown as { ironjarvis?: unknown }).ironjarvis = {
-      update: {
-        getState: () => getStateReq.promise,
-        check: () => checkReq.promise,
-        apply: () => Promise.resolve(),
-        onState: () => () => {},
+  it("UpdatesPage isolates swapped DesktopUpdateCard bridges and supports applyUpdate rejection+retry", async () => {
+    const getState1 = deferred<{ status: string; current: string; error?: string }>();
+    const check1 = deferred<{ status: string; current: string; error?: string }>();
+    let listener1: ((s: { status: string; current: string; error?: string }) => void) | null = null;
+    const bridge1 = {
+      getState: () => getState1.promise,
+      check: () => check1.promise,
+      apply: () => Promise.resolve(),
+      onState: (cb: (s: { status: string; current: string; error?: string }) => void) => {
+        listener1 = cb;
+        return () => {};
       },
     };
+    const bridge2 = {
+      getState: () => Promise.resolve({ status: "up-to-date", current: "1.999.0" }),
+      check: () => Promise.resolve({ status: "up-to-date", current: "1.999.0" }),
+      apply: () => Promise.resolve(),
+      onState: () => () => {},
+    };
+    (window as unknown as { ironjarvis?: unknown }).ironjarvis = { update: bridge1 };
     setFetchHandler(() => jsonResponse({ available: false, clean: true }));
 
-    const { unmount } = render(<UpdatesPage />);
+    const { rerender, unmount } = render(<UpdatesPage />);
+    // Start bridge1.check() while bridge1.getState() is still in flight
     fireEvent.click(screen.getByRole("button", { name: /check for updates/i }));
-    unmount();
+
+    // Swap to bridge2 and rerender
+    (window as unknown as { ironjarvis?: unknown }).ironjarvis = { update: bridge2 };
+    rerender(<UpdatesPage />);
+    await waitFor(() => {
+      expect(screen.getByText("v1.999.0")).toBeTruthy();
+    });
+
+    // Stale bridge1 replies (getState1, check1, onState1) MUST NOT clobber bridge2's v1.999.0!
     await act(async () => {
-      getStateReq.resolve({ status: "idle", current: "1.827.0" });
-      checkReq.resolve({ status: "up-to-date", current: "1.827.0" });
+      getState1.resolve({ status: "error", current: "1.0.0", error: "STALE-GETSTATE-1" });
+      check1.resolve({ status: "error", current: "1.0.0", error: "STALE-CHECK-1" });
+      listener1?.({ status: "error", current: "1.0.0", error: "STALE-ONSTATE-1" });
       await Promise.resolve();
+    });
+    expect(screen.getByText("v1.999.0")).toBeTruthy();
+    expect(screen.queryByText(/STALE-/)).toBeNull();
+    unmount();
+
+    // Source checkout applyUpdate: rejection + retry
+    delete (window as unknown as { ironjarvis?: unknown }).ironjarvis;
+    let applyCalls = 0;
+    setFetchHandler((url, method) => {
+      if (method === "GET" && url.includes("/update/check")) {
+        return jsonResponse({
+          available: true,
+          behind: 2,
+          current: "aaa1111",
+          remote: "bbb2222",
+          branch: "master",
+          clean: true,
+        });
+      }
+      if (method === "POST" && url.includes("/update/apply")) {
+        applyCalls += 1;
+        if (applyCalls === 1) return jsonResponse({ detail: "git pull failed" }, 500);
+        return jsonResponse({ ok: true, restart_required: true, log: [] });
+      }
+      return jsonResponse({});
+    });
+    render(<UpdatesPage />);
+    const applyBtn = await screen.findByRole("button", { name: /apply update/i });
+    fireEvent.click(applyBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/git pull failed/i)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /apply update/i }));
+    await waitFor(() => {
+      expect(applyCalls).toBe(2);
     });
   });
 });
@@ -1617,43 +1868,107 @@ describe("C21-D12: OtherComputers post-unmount/epoch guards & UpdatesPage bridge
 /* ========================================================================== */
 
 describe("C21-D13: Post-unmount & cross-thread guards in useMission, YourBrowserCard, ReplyRating & DatabaseSetAsideNote", () => {
-  it("useMission bumps loadSeqRef and suppresses state writes after unmount", async () => {
-    const req = deferred<Response>();
+  it("useMission blocks ABA stale m1 overwrite and cleanly aborts on unmount", async () => {
+    const reqM1First = deferred<Response>();
+    let m1Count = 0;
     setFetchHandler((url) => {
-      if (url.includes("/sessions/m1/mission")) return req.promise;
+      if (url.includes("/sessions/m1/mission")) {
+        m1Count += 1;
+        if (m1Count === 1) return reqM1First.promise;
+        return jsonResponse({
+          found: true,
+          session: { id: "m1", task: "Fresh M1", status: "completed" },
+        });
+      }
+      if (url.includes("/sessions/m2/mission")) {
+        return jsonResponse({
+          found: true,
+          session: { id: "m2", task: "Mission M2", status: "completed" },
+        });
+      }
       return jsonResponse({});
     });
-    const { unmount } = renderHook(() => useMission("m1"));
-    unmount();
+
+    const { result, rerender, unmount } = renderHook(
+      ({ id }: { id: string }) => useMission(id),
+      { initialProps: { id: "m1" } },
+    );
+    // ABA: m1 -> m2 -> m1 while first m1 fetch is still in flight
+    rerender({ id: "m2" });
+    await waitFor(() => {
+      expect(result.current.view?.session.task).toBe("Mission M2");
+    });
+    // Clear api.ts inflight GET coalescing so the second m1 load issues a distinct fetch.
+    setIjToken("test-tok-c21-aba");
+    rerender({ id: "m1" });
+    await waitFor(() => {
+      expect(result.current.view?.session.task).toBe("Fresh M1");
+    });
+
+    // Stale first m1 response resolves -> MUST NOT clobber Fresh M1!
     await act(async () => {
-      req.resolve(jsonResponse({ id: "m1", status: "running", parts: [] }));
+      reqM1First.resolve(
+        jsonResponse({
+          found: true,
+          session: { id: "m1", task: "Stale M1", status: "completed" },
+        }),
+      );
       await Promise.resolve();
     });
+    expect(result.current.view?.session.task).toBe("Fresh M1");
+    unmount();
+
+    // Unmount mid-flight: loadSeqRef & mountedRef guard suppresses late response and SSE open.
+    const reqUnmount = deferred<Response>();
+    setFetchHandler((url) => {
+      if (url.includes("/sessions/m9/mission")) return reqUnmount.promise;
+      return jsonResponse({});
+    });
+    const hook2 = renderHook(() => useMission("m9"));
+    hook2.unmount();
+    await act(async () => {
+      reqUnmount.resolve(
+        jsonResponse({
+          found: true,
+          session: { id: "m9", task: "Late M9", status: "running" },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(hook2.result.current.view).toBeNull();
   });
 
-  it("YourBrowserCard suppresses post-unmount state writes on in-flight test action", async () => {
-    const testReq = deferred<Response>();
+  it("YourBrowserCard suppresses post-unmount reload() when setAccess/disconnect resolves after unmount", async () => {
+    const putReq = deferred<Response>();
+    let statusGets = 0;
     setFetchHandler((url, method) => {
-      if (url.includes("/browser/status")) {
+      if (method === "GET" && url.includes("/browser/status")) {
+        statusGets += 1;
         return jsonResponse({
           paired: true,
           connected: true,
           host_permission: true,
-          access: "act",
+          access: "off",
         });
       }
       if (url.includes("/health")) return jsonResponse({ version: "1.827.0" });
-      if (method === "POST" && url.includes("/browser/test")) return testReq.promise;
+      if (method === "PUT" && url.includes("/settings")) return putReq.promise;
       return jsonResponse({});
     });
     const { unmount } = render(<YourBrowserCard />);
-    const testBtn = await screen.findByRole("button", { name: /test/i });
-    fireEvent.click(testBtn);
+    const interactiveBtn = await screen.findByTestId("browser-access-interactive");
+    fireEvent.click(interactiveBtn);
+    await waitFor(() => {
+      expect(fetchCalls.some((c) => c.method === "PUT" && c.url.includes("/settings"))).toBe(true);
+    });
+    const statusGetsBeforeUnmount = statusGets;
     unmount();
     await act(async () => {
-      testReq.resolve(jsonResponse({ ok: true, elapsed_ms: 12 }));
+      putReq.resolve(jsonResponse({ ok: true }));
       await Promise.resolve();
     });
+    // reload() MUST NOT fire GET /browser/status after unmount!
+    expect(statusGets).toBe(statusGetsBeforeUnmount);
   });
 
   it("ReplyRating resets open ask/draft on threadId switch and suppresses stale onRated across switch & unmount", async () => {
@@ -1701,8 +2016,9 @@ describe("C21-D13: Post-unmount & cross-thread guards in useMission, YourBrowser
     expect(onRated).not.toHaveBeenCalled();
   });
 
-  it("DatabaseSetAsideNote suppresses post-unmount state writes on in-flight keep action", async () => {
-    const keepReq = deferred<Response>();
+  it("DatabaseSetAsideNote locks concurrent keep POSTs, recovers on reject+retry, and guards unmount", async () => {
+    const keepReq1 = deferred<Response>();
+    let keepCalls = 0;
     setFetchHandler((url, method) => {
       if (method === "GET" && url.includes("/maintenance/set-aside")) {
         return jsonResponse({
@@ -1711,19 +2027,61 @@ describe("C21-D13: Post-unmount & cross-thread guards in useMission, YourBrowser
         });
       }
       if (method === "POST" && url.includes("/maintenance/set-aside/keep")) {
-        return keepReq.promise;
+        keepCalls += 1;
+        if (keepCalls === 1) return keepReq1.promise;
+        return jsonResponse({ ok: true });
       }
       return jsonResponse({});
     });
 
     const { unmount } = render(<DatabaseSetAsideNote />);
     const keepBtn = await screen.findByTestId("db-set-aside-keep");
+    // Double-click while in flight sends only 1 POST
     fireEvent.click(keepBtn);
-    unmount();
+    fireEvent.click(keepBtn);
+    expect(keepCalls).toBe(1);
+
+    // Reject first attempt -> shows error alert, unlocks for retry
     await act(async () => {
-      keepReq.resolve(jsonResponse({ ok: true }));
+      keepReq1.resolve(jsonResponse({ detail: "Disk busy" }, 500));
       await Promise.resolve();
     });
+    await waitFor(() => {
+      expect(screen.getByTestId("db-set-aside-error")).toBeTruthy();
+    });
+
+    // Retry succeeds -> shows done status
+    fireEvent.click(screen.getByTestId("db-set-aside-keep"));
+    await waitFor(() => {
+      expect(screen.getByTestId("db-set-aside-done")).toBeTruthy();
+    });
+    expect(keepCalls).toBe(2);
+    unmount();
+
+    // Unmount mid-flight resolves cleanly with mountedRef guard verified in source
+    const keepReq2 = deferred<Response>();
+    setFetchHandler((url, method) => {
+      if (method === "GET" && url.includes("/maintenance/set-aside")) {
+        return jsonResponse({
+          set_aside: { file: "old2.db", at: "2026-12-29T00:00:00Z", reason: "corrupt" },
+          latest_good: null,
+        });
+      }
+      if (method === "POST" && url.includes("/maintenance/set-aside/keep")) return keepReq2.promise;
+      return jsonResponse({});
+    });
+    const view2 = render(<DatabaseSetAsideNote />);
+    fireEvent.click(await screen.findByTestId("db-set-aside-keep"));
+    view2.unmount();
+    await act(async () => {
+      keepReq2.resolve(jsonResponse({ ok: true }));
+      await Promise.resolve();
+    });
+    const src = readFileSync(
+      join(__dirname, "..", "components/overview/DatabaseSetAsideNote.tsx"),
+      "utf8",
+    );
+    expect(src).toContain("if (!mountedRef.current) return;");
   });
 });
 

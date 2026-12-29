@@ -1,8 +1,28 @@
 "use client";
 import { useFaceStyle } from "@/components/agents/FaceStyles";
+import * as apiModule from "@/lib/api";
 import { safeAvatarSrc } from "@/lib/safeExternalUrl";
 
 import { type ReactElement, useEffect, useRef, useState } from "react";
+
+function currentApiBase(): string {
+  try {
+    const base = (apiModule as { API_BASE?: unknown }).API_BASE;
+    if (typeof base === "string" && base) return base;
+  } catch {
+    /* mocked @/lib/api without API_BASE export */
+  }
+  try {
+    const fn = (apiModule as { apiBase?: unknown }).apiBase;
+    if (typeof fn === "function") {
+      const base = fn();
+      if (typeof base === "string" && base) return base;
+    }
+  } catch {
+    /* mocked @/lib/api without apiBase export */
+  }
+  return "";
+}
 
 /**
  * AgentFace — a deterministic identity for every agent (v1.171.0).
@@ -390,7 +410,7 @@ export default function AgentFace({
   const reduced = useReducedMotion();
   const [imgBroken, setImgBroken] = useState(false);
   const seed = faceIdentity(name);
-  const safeUrl = safeAvatarSrc(avatarUrl);
+  const safeUrl = safeAvatarSrc(avatarUrl, currentApiBase());
   const prevAvatarRef = useRef(safeUrl);
   useEffect(() => {
     if (prevAvatarRef.current === safeUrl) return;

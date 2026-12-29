@@ -237,15 +237,20 @@ export function safeRasterDataUrl(raw: unknown): string {
   return RASTER_DATA_URL_RE.test(trimmed) ? trimmed : "";
 }
 
+function stripOptionalApiPrefix(pathname: string): string {
+  return pathname.startsWith("/api/") ? pathname.slice(4) : pathname;
+}
+
 /**
  * Validate an `<img src>` handed to `AgentFace`. Allows only:
- * - safe relative `/agents/<slug>/avatar` (with optional query string),
- * - loopback `http(s)://(127.0.0.1|localhost|[::1])/agents/<slug>/avatar`,
+ * - safe relative `/agents/<slug>/avatar` or `/api/agents/<slug>/avatar` (with optional query),
+ * - `http(s):` URLs on loopback, `window.location.origin`, or the validated
+ *   `allowedApiBase` origin+prefix whose remaining path passes `safeDaemonAvatarPath`,
  * - local `blob:` URLs (loopback, own origin, or opaque `null`),
  * - base64 raster `data:image/(png|jpeg|jpg|webp|gif);base64,...`.
- * Rejects SVG data URLs, external hosts, userinfo injection, and `javascript:`.
+ * Rejects SVG data URLs, external hosts, userinfo injection, hashes, and `javascript:`.
  */
-export function safeAvatarSrc(raw: unknown): string {
+export function safeAvatarSrc(raw: unknown, allowedApiBase?: string): string {
   if (typeof raw !== "string") return "";
   if (CONTROL_CHARS_RE.test(raw)) return "";
   const trimmed = raw.trim();
@@ -278,10 +283,16 @@ export function safeAvatarSrc(raw: unknown): string {
     if (trimmed.startsWith("//") || trimmed.includes("\\") || trimmed.includes("#")) return "";
     const qIdx = trimmed.indexOf("?");
     const pathPart = qIdx === -1 ? trimmed : trimmed.slice(0, qIdx);
-    if (!safeDaemonAvatarPath(pathPart)) return "";
+    if (!safeDaemonAvatarPath(stripOptionalApiPrefix(pathPart))) return "";
     try {
       const parsed = new URL(trimmed, "http://local");
-      if (parsed.origin !== "http://local" || parsed.hash) return "";
+      if (
+        parsed.origin !== "http://local" ||
+        parsed.hash ||
+        !safeDaemonAvatarPath(stripOptionalApiPrefix(parsed.pathname))
+      ) {
+        return "";
+      }
     } catch {
       return "";
     }
@@ -292,10 +303,33 @@ export function safeAvatarSrc(raw: unknown): string {
     if (!safeExt) return "";
     try {
       const parsed = new URL(safeExt);
-      if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return "";
       if (parsed.hash) return "";
-      if (!safeDaemonAvatarPath(parsed.pathname)) return "";
-      return safeExt;
+      if (allowedApiBase) {
+        const safeBase = safeExternalUrl(allowedApiBase);
+        if (safeBase) {
+          const baseUrl = new URL(safeBase);
+          const basePath = baseUrl.pathname.replace(/\/+$/, "");
+          if (parsed.origin === baseUrl.origin) {
+            const remaining =
+              basePath === ""
+                ? parsed.pathname
+                : parsed.pathname.startsWith(`${basePath}/`)
+                  ? parsed.pathname.slice(basePath.length)
+                  : "";
+            if (remaining && safeDaemonAvatarPath(remaining)) {
+              return safeExt;
+            }
+          }
+        }
+      }
+      const ownOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      const isOwnOrLoopback =
+        LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ||
+        (Boolean(ownOrigin) && ownOrigin !== "null" && parsed.origin === ownOrigin);
+      if (isOwnOrLoopback && safeDaemonAvatarPath(stripOptionalApiPrefix(parsed.pathname))) {
+        return safeExt;
+      }
+      return "";
     } catch {
       return "";
     }

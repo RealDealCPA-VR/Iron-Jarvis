@@ -59,7 +59,6 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
   useEffect(() => {
     if (prevGoalIdRef.current === goal.id) return;
     prevGoalIdRef.current = goal.id;
-    setOpen(false);
     setItems(null);
     setFailed(false);
     loadedFor.current = null;
