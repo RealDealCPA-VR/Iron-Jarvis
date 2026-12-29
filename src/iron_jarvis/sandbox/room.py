@@ -1336,10 +1336,7 @@ class Room:
             mark_sealed(self.worktree)
             self._clone()
             for _vol, dep in self.deps:
-                try:  # the mount point, made by the user (never by the engine as root)
-                    (Path(self.worktree) / dep).mkdir(parents=True, exist_ok=True)
-                except OSError:
-                    pass
+                _make_dep_mount(self.worktree, dep)
             _call([*eng.cmd, "rm", "-f", self.name], REMOVE_TIMEOUT_S)
             argv = room_argv(eng.cmd, name=self.name, image=self.image, workspace=self.worktree,
                              git_dir=str(self.git_copy), git_link=str(Path(self.worktree) / ".git"),
@@ -1668,10 +1665,73 @@ def _thread_of(session_id: Any) -> str:
     return build_session_of(session_id)
 
 
-def sealed_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
+#: Why a command refuses when whether its session runs in a sealed room cannot be read (C17-A1).
+UNREAD = "whether this session runs in a sealed room could not be read"
+
+
+def _make_dep_mount(worktree: str, dep: str) -> None:
+    """Create the empty dependency mount folder ``dep`` inside ``worktree`` one
+    component at a time and NEVER through a symlink or Windows NTFS junction
+    (C17-A7, parity with ``room_bwrap._make_place``). Raises :class:`RoomRefused`
+    if any segment is traversal, a link, a junction, or a non-directory file."""
+    parts = [p for p in str(dep or "").replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise RoomRefused(f"its copy of the folder has an unsafe dependency path ({dep})")
+    refused = RoomRefused(
+        f"its copy of the folder has a link or a file where a dependency folder goes ({'/'.join(parts)})"
+    )
+    nofollow, directory = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_DIRECTORY", 0)
+    if nofollow and directory and os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd:
+        flags = os.O_RDONLY | directory | nofollow
+        try:
+            fd = os.open(str(worktree), flags)
+        except OSError:
+            raise RoomRefused("its copy of the folder could not be opened") from None
+        try:
+            for part in parts:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    return
+                try:
+                    nxt = os.open(part, flags, dir_fd=fd)
+                except OSError:
+                    raise refused from None
+                os.close(fd)
+                fd = nxt
+        finally:
+            os.close(fd)
+        return
+    from ..harness.main_env import _real_dir
+
+    cur = Path(str(worktree))
+    is_junc = getattr(os.path, "isjunction", None)
+    for part in parts:
+        cur = cur / part
+        if os.path.lexists(cur):
+            if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
+                raise refused
+        else:
+            try:
+                os.mkdir(cur)  # one part at a time, never parents=True
+            except FileExistsError:
+                pass
+            except OSError:
+                return
+            if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
+                raise refused
+
+
+def sealed_spec(
+    session_id: Any, engine: Any = None, *, fail_closed: bool = False
+) -> "dict[str, Any] | None":
     """The spec of the sealed session a call of ``session_id`` belongs to, or
     None. From memory; after a restart from the session's stored setup (one
-    read, then remembered). BLOCKING when it reads; never raises."""
+    read, then remembered). BLOCKING when it reads; raises :class:`RoomRefused`
+    when ``fail_closed=True`` and the session's stored setup cannot be read
+    (C17-A1)."""
     thread = _thread_of(session_id)
     if not thread:
         return None
@@ -1687,6 +1747,8 @@ def sealed_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
         spec = spec_of_setup(S._setup(row)) if row is not None else None
     except Exception:  # noqa: BLE001 — unread is not remembered
         log.warning("whether session %s is sealed could not be read", thread, exc_info=True)
+        if fail_closed:
+            raise RoomRefused(UNREAD) from None
         return None
     with _LOCK:
         if len(_SEALED) >= _MAX_REMEMBERED:
@@ -1696,6 +1758,18 @@ def sealed_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
                 _SEALED.pop(key, None)
         _SEALED.setdefault(thread, spec)
         return _SEALED[thread]
+
+
+_REAL_SEALED_SPEC = sealed_spec
+
+
+def sealed_spec_or_refuse(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
+    """Read whether ``session_id`` runs in a sealed room, failing closed with
+    :class:`RoomRefused` on DB read errors while remaining compatible with
+    2-arg stubs monkeypatched onto :func:`sealed_spec` (C17-A1)."""
+    if sealed_spec is _REAL_SEALED_SPEC:
+        return sealed_spec(session_id, engine, fail_closed=True)
+    return sealed_spec(session_id, engine)
 
 
 def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = None) -> Room:

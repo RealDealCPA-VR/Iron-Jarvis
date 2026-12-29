@@ -189,7 +189,15 @@ async def _confinement_refusal(ctx: ToolContext) -> ToolResult | None:
     from ..sandbox import room as R
     from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
 
-    spec = await asyncio.to_thread(R.sealed_spec, raw_sid, engine)
+    try:
+        spec = await asyncio.to_thread(R.sealed_spec_or_refuse, raw_sid, engine)
+    except R.RoomRefused as exc:
+        return ToolResult(
+            ok=False,
+            output="",
+            data={"confinement": CONFINEMENT_ROOM_REFUSED},
+            error=f"Nothing was run: {exc}.",
+        )
     if spec is not None:
         return ToolResult(
             ok=False,

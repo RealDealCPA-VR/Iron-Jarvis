@@ -280,7 +280,17 @@ async def check_host_tool_confinement(
         from ..sandbox import room as R
         from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
 
-        spec = await asyncio.to_thread(R.sealed_spec, sid, getattr(ctx, "engine", None))
+        try:
+            spec = await asyncio.to_thread(
+                R.sealed_spec_or_refuse, sid, getattr(ctx, "engine", None)
+            )
+        except R.RoomRefused as exc:
+            return ToolResult(
+                ok=False,
+                output="",
+                data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                error=f"Nothing was run: {exc}.",
+            )
         if spec is not None:
             return ToolResult(
                 ok=False,
@@ -1020,8 +1030,19 @@ class RunCodeTool(Tool):
         if build_now:
             from ..sandbox import fence as _fence
             from ..sandbox import room as R
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
 
-            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            try:
+                spec = await asyncio.to_thread(
+                    R.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+                )
+            except R.RoomRefused as exc:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                    error=f"Nothing was run: {exc}.",
+                )
             if spec is not None:
                 return await self._run_in_sealed_room(
                     lang, code, ws, keep, raw_name, timeout, purpose, ctx, spec
@@ -1099,9 +1120,17 @@ class RunCodeTool(Tool):
 
             pc_token = _room.pc_command_begin(ctx.session_id, _stop_for_room)
             if pc_token is None:
-                spec_late = await asyncio.to_thread(
-                    _room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None)
-                )
+                try:
+                    spec_late = await asyncio.to_thread(
+                        _room.sealed_spec_or_refuse, ctx.session_id, getattr(ctx, "engine", None)
+                    )
+                except _room.RoomRefused as exc:
+                    return ToolResult(
+                        ok=False,
+                        output="",
+                        data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                        error=f"Nothing was run: {exc}.",
+                    )
                 if spec_late is not None:
                     return await self._run_in_sealed_room(
                         lang, code, ws, keep, raw_name, timeout, purpose, ctx, spec_late

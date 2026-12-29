@@ -560,20 +560,106 @@ def _revert_interrupted(
     return ToolResult(ok=True, output=words)
 
 
+#: Standard POSIX top-level system directories that are OS symlinks on macOS.
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symbolic link or Windows NTFS directory junction."""
+    import os
+
+    is_junc = getattr(os.path, "isjunction", None)
+    try:
+        if os.path.islink(path):
+            return True
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _raw_path_has_link(workspace: str | Path, raw_path: str) -> str | None:
+    """Inspect *raw_path* lexically BEFORE ``safe_path`` / ``resolve()`` so
+    dangling symlinks, file symlinks, or Windows NTFS junctions are refused
+    before any rename, delete, or restore writes through them (C17-A9)."""
+    import os
+
+    from .base import _network_spelling
+
+    text = str(raw_path or "").strip()
+    if not text:
+        return "empty path"
+    if _network_spelling(text):
+        return "network or device path is not allowed"
+    p = Path(text)
+    if p.is_absolute():
+        parts = p.parts
+        if not parts:
+            return None
+        cur = Path(parts[0])
+        for part in parts[1:]:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cur = cur.parent
+                continue
+            cur = cur / part
+            if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+                continue
+            if _is_link_or_junction(cur):
+                return f"{cur.name} is or traverses a symbolic link or junction"
+        return None
+    cur = Path(workspace)
+    for part in p.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _is_link_or_junction(cur):
+            return f"{cur.name} is or traverses a symbolic link or junction"
+    return None
+
+
 def move_to_trash(home: str | Path, target: Path, rel: str) -> Path:
     """MOVE a created file into ``<home>/trash/<stamp>/undo/<rel>`` instead of
     deleting it (the v1.256.0 rule: the move IS the recoverability). Used when
     Undo cannot PROVE the file is still the one the tool made. Raises
     ``OSError`` when it cannot be moved (the caller then removes nothing)."""
     import os
+    import re
     import shutil
     from datetime import datetime, timezone
 
+    from ..core import pathcase
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".", "..")]
-    dest = Path(home) / "trash" / stamp / "undo" / Path(*(parts or [target.name]))
+    raw_parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".", "..")]
+    parts: list[str] = []
+    for p in raw_parts:
+        # C17-A9: Strip Windows drive segments ("D:", "C:") and colons so
+        # Path(home) / "trash" / ... / Path("D:", ...) never discards the
+        # <home>/trash prefix and escapes onto another drive.
+        if re.fullmatch(r"[A-Za-z]:", p):
+            parts.append(p[0])
+            continue
+        clean_p = p.replace(":", "_")
+        if clean_p and clean_p not in (".", ".."):
+            parts.append(clean_p)
+    trash_root = Path(home) / "trash"
+    dest = trash_root / stamp / "undo" / Path(*(parts or [target.name]))
+    trash_root_res = trash_root.resolve()
+    dest_res = dest.resolve()
+    if dest_res == trash_root_res or not pathcase.within(dest_res, trash_root_res):
+        safe_name = Path(target.name).name.replace(":", "_") or "file"
+        dest = trash_root / stamp / "undo" / safe_name
+        dest_res = dest.resolve()
+        if dest_res == trash_root_res or not pathcase.within(dest_res, trash_root_res):
+            raise OSError(f"trash destination escaped trash root: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
+    if os.path.lexists(dest):
         dest = dest.with_name(f"{dest.name}.{os.getpid()}-{new_id('t')[-6:]}")
     shutil.move(str(target), str(dest))
     return dest
@@ -621,6 +707,9 @@ async def revert_workspace_file(
             made = meta.get("sha256") if isinstance(meta.get("sha256"), dict) else {}
             targets: list[tuple[str, Path]] = []
             for p in paths:
+                link_err = _raw_path_has_link(ctx.workspace, str(p))
+                if link_err:
+                    return ToolResult(ok=False, error=f"undo: unsafe path: {link_err}")
                 try:
                     targets.append((str(p), safe_path(ctx.workspace, str(p))))
                 except Exception as exc:  # path escaped the workspace
@@ -657,6 +746,9 @@ async def revert_workspace_file(
 
         if not rel:
             return ToolResult(ok=False, error="undo: no target path recorded")
+        link_err = _raw_path_has_link(ctx.workspace, str(rel))
+        if link_err:
+            return ToolResult(ok=False, error=f"undo: unsafe path: {link_err}")
         try:
             target = safe_path(ctx.workspace, rel)
         except Exception as exc:  # path escaped the workspace — never write outside it
@@ -669,9 +761,14 @@ async def revert_workspace_file(
             # be checked instead is that the two ends still look like a rename —
             # the file is where we left it, and putting it back would not clobber
             # something that has since taken the old name.
+            import os
+
             origin = meta.get("rename_from")
             if not origin:
                 return ToolResult(ok=False, error="undo: no original path recorded")
+            origin_link_err = _raw_path_has_link(ctx.workspace, str(origin))
+            if origin_link_err:
+                return ToolResult(ok=False, error=f"undo: unsafe path: {origin_link_err}")
             try:
                 back = safe_path(ctx.workspace, str(origin))
             except Exception as exc:  # noqa: BLE001 — never write outside the workspace
@@ -681,7 +778,7 @@ async def revert_workspace_file(
                     ok=False,
                     error=f"undo: {rel} is no longer there (renamed or removed since)",
                 )
-            if back.exists():
+            if os.path.lexists(back):
                 return ToolResult(
                     ok=False,
                     error=(

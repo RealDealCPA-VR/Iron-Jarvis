@@ -400,10 +400,27 @@ def register(
     @app.post("/agents/remote/{name}/test")
     async def test_remote_agent(name: str) -> dict[str, Any]:
         reg = _remote_reg()
-        rec = reg.get(name)
+        rec = await asyncio.to_thread(reg.get, name)
         if rec is None:
             raise HTTPException(status_code=404, detail="no such remote agent")
-        return await reg.test(rec, d.platform.secrets.get)
+        # C17-A15: Offload vault secret lookup off the event loop before reg.test().
+        prefetched: dict[str, tuple[bool, Any]] = {}
+        if rec.secret_name:
+            try:
+                val = await asyncio.to_thread(d.platform.secrets.get, rec.secret_name)
+                prefetched[rec.secret_name] = (True, val)
+            except Exception as exc:  # noqa: BLE001
+                prefetched[rec.secret_name] = (False, exc)
+
+        def _secret_lookup(key: str) -> str | None:
+            if key in prefetched:
+                ok, payload = prefetched[key]
+                if ok:
+                    return payload
+                raise payload
+            return d.platform.secrets.get(key)
+
+        return await reg.test(rec, _secret_lookup)
 
 
     if register_run is not None:
