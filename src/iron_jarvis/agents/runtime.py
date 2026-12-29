@@ -5330,7 +5330,7 @@ class AgentRuntime:
             if id(tc) in self._lo_once.get(session.id, ()):
                 return ""
             return perm
-        if mode is not PermissionMode.DENY and asks_each_use(tool):
+        if mode is not PermissionMode.DENY and (asks_each_use(tool) or self._is_locked_mcp_resource_call(tc)):
             # A HELD-BACK APP TOOL (third fix plan, PG1/K1) pauses in every
             # posture, whatever the run was handed at its start (the names
             # chat armed), whatever an agent's definition allows, and past
@@ -5340,9 +5340,9 @@ class AgentRuntime:
             # the user's own answer to a card that showed THIS tool, in this
             # run, skips the pause. A priced call of it pauses every time.
             # The registry's gate holds the same line (``card_allow``).
-            # Owner decision 8 (v1.529.0): a LOCKED app's tool is held the
-            # same way, read from the lock (never from "kept on your own
-            # models"), and it asks before EACH use: no "for this run"
+            # Owner decision 8 (v1.529.0) + C15-A14: a LOCKED app's tool (or
+            # mcp_read_resource / mcp_list_resources targeting a locked server)
+            # is held the same way and asks before EACH use: no "for this run"
             # answer skips its pause.
             if getattr(tool, "locked", False):
                 # A call that could not run here at all (an app kept on the
@@ -5357,6 +5357,10 @@ class AgentRuntime:
             if spend is not None and spend.ask:
                 return perm
             if getattr(tool, "locked", False):
+                return perm
+            if self._is_locked_mcp_resource_call(tc):
+                if id(tc) in self._lo_once.get(session.id, ()):
+                    return ""
                 return perm
             return "" if tc.name in self._held_grants.get(session.id, ()) else perm
         if mode is not PermissionMode.DENY and runs_unasked(tool):
@@ -5427,6 +5431,35 @@ class AgentRuntime:
         for this run" counts once (owner decision 8, v1.529.0)."""
         return bool(getattr(self.p.registry.get(name), "locked", False))
 
+    @staticmethod
+    def _mcp_resource_server(tc) -> str:
+        """Server name for ``mcp_read_resource`` / ``mcp_list_resources``, else ''."""
+        if getattr(tc, "name", "") not in ("mcp_read_resource", "mcp_list_resources"):
+            return ""
+        args = getattr(tc, "arguments", None)
+        if not isinstance(args, dict):
+            return ""
+        return str(args.get("server") or "").strip()
+
+    def _is_locked_mcp_resource_call(self, tc) -> bool:
+        """C15-A14: True when ``tc`` is ``mcp_read_resource`` /
+        ``mcp_list_resources`` targeting a locked MCP server."""
+        srv = self._mcp_resource_server(tc)
+        if not srv:
+            return False
+        servers = getattr(getattr(self.p, "config", None), "mcp_servers", None) or ()
+        return any(
+            isinstance(r, dict)
+            and str(r.get("name") or "").strip() == srv
+            and bool(r.get("locked"))
+            for r in servers
+        )
+
+    def _locked_call(self, tc) -> bool:
+        """True when ``tc`` is a LOCKED app's tool or a locked-server MCP
+        resource call (both ask before each use and never grant conversation-wide)."""
+        return self._locked(tc.name) or self._is_locked_mcp_resource_call(tc)
+
     def _held_card_allow(self, session: Session, tc) -> frozenset[str]:
         """The gate's ``card_allow`` for a held-back tool's call (PG1): the
         names the user allowed for this run on a card that showed them, plus
@@ -5434,17 +5467,14 @@ class AgentRuntime:
         here: one answer runs one call). C15-A14: for ``mcp_read_resource`` /
         ``mcp_list_resources`` also emits server-scoped ``<tool>:<server>``."""
         # A LOCKED app's tool: only this call's own "once" (owner decision 8).
-        names = set() if self._locked(tc.name) else set(self._held_grants.get(session.id, ()))
+        names = set() if self._locked_call(tc) else set(self._held_grants.get(session.id, ()))
         once = self._held_once.get(session.id)
         if once is not None and id(tc) in once:
             once.discard(id(tc))
             names.add(tc.name)
-            if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
-                getattr(tc, "arguments", None), dict
-            ):
-                srv = str(tc.arguments.get("server") or "").strip()
-                if srv:
-                    names.add(f"{tc.name}:{srv}")
+            srv = self._mcp_resource_server(tc)
+            if srv:
+                names.add(f"{tc.name}:{srv}")
         return frozenset(names)
 
     def _note_auto_changes(self, session: Session, calls) -> None:
@@ -5595,7 +5625,12 @@ class AgentRuntime:
                     continue
                 if verdict.kind == _auto.ASK and verdict.rule:
                     kept[id(c)] = verdict.rule
-                elif verdict.kind == _auto.JUDGE and posture == _auto.AUTO and not self._held_back(c.name):
+                elif (
+                    verdict.kind == _auto.JUDGE
+                    and posture == _auto.AUTO
+                    and not self._held_back(c.name)
+                    and not self._is_locked_mcp_resource_call(c)
+                ):
                     to_judge.append(c)
             if not to_judge:
                 return
@@ -5888,10 +5923,11 @@ class AgentRuntime:
             _cost_kw["once_only"] = True
             if getattr(spend, "reason", ""):
                 _cost_kw["once_reason"] = spend.reason
-        # Owner decision 8 (v1.529.0): a LOCKED app's tool asks before each
-        # use — "Allow once" and Deny only, on the registry entry too (a
-        # sibling's wider answer never wakes it).
-        _lock_ask = any(self._locked(c.name) for c in calls)
+        # Owner decision 8 (v1.529.0) + C15-A14: a LOCKED app's tool (including
+        # mcp_read_resource / mcp_list_resources targeting a locked server) asks
+        # before each use — "Allow once" and Deny only, on the registry entry too
+        # (a sibling's wider answer never wakes it).
+        _lock_ask = any(self._locked_call(c) for c in calls)
         if _lock_ask:
             _cost_kw["once_only"] = True
         if _lo_ask:
@@ -6184,16 +6220,14 @@ class AgentRuntime:
             if _lo_ask:
                 self._lo_once.setdefault(session.id, set()).update(id(c) for c in calls)
             # C15-A14: Record server-scoped consent for mcp_read_resource /
-            # mcp_list_resources when approved on a card.
+            # mcp_list_resources when approved on a card. Locked servers ONLY
+            # receive per-call once consent (never _held_grants).
             for _c in calls:
-                if _c.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
-                    getattr(_c, "arguments", None), dict
-                ):
-                    _srv = str(_c.arguments.get("server") or "").strip()
-                    if _srv:
-                        self._lo_once.setdefault(session.id, set()).add(id(_c))
-                        if decision == "conversation":
-                            self._held_grants.setdefault(session.id, set()).add(f"{_c.name}:{_srv}")
+                _srv = self._mcp_resource_server(_c)
+                if _srv:
+                    self._lo_once.setdefault(session.id, set()).add(id(_c))
+                    if decision == "conversation" and not self._locked_call(_c):
+                        self._held_grants.setdefault(session.id, set()).add(f"{_c.name}:{_srv}")
             # PG1: the user answered a card that showed these calls. A
             # held-back app tool among them is lifted by THIS answer only.
             _held = {c.name for c in calls if self._held_back(c.name)}
@@ -7445,12 +7479,9 @@ class AgentRuntime:
                         # v1.375.0: asked about alone, every time — never in
                         # a batch (MIRROR NOTE: the stream lane's per-call key).
                         continue
-                    if self._held_back(_c.name):
-                        # PG1 (third fix plan): a HELD-BACK app tool has its
-                        # own card. It shares ``mcp_call`` with every app
-                        # tool, so a batch card (named after its first call)
-                        # let a sibling's answer run it. MIRROR NOTE: the
-                        # stream lane's `_ask_first_key` for `_held_card`.
+                    if self._held_back(_c.name) or self._is_locked_mcp_resource_call(_c):
+                        # PG1 (third fix plan) + C15-A14: a HELD-BACK app tool
+                        # or locked-server MCP resource call has its own card.
                         continue
                     if self._local_only_asks_first(session, _c.name):
                         # C8-A1 (P0): Each Local-only outside-reaching call
@@ -7588,32 +7619,16 @@ class AgentRuntime:
                 if self._held_back(tc.name):
                     _card_names.update(self._held_card_allow(session, tc))
                 _lo_set = self._lo_once.get(session.id)
+                _srv = self._mcp_resource_server(tc)
                 if _lo_set is not None and id(tc) in _lo_set:
                     _lo_set.discard(id(tc))
                     _card_names.add(tc.name)
-                    if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
-                        getattr(tc, "arguments", None), dict
-                    ):
-                        _srv = str(tc.arguments.get("server") or "").strip()
-                        if _srv:
-                            _card_names.add(f"{tc.name}:{_srv}")
-                if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
-                    getattr(tc, "arguments", None), dict
-                ):
-                    _srv = str(tc.arguments.get("server") or "").strip()
                     if _srv:
-                        _srv_locked = any(
-                            isinstance(r, dict)
-                            and str(r.get("name") or "").strip() == _srv
-                            and bool(r.get("locked"))
-                            for r in (
-                                getattr(getattr(self.p, "config", None), "mcp_servers", None) or ()
-                            )
-                        )
-                        if not _srv_locked:
-                            _tok = f"{tc.name}:{_srv}"
-                            if _tok in self._held_grants.get(session.id, ()):
-                                _card_names.add(_tok)
+                        _card_names.add(f"{tc.name}:{_srv}")
+                if _srv and not self._is_locked_mcp_resource_call(tc):
+                    _tok = f"{tc.name}:{_srv}"
+                    if _tok in self._held_grants.get(session.id, ()):
+                        _card_names.add(_tok)
                 return await self.p.registry.invoke(
                     tc.name,
                     _args,

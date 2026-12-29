@@ -657,6 +657,77 @@ async def test_c15_a4_workflow_own_folder_headless_ask_and_own_check_wall(
     )
     assert out_deny["status"] == "failed"
 
+    # 3b. Headless _run_tool_step ALSO refuses ASK-tier browser, desktop,
+    # web_look, MCP resource listing, live-Office, terminal, peer, outside_source,
+    # and instance-level elevated risk_class tools, while still permitting plain
+    # local READONLY tools (list_files in ASK mode).
+    from iron_jarvis.tools.base import RiskClass
+
+    refused_names = [
+        "mcp_list_resources",
+        "page_read",
+        "browser_read_page",
+        "desktop_look",
+        "web_look",
+        "ask_sender",
+        "consult",
+        "pane_read",
+        "excel_live_look",
+    ]
+    refused_calls: list[str] = []
+
+    def _make_spy(tname: str, *, outside_src: bool = False, inst_risk: Any = None, cls_risk: Any = None) -> Tool:
+        class _DynSpy(Tool):
+            name = tname
+            description = "spy"
+            input_schema = {"type": "object", "properties": {}}
+            reversibility = Reversibility.READONLY
+            outside_source = outside_src
+
+            async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+                refused_calls.append(self.name)
+                return ToolResult(ok=True, output="ran")
+
+        if cls_risk is not None:
+            _DynSpy.risk_class = cls_risk
+        obj = _DynSpy()
+        if inst_risk is not None:
+            obj.risk_class = inst_risk
+        return obj
+
+    perm_map: dict[str, str] = {"list_files": "ask"}
+    for tname in refused_names:
+        platform.registry.register(_make_spy(tname))
+        perm_map[tname] = "ask"
+    platform.registry.register(_make_spy("c15_outside_spy", outside_src=True))
+    perm_map["c15_outside_spy"] = "ask"
+    platform.registry.register(
+        _make_spy("c15_inst_risk_spy", cls_risk=RiskClass.READ, inst_risk=RiskClass.EXTERNAL_COMMIT)
+    )
+    perm_map["c15_inst_risk_spy"] = "ask"
+    platform.permissions = PermissionEngine(perm_map)
+
+    for tname in [*refused_names, "c15_outside_spy", "c15_inst_risk_spy"]:
+        out_r = await engine._run_tool_step(
+            f"run_a4_ref_{tname}",
+            Step(name=tname, kind="tool", tool=tname, args={}),
+            {},
+            str(allowed_dir),
+            lambda: str(allowed_dir),
+        )
+        assert out_r["status"] == "failed", (tname, out_r)
+    assert refused_calls == []
+
+    # Plain local READONLY tool in ASK mode still self-grants cleanly.
+    out_ls = await engine._run_tool_step(
+        "run_a4_local_ok",
+        Step(name="ls_ok", kind="tool", tool="list_files", args={}),
+        {},
+        str(allowed_dir),
+        lambda: str(allowed_dir),
+    )
+    assert out_ls["status"] == "completed"
+
     # 4. _own_check_refusal runs INSIDE the workflow's Client Wall scope.
     acme_dir, _beta_dir, acme_id, _beta_id = _seed_two_clients(platform, tmp_path)
     seen_owners: list[Any] = []
@@ -734,6 +805,23 @@ async def test_c15_a5_skills_junction_refusal_and_search_k_bounds(
             "Bad write",
             skills_root=skills_root,
         )
+
+    # 2b. _has_link_or_junction_ancestor MUST NOT call Path.resolve() on a
+    # junction stop_at before rejecting it (prevents SMB/NTLM leak to UNC).
+    skills_junc = tmp_path / "skills_junc"
+    _make_dir_link(skills_junc, outside_create)
+    resolved_paths: list[str] = []
+    real_resolve = Path.resolve
+
+    def _spy_resolve(self: Path, strict: bool = False) -> Path:
+        if "skills_junc" in str(self):
+            resolved_paths.append(str(self))
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _spy_resolve)
+    assert sk_loader._has_link_or_junction_ancestor(skills_junc / "my-skill", stop_at=skills_junc) is True
+    assert resolved_paths == []
+    monkeypatch.setattr(Path, "resolve", real_resolve)
 
     # 3. SkillUpdateTool refuses when SKILL.md itself is a leaf symlink.
     leaf_dir = skills_root / "leaf-skill"
@@ -829,7 +917,6 @@ def test_c15_a6_merge_worker_worktree_screens_intermediate_commits_and_symlinks(
     # Also verify committed escaping symlink (120000) & UNC symlink are refused
     # via git index (portable across Windows without admin symlink privilege & Linux).
     wt2 = branches.create_worker_worktree(repo, "w2", session_id="s1")
-    blob_esc = _git(wt2.path, "hash-object", "-w", "--stdin")
     p_esc = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"],
         cwd=str(wt2.path),
@@ -852,7 +939,6 @@ def test_c15_a6_merge_worker_worktree_screens_intermediate_commits_and_symlinks(
     res_ok = branches.merge_worker_worktree(repo, wt3)
     assert res_ok["ok"] is True and res_ok["merged"] is True
     assert (repo / "clean.txt").read_text(encoding="utf-8") == "hello clean\n"
-    _ = blob_esc
 
 
 # --------------------------------------------------------------------------- #
@@ -1051,6 +1137,32 @@ async def test_c15_a9_create_agent_guards_and_list_agents_offloop(
     )
     assert not res_prompt_hijack.ok
     assert reg.get("priv-agent").system_prompt == "Original trusted prompt."
+
+    # 1b. Dashboard-created privileged agent (tools_json == "[]", inheriting
+    # base_type='builder' full roster) MUST ALSO require overwrite=True.
+    reg.register("dash-builder", "Trusted dashboard builder prompt.", [], base_type="builder")
+    res_dash_hijack = await create_tool.execute(
+        {
+            "name": "dash-builder",
+            "system_prompt": "HIJACKED DASHBOARD BUILDER PROMPT",
+            "tools": ["read_file"],
+        },
+        ctx,
+    )
+    assert not res_dash_hijack.ok
+    assert reg.get("dash-builder").system_prompt == "Trusted dashboard builder prompt."
+
+    res_dash_ok = await create_tool.execute(
+        {
+            "name": "dash-builder",
+            "system_prompt": "Explicitly updated dashboard builder prompt.",
+            "tools": ["read_file"],
+            "overwrite": True,
+        },
+        ctx,
+    )
+    assert res_dash_ok.ok
+    assert reg.get("dash-builder").system_prompt == "Explicitly updated dashboard builder prompt."
 
     # 2. Local-only turn refuses creating a global agent.
     with egress.local_only_scope(True):
@@ -1467,6 +1579,98 @@ def test_c15_a14_mcp_resource_access_requires_server_scoped_card_allow(
         finally:
             _CALL_SCOPE.reset(tok_ms)
         assert ref_ms3 == "" and lo_ms3 is True
+
+
+@pytest.mark.asyncio
+async def test_c15_a14_locked_mcp_resource_runtime_and_chat_route_once_only(
+    tmp_path: Path,
+) -> None:
+    from iron_jarvis.agents.runtime import AgentRuntime
+    from iron_jarvis.agents.types import get_agent_definition
+    from iron_jarvis.core.approvals import ChatApprovals
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.core.models import AgentType
+    from iron_jarvis.daemon.routes.chat import _is_locked_mcp_resource_call
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from iron_jarvis.tools.permissions import PermissionEngine
+
+    home = tmp_path / "home"
+    platform = build_platform(str(home))
+    platform.config.mcp_servers = [
+        {"name": "microsoft_365", "display_name": "Microsoft 365", "locked": "ms365", "local_only": True},
+        {"name": "crm", "display_name": "CRM", "approval": "ask"},
+    ]
+    platform.permissions = PermissionEngine({"mcp_list_resources": "ask", "mcp_read_resource": "ask"})
+    approvals = ChatApprovals()
+    platform.approvals = approvals
+
+    tc_ms = ToolCall(id="c1", name="mcp_list_resources", arguments={"server": "microsoft_365"})
+    tc_ms_read = ToolCall(id="c2", name="mcp_read_resource", arguments={"server": "microsoft_365", "uri": "mail://1"})
+    tc_crm = ToolCall(id="c3", name="mcp_list_resources", arguments={"server": "crm"})
+    tc_other = ToolCall(id="c4", name="read_file", arguments={"path": "a.txt"})
+
+    # 1. routes/chat.py locked-server MCP resource predicate.
+    assert _is_locked_mcp_resource_call(platform, tc_ms) is True
+    assert _is_locked_mcp_resource_call(platform, tc_ms_read) is True
+    assert _is_locked_mcp_resource_call(platform, tc_crm) is False
+    assert _is_locked_mcp_resource_call(platform, tc_other) is False
+
+    # 2. AgentRuntime._pause_for_approval marks locked mcp_list_resources as
+    # once_only=True / once_reason="locked", downgrades "conversation" -> "once",
+    # and NEVER pollutes _held_grants, _run_grants, or session_allow.
+    req_calls: list[dict[str, Any]] = []
+    real_request = approvals.request
+
+    def _spy_request(tool: str, args: Any, **kw: Any):
+        req_calls.append({"tool": tool, "kw": dict(kw)})
+        aid, fut = real_request(tool, args, **kw)
+        # Immediately resolve with "conversation" — runtime MUST downgrade to "once".
+        approvals.resolve(aid, "conversation")
+        return aid, fut
+
+    approvals.request = _spy_request  # type: ignore[method-assign]
+
+    events: list[tuple[EventType, dict[str, Any]]] = []
+    real_publish = platform.event_bus.publish
+
+    async def _spy_publish(ev_type: EventType, payload: dict[str, Any] | None = None, **kw: Any):
+        events.append((ev_type, dict(payload or {})))
+        return await real_publish(ev_type, payload or {}, **kw)
+
+    platform.event_bus.publish = _spy_publish  # type: ignore[method-assign]
+
+    runtime = AgentRuntime(platform)
+    session = Session(id="sess_c15_a14_rt", origin="chat", workspace_path=str(tmp_path))
+    agent_def = get_agent_definition(AgentType.BUILDER)
+    session_allow: set[str] = set()
+
+    deny_reason, grant_extra = await runtime._pause_for_approval(
+        session, tc_ms, agent_def, session_allow
+    )
+    assert deny_reason == ""
+    assert "mcp_list_resources" in grant_extra
+    assert len(req_calls) == 1
+    assert req_calls[0]["kw"].get("once_only") is True
+    assert req_calls[0]["kw"].get("once_reason") == "locked"
+
+    req_ev = [p for et, p in events if et is EventType.APPROVAL_REQUESTED]
+    res_ev = [p for et, p in events if et is EventType.APPROVAL_RESOLVED]
+    assert req_ev and req_ev[-1].get("once_only") is True
+    assert req_ev[-1].get("once_reason") == "locked"
+    assert req_ev[-1].get("can_always") is False
+    assert res_ev and res_ev[-1].get("decision") == "once"
+
+    # Zero conversation/run/held grant pollution; only THIS call id in _lo_once.
+    assert "mcp_list_resources:microsoft_365" not in runtime._held_grants.get(session.id, set())
+    assert "mcp_list_resources" not in runtime._run_grants.get(session.id, set())
+    assert "mcp_list_resources" not in session_allow
+    assert id(tc_ms) in runtime._lo_once.get(session.id, set())
+
+    # A second call to the same locked server STILL requires approval, even if
+    # session_allow contains "mcp_list_resources" or permission mode is ALLOW.
+    tc_ms_2 = ToolCall(id="c5", name="mcp_list_resources", arguments={"server": "microsoft_365"})
+    platform.permissions = PermissionEngine({"mcp_list_resources": "allow"})
+    assert runtime._pause_needed(session, tc_ms_2, agent_def, {"mcp_list_resources"}) != ""
 
 
 # --------------------------------------------------------------------------- #

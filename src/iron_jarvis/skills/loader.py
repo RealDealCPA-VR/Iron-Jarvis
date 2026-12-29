@@ -95,24 +95,35 @@ def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -
     if _is_link_or_junction(cur):
         return True
     stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    stop_resolved: Path | None = None
+    if stop_at is not None:
+        # C15-A5: Inspect stop_at for link/junction BEFORE calling Path.resolve()
+        # so a junction pointing at a UNC share is rejected without resolving it.
+        if _is_link_or_junction(Path(stop_at)) or (
+            stop_abs is not None and _is_link_or_junction(stop_abs)
+        ):
+            return True
+        try:
+            stop_resolved = Path(stop_at).resolve()
+        except OSError:
+            return True
     while True:
         parent = cur.parent
         if parent == cur:
             break
         cur = parent
-        if stop_resolved is not None:
-            if cur == stop_abs:
-                return _is_link_or_junction(cur)
-            try:
-                if cur.resolve() == stop_resolved:
-                    return _is_link_or_junction(cur)
-            except OSError:
-                return True
-        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+        if os.name != "nt" and stop_resolved is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
             continue
         if _is_link_or_junction(cur):
             return True
+        if stop_resolved is not None:
+            if cur == stop_abs:
+                return False
+            try:
+                if cur.resolve() == stop_resolved:
+                    return False
+            except OSError:
+                return True
     return False
 
 

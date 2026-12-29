@@ -223,6 +223,31 @@ from ..chat_refs import read_thread_refs, search_thread_refs
 
 log = logging.getLogger(__name__)
 
+
+def _mcp_resource_server(tc: Any) -> str:
+    """Server name for ``mcp_read_resource`` / ``mcp_list_resources``, else ''."""
+    if getattr(tc, "name", "") not in ("mcp_read_resource", "mcp_list_resources"):
+        return ""
+    args = getattr(tc, "arguments", None)
+    if not isinstance(args, dict):
+        return ""
+    return str(args.get("server") or "").strip()
+
+
+def _is_locked_mcp_resource_call(platform: Any, tc: Any) -> bool:
+    """C15-A14: True when ``tc`` is ``mcp_read_resource`` / ``mcp_list_resources``
+    targeting a locked MCP server in ``platform.config.mcp_servers``."""
+    srv = _mcp_resource_server(tc)
+    if not srv:
+        return False
+    servers = getattr(getattr(platform, "config", None), "mcp_servers", None) or ()
+    return any(
+        isinstance(r, dict)
+        and str(r.get("name") or "").strip() == srv
+        and bool(r.get("locked"))
+        for r in servers
+    )
+
 #: Serializes the whole read-modify-write of a thread row in
 #: ``PUT``/``DELETE /chat/threads/{id}``. Route handlers are re-entered per
 #: request across the threadpool, so this has to be process-wide, not per-object.
@@ -7966,9 +7991,9 @@ async def chat_stream(
                     _ct = d.platform.registry.get(_c.name)
                     _cp = _ct.perm_key() if _ct is not None else _c.name
                     _cm = d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments)
-                    if _held_back(_c):
-                        # PG1: its own card, in every posture (MIRROR NOTE:
-                        # the per-call branch's `_held_card`).
+                    if _held_back(_c) or _is_locked_mcp_resource_call(d.platform, _c):
+                        # PG1 + C15-A14: its own card, in every posture (MIRROR
+                        # NOTE: the per-call branch's `_held_card` / `_lock_card`).
                         return "" if _cm is PermissionMode.DENY else _ask_first_key(_c, _cp)
                     if _night_asks(_c.name) and _cm is not PermissionMode.DENY and not _no_card_here(_c):
                         # v1.398.0 review: THE NIGHT ALLOW-LIST — the per-call
@@ -8393,9 +8418,16 @@ async def chat_stream(
                         not _unarmed and _held_back(tc)
                         and _mode is not PermissionMode.DENY
                     )
-                    # Owner decision 8 (v1.529.0): a LOCKED app's card is
-                    # "Allow once" / "Deny" only — it asks before each use.
-                    _lock_card = _held_card and _locked(d.platform, tc.name)
+                    # Owner decision 8 (v1.529.0) + C15-A14: a LOCKED app's card
+                    # (including mcp_read_resource / mcp_list_resources targeting
+                    # a locked server) is "Allow once" / "Deny" only — it asks
+                    # before each use.
+                    _locked_mcp_res = (
+                        not _unarmed
+                        and _mode is not PermissionMode.DENY
+                        and _is_locked_mcp_resource_call(d.platform, tc)
+                    )
+                    _lock_card = (_held_card and _locked(d.platform, tc.name)) or _locked_mcp_res
                     # Next leaps 20-b: the card that asks to use this tool's
                     # extension in this chat ("Allow for this chat" = on).
                     _use_ext = (
@@ -8405,10 +8437,12 @@ async def chat_stream(
                     )
                     _card_key = (
                         _ask_first_key(tc, _perm_name)
-                        if (_local_ask or _once_only or _held_card) else _perm_name
+                        if (_local_ask or _once_only or _held_card or _lock_card) else _perm_name
                     )
-                    if _local_ask or _once_only or _held_card:
+                    if _local_ask or _once_only or _held_card or _lock_card:
                         _needs_card = True
+                        if _lock_card:
+                            _grant_extra = set()
                     # v1.398.0 review: THE NIGHT ALLOW-LIST (`_night_asks`):
                     # carded whatever the posture said, and no grant below —
                     # tab, standing, a free spend verdict — lifts it.
@@ -8423,7 +8457,7 @@ async def chat_stream(
                         _needs_card = True
                         _grant_extra = set()
                     if (_needs_card and not _local_ask and not _once_only and not _night_card
-                            and not _held_card and _tab_covered(tc)):
+                            and not _held_card and not _lock_card and _tab_covered(tc)):
                         # A COVERED CALL CARRIES ITS GRANT (v1.270.1). The
                         # card is skipped, but the registry's own permission
                         # gate still runs inside `invoke` and refuses an
@@ -8437,7 +8471,7 @@ async def chat_stream(
                         _needs_card = False
                         if _engine_asks:
                             _grant_extra = {tc.name, _perm_name}
-                    if _needs_card and not _local_ask and not _once_only and not _night_card and not _held_card and _grant_covers(
+                    if _needs_card and not _local_ask and not _once_only and not _night_card and not _held_card and not _lock_card and _grant_covers(
                         d.platform, _grant_scopes, tc.name, tc.arguments
                     ):
                         # A STANDING GRANT COVERS IT (v1.299.0): no card. The
@@ -8459,7 +8493,7 @@ async def chat_stream(
                         if _sc.ask:
                             _needs_card = True
                             _spend_card = True
-                        elif not _local_ask and not _night_card and not _held_card:
+                        elif not _local_ask and not _night_card and not _held_card and not _lock_card:
                             _needs_card = False
                             if _engine_asks:
                                 _grant_extra = {tc.name, _perm_name}
@@ -8475,7 +8509,7 @@ async def chat_stream(
                     _auto_rule = _auto_ok.get(id(tc), "")
                     if (_needs_card and _auto_rule and not _unarmed and not _local_ask
                             and not _once_only and not _night_card and not _spend_card
-                            and not _held_card):
+                            and not _held_card and not _lock_card):
                         _needs_card = False
                         _grant_extra = {tc.name, _perm_name}
                         _auto_state["record"].add(tc.name, _auto_rule)
@@ -8520,7 +8554,7 @@ async def chat_stream(
                                 # the next quote is a different spend.
                                 "can_always": _can_always(
                                     d.platform, _grant_scopes, _trust_state, tc.name
-                                ) and not _local_ask and not _spend_card and not _once_only
+                                ) and not _local_ask and not _spend_card and not _once_only and not _lock_card
                                 # v1.479.0: nor for a tool a lookup brought —
                                 # "Allow for this chat" is its wider answer.
                                 and tc.name not in _looked_up
@@ -8668,7 +8702,7 @@ async def chat_stream(
                                     # PG1: "it is new in its app"; owner
                                     # decision 8: "its app asks before each use".
                                     else ("quarantined" if _quarantined(d.platform, tc.name) else "locked")
-                                    if _held_card else ""
+                                    if (_held_card or _lock_card) else ""
                                 ),
                                 rule=_auto_kept.get(id(tc), ""),
                                 strict=approval_mode == "always_ask",
@@ -8776,7 +8810,7 @@ async def chat_stream(
                             # once-only, priced, Local only or night one) is
                             # watched, so a grant a helper of this session
                             # makes meanwhile answers it.
-                            if not (_local_ask or _once_only or _spend_card or _night_card or _held_card):
+                            if not (_local_ask or _once_only or _spend_card or _night_card or _held_card or _lock_card):
                                 _watch_session_ask(_sg_turn, _ap_id, {_c.name for _c in _group})
                             # v1.327.0: the chat reads "waiting on you" from
                             # BEFORE the card goes out until it is answered
@@ -9038,10 +9072,9 @@ async def chat_stream(
                             # armed_grant alone cannot say WHO granted.
                             armed_grant.update({tc.name, _perm_name})
                             _conv_allow = {tc.name, _perm_name}
-                            if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(tc.arguments, dict):
-                                _mcp_srv = str(tc.arguments.get("server") or "").strip()
-                                if _mcp_srv:
-                                    _conv_allow.add(f"{tc.name}:{_mcp_srv}")
+                            _mcp_srv = _mcp_resource_server(tc)
+                            if _mcp_srv and not _locked_mcp_res:
+                                _conv_allow.add(f"{tc.name}:{_mcp_srv}")
                             card_grants.update(_conv_allow)
                             if _tool_session.startswith("build:") and not (
                                 _trust_state.get("low") or _trust_state.get("tainted")
@@ -9298,28 +9331,35 @@ async def chat_stream(
                                 # C15-A14: carry server-scoped card consent for
                                 # mcp_read_resource / mcp_list_resources (locked
                                 # servers receive only this call's card_once,
-                                # never conversation-wide card_grants).
+                                # never conversation-wide card_grants; unlocked
+                                # servers receive only target-server tokens).
                                 {
                                     "card_allow": frozenset(
                                         _p["card_once"]
-                                        if any(
-                                            isinstance(r, dict)
-                                            and str(r.get("name") or "").strip()
-                                            == str((tc.arguments or {}).get("server") or "").strip()
-                                            and bool(r.get("locked"))
-                                            for r in (getattr(getattr(d.platform, "config", None), "mcp_servers", None) or ())
+                                        if _is_locked_mcp_resource_call(d.platform, tc)
+                                        else (
+                                            {
+                                                g for g in card_grants
+                                                if g in (
+                                                    f"{tc.name}:{_mcp_resource_server(tc)}",
+                                                    f"mcp__{_mcp_resource_server(tc)}",
+                                                )
+                                            }
+                                            | set(_p["card_once"])
                                         )
-                                        else (card_grants | _p["card_once"])
                                     )
                                 }
                                 if (
-                                    tc.name in ("mcp_read_resource", "mcp_list_resources")
-                                    and isinstance(tc.arguments, dict)
-                                    and str(tc.arguments.get("server") or "").strip()
+                                    _mcp_resource_server(tc)
                                     and (
                                         _p["card_once"]
-                                        or f"{tc.name}:{str(tc.arguments.get('server') or '').strip()}" in card_grants
-                                        or f"mcp__{str(tc.arguments.get('server') or '').strip()}" in card_grants
+                                        or (
+                                            not _is_locked_mcp_resource_call(d.platform, tc)
+                                            and (
+                                                f"{tc.name}:{_mcp_resource_server(tc)}" in card_grants
+                                                or f"mcp__{_mcp_resource_server(tc)}" in card_grants
+                                            )
+                                        )
                                     )
                                 )
                                 else (

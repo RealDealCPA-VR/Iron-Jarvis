@@ -227,7 +227,31 @@ class CreateAgentTool(Tool):
                 old_tools = set(json.loads(getattr(existing, "tools_json", "[]") or "[]"))
             except (TypeError, ValueError):
                 old_tools = set()
-            added_tools = set(clean_tools) - old_tools
+            old_base_type = str(getattr(existing, "base_type", "") or "builder")
+            effective_old_tools = set(old_tools)
+            if not effective_old_tools:
+                # C15-A9 (P1): Dashboard-created agents store tools_json="[]"
+                # and inherit their base_type's full roster (including shell /
+                # write_file for builder). Resolve the inherited roster before
+                # checking privileged status so overwrite=True is required.
+                defn_for = getattr(self.registry, "definition_for", None)
+                resolved_def = None
+                if callable(defn_for):
+                    try:
+                        resolved_def = defn_for(existing)
+                    except Exception:  # noqa: BLE001
+                        resolved_def = None
+                if resolved_def is not None and getattr(resolved_def, "tools", None):
+                    effective_old_tools = {str(t) for t in resolved_def.tools if t}
+                else:
+                    try:
+                        bt_enum = AgentType(old_base_type)
+                    except ValueError:
+                        bt_enum = AgentType.BUILDER
+                    base_def = _DEFINITIONS.get(bt_enum) or _DEFINITIONS.get(AgentType.BUILDER)
+                    if base_def is not None and getattr(base_def, "tools", None):
+                        effective_old_tools = {str(t) for t in base_def.tools if t}
+            added_tools = set(clean_tools) - effective_old_tools
             escalated = self._escalated_tools(added_tools)
             if escalated:
                 return ToolResult(
@@ -237,7 +261,6 @@ class CreateAgentTool(Tool):
                         f"existing agent '{name}' without overwrite=True."
                     ),
                 )
-            old_base_type = str(getattr(existing, "base_type", "") or "builder")
             if base_type != old_base_type:
                 return ToolResult(
                     ok=False,
@@ -246,13 +269,14 @@ class CreateAgentTool(Tool):
                         f"'{old_base_type}' to '{base_type}' without overwrite=True."
                     ),
                 )
-            existing_privileged = self._escalated_tools(old_tools)
+            existing_privileged = self._escalated_tools(effective_old_tools)
             old_prompt = str(getattr(existing, "system_prompt", "") or "")
             old_desc = str(getattr(existing, "description", "") or "")
             if existing_privileged and (
                 system_prompt != old_prompt
                 or description != old_desc
                 or set(clean_tools) != old_tools
+                or set(clean_tools) != effective_old_tools
             ):
                 return ToolResult(
                     ok=False,

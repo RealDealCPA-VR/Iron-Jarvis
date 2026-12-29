@@ -3810,13 +3810,14 @@ class WorkflowEngine:
         def _explicit_risk_above_read(t_obj: Any) -> bool:
             from ..tools.base import RiskClass, Tool as _BaseTool
 
+            inst_dict = getattr(t_obj, "__dict__", {})
+            if "risk_class" in inst_dict and inst_dict["risk_class"] is not RiskClass.READ:
+                return True
             for cls in type(t_obj).__mro__:
                 if cls is _BaseTool:
                     break
                 if "risk_class" in cls.__dict__:
                     return cls.__dict__["risk_class"] is not RiskClass.READ
-            if "risk_class" in getattr(t_obj, "__dict__", {}):
-                return t_obj.__dict__["risk_class"] is not RiskClass.READ
             return False
 
         def _may_headless_self_grant(t_name: str, t_obj: Any, decision: Any) -> bool:
@@ -3828,13 +3829,37 @@ class WorkflowEngine:
                 return False
             if getattr(t_obj, "reversibility", None) is not Reversibility.READONLY:
                 return False
+            if getattr(t_obj, "outside_source", False):
+                return False
             if (
                 t_name in _egress.OPENS_PAGES_TOOLS
                 or t_name in _egress.RUNS_COMMANDS_TOOLS
                 or t_name in _egress.READS_APP_RESOURCES_TOOLS
                 or t_name in _egress.INTERNET_TOOLS
-                or t_name in ("process_read", "tool_script", "exit_plan_mode")
-                or t_name.startswith("swarm_")
+                or t_name in (
+                    "web_look",
+                    "ask_sender",
+                    "consult",
+                    "tool_script",
+                    "exit_plan_mode",
+                    "ask_user",
+                    "excel_live_look",
+                    "word_live_look",
+                    "slides_live_look",
+                )
+                or t_name.startswith(
+                    (
+                        "browser_",
+                        "jarvis_browser_",
+                        "desktop_",
+                        "page_",
+                        "mcp_",
+                        "pane_",
+                        "process_",
+                        "swarm_",
+                        "custom_script:",
+                    )
+                )
             ):
                 return False
             if _egress.reaches_outside(t_obj, self.platform.registry):
