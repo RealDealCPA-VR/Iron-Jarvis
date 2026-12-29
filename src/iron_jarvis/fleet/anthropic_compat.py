@@ -155,16 +155,50 @@ def messages_base(base_url: str) -> str:
     return u if u.endswith("/v1") else f"{u}/v1"
 
 
-def address_problem(base_url: str) -> str:
-    """Why *base_url* cannot be called, in one sentence, or ``""``. The same
-    rule the "Fetch available models" probe applies: http(s) with a host."""
+def address_problem(
+    base_url: str, *, keyed: bool = False, resolve_dns: bool = False
+) -> str:
+    """Why *base_url* cannot be called, in one sentence, or ``""``.
+
+    C18-B5 (P1): Enforces scheme/host validity, rejects control characters,
+    URL credentials, query/fragment components, IMDS/link-local/non-canonical
+    IPv4 targets (plus optional DNS-rebinding check), and plaintext ``http://``
+    on non-private hosts when a key would be sent.
+    """
+    from ..daemon.routes.fleet import (
+        ADDRESS_HAS_A_NAME,
+        ADDRESS_HAS_MORE,
+        ADDRESS_IS_METADATA,
+        KEY_WOULD_TRAVEL_UNENCRYPTED,
+        _is_metadata_or_link_local_host,
+        _resolves_to_metadata_or_link_local,
+        key_would_travel_unencrypted,
+    )
+
+    raw = (base_url or "").strip()
+    if not raw:
+        return "The endpoint address must start with http:// or https://."
+    if "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        return "That is not a web address this app can open."
     try:
-        parts = urlsplit((base_url or "").strip())
+        parts = urlsplit(raw)
+        has_name = parts.username is not None or parts.password is not None
+        _ = parts.port
         host = parts.hostname
     except ValueError:
         return "That is not a web address this app can open."
     if parts.scheme.lower() not in ("http", "https") or not host:
         return "The endpoint address must start with http:// or https://."
+    if has_name or "@" in parts.netloc:
+        return ADDRESS_HAS_A_NAME
+    if parts.query or parts.fragment or "?" in raw or "#" in raw:
+        return ADDRESS_HAS_MORE
+    if _is_metadata_or_link_local_host(host) or (
+        resolve_dns and _resolves_to_metadata_or_link_local(host)
+    ):
+        return ADDRESS_IS_METADATA
+    if keyed and key_would_travel_unencrypted(raw):
+        return KEY_WOULD_TRAVEL_UNENCRYPTED
     return ""
 
 
@@ -397,10 +431,14 @@ class AnthropicFleetAdapter(LLMAdapter):
         """The headers a background read of this node carries (the router's
         liveness probe — the gateway-key fix): this adapter's OWN key, the one
         its chat calls send, spelt the Anthropic way. BLOCKING (a vault read):
-        callers hop off the loop."""
+        callers hop off the loop. Never attaches ``x-api-key`` for an unsafe,
+        IMDS, credentialed, or plaintext-public address (C18-B5)."""
         from .endpoint_auth import auth_headers
 
-        return auth_headers(self._key(), "anthropic")
+        key = self._key()
+        if key and address_problem(self.node.base_url, keyed=True, resolve_dns=True):
+            key = ""
+        return auth_headers(key, "anthropic")
 
     # -- transport ------------------------------------------------------------
     def _client(self) -> Any:
@@ -487,9 +525,12 @@ class AnthropicFleetAdapter(LLMAdapter):
             headers["x-api-key"] = key
         return headers
 
-    def _preflight(self, key: str) -> None:
-        """Refusals that need no request: a bad address, an account token."""
-        problem = address_problem(self.node.base_url)
+    def _preflight(self, key: str, *, resolve_dns: bool = False) -> None:
+        """Refusals that need no request: a bad/unsafe address, plaintext key
+        on a public host, IMDS target, or an account sign-in token (C18-B5)."""
+        problem = address_problem(
+            self.node.base_url, keyed=bool(key), resolve_dns=resolve_dns
+        )
         if problem:
             raise ProviderError(f"{self.provider}: {problem}", transient=False)
         if key.startswith(_OAUTH_TOKEN_PREFIX):
@@ -677,7 +718,7 @@ class AnthropicFleetAdapter(LLMAdapter):
         reasoning: str = "",
     ) -> LLMResponse:
         key = await asyncio.to_thread(self._key)
-        self._preflight(key)
+        await asyncio.to_thread(self._preflight, key, resolve_dns=True)
         body, raw_prompt = self._planned_body(system, messages, tools, stream=False)
         complete_kw = self._complete_kw()
         resp = await self._client().post(
@@ -731,7 +772,7 @@ class AnthropicFleetAdapter(LLMAdapter):
         _stream_kw = {} if _read is None else {"timeout": _read}
 
         key = await asyncio.to_thread(self._key)
-        self._preflight(key)
+        await asyncio.to_thread(self._preflight, key, resolve_dns=True)
         body, raw_prompt = self._planned_body(system, messages, tools, stream=True)
         headers = self._headers(key)
         headers["accept"] = "text/event-stream"

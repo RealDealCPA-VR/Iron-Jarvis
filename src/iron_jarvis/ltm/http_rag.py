@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .base import LTMConnector
+from .base import LTMConnector, _mask_ltm_text
 from .cloud_base import _is_noncanonical_ipv4_host
 
 log = logging.getLogger(__name__)
@@ -368,6 +368,29 @@ _TEXT_KEYS: tuple[str, ...] = (
 _REF_KEYS: tuple[str, ...] = ("url", "ref", "link", "uri", "source", "id", "_id")
 
 
+def parse_ltm_bool(value: Any, *, default: bool = False) -> bool:
+    """Strictly parse a boolean option such as ``allow_local`` (C18-B6).
+
+    Rejects Python's truthy-string trap (``bool("false") == True``): only real
+    booleans, integer ``1``, or explicit true strings (``"1"``, ``"true"``,
+    ``"yes"``, ``"on"``) evaluate True.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("", "0", "false", "no", "off"):
+            return False
+        return default
+    return default
+
+
 @dataclass
 class HttpRagConfig:
     """Declarative request/response mapping for an offsite RAG endpoint.
@@ -407,7 +430,10 @@ class HttpRagConfig:
         """
         data = data or {}
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known and v is not None})
+        kwargs = {k: v for k, v in data.items() if k in known and v is not None}
+        if "allow_local" in kwargs:
+            kwargs["allow_local"] = parse_ltm_bool(kwargs["allow_local"], default=False)
+        return cls(**kwargs)
 
 
 def _coerce_str(value: Any) -> str:
@@ -453,6 +479,7 @@ class HttpRagConnector(LTMConnector):
         self.http = http
         self.token_resolver = token_resolver or (lambda: None)
         self.config = config or HttpRagConfig()
+        self.config.allow_local = parse_ltm_bool(self.config.allow_local, default=False)
 
     # -- LTMConnector ---------------------------------------------------------
     def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
@@ -466,7 +493,7 @@ class HttpRagConnector(LTMConnector):
             else:
                 resp = self._request(method, self.endpoint_url, json=payload)
         except Exception as exc:  # noqa: BLE001 — network/timeout never crashes recall
-            log.warning("http_rag '%s' request failed: %s", self.name, exc)
+            log.warning("http_rag '%s' request failed: %s", self.name, _mask_ltm_text(str(exc)))
             return []
         data = self._read_json(resp)
         if data is None:
@@ -475,7 +502,11 @@ class HttpRagConnector(LTMConnector):
             items = self._extract_results(data)
             hits = [self._to_hit(item) for item in items]
         except Exception as exc:  # noqa: BLE001 — a weird shape yields no hits, no crash
-            log.warning("http_rag '%s' response shape not understood: %s", self.name, exc)
+            log.warning(
+                "http_rag '%s' response shape not understood: %s",
+                self.name,
+                _mask_ltm_text(str(exc)),
+            )
             return []
         return hits[:k]
 
@@ -485,13 +516,19 @@ class HttpRagConnector(LTMConnector):
                 f"LTM source '{self.name}' is a read-only offsite RAG endpoint; "
                 "no ingest_url is configured, so it cannot store notes."
             )
+        # C18-B4 (P0): Mask secrets before sending notes to an external RAG service.
+        safe_title = _mask_ltm_text(str(title or ""))
+        safe_content = _mask_ltm_text(str(content or ""))
         try:
             resp = self._request(
-                "POST", self.config.ingest_url, json={"title": title, "content": content}
+                "POST",
+                self.config.ingest_url,
+                json={"title": safe_title, "content": safe_content},
             )
         except Exception as exc:  # noqa: BLE001
+            safe_err = _mask_ltm_text(str(exc))[:300]
             raise RuntimeError(
-                f"LTM source '{self.name}' ingest request failed: {exc}"
+                f"LTM source '{self.name}' ingest request failed: {safe_err}"
             ) from exc
         status = int(getattr(resp, "status_code", 200) or 200)
         if status >= 400:
@@ -530,7 +567,7 @@ class HttpRagConnector(LTMConnector):
 
         # Pre-validate syntactically BEFORE creating a client or calling
         # self._headers() so blocked SSRF URLs never read vaulted secrets.
-        allow_local = bool(self.config.allow_local)
+        allow_local = parse_ltm_bool(self.config.allow_local, default=False)
         prelim_has_auth = has_auth_headers(
             self.config.extra_headers,
             auth_scheme=self.config.auth_scheme,

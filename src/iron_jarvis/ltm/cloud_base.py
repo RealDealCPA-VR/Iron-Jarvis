@@ -43,7 +43,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..documents.readers import extract_text
-from .base import LTMConnector, LTMWriteRefused, MarkdownDirConnector, _cosine, _snippet, slugify
+from .base import (
+    LTMConnector,
+    LTMWriteRefused,
+    MarkdownDirConnector,
+    _cosine,
+    _mask_ltm_text,
+    _snippet,
+    slugify,
+)
 
 #: Synchronizes lazy cache initialization only for subclasses that skipped ``super().__init__``.
 _INIT_CACHE_LOCK = threading.Lock()
@@ -724,7 +732,10 @@ class CloudDriveConnector(LTMConnector):
                 "to append notes."
             )
         headers = self._auth_headers(token)
-        return self._upload(title, content, headers)
+        # C18-B4 (P0): Mask secrets before uploading off-machine.
+        safe_title = _mask_ltm_text(str(title or ""))
+        safe_content = _mask_ltm_text(str(content or ""))
+        return self._upload(safe_title, safe_content, headers)
 
     # -- ranking ----------------------------------------------------------
     def _rank_file(

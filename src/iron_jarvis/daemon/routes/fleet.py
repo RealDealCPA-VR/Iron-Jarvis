@@ -582,6 +582,7 @@ def _is_metadata_or_link_local_ip(ip: Any) -> bool:
     ipv4_compat = ipaddress.IPv6Network("::/96")
     siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
     nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
+    nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
     this_net = ipaddress.IPv4Network("0.0.0.0/8")
     candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
@@ -595,6 +596,7 @@ def _is_metadata_or_link_local_ip(ip: Any) -> bool:
             (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
             or ip in siit_net
             or ip in nat64_wk
+            or ip in nat64_local
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     for cand in candidates:
@@ -1317,7 +1319,10 @@ def register(app: FastAPI, d) -> None:
                 ).hostname or ""
             except ValueError:
                 eff_host = ""
-            if eff_host and _is_metadata_or_link_local_host(eff_host):
+            if eff_host and (
+                _is_metadata_or_link_local_host(eff_host)
+                or _resolves_to_metadata_or_link_local(eff_host)
+            ):
                 raise HTTPException(status_code=400, detail=ADDRESS_IS_METADATA)
 
         def _patch_response(node_obj: Any) -> dict[str, Any]:
@@ -1620,7 +1625,7 @@ def register(app: FastAPI, d) -> None:
                 "id": node.id,
                 "label": node.label or node.id,
                 "provider": provider,
-                "base_url": node.base_url,
+                "base_url": _shown_address(node.base_url),
                 "routable": bool(node.routable),
                 "tool_use": None,
                 "vision": None,

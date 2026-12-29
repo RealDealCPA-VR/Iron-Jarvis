@@ -222,6 +222,86 @@ def own_channel_words(channel: str, error: str) -> str:
     )
 
 
+_SLACK_WS_ALLOWED_SUFFIXES = (".slack.com", ".slack-msgs.com")
+_SLACK_WS_ALLOWED_HOSTS = frozenset({"slack.com", "slack-msgs.com"})
+_SLACK_HOST_LABEL_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_SLACK_WS_SECRET_RE = re.compile(
+    r"([?&](?:ticket|token|app_token)=)[^&\s'\"]+|(xapp-)[A-Za-z0-9_-]+",
+    re.IGNORECASE,
+)
+
+
+def _validate_slack_ws_url(url: Any) -> str:
+    """Validate a Slack Socket Mode WebSocket URL before connecting (C18-B9).
+
+    Requires ``wss://`` on ``*.slack.com`` or ``*.slack-msgs.com``, with no
+    control chars, whitespace, backslashes, URL credentials, or IP/IMDS targets.
+    Never echoes the raw URL (which carries a secret ``?ticket=``) in errors.
+    """
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    raw = str(url or "").strip()
+    if (
+        not raw
+        or "\\" in raw
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw)
+    ):
+        raise ValueError("Slack Socket Mode returned an invalid WebSocket URL")
+    try:
+        parts = urlsplit(raw)
+        has_creds = parts.username is not None or parts.password is not None
+        _ = parts.port
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        raise ValueError("Slack Socket Mode returned an invalid WebSocket URL") from None
+    if parts.scheme.lower() != "wss" or not host or has_creds or "@" in parts.netloc:
+        raise ValueError("Slack Socket Mode requires a credential-free wss:// URL")
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ipaddress.ip_address(bare)
+        raise ValueError("Slack Socket Mode URL cannot target a raw IP address")
+    except ValueError as exc:
+        if "cannot target" in str(exc):
+            raise
+    if (
+        len(host) > 253
+        or not _SLACK_HOST_LABEL_RX.fullmatch(host)
+        or (host not in _SLACK_WS_ALLOWED_HOSTS and not host.endswith(_SLACK_WS_ALLOWED_SUFFIXES))
+    ):
+        raise ValueError("Slack Socket Mode URL must point to a Slack host")
+    return raw
+
+
+def _scrub_socket_error(exc: BaseException) -> str:
+    """Mask Socket Mode tickets/tokens and general secrets before logging (C18-B9)."""
+    raw = str(exc or "")
+    cleaned = _SLACK_WS_SECRET_RE.sub(
+        lambda m: f"{m.group(1)}***" if m.group(1) else f"{m.group(2)}***",
+        raw,
+    )
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(cleaned))
+    except Exception:  # noqa: BLE001
+        pass
+    return cleaned[:300]
+
+
+def _scrub_socket_exc(exc: BaseException) -> BaseException:
+    """Return a scrubbed copy of *exc* for health/diagnostic callbacks (C18-B9)."""
+    safe = _scrub_socket_error(exc)
+    if safe == str(exc or ""):
+        return exc
+    try:
+        return type(exc)(safe)
+    except Exception:  # noqa: BLE001 — non-1-arg exception subclass
+        return RuntimeError(f"{type(exc).__name__}: {safe}")
+
+
 def _default_open_ws(app_token: str) -> str:
     """Blocking: ask Slack for a fresh Socket Mode wss:// URL."""
     import httpx
@@ -241,7 +321,7 @@ def _default_open_ws(app_token: str) -> str:
     data = resp.json()
     if not data.get("ok"):
         raise RuntimeError(f"apps.connections.open failed: {data.get('error')}")
-    return str(data["url"])
+    return _validate_slack_ws_url(data.get("url"))
 
 
 class SlackSocketMode:
@@ -844,11 +924,23 @@ class SlackSocketMode:
             await self._end_lanes(name, drain=drain)
 
     async def _pump(self, name: str, app_token: str, connect: Any, *, stop: asyncio.Event) -> None:
+        import inspect
+
+        connect_kw: dict[str, Any] = {}
+        try:
+            if "proxy" in inspect.signature(connect).parameters:
+                # C18-B9: do not route Socket Mode WebSockets through ambient proxy env vars.
+                connect_kw["proxy"] = None
+        except (TypeError, ValueError):
+            pass
+
         delay = 2.0
         while not stop.is_set():
             try:
-                url = await asyncio.to_thread(self._open_ws, app_token)
-                async with connect(url) as ws:
+                url = _validate_slack_ws_url(
+                    await asyncio.to_thread(self._open_ws, app_token)
+                )
+                async with connect(url, **connect_kw) as ws:
                     delay = 2.0  # healthy connection resets the backoff
                     log.info("slack socket mode connected for channel %r", name)
                     self._tick(True)
@@ -891,8 +983,8 @@ class SlackSocketMode:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — reconnect with backoff
-                log.warning("slack socket for %r dropped: %s", name, exc)
-                self._tick(False, exc)
+                log.warning("slack socket for %r dropped: %s", name, _scrub_socket_error(exc))
+                self._tick(False, _scrub_socket_exc(exc))
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=delay)
                 except asyncio.TimeoutError:

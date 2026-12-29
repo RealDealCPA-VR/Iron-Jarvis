@@ -511,7 +511,9 @@ class McpBrainConnector(LTMConnector):
         self._command = command
         self._args = list(args or [])
         self._env = dict(env or {})
-        self._allow_local = bool(allow_local)
+        from .http_rag import parse_ltm_bool
+
+        self._allow_local = parse_ltm_bool(allow_local, default=False)
         self._client = client  # injected in tests; built lazily otherwise
         self._tools: "list[dict[str, Any]] | None" = None
         # Health-probe state (v1.173.0): the cached verdict + its stamp, and a
@@ -740,7 +742,7 @@ class McpBrainConnector(LTMConnector):
         tab (``POST/DELETE /ltm/sources``). The Connections page manages MCP
         TOOL servers — a different registry, where this base does not appear —
         so sending the user there is an instruction that cannot work."""
-        text = f"{type(exc).__name__}: {exc}"[:300]
+        text = _mask_ltm_text(f"{type(exc).__name__}: {exc}")[:300]
         if _is_auth_failure(text):
             return (
                 f"the server refused the credentials ({text}) — re-add this base "

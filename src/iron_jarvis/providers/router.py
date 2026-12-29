@@ -176,13 +176,28 @@ def _settle_refusal(exc: BaseException, *, reached: bool) -> None:
         pass
 
 
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
 def _failed_payload(provider: str, exc: BaseException, **extra: Any) -> dict[str, Any]:
     """The ``provider.failed`` payload: ``{provider, error}`` exactly as
     before, plus — for a safety refusal only (v1.378.0) — ``kind: "refusal"``
     and the vendor's ``category`` (when it gave one), so the ledger says what
-    the failure WAS. Never raises."""
+    the failure WAS. Masks secret-shaped values and query tokens and bounds
+    error length before publishing onto ``EventBus`` (C18-B11). Never raises."""
+    raw_err = f"{type(exc).__name__}: {exc}"
+    try:
+        from .failure_words import mask_failure_text
+
+        safe_err = mask_failure_text(raw_err, strict=True)
+    except Exception:  # noqa: BLE001 — fail closed if masking faults
+        safe_err = type(exc).__name__
+    safe_err = _QUERY_SECRET_RE.sub(r"\1***", safe_err)[:500]
     payload: dict[str, Any] = {
-        "provider": provider, "error": f"{type(exc).__name__}: {exc}", **extra,
+        "provider": provider, "error": safe_err, **extra,
         # v1.422.0 review: a coding reply's round asked again by its patience
         # marks the tries after the first (`retry_round`) — the notifier says
         # only the round's first failure. Unmarked everywhere else.

@@ -671,10 +671,13 @@ def httpx_get(url: str, params: dict[str, Any]) -> Any:
     """
     import httpx
 
+    get_patched = getattr(httpx.get, "__module__", "") not in ("httpx", "httpx._api")
+    _validate_comm_post_url(url, resolve_dns=(not get_patched) or _dns_is_custom_stub())
+
     server_timeout = float(params.get("timeout", 0) or 0)
     get_fn = (
         httpx.get
-        if getattr(httpx.get, "__module__", "") != "httpx"
+        if get_patched
         else _comm_http_client().get
     )
     return get_fn(
@@ -861,6 +864,9 @@ def httpx_post_file(
     raises only the transport's own exception. Imported lazily."""
     import httpx
 
+    post_patched = getattr(httpx.post, "__module__", "") not in ("httpx", "httpx._api")
+    _validate_comm_post_url(url, resolve_dns=(not post_patched) or _dns_is_custom_stub())
+
     data = {str(k): str(v) for k, v in (fields or {}).items() if v is not None}
     files = None
     if file is not None:
@@ -868,7 +874,7 @@ def httpx_post_file(
         files = {str(field): (str(name), bytes(blob), str(mime or "application/octet-stream"))}
     post_fn = (
         httpx.post
-        if getattr(httpx.post, "__module__", "") != "httpx"
+        if post_patched
         else _comm_http_client().post
     )
     return post_fn(

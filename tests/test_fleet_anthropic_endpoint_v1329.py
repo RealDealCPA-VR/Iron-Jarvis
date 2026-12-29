@@ -35,7 +35,7 @@ from iron_jarvis.providers.adapters.base import (
 )
 
 KEY = "sk-fake-anthropic-compat-0123456789"
-BASE = "http://anthropic-box.test:4000"
+BASE = "https://anthropic-box.test:4000"
 
 
 def _node(**kw) -> FleetNode:

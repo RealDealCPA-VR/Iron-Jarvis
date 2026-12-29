@@ -1033,11 +1033,16 @@ def test_c8_b9_comm_calendar_and_webhook_clients_and_redirect_ssrf(
     class _FakePoolClient:
         def post(self, url: str, **kw: Any):
             posted_via_pool.append(url)
-            return _FakeResp(200, {"ok": True, "url": "wss://slack.example/ws"})
+            return _FakeResp(
+                200, {"ok": True, "url": "wss://wss-primary.slack.com/link/?ticket=test"}
+            )
 
     monkeypatch.setattr(comm_base, "_comm_http_client", lambda: _FakePoolClient())
     assert slack_socket._default_slack_api("auth.test", _KEY_SLACK, {})["ok"] is True
-    assert slack_socket._default_open_ws(_KEY_SLACK) == "wss://slack.example/ws"
+    assert (
+        slack_socket._default_open_ws(_KEY_SLACK)
+        == "wss://wss-primary.slack.com/link/?ticket=test"
+    )
     assert len(posted_via_pool) == 2
 
     # 3. httpx_get_bytes refuses 302 redirect from files.slack.com -> 127.0.0.1

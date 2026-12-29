@@ -15,12 +15,32 @@ Required OAuth scope: ``Files.ReadWrite`` (delegated). Read-only deployments can
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote
 
 from .cloud_base import CloudDriveConnector
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+#: C18-B10 (P1): Strict OneDrive item/folder ID validation (blocks "..", empty
+#: IDs, slashes, colons, whitespace, and control chars in Graph URLs).
+_ONEDRIVE_ID_RX = re.compile(r"^[A-Za-z0-9!_-]{1,256}$")
+
+
+def _safe_onedrive_item_id(raw: Any, *, label: str = "item id") -> str:
+    val = str(raw) if raw is not None else ""
+    if (
+        not val
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in val)
+        or val in (".", "..")
+        or ".." in val
+        or "/" in val
+        or "\\" in val
+        or ":" in val
+        or not _ONEDRIVE_ID_RX.fullmatch(val)
+    ):
+        raise ValueError(f"invalid OneDrive {label}: {val[:60]!r}")
+    return val
 
 
 class OneDriveConnector(CloudDriveConnector):
@@ -34,7 +54,8 @@ class OneDriveConnector(CloudDriveConnector):
     ) -> list[dict[str, Any]]:
         q = quote((query or "").replace("'", "''"), safe="")  # OData + URL escaping
         if self.folder:
-            folder_enc = quote(str(self.folder), safe="")
+            folder_id = _safe_onedrive_item_id(self.folder, label="folder id")
+            folder_enc = quote(folder_id, safe="")
             url = f"{GRAPH}/me/drive/items/{folder_enc}/search(q='{q}')"
         else:
             url = f"{GRAPH}/me/drive/root/search(q='{q}')"
@@ -69,7 +90,7 @@ class OneDriveConnector(CloudDriveConnector):
         # Graph /content returns a 302 Found to a pre-authenticated CDN URL;
         # follow up to MAX_CLOUD_REDIRECTS validated HTTPS hops and strip auth
         # on cross-origin redirect.
-        item_id = quote(str(meta.get("id") or ""), safe="")
+        item_id = quote(_safe_onedrive_item_id(meta.get("id"), label="file id"), safe="")
         return self._download_url_bounded(
             f"{GRAPH}/me/drive/items/{item_id}/content",
             headers=headers,
@@ -79,7 +100,8 @@ class OneDriveConnector(CloudDriveConnector):
     def _upload(self, title: str, content: str, headers: dict[str, str]) -> str:
         name = self._note_name(title)
         if self.folder:
-            folder_enc = quote(str(self.folder), safe="")
+            folder_id = _safe_onedrive_item_id(self.folder, label="folder id")
+            folder_enc = quote(folder_id, safe="")
             url = f"{GRAPH}/me/drive/items/{folder_enc}:/{name}:/content"
         else:
             url = f"{GRAPH}/me/drive/root:/{name}:/content"

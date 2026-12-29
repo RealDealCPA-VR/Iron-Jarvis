@@ -22,7 +22,14 @@ import socket
 import types
 from typing import Any, Callable
 
-from .base import LTMConnector, LTMWriteRefused, MarkdownDirConnector, _snippet, slugify
+from .base import (
+    LTMConnector,
+    LTMWriteRefused,
+    MarkdownDirConnector,
+    _mask_ltm_text,
+    _snippet,
+    slugify,
+)
 from .cloud_base import _is_noncanonical_ipv4_host
 from .http_rag import _METADATA_HOSTS, _THIS_NET_V4
 
@@ -438,14 +445,17 @@ class SSHBrainConnector(LTMConnector):
                 pass
 
     def append(self, title: str, content: str) -> str:
+        # C18-B4 (P0): Mask secret-shaped values before writing off-machine via SFTP.
+        safe_title = _mask_ltm_text(str(title or ""))
+        safe_content = _mask_ltm_text(str(content or ""))
         closer, sftp = self._connect()
         try:
-            path = posixpath.join(self.remote_path, f"{slugify(title)}.md")
+            path = posixpath.join(self.remote_path, f"{slugify(safe_title)}.md")
             existing = self._read(sftp, path).rstrip()
             body = (
-                f"{existing}\n\n{content.rstrip()}\n"
+                f"{existing}\n\n{safe_content.rstrip()}\n"
                 if existing
-                else f"# {title}\n\n{content.rstrip()}\n"
+                else f"# {safe_title}\n\n{safe_content.rstrip()}\n"
             )
             with sftp.open(path, "w") as fh:
                 fh.write(body)

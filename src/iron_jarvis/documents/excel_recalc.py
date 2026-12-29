@@ -28,6 +28,7 @@ import os
 import re
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,167 @@ MAX_FORMULAS = 100_000
 DEADLINE_S = 25.0
 #: A sheet part bigger than this (uncompressed) is not rewritten.
 MAX_SHEET_XML_BYTES = 150 * 1024 * 1024
+#: C18-B13 (P1): Hard decompression ceilings against ZIP bombs (OOM).
+MAX_XML_BYTES = 10 * 1024 * 1024
+MAX_PASSTHROUGH_MEMBER_BYTES = 20 * 1024 * 1024
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_MEMBER_EXPANSION_RATIO = 100
+_RATIO_FLOOR_BYTES = 1 * 1024 * 1024
+_ZIP_CHUNK_BYTES = 64 * 1024
+
+
+def _is_worksheet_member(filename: str) -> bool:
+    return filename.startswith("xl/worksheets/") and filename.endswith(".xml")
+
+
+def _member_limit(filename: str) -> int:
+    if filename in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"):
+        return MAX_XML_BYTES
+    if _is_worksheet_member(filename):
+        return min(MAX_SHEET_XML_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES)
+    return MAX_PASSTHROUGH_MEMBER_BYTES
+
+
+def _exceeds_expansion_ratio(uncompressed: int, compressed: int) -> bool:
+    if uncompressed <= _RATIO_FLOOR_BYTES:
+        return False
+    denom = max(int(compressed or 0), 1)
+    return uncompressed > MAX_MEMBER_EXPANSION_RATIO * denom
+
+
+def _scan_archive_bounds(path: "str | Path") -> "tuple[bool, int]":
+    """Stream-verify ACTUAL decompressed bytes of every ZIP member in O(1) RAM
+    before ``openpyxl.load_workbook`` ever opens *path* (C18-B13).
+
+    Returns ``(exceeded_or_corrupt, actual_worksheet_xml_bytes)``.
+    A non-ZIP file returns ``(False, 0)`` so callers fall through to their normal
+    non-ZIP handling; an opened ZIP whose headers are forged or whose actual
+    decompressed bytes exceed per-member, expansion-ratio, or cumulative limits
+    returns ``(True, 0)``.
+    """
+    try:
+        z = zipfile.ZipFile(path)
+    except Exception:  # noqa: BLE001 — not a readable ZIP archive
+        return False, 0
+    total = 0
+    worksheet_bytes = 0
+    try:
+        with z:
+            for item in z.infolist():
+                limit = _member_limit(item.filename)
+                hdr_size = int(item.file_size or 0)
+                compressed = int(item.compress_size or 0)
+                if hdr_size < 0 or hdr_size > limit:
+                    return True, 0
+                if _exceeds_expansion_ratio(hdr_size, compressed):
+                    return True, 0
+                if total + hdr_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    return True, 0
+                if item.is_dir():
+                    continue
+                is_ws = _is_worksheet_member(item.filename)
+                read_here = 0
+                with z.open(item, "r") as fh:
+                    while True:
+                        chunk = fh.read(_ZIP_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        n = len(chunk)
+                        read_here += n
+                        total += n
+                        if read_here > limit or total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                            return True, 0
+                        if _exceeds_expansion_ratio(read_here, compressed):
+                            return True, 0
+                if is_ws:
+                    worksheet_bytes += read_here
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
+        # Corrupted or forged-header member inside an opened ZIP (e.g. spoofed
+        # file_size / CRC mismatch): refuse before openpyxl decompresses it.
+        return True, 0
+    except Exception:  # noqa: BLE001
+        return False, 0
+    return False, worksheet_bytes
+
+
+def _archive_exceeds_bounds(path: "str | Path") -> bool:
+    """True when *path* exceeds ZIP decompression bounds on ACTUAL bytes."""
+    exceeded, _ws_bytes = _scan_archive_bounds(path)
+    return exceeded
+
+
+def _read_zip_bounded(
+    z: zipfile.ZipFile,
+    name_or_info: "str | zipfile.ZipInfo",
+    max_bytes: int,
+    *,
+    budget: "list[int] | None" = None,
+) -> bytes:
+    """Read one ZIP member in bounded chunks, verifying ACTUAL decompressed
+    bytes (never trusting spoofable ZIP header ``file_size`` alone, C18-B13)."""
+    info = name_or_info if isinstance(name_or_info, zipfile.ZipInfo) else z.getinfo(name_or_info)
+    if int(info.file_size or 0) > max_bytes:
+        raise ValueError(f"ZIP member {info.filename!r} exceeds byte limit")
+    if budget is not None and int(info.file_size or 0) > budget[0]:
+        raise ValueError("ZIP archive exceeds cumulative decompression limit")
+    if _exceeds_expansion_ratio(int(info.file_size or 0), int(info.compress_size or 0)):
+        raise ValueError(f"ZIP member {info.filename!r} exceeds expansion ratio limit")
+    buf = bytearray()
+    with z.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(_ZIP_CHUNK_BYTES)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > max_bytes:
+                raise ValueError(f"ZIP member {info.filename!r} exceeded byte limit while reading")
+            if budget is not None:
+                if len(chunk) > budget[0]:
+                    raise ValueError("ZIP archive exceeded cumulative decompression limit")
+                budget[0] -= len(chunk)
+            buf += chunk
+            if _exceeds_expansion_ratio(len(buf), int(info.compress_size or 0)):
+                raise ValueError(
+                    f"ZIP member {info.filename!r} exceeded expansion ratio limit while reading"
+                )
+    return bytes(buf)
+
+
+def _copy_zip_member_bounded(
+    zin: zipfile.ZipFile,
+    item: zipfile.ZipInfo,
+    zout: zipfile.ZipFile,
+    max_bytes: int,
+    *,
+    budget: list[int],
+) -> None:
+    """Stream-copy a passthrough ZIP member without buffering it whole in RAM,
+    enforcing per-member, cumulative, and expansion-ratio ceilings (C18-B13)."""
+    if int(item.file_size or 0) > max_bytes or int(item.file_size or 0) > budget[0]:
+        raise ValueError(f"ZIP member {item.filename!r} exceeds decompression limit")
+    if _exceeds_expansion_ratio(int(item.file_size or 0), int(item.compress_size or 0)):
+        raise ValueError(f"ZIP member {item.filename!r} exceeds expansion ratio limit")
+    out_info = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+    out_info.compress_type = (
+        item.compress_type
+        if item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+        else zipfile.ZIP_DEFLATED
+    )
+    out_info.external_attr = item.external_attr
+    read_here = 0
+    with zin.open(item, "r") as src, zout.open(out_info, "w") as dst:
+        while True:
+            chunk = src.read(_ZIP_CHUNK_BYTES)
+            if not chunk:
+                break
+            read_here += len(chunk)
+            if read_here > max_bytes:
+                raise ValueError(f"ZIP member {item.filename!r} exceeded byte limit")
+            if len(chunk) > budget[0]:
+                raise ValueError("ZIP archive exceeded cumulative decompression limit")
+            budget[0] -= len(chunk)
+            if _exceeds_expansion_ratio(read_here, int(item.compress_size or 0)):
+                raise ValueError(f"ZIP member {item.filename!r} exceeded expansion ratio limit")
+            dst.write(chunk)
 
 
 @dataclass
@@ -101,16 +263,28 @@ def has_formulas(path: "str | Path") -> bool:
     sheet of plain numbers used to cost a 16-second load to learn there was
     nothing to work out). Cannot tell is True."""
     try:
+        total_read = 0
         with zipfile.ZipFile(path) as z:
             for item in z.infolist():
                 if not item.filename.startswith("xl/worksheets/") or not item.filename.endswith(".xml"):
                     continue
+                if int(item.file_size or 0) > _member_limit(item.filename):
+                    return True
+                compressed = int(item.compress_size or 0)
+                read_here = 0
                 with z.open(item) as fh:
                     tail = b""
                     while True:
-                        chunk = fh.read(1 << 20)
+                        chunk = fh.read(_ZIP_CHUNK_BYTES)
                         if not chunk:
                             break
+                        read_here += len(chunk)
+                        total_read += len(chunk)
+                        if (
+                            total_read > MAX_ARCHIVE_UNCOMPRESSED_BYTES
+                            or _exceeds_expansion_ratio(read_here, compressed)
+                        ):
+                            return True
                         block = tail + chunk
                         if b"<f>" in block or b"<f " in block or b"<f/>" in block:
                             return True
@@ -127,12 +301,10 @@ def cell_estimate(path: "str | Path") -> int:
     such 800,000-cell file went straight past the first reading; measured,
     a cell takes about 45 bytes). 0 when it cannot tell."""
     stated = by_size = 0
-    try:
-        with zipfile.ZipFile(path) as z:
-            by_size = sum(i.file_size for i in z.infolist()
-                          if i.filename.startswith("xl/worksheets/") and i.filename.endswith(".xml")) // 40
-    except Exception:  # noqa: BLE001
-        by_size = 0
+    exceeded, ws_bytes = _scan_archive_bounds(path)
+    if exceeded:
+        return MAX_CELLS + 1
+    by_size = ws_bytes // 40
     if by_size > MAX_CELLS:
         return by_size  # already too large: the second reading is not paid for
     try:
@@ -358,11 +530,13 @@ def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
     rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     pkg = "{http://schemas.openxmlformats.org/package/2006/relationships}"
     targets = {}
-    for node in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")).iter(f"{pkg}Relationship"):
+    rels_bytes = _read_zip_bounded(z, "xl/_rels/workbook.xml.rels", MAX_XML_BYTES)
+    for node in ET.fromstring(rels_bytes).iter(f"{pkg}Relationship"):
         target = node.get("Target", "")
         targets[node.get("Id", "")] = target.lstrip("/") if target.startswith("/") else "xl/" + target
     out = {}
-    for node in ET.fromstring(z.read("xl/workbook.xml")).iter(f"{main}sheet"):
+    wb_bytes = _read_zip_bounded(z, "xl/workbook.xml", MAX_XML_BYTES)
+    for node in ET.fromstring(wb_bytes).iter(f"{main}sheet"):
         part = targets.get(node.get(f"{rel}id", ""))
         if part:
             out[node.get("name", "")] = part
@@ -391,7 +565,9 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
         by_part: dict[str, dict[str, Any]] = {}
         failed_by_part: dict[str, set[str]] = {}
         with zipfile.ZipFile(p) as zin:
-            workbook_xml = zin.read("xl/workbook.xml").decode("utf-8", "replace")
+            workbook_xml = _read_zip_bounded(zin, "xl/workbook.xml", MAX_XML_BYTES).decode(
+                "utf-8", "replace"
+            )
             has_full_calc = _FULL_CALC_RX.search(workbook_xml) is not None
             updated_wb_xml: bytes | None = None
             if not has_full_calc:
@@ -415,15 +591,20 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
             stored = 0
             cleared = 0
             cell_rx = _CELL_XML_ANY_V if force_recalc else _CELL_XML
+            budget = [MAX_ARCHIVE_UNCOMPRESSED_BYTES]
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
                     if item.filename == "xl/workbook.xml" and updated_wb_xml is not None:
+                        if len(updated_wb_xml) > budget[0]:
+                            raise ValueError("ZIP archive exceeded cumulative decompression limit")
+                        budget[0] -= len(updated_wb_xml)
                         zout.writestr(item, updated_wb_xml)
                         continue
-                    data = zin.read(item.filename)
                     wanted = by_part.get(item.filename)
                     failed_refs = failed_by_part.get(item.filename)
-                    if (wanted or failed_refs) and item.file_size <= MAX_SHEET_XML_BYTES:
+                    sheet_cap = min(MAX_SHEET_XML_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES)
+                    if (wanted or failed_refs) and int(item.file_size or 0) <= sheet_cap:
+                        data = _read_zip_bounded(zin, item, sheet_cap, budget=budget)
                         count = 0
                         cleared_here = 0
 
@@ -459,10 +640,22 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
                         stored += count
                         cleared += cleared_here
                         data = text.encode("utf-8")
-                    zout.writestr(item, data)
+                        zout.writestr(item, data)
+                    else:
+                        _copy_zip_member_bounded(
+                            zin,
+                            item,
+                            zout,
+                            _member_limit(item.filename),
+                            budget=budget,
+                        )
         if (stored or cleared) and _stored_reads_back(tmp, res):
             os.replace(tmp, p)
             res.stored = stored
+    except ValueError as exc:
+        res.stored = 0
+        if "ZIP " in str(exc):
+            res.why_not = "the workbook is too large to recalculate here"
     except Exception:  # noqa: BLE001 - the workbook as written stays as it was
         res.stored = 0
     finally:

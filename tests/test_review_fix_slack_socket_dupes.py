@@ -146,7 +146,7 @@ def _pump():
     stop = asyncio.Event()
     sock = SlackSocketMode(
         poller, _FakeNotifier(), lambda name: None, lambda: {},
-        open_ws=lambda token: "wss://fake",
+        open_ws=lambda token: "wss://wss-primary.slack.com/link/?ticket=test",
         ws_connect=lambda url: _FakeWS(rec, feed, stop),
     )
     task = asyncio.create_task(sock.run_channel("hq", "xapp-x", stop=stop))
