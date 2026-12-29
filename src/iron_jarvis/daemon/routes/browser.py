@@ -1387,6 +1387,9 @@ def register(app: FastAPI, d) -> None:
         command timeout is the page the user opened to diagnose a wedged browser
         hanging on the wedged browser.
         """
+        from ...phone.context import from_phone
+
+        on_phone = bool(from_phone())
         runtime = _runtime(d)
         if runtime is None:
             return _disconnected_status()
@@ -1398,7 +1401,7 @@ def register(app: FastAPI, d) -> None:
                     "connected": bool(view.get("connected")),
                     "access": str(runtime.access() or "off"),
                     "host_permission": bool(view.get("host_permission")),
-                    "extension_id": str(view.get("extension_id") or ""),
+                    "extension_id": "" if on_phone else str(view.get("extension_id") or ""),
                     # THE VERSION CHROME IS ACTUALLY RUNNING (v1.242.0). The
                     # add-on ships inside the installer, but Chrome keeps the
                     # copy it loaded until it restarts -- so an updated app can
@@ -1413,7 +1416,9 @@ def register(app: FastAPI, d) -> None:
                     # Edge 153" instead of leaving an Edge user to read Chrome steps.
                     "browser_name": str(view.get("browser_name") or ""),
                     "browser_version": str(view.get("browser_version") or ""),
-                    "active_tab": view.get("active_tab") or None,
+                    # C17-C13: never expose the PC user's live active tab title/URL
+                    # (which can carry sensitive query tokens) to paired phones.
+                    "active_tab": None if on_phone else (view.get("active_tab") or None),
                     "last_error": view.get("last_error") or None,
                     # P2-4: forward the transport's bounded fault history ledger
                     # so diagnostics and the Browser card can explain repeated drops.
@@ -1426,11 +1431,14 @@ def register(app: FastAPI, d) -> None:
             )
         except Exception:
             logger.debug("browser transport status degraded", exc_info=True)
-        try:
-            rows = await runtime.pending_pairings()
-            answer["pending_pairing"] = _preferred_pending(rows)
-        except Exception:
-            logger.debug("pending pairing lookup degraded", exc_info=True)
+        if not on_phone:
+            try:
+                rows = await runtime.pending_pairings()
+                answer["pending_pairing"] = _preferred_pending(rows)
+            except Exception:
+                logger.debug("pending pairing lookup degraded", exc_info=True)
+        else:
+            answer["pending_pairing"] = None
         try:
             store = getattr(runtime, "pairing", None)
             answer["paired"] = bool(store is not None and await asyncio.to_thread(store.paired))

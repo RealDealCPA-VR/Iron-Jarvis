@@ -13,13 +13,17 @@ import json
 from dataclasses import replace
 from datetime import timezone
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, update
 from sqlmodel import select
 
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from .base import Action
 from .models import ApprovalRequest
+
+
+class ApprovalStateError(ValueError):
+    """Raised when an approval transition is invalid for its current status (C17-C4)."""
 
 
 #: How long an APPROVED but unspent approval stays spendable (v1.237.0).
@@ -116,26 +120,36 @@ class ApprovalQueue:
             db.refresh(req)
         return req
 
-    def _set_status(self, request_id: str, status: str) -> ApprovalRequest | None:
+    def _set_status(
+        self, request_id: str, status: str, *, expected_from: str
+    ) -> ApprovalRequest | None:
         with session_scope(self.engine) as db:
-            req = db.get(ApprovalRequest, request_id)
-            if req is None:
-                return None
-            req.status = status
-            db.add(req)
+            res = db.exec(
+                update(ApprovalRequest)
+                .where(ApprovalRequest.id == request_id)
+                .where(ApprovalRequest.status == expected_from)
+                .values(status=status)
+            )
+            if (res.rowcount or 0) == 0:
+                existing = db.get(ApprovalRequest, request_id)
+                if existing is None:
+                    return None
+                raise ApprovalStateError(
+                    f"approval {request_id} is already {existing.status!r} "
+                    f"and cannot transition to {status!r}"
+                )
             db.commit()
-            db.refresh(req)
-            return req
+            return db.get(ApprovalRequest, request_id)
 
     def approve(self, request_id: str) -> ApprovalRequest | None:
-        return self._set_status(request_id, "approved")
+        return self._set_status(request_id, "approved", expected_from="pending")
 
     def deny(self, request_id: str) -> ApprovalRequest | None:
-        return self._set_status(request_id, "denied")
+        return self._set_status(request_id, "denied", expected_from="pending")
 
     def consume(self, request_id: str) -> ApprovalRequest | None:
         """Mark an approval as *consumed* (spent on one action; not replayable)."""
-        return self._set_status(request_id, "consumed")
+        return self._set_status(request_id, "consumed", expected_from="approved")
 
     def approved_unconsumed(
         self,

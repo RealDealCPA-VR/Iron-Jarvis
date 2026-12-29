@@ -366,14 +366,10 @@ class ChatApprovals:
         for approval_id, m in list(self._meta.items()):
             if m.get("session_id") != sid or m.get("tool") not in names:
                 continue
-            if _clean_actor(actor) == "grant" and _one_at_a_time(m):
-                # Fourth review BS1: a grant never settles a card answered
-                # one action at a time (see :meth:`resolve`).
-                continue
-            entry = self._pending.get(approval_id)
-            if entry is not None and not entry[0].done():
-                m.setdefault("actor", _clean_actor(actor))
-            if entry is not None and self._deliver(entry, decision):
+            # C17-C3: delegate every matched approval through :meth:`resolve`
+            # so PC-only card, held-tool, one-at-a-time, and answered_away
+            # guards are enforced identically on bulk and single resolutions.
+            if self.resolve(approval_id, decision, actor=actor):
                 n += 1
         return n
 

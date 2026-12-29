@@ -700,14 +700,16 @@ def register(app: FastAPI, d) -> None:
 
     @app.put("/settings/device")
     def put_device_settings(body: dict[str, Any]) -> dict[str, Any]:
+        from ...phone.context import from_phone
         from ...settings import schema as _schema
         from ...settings.writer import SettingError
 
         device_id = str(body.get("device_id") or "")
         values = body.get("values") if isinstance(body.get("values"), dict) else {}
         values = {k: v for k, v in values.items() if k.startswith("device.")}
+        actor = "phone" if from_phone() else "settings_page"
         try:
-            change = config_writer(d).apply(values, actor="settings_page", device_id=device_id)
+            change = config_writer(d).apply(values, actor=actor, device_id=device_id)
         except (SettingError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That setting could not be saved.", exc))
         keys = [s.key for s in _schema.SETTINGS if s.store == "device"]
@@ -751,12 +753,27 @@ def register(app: FastAPI, d) -> None:
         atomically, side effects run live (endpoints re-pointed, loops
         re-armed), journaled with Undo. Keys outside the schema's config
         whitelist are ignored, as they always were."""
-        from ...settings.writer import SettingError
+        from ...phone.context import from_phone
+        from ...settings import schema as _schema
+        from ...settings.writer import PHONE_SECURITY_WORDS, SettingError, _label
 
         cfg = d.platform.config
+        is_phone = bool(from_phone())
         candidates = {k: v for k, v in body.values.items() if k in _SETTINGS_KEYS}
+        if is_phone:
+            for key_s in candidates:
+                try:
+                    defn = _schema.get(key_s)
+                except KeyError:
+                    continue
+                if not defn.put:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=PHONE_SECURITY_WORDS.format(label=_label(key_s)),
+                    )
+        actor = "phone" if is_phone else "settings_page"
         try:
-            change = config_writer(d).apply(candidates, actor="settings_page")
+            change = config_writer(d).apply(candidates, actor=actor)
         except SettingError as exc:
             message = str(exc)
             if message.startswith("backup copy folder"):

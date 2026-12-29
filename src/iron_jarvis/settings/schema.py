@@ -565,7 +565,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       section="Local and custom models", advanced=True, aliases=("custom endpoint model",), pc_only=True),
     S("prefer_local_when_capable", "Prefer my own hardware", "models", "bool",
       "Route work to your own machines first, and use a cloud model only when a local one can't do it.",
-      tier="allow", section="Local and custom models", advanced=True, aliases=("prefer local", "local model", "local models")),
+      tier="allow", section="Local and custom models", advanced=True, aliases=("prefer local", "local model", "local models"),
+      pc_only=True),
     S("local_quality_bar", "Quality bar for local models", "models", "number",
       "0–1. Average score a local model must reach on a kind of work before it is preferred for it.",
       tier="allow", section="Local and custom models", advanced=True, check=_range(0, 1)),
@@ -719,7 +720,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask", section="Voice",
       options=(("ask", "Ask me first (default)"), ("yes", "Use the speech service chosen above"),
                ("no", "Only on this PC")),
-      aliases=("phone voice notes", "voice messages from my phone", "transcribe voice notes")),
+      aliases=("phone voice notes", "voice messages from my phone", "transcribe voice notes"),
+      pc_only=True),
     # Idea 33-a: a recording handed to a chat (a meeting, a voice memo) is
     # turned into text by this choice, local first; changing it has Undo.
     S("recording_transcriber", "Recordings: who turns speech into text", "models", "enum",
@@ -797,7 +799,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Documents › Iron Jarvis, up to this size each and five a message. A larger file is named "
       "in the answer and not taken.",
       tier="ask", section="Phone", check=_range(1, 100),
-      aliases=("phone file size", "attachment size from phone", "file limit from telegram")),
+      aliases=("phone file size", "attachment size from phone", "file limit from telegram"),
+      pc_only=True),
     # 10-b (build-out R2.4): a file Jarvis made for a message from the phone
     # goes back with the answer only after a yes, asked the first time on
     # each destination ("1 spreadsheet, 48 KB, to Telegram"); each answer is
@@ -869,11 +872,12 @@ SETTINGS: tuple[SettingDef, ...] = (
       "when two are connected, pick one here.",
       options=(("auto", "Auto (the only connected one)"), ("pixio", "Pixio"),
                ("openai_images", "OpenAI Images")),
-      tier="ask", section="Media", aliases=("media provider", "image service", "pixio", "media generation")),
+      tier="ask", section="Media", aliases=("media provider", "image service", "pixio", "media generation"),
+      pc_only=True),
     S("media_ask_when_free", "Ask even when a generation is free", "connections", "bool",
       "A generation the service says is free (a daily allowance, a plan-covered model) runs "
       "without asking. Turn this on to be asked every time. A paid or unknown price always asks.",
-      tier="allow", section="Media", aliases=("ask before free generation",)),
+      tier="allow", section="Media", aliases=("ask before free generation",), pc_only=True),
     S("media_inline_wait_s", "Wait in chat up to (seconds)", "connections", "number",
       "A quick generation (an image) is waited for in the chat. Longer work finishes in the "
       "background and the bell tells you when it is ready.",
@@ -934,7 +938,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Start the tasks queued for a named agent (from the Agents page, a project, or another "
       "agent), one at a time, when that agent is free. Off: queued tasks wait.",
       tier="allow", restart=True, advanced=True,
-      aliases=("queued tasks", "task queue", "assignments", "agent inbox")),
+      aliases=("queued tasks", "task queue", "assignments", "agent inbox"), pc_only=True),
     # v1.367.0 (IJ harness Phase 4): one Build session turn's tool rounds.
     # v1.384.0: 0 = no limit, the default (like Claude Code); a number is
     # still honoured. The safety stop is harness.mode.BUILD_SAFETY_ROUNDS.
@@ -957,7 +961,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Cancel or Choose account on the limit card still work. Off: nothing carries on by "
       "itself; the card waits for you to press Resume when ready.",
       tier="allow",
-      aliases=("resume when ready", "auto resume", "account limit", "carry on after a limit")),
+      aliases=("resume when ready", "auto resume", "account limit", "carry on after a limit"),
+      pc_only=True),
     # R2.15 (27-a, decision D-27.1, harness/evidence): before and after
     # pictures under a coding reply, by themselves. Not set (off) until
     # chosen; Show me offers it once. Asking always works. Read live.
@@ -1543,7 +1548,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "that folder (AGENTS.md, CLAUDE.md and their .local versions) and follows them.",
       tier="allow", aliases=("agents.md", "claude.md", "folder rules", "project instructions")),
     S("memory_steward_enabled", "Memory steward", "memory", "bool",
-      "Tidy and de-duplicate long-term memory in the background.", tier="ask", advanced=True),
+      "Tidy and de-duplicate long-term memory in the background.", tier="ask", advanced=True,
+      pc_only=True),
     S("chat_files_root", "Chat files folder", "memory", "string",
       "Where files you hand to chat are kept. Empty = Documents\\Iron Jarvis.", tier="ask", advanced=True,
       pc_only=True),
@@ -1679,7 +1685,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       # database and vault included (maintenance.py), so a new folder asks.
       destination="Iron Jarvis's whole folder, database included"),
     S("backup_mirror_media", "Copy media with backups", "system", "bool",
-      "Include generated media in the backup copy.", tier="allow", section="Backups"),
+      "Include generated media in the backup copy.", tier="allow", section="Backups", pc_only=True),
     # v1.405.0: THE UPDATE CHANNEL. The desktop shell reads it from
     # config.toml at every update check (desktop/main.js updateChannelOf), so
     # a change applies at the next check. Moving to Fresh WIDENS what reaches
@@ -1703,7 +1709,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "still turn off. Work waiting for your answer does not keep it awake. When nothing is "
       "working, the PC sleeps as usual.",
       tier="allow", section="Power",
-      aliases=("keep awake", "prevent sleep", "stay awake", "sleep", "power")),
+      aliases=("keep awake", "prevent sleep", "stay awake", "sleep", "power"), pc_only=True),
     # v1.438.0 (chat-first plan Wave 4 group C, decision D5): the desktop
     # app's own two switches, read from config.toml by the DESKTOP SHELL
     # (desktop/main.js readDesktopAppSettings) at start and about every 15
@@ -1733,7 +1739,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("keep running in the background", "keep running when i close", "close to the tray",
                "minimize to the tray", "stay in the tray", "quit when i close the window",
-               "running in the background when i close the window")),
+               "running in the background when i close the window"), pc_only=True),
     # Next leaps 37-b (R4.9, D-37.2): THE TALK KEY. Pressed in any program it
     # opens Quick Ask listening; a pause or a second press sends. A global
     # key takes that key from every other program, so it is OFFERED ONCE

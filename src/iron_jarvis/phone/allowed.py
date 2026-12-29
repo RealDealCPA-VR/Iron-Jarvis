@@ -281,6 +281,17 @@ REFUSED: tuple[Refusal, ...] = (
        "Local folders are created on your PC only. Open this on your PC: Documents.", "/documents"),
     _r("programs", {"GET"}, r"^/creative/file-by-path$",
        "Local files are opened and read directly on your PC only. Open this on your PC: Creative.", "/creative"),
+    # C17-C1: close remaining paired-phone host media exfiltration, directory
+    # enumeration, host folder/git probing/init, and PC browser test/close drift.
+    _r("programs", ANY, r"^/creative/(studio-media|ingest|thumb|transcode|playable)$",
+       "Local media files are read and processed on your PC only. Open this on your PC: Creative.", "/creative"),
+    _r("programs", ANY, r"^/documents/(folder-check|places)$",
+       "Local folders are checked and listed on your PC only. Open this on your PC: Documents.", "/documents"),
+    _r("programs", ANY, r"^/build/git/(folder|init)$",
+       "Local git repositories are inspected and initialized on your PC only. Open this on your PC: Build.", "/terminals"),
+    _r("programs", {"POST"}, r"^/browser/(test|jarvis/close)$",
+       "The PC browser is tested and closed on your PC only. Open this on your PC: Browser.",
+       "/settings?section=connections-browser"),
     _r("programs", WRITES, r"^/profile/share(/\{cli\}/(overwrite|keep))?$",
        "External tool files on this PC are changed on your PC only. Open this on your PC: Settings.", "/settings"),
     _r("programs", {"POST"}, r"^/browser/jarvis/open$",

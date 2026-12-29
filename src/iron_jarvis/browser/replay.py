@@ -403,13 +403,14 @@ async def run_steps(
         own = own_app_refusal(url)
         if own is not None:
             return stop(FAILED, n, f"Step {n} led to Iron Jarvis's own page, so the run stopped.")
-        if here and here not in hosts:
-            if sign_in_page(url):
+        if not here or here not in hosts:
+            if here and sign_in_page(url):
                 site = recorded_host or here
                 return stop(NEEDS_YOU, n, f"Needs you: sign in to {site}", site=site)
+            where = here or "a page with no site"
             return stop(
                 FAILED, n,
-                f"Step {n} led to {here}, a site this task was not allowed to use, so the run stopped there.",
+                f"Step {n} led to {where}, a site this task was not allowed to use, so the run stopped there.",
             )
         return None
 
@@ -696,8 +697,26 @@ async def run_steps(
             result = stop(FAILED, n, f"Step {n} could not be done ({type(exc).__name__}).")
     if tab_id is not None:
         # A picture of where it ended, whatever the outcome (its words say
-        # so when none could be saved); then the tab it opened is closed.
-        await take_picture(runtime, result, tab_id, session_id=session_id)
+        # so when none could be saved), ONLY when the tab is on an allowed
+        # site and not a local file or Iron Jarvis's own page (C17-C10); then
+        # the tab it opened is closed.
+        try:
+            final_url = str((await tab_row()).get("url") or "")
+        except Exception:  # noqa: BLE001
+            final_url = ""
+        final_host = host_of(final_url)
+        if (
+            final_host
+            and final_host in hosts
+            and own_app_refusal(final_url) is None
+            and P.local_page_kind(final_url) != "file"
+        ):
+            await take_picture(runtime, result, tab_id, session_id=session_id)
+        else:
+            said = result.words.strip()
+            if said and said[-1] not in ".!?":
+                said += "."
+            result.words = (said + " No picture could be saved.").strip()
         try:
             await runtime.command(P.METHOD_CLOSE_TAB, {"tab_id": tab_id})
         except Exception:  # noqa: BLE001 — the outcome stands

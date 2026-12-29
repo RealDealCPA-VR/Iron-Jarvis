@@ -136,9 +136,10 @@ def clean_host(raw: str) -> str:
     text = str(raw or "").strip().lower()
     if not text:
         return ""
-    if "://" in url_host.clean(text):
-        return host_of(text)
-    authority = text.split("/", 1)[0]
+    cleaned = url_host.clean(text)
+    if "://" in cleaned or cleaned.startswith(("http:", "https:")):
+        return host_of(cleaned)
+    authority = cleaned.split("/", 1)[0]
     if not authority or any(ch.isspace() for ch in authority):
         return ""
     if authority.startswith("["):
@@ -155,7 +156,16 @@ def clean_host(raw: str) -> str:
         return _canonical_ipv6(inner)
     if authority.count(":") >= 2:
         return _canonical_ipv6(authority)
-    host = authority.split(":", 1)[0].rstrip(".")
+    if ":" in authority:
+        # C17-C9: only accept bare `host:port` when the suffix is a valid port;
+        # non-http(s) schemes like `javascript:alert(1)` or `data:text/html`
+        # must never be misparsed with the scheme taken as a hostname.
+        host_part, port_part = authority.split(":", 1)
+        if not port_part or not port_part.isascii() or not port_part.isdigit() or int(port_part) > 65535:
+            return ""
+        host = host_part.rstrip(".")
+    else:
+        host = authority.rstrip(".")
     if not host or any(ch.isspace() for ch in host):
         return ""
     return ascii_host(host)
@@ -177,10 +187,18 @@ def unclear_name(raw: str) -> bool:
     text = str(raw or "").strip()
     if not text or clean_host(text):
         return False
-    if "://" in url_host.clean(text):
-        found = url_host.parse(text)
+    cleaned = url_host.clean(text)
+    if "://" in cleaned or cleaned.lower().startswith(("http:", "https:")):
+        found = url_host.parse(cleaned)
         return found.scheme in ("http", "https") and bool(found.host.strip().rstrip("."))
-    name = text.lower().split("/", 1)[0].split(":", 1)[0].rstrip(".")
+    authority = cleaned.lower().split("/", 1)[0]
+    if ":" in authority and not authority.startswith("[") and authority.count(":") == 1:
+        host_part, port_part = authority.split(":", 1)
+        if not port_part or not port_part.isascii() or not port_part.isdigit() or int(port_part) > 65535:
+            return False
+        name = host_part.rstrip(".")
+    else:
+        name = authority.split(":", 1)[0].rstrip(".")
     return bool(name) and not any(ch.isspace() for ch in name)
 
 

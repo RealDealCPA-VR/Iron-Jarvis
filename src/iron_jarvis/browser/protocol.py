@@ -1902,17 +1902,35 @@ def unsupported_page_scheme(url: str) -> str:
     can say which one, per section 9.7's message. Host-closed pages report
     their parsed scheme (``https:`` or ``http:``) because that is what the user
     sees in the address bar; naming a scheme the URL does not have would read as
-    a bug in the answer.
+    a bug in the answer. Also unwraps nested ``blob:`` / ``filesystem:`` /
+    ``view-source:`` layers so wrapped forbidden schemes or hosts cannot slip
+    past navigation gates (C17-C9).
     """
-    lowered = url_host.clean(url).lower()
-    for scheme in UNSUPPORTED_SCHEMES:
-        if lowered.startswith(scheme):
-            return scheme
-    parsed = url_host.parse(url)
-    if parsed.scheme in ("http", "https"):
-        norm_host = parsed.host.rstrip(".")
-        if norm_host in UNSUPPORTED_HOSTS:
-            return f"{parsed.scheme}:"
+    text = url_host.clean(url)
+    pos = 0
+    n = len(text)
+    low = text.lower()
+    while True:
+        while pos < n and ord(low[pos]) <= 0x20:
+            pos += 1
+        layer = text[pos:]
+        layer_low = layer.lower()
+        for scheme in UNSUPPORTED_SCHEMES:
+            if layer_low.startswith(scheme):
+                return scheme
+        parsed = url_host.parse(layer)
+        if parsed.scheme in ("http", "https"):
+            norm_host = parsed.host.rstrip(".")
+            if norm_host in UNSUPPORTED_HOSTS:
+                return f"{parsed.scheme}:"
+        if low.startswith("blob:", pos):
+            pos += 5
+        elif low.startswith("filesystem:", pos):
+            pos += 11
+        elif low.startswith("view-source:", pos):
+            pos += 12
+        else:
+            break
     return ""
 
 
