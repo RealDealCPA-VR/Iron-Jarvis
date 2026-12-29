@@ -58,6 +58,8 @@ READ_STALL_S = 300.0
 CONNECT_S = 10.0
 #: The longest line read from the stream; a longer one is dropped.
 MAX_LINE = 64 * 1024
+#: Hard cap on distinct layer digests tracked per pull (guards memory/CPU).
+_MAX_PULL_LAYERS = 256
 #: Progress is published at most this often (and only when the whole
 #: percent moved).
 PROGRESS_EVERY_S = 1.0
@@ -105,6 +107,8 @@ class _Live:
         self.total = total
         self.done = 0
         self.layers: dict[str, tuple[int, int]] = {}
+        self._layers_done = 0
+        self._layers_total = 0
         self.cancel = threading.Event()
         self.sock: socket.socket | None = None
         self.thread: threading.Thread | None = None
@@ -119,6 +123,25 @@ class _Live:
         #: step that puts them there (``library.Target.in_menu`` /
         #: ``menu_step``), as they were when it started.
         self.place: "tuple[str, bool, str]" = NO_PLACE
+
+    def record_layer(self, digest: str, total: int, completed: int) -> None:
+        """Record layer progress in O(1) time with a hard cap on distinct digests."""
+        done_here = min(max(0, completed), total)
+        prev = self.layers.get(digest)
+        if prev is None:
+            if len(self.layers) >= _MAX_PULL_LAYERS:
+                return
+            self.layers[digest] = (total, done_here)
+            self._layers_total += total
+            self._layers_done += done_here
+        else:
+            old_total, old_done = prev
+            self.layers[digest] = (total, done_here)
+            self._layers_total += total - old_total
+            self._layers_done += done_here - old_done
+        self.done = self._layers_done
+        if not self.total or self._layers_total > self.total:
+            self.total = self._layers_total
 
 
 #: Where a download lands: ``(the server's name, does it reach the model
@@ -144,10 +167,18 @@ def _mask(text: str) -> str:
         return text
 
 
-def server_words(raw: Any) -> str:
-    """What the server said went wrong, as data: masked, one line, bounded."""
-    text = " ".join(str(raw or "").split())[:240]
-    return _mask(text)
+def server_words(raw: Any, *, resp: Any = None) -> str:
+    """What the server said went wrong, as data: scrubbed of sent credentials,
+    masked, one line, bounded."""
+    text = " ".join(str(raw or "")[:4096].split())
+    if resp is not None:
+        try:
+            from ..providers.adapters.base import scrub_sent_credentials
+
+            text = scrub_sent_credentials(text, resp)
+        except Exception:  # noqa: BLE001
+            pass
+    return _mask(text)[:240]
 
 
 def view(
@@ -483,7 +514,7 @@ class PullManager:
                                 head += chunk
                                 if len(head) >= 4096:
                                     break
-                            said = server_words((json.loads(head[:4096] or b"{}") or {}).get("error"))
+                            said = server_words((json.loads(head[:4096] or b"{}") or {}).get("error"), resp=r)
                         except Exception:  # noqa: BLE001 — the status alone is said
                             pass
                         raise _Failed(
@@ -500,17 +531,17 @@ class PullManager:
                         if not isinstance(obj, dict):
                             continue
                         if obj.get("error"):
-                            raise _Failed("The model server said: " + server_words(obj.get("error")))
-                        live.status = server_words(obj.get("status"))[:80]
+                            raise _Failed("The model server said: " + server_words(obj.get("error"), resp=r))
+                        live.status = server_words(obj.get("status"), resp=r)[:80]
                         digest = str(obj.get("digest") or "")[:100]
                         total, completed = obj.get("total"), obj.get("completed")
-                        if digest and isinstance(total, int) and total > 0:
-                            done_here = completed if isinstance(completed, int) and completed >= 0 else 0
-                            live.layers[digest] = (total, min(done_here, total))
-                            live.done = sum(c for _t, c in live.layers.values())
-                            seen_total = sum(t for t, _c in live.layers.values())
-                            if not live.total or seen_total > live.total:
-                                live.total = seen_total
+                        if digest and not isinstance(total, bool) and isinstance(total, int) and total > 0:
+                            done_here = (
+                                completed
+                                if not isinstance(completed, bool) and isinstance(completed, int) and completed >= 0
+                                else 0
+                            )
+                            live.record_layer(digest, total, done_here)
                         if live.status == "success":
                             success = True
                             if live.total:

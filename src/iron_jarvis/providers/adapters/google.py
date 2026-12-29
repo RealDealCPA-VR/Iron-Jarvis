@@ -347,6 +347,8 @@ class GoogleAdapter(LLMAdapter):
                     # Multimodal user turn: append an inline_data part per image
                     # alongside the text part.
                     for img in m.images:
+                        if not (isinstance(img, dict) and img.get("media_type") and img.get("data_b64")):
+                            continue
                         parts.append(
                             {
                                 "inline_data": {

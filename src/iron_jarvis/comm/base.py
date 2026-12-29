@@ -1095,7 +1095,7 @@ def _scrub_post_detail(
             wh_match = re.search(r"/webhooks/([^?#]+)", path, re.IGNORECASE)
             svc_match = re.search(r"/services/([^?#]+)", path, re.IGNORECASE)
             has_secret_path = bool(bot_match or wh_match or svc_match)
-            if has_secret_path or parts.query or parts.password:
+            if has_secret_path or parts.query or parts.password or parts.username:
                 secrets.add(raw_url)
             if has_secret_path and path:
                 secrets.add(path)
@@ -1132,6 +1132,8 @@ def _scrub_post_detail(
                         secrets.add(segs[-1])
             if parts.query:
                 secrets.add(parts.query)
+            if parts.username:
+                secrets.add(parts.username)
             if parts.password:
                 secrets.add(parts.password)
         except Exception:  # noqa: BLE001 — malformed URL still scrubbed literally

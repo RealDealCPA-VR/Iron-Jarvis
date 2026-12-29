@@ -36,6 +36,7 @@ from __future__ import annotations
 import datetime as _dt
 import decimal
 import json
+import math
 import os
 import re
 import sys
@@ -139,6 +140,8 @@ def plain(v: Any) -> Any:
     if isinstance(v, decimal.Decimal):
         v = float(v)
     if isinstance(v, float):
+        if not math.isfinite(v):
+            return "#NUM!"
         return int(v) if v == int(v) and abs(v) < 1e15 else v
     if isinstance(v, _dt.datetime):
         if (v.hour, v.minute, v.second) == (0, 0, 0):
@@ -171,7 +174,8 @@ _OUTSIDE_FUNCS = re.compile(
     r"(?i)(?<![A-Za-z0-9_.])("
     r"WEBSERVICE|RTD|IMAGE|CALL|REGISTER\.ID|REGISTER|SQL\.REQUEST|"
     r"EXEC|FOPEN|FWRITE|FWRITELN|FREAD|FREADLN|FILES|COPILOT|"
-    r"PY|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY"
+    r"PY|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY|"
+    r"IMPORTXML|IMPORTDATA|IMPORTFEED|IMPORTHTML|IMPORTRANGE"
     r")\s*\("
 )
 _HYPERLINK_CALL = re.compile(

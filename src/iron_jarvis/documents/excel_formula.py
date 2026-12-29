@@ -521,9 +521,9 @@ class _Parser:
             op = self._take()[1]
             right = self._multiplicative()
             if op == "+":
-                left = (lambda a, b: lambda: _as_num(a()) + _as_num(b()))(left, right)
+                left = (lambda a, b: lambda: _finite(_as_num(a()) + _as_num(b())))(left, right)
             else:
-                left = (lambda a, b: lambda: _as_num(a()) - _as_num(b()))(left, right)
+                left = (lambda a, b: lambda: _finite(_as_num(a()) - _as_num(b())))(left, right)
         return left
 
     def _multiplicative(self) -> Thunk:
@@ -532,7 +532,7 @@ class _Parser:
             op = self._take()[1]
             right = self._power()
             if op == "*":
-                left = (lambda a, b: lambda: _as_num(a()) * _as_num(b()))(left, right)
+                left = (lambda a, b: lambda: _finite(_as_num(a()) * _as_num(b())))(left, right)
             else:
                 left = (lambda a, b: lambda: _divide(_as_num(a()), _as_num(b())))(left, right)
         return left
@@ -722,7 +722,26 @@ def _as_text(v: Any) -> str:
     return str(v)
 
 
+def _finite(v: Any, why: str = "the number is out of range") -> float:
+    """Require a finite real float; raise Excel ``#NUM!`` on complex/inf/nan."""
+    if isinstance(v, complex):
+        raise ExcelError("#NUM!", why)
+    f = float(v)
+    if not math.isfinite(f):
+        raise ExcelError("#NUM!", why)
+    return f
+
+
+def _fsum(items: Any) -> float:
+    try:
+        return _finite(math.fsum(items))
+    except OverflowError:
+        raise ExcelError("#NUM!", "the number is out of range") from None
+
+
 def _number_text(v: float) -> str:
+    if not math.isfinite(v):
+        raise ExcelError("#NUM!", "the number is out of range")
     if v == int(v) and abs(v) < 1e15:
         return str(int(v))
     return repr(round(v, 10)).rstrip("0").rstrip(".") if "e" not in repr(v) else repr(v)
@@ -752,7 +771,7 @@ def _scalar(v: Any) -> Any:
 def _divide(a: float, b: float) -> float:
     if b == 0:
         raise ExcelError("#DIV/0!", "division by zero")
-    return a / b
+    return _finite(a / b)
 
 
 def _power(a: float, b: float) -> float:
@@ -769,7 +788,7 @@ def _power(a: float, b: float) -> float:
         # of these out (=(-8)^(1/3) is -2) and refuses others (#NUM!): which
         # is not worked out here, so no clean number and no error is claimed.
         raise FormulaError("a negative number to a power that is not whole cannot be worked out here")
-    return float(out)
+    return _finite(out, "the power is out of range")
 
 
 def _rank(v: Any) -> tuple[int, Any]:
@@ -808,7 +827,7 @@ def excel_round(value: float, digits: int = 0, mode: str = ROUND_HALF_UP) -> flo
         # ROUND(...,2) is 54.38 there. (Measured against Excel.)
         d = Decimal(f"{float(value):.15g}")
         quantum = Decimal(1).scaleb(-int(digits))
-        return float(d.quantize(quantum, rounding=mode))
+        return _finite(d.quantize(quantum, rounding=mode), "cannot round that number")
     except (InvalidOperation, ValueError, OverflowError):
         raise ExcelError("#NUM!", "cannot round that number") from None
 
@@ -1020,30 +1039,74 @@ def _irr(flows: list[float], guess: float) -> float:
         raise ExcelError("#NUM!", "IRR needs at least one payment and one receipt")
 
     def npv(rate: float) -> float:
-        return sum(f / (1 + rate) ** i for i, f in enumerate(flows))
+        base = 1.0 + rate
+        if base <= 0:
+            raise OverflowError
+        terms: list[float] = []
+        for i, f in enumerate(flows):
+            term = f / (base ** i)
+            if not math.isfinite(term):
+                raise OverflowError
+            terms.append(term)
+        total = math.fsum(terms)
+        if not math.isfinite(total):
+            raise OverflowError
+        return total
 
     rate = guess
     for _ in range(60):  # Newton, as Excel does
         if rate <= -1:
             break
-        value = npv(rate)
-        slope = sum(-i * f / (1 + rate) ** (i + 1) for i, f in enumerate(flows))
-        if slope == 0:
+        try:
+            value = npv(rate)
+            base = 1.0 + rate
+            slope_terms: list[float] = []
+            for i, f in enumerate(flows):
+                st = -i * f / (base ** (i + 1))
+                if not math.isfinite(st):
+                    raise OverflowError
+                slope_terms.append(st)
+            slope = math.fsum(slope_terms)
+            if not math.isfinite(slope) or slope == 0:
+                break
+            nxt = rate - value / slope
+            if not math.isfinite(nxt):
+                break
+        except (OverflowError, ZeroDivisionError):
             break
-        nxt = rate - value / slope
         if abs(nxt - rate) < 1e-12:
             return nxt
         rate = nxt
     lo, hi = -0.999999, 10.0  # then bisection
-    flo, fhi = npv(lo), npv(hi)
-    if flo * fhi > 0:
+    flo: float | None = None
+    for cand_lo in (lo, -0.999, -0.99, -0.9, -0.5, 0.0):
+        try:
+            flo = npv(cand_lo)
+            lo = cand_lo
+            break
+        except (OverflowError, ZeroDivisionError):
+            continue
+    try:
+        fhi = npv(hi)
+    except (OverflowError, ZeroDivisionError):
+        raise ExcelError("#NUM!", "IRR did not settle on an answer") from None
+    if flo is None:
+        raise ExcelError("#NUM!", "IRR did not settle on an answer")
+    if flo == 0.0:
+        return lo
+    if fhi == 0.0:
+        return hi
+    if (flo < 0) == (fhi < 0):
         raise ExcelError("#NUM!", "IRR did not settle on an answer")
     for _ in range(300):
         mid = (lo + hi) / 2
-        fm = npv(mid)
-        if abs(fm) < 1e-12 or hi - lo < 1e-14:
+        try:
+            fm = npv(mid)
+        except (OverflowError, ZeroDivisionError):
+            raise ExcelError("#NUM!", "IRR did not settle on an answer") from None
+        if fm == 0.0 or abs(fm) < 1e-12 or hi - lo < 1e-14:
             return mid
-        if flo * fm <= 0:
+        if (flo < 0) != (fm < 0):
             hi, fhi = mid, fm
         else:
             lo, flo = mid, fm
@@ -1097,9 +1160,19 @@ def _not_supported(name: str) -> FormulaError:
     )
 
 
-def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - one flat table
+def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:
     if name in _LAZY:
         return _call_lazy(name, thunks)
+    try:
+        result = _call_inner(name, thunks, grid)
+    except (OverflowError, ZeroDivisionError):
+        raise ExcelError("#NUM!", "the number is out of range") from None
+    if isinstance(result, complex) or (isinstance(result, float) and not math.isfinite(result)):
+        raise ExcelError("#NUM!", "the number is out of range")
+    return result
+
+
+def _call_inner(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - one flat table
     if name not in _KNOWN:
         # Refused BEFORE its arguments are worked out: a function this
         # engine does not know may never look at some of them (CHOOSE works
@@ -1116,26 +1189,26 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             raise FormulaError(f"{name} takes {span} argument(s), not {n}")
 
     if name == "SUM":
-        return math.fsum(_numeric_items(args))
+        return _fsum(_numeric_items(args))
     if name == "PRODUCT":
         items = _numeric_items(args)
         if not items:
             return 0.0      # Excel: the product of no numbers at all is 0
         out = 1.0
         for v in items:
-            out *= v
+            out = _finite(out * v)
         return out
     if name == "AVERAGE":
         items = _numeric_items(args)
         if not items:
             raise ExcelError("#DIV/0!", "AVERAGE of no numeric values")
-        return math.fsum(items) / len(items)
+        return _finite(_fsum(items) / len(items))
     if name == "MEDIAN":
         items = sorted(_numeric_items(args))
         if not items:
             raise ExcelError("#NUM!", "MEDIAN of no numeric values")
         mid = len(items) // 2
-        return items[mid] if len(items) % 2 else (items[mid - 1] + items[mid]) / 2
+        return items[mid] if len(items) % 2 else _finite((items[mid - 1] + items[mid]) / 2)
     if name == "MIN":
         items = _numeric_items(args)
         return min(items) if items else 0.0
@@ -1177,7 +1250,8 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         a, b = _as_num(args[0]), _as_num(args[1])
         if b == 0:
             raise ExcelError("#DIV/0!", "MOD by zero")
-        return a - b * math.floor(a / b)
+        q = _divide(a, b)
+        return _finite(a - b * math.floor(q))
     if name == "INT":
         need(1)
         return float(math.floor(_as_num(args[0])))
@@ -1198,9 +1272,12 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             if name == "FLOOR" and x != 0:
                 raise ExcelError("#DIV/0!", "FLOOR by zero")
             return 0.0
-        q = Decimal(repr(x)) / Decimal(repr(step))
-        whole = q.to_integral_value(rounding="ROUND_CEILING" if name == "CEILING" else "ROUND_FLOOR")
-        return float(whole * Decimal(repr(step)))
+        try:
+            q = Decimal(repr(x)) / Decimal(repr(step))
+            whole = q.to_integral_value(rounding="ROUND_CEILING" if name == "CEILING" else "ROUND_FLOOR")
+            return _finite(float(whole * Decimal(repr(step))))
+        except (InvalidOperation, ValueError, OverflowError, ZeroDivisionError):
+            raise ExcelError("#NUM!", f"{name}: the number is out of range") from None
     if name == "NOT":
         need(1)
         return not _as_bool(_scalar(args[0]))
@@ -1229,9 +1306,9 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         for row in zip(*cols):
             p = 1.0
             for v in row:
-                p *= float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+                p = _finite(p * (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0))
             total.append(p)
-        return math.fsum(total)
+        return _fsum(total)
     if name in ("SUMIF", "AVERAGEIF"):
         need(2, 3)
         crit_range = _need_range(args[0], name)
@@ -1240,10 +1317,10 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         picked = [float(v) for c, v in zip(crit_range.values(), values)
                   if test(c) and isinstance(v, (int, float)) and not isinstance(v, bool)]
         if name == "SUMIF":
-            return math.fsum(picked)
+            return _fsum(picked)
         if not picked:
             raise ExcelError("#DIV/0!", "no cells matched")
-        return math.fsum(picked) / len(picked)
+        return _finite(_fsum(picked) / len(picked))
     if name == "COUNTIF":
         need(2)
         test = _criterion(args[1])
@@ -1260,11 +1337,11 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         picked = [float(v) for v, hit in zip(values, mask)
                   if hit and isinstance(v, (int, float)) and not isinstance(v, bool)]
         if name == "SUMIFS":
-            return math.fsum(picked)
+            return _fsum(picked)
         if name == "AVERAGEIFS":
             if not picked:
                 raise ExcelError("#DIV/0!", "no cells matched")
-            return math.fsum(picked) / len(picked)
+            return _finite(_fsum(picked) / len(picked))
         return (max(picked) if name == "MAXIFS" else min(picked)) if picked else 0.0
     if name in ("VLOOKUP", "HLOOKUP"):
         need(3, 4)
@@ -1409,21 +1486,40 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             raise ExcelError("#NUM!", "PMT needs at least one period")
         if rate == 0:
             if name == "PMT":
-                return -(third + fourth) / nper
-            return -(fourth + third * nper)
-        growth = (1 + rate) ** nper
-        annuity = (growth - 1) / rate * (1 + rate * due)
+                return _finite(-(third + fourth) / nper, "PMT: the result is out of range")
+            return _finite(-(fourth + third * nper), f"{name}: the result is out of range")
+        base = 1 + rate
+        if base < 0 and nper != int(nper):
+            raise ExcelError("#NUM!", f"{name}: invalid negative rate for non-integer periods")
+        if base == 0 and nper <= 0:
+            raise ExcelError("#NUM!", f"{name}: invalid rate and period")
+        try:
+            growth = base ** nper
+        except (OverflowError, ZeroDivisionError):
+            raise ExcelError("#NUM!", f"{name}: the result is out of range") from None
+        growth = _finite(growth, f"{name}: the result is out of range")
+        annuity = _finite((growth - 1) / rate * (1 + rate * due), f"{name}: the result is out of range")
         if name == "PMT":  # third = pv, fourth = fv
-            return -(third * growth + fourth) / annuity
+            if annuity == 0:
+                raise ExcelError("#DIV/0!", "PMT annuity factor is zero")
+            return _finite(-(third * growth + fourth) / annuity, "PMT: the result is out of range")
         if name == "FV":  # third = pmt, fourth = pv
-            return -(fourth * growth + third * annuity)
-        return -(fourth + third * annuity) / growth  # PV: third = pmt, fourth = fv
+            return _finite(-(fourth * growth + third * annuity), "FV: the result is out of range")
+        if growth == 0:
+            raise ExcelError("#DIV/0!", "PV growth factor is zero")
+        return _finite(-(fourth + third * annuity) / growth, "PV: the result is out of range")  # PV: third = pmt, fourth = fv
     if name == "NPV":
         if n < 2:
             raise FormulaError("NPV takes a rate and at least one value")
         rate = _as_num(args[0])
+        if rate == -1:
+            raise ExcelError("#DIV/0!", "NPV rate cannot be -100%")
         flows = _numeric_items(args[1:])
-        return math.fsum(f / (1 + rate) ** (i + 1) for i, f in enumerate(flows))
+        try:
+            terms = [_finite(f / (1 + rate) ** (i + 1)) for i, f in enumerate(flows)]
+        except (OverflowError, ZeroDivisionError):
+            raise ExcelError("#NUM!", "NPV is out of range") from None
+        return _fsum(terms)
     if name == "IRR":
         need(1, 2)
         return _irr(_numeric_items(args[:1]), _as_num(args[1]) if n == 2 else 0.1)
@@ -1437,7 +1533,7 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             # The same range DDB below checks. Excel documents no error for
             # SYD here: "cannot be worked out", never a clean number.
             raise FormulaError("SYD needs a period between 1 and the life")
-        return (cost - salvage) * (life - per + 1) * 2 / (life * (life + 1))
+        return _finite((cost - salvage) * (life - per + 1) * 2 / (life * (life + 1)))
     if name == "DDB":
         need(4, 5)
         cost, salvage, life, period = (_as_num(a) for a in args[:4])
@@ -1454,9 +1550,9 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         if steps <= 10_000:
             book, dep = cost, 0.0
             for _ in range(steps):
-                dep = min(book * factor / life, max(0.0, book - salvage))
-                book -= dep
-            return dep
+                dep = min(_finite(book * factor / life), max(0.0, _finite(book - salvage)))
+                book = _finite(book - dep)
+            return _finite(dep)
         # C14-B9: O(1) exact closed-form declining-balance depreciation for huge periods.
         rate = factor / life
         if cost <= salvage:
@@ -1465,10 +1561,10 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             # Step 1 writes book down to salvage (or reduces by cost*rate if salvage < 0);
             # by step >= 3 (here steps > 10_000) remaining book is <= salvage so dep == 0.0.
             return 0.0
-        prev_book = cost * math.exp((steps - 1) * math.log1p(-rate))
+        prev_book = _finite(cost * math.exp((steps - 1) * math.log1p(-rate)))
         if prev_book <= salvage:
             return 0.0
-        return min(prev_book * rate, max(0.0, prev_book - salvage))
+        return _finite(min(_finite(prev_book * rate), max(0.0, _finite(prev_book - salvage))))
     raise _not_supported(name)
 
 
@@ -1484,7 +1580,14 @@ def _call_lazy(name: str, thunks: list[Thunk]) -> Any:
         if n != 2:
             raise FormulaError(f"{name} takes (value, value if it fails)")
         try:
-            return _scalar(thunks[0]())
+            val = _scalar(thunks[0]())
+            if isinstance(val, complex) or (isinstance(val, float) and not math.isfinite(val)):
+                raise ExcelError("#NUM!", "the number is out of range")
+            return val
+        except (OverflowError, ZeroDivisionError):
+            if name == "IFNA":
+                raise ExcelError("#NUM!", "the number is out of range") from None
+            return _scalar(thunks[1]())
         except ExcelError as exc:
             if name == "IFNA" and exc.code != "#N/A":
                 raise
@@ -1493,7 +1596,11 @@ def _call_lazy(name: str, thunks: list[Thunk]) -> Any:
         if n != 1:
             raise FormulaError(f"{name} takes one value")
         try:
-            _scalar(thunks[0]())
+            val = _scalar(thunks[0]())
+            if isinstance(val, complex) or (isinstance(val, float) and not math.isfinite(val)):
+                raise ExcelError("#NUM!", "the number is out of range")
+        except (OverflowError, ZeroDivisionError):
+            return name == "ISERROR"
         except ExcelError as exc:
             return name == "ISERROR" or exc.code == "#N/A"
         return False
@@ -1554,7 +1661,7 @@ def _evaluate(formula: str, grid: Grid, sheet: str) -> Any:
         raise FormulaError("the formula is too long to work out here")
     try:
         out = _Parser(_tokenize(src), grid, sheet).parse()()
-        if isinstance(out, float) and not math.isfinite(out):
+        if isinstance(out, complex) or (isinstance(out, float) and not math.isfinite(out)):
             raise OverflowError      # a result too large to hold: Excel's #NUM!
         return out
     except RecursionError:

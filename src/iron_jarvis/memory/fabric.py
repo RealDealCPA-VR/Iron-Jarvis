@@ -1818,8 +1818,10 @@ class MemoryFabric:
         from ..providers import egress as _egress
 
         kept_home: "frozenset[str] | None" = frozenset()
+        kept_rounds: "frozenset[str] | None" = frozenset()
         if not _egress.may_recall_local_only_chats():
             kept_home = _egress.local_only_thread_ids(self.engine)
+            kept_rounds = self._local_only_round_ids(kept_home)
         raw = self._index_search(
             index, query, list(_CHAT_KINDS), max(k, 4) * _CHAT_OVERSCAN
         )
@@ -1833,8 +1835,15 @@ class MemoryFabric:
             ref = h.ref or h.thread_id
             if not ref or ref in seen:
                 continue
-            if h.kind == "chat" and (
+            if h.kind in ("chat", "comm") and (
                 kept_home is None or (h.thread_id or ref) in kept_home
+            ):
+                continue
+            if h.kind == "round" and (
+                kept_home is None
+                or kept_rounds is None
+                or (h.thread_id or ref) in kept_home
+                or (h.thread_id or ref) in kept_rounds
             ):
                 continue
             seen.add(ref)
@@ -1877,6 +1886,54 @@ class MemoryFabric:
                 break
         self._place_chat_hits(out)
         return out
+
+    def _local_only_round_ids(
+        self, kept_home: "frozenset[str] | None"
+    ) -> "frozenset[str] | None":
+        """Round-table (``agentthreadrecord``) ids bound to a Local-only chat
+        thread (``chat_thread_id`` or ``home_chat_id``), or ``None`` to fail
+        closed when unreadable (C20-B1)."""
+        if kept_home is None:
+            return None
+        if not kept_home or self.engine is None:
+            return frozenset()
+        from sqlalchemy import text as _sql_text
+
+        try:
+            with session_scope(self.engine) as db:
+                rows = db.execute(
+                    _sql_text(
+                        "SELECT id, chat_thread_id, home_chat_id FROM agentthreadrecord "
+                        "WHERE (chat_thread_id IS NOT NULL AND chat_thread_id != '') "
+                        "OR (home_chat_id IS NOT NULL AND home_chat_id != '')"
+                    )
+                ).all()
+            return frozenset(
+                str(r[0])
+                for r in rows
+                if str(r[1] or "") in kept_home or str(r[2] or "") in kept_home
+            )
+        except Exception as exc:  # noqa: BLE001 — fail closed unless table is absent
+            low = str(exc).lower()
+            if "no such table" in low:
+                return frozenset()
+            if "no such column" in low:
+                try:
+                    with session_scope(self.engine) as db:
+                        rows = db.execute(
+                            _sql_text(
+                                "SELECT id, chat_thread_id FROM agentthreadrecord "
+                                "WHERE chat_thread_id IS NOT NULL AND chat_thread_id != ''"
+                            )
+                        ).all()
+                    return frozenset(
+                        str(r[0]) for r in rows if str(r[1] or "") in kept_home
+                    )
+                except Exception as exc2:  # noqa: BLE001
+                    if "no such table" in str(exc2).lower():
+                        return frozenset()
+                    return None
+            return None
 
     def _by_meaning(self, raw: list, query: str, kinds: list[str], limit: int,
                     notes: "list[str] | None" = None) -> list:

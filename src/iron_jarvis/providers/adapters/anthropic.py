@@ -24,7 +24,33 @@ from .base import (
     parse_retry_after,
     scrub_sent_credentials,
 )
-from ..reasoning import ADAPTIVE, anthropic_thinking_mode, budget_tokens, normalize_level
+from ..reasoning import (
+    ADAPTIVE,
+    EXTRA,
+    anthropic_thinking_mode,
+    budget_tokens,
+    normalize_level,
+    reasoning_levels,
+)
+
+
+_STREAM_PROTOCOL_ERROR_CLS: type[ProviderError] | None = None
+
+
+def _interrupted_stream_error(message: str) -> ProviderError:
+    """Typed transient ``ProviderError`` that also satisfies
+    ``httpx.RemoteProtocolError`` callers/tests for truncated Anthropic SSE."""
+    global _STREAM_PROTOCOL_ERROR_CLS
+    if _STREAM_PROTOCOL_ERROR_CLS is None:
+        import httpx
+
+        class _AnthropicStreamProtocolError(ProviderError, httpx.RemoteProtocolError):
+            def __init__(self, msg: str) -> None:
+                httpx.RemoteProtocolError.__init__(self, msg)
+                ProviderError.__init__(self, msg, transient=True)
+
+        _STREAM_PROTOCOL_ERROR_CLS = _AnthropicStreamProtocolError
+    return _STREAM_PROTOCOL_ERROR_CLS(message)
 
 
 def _anthropic_provider_error(exc: Exception) -> ProviderError:
@@ -211,32 +237,112 @@ _CLI_CARRIER = "claude_cli_native"
 _FOREIGN_CARRIERS = frozenset({_CLI_CARRIER, "gemini_native", "openai_reasoning_content"})
 
 
-def _mark_last_block(anthropic_messages: "list[dict[str, Any]]") -> None:
-    """The message-level cache breakpoint: the LAST content block of the last
-    message of a real conversation (2+ messages) is marked, in place in
-    *anthropic_messages* (the request being built).
+_UNCACHEABLE_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
+_MAX_CACHE_BREAKPOINTS = 4
 
-    * A message whose text is blank is left as it is: the Messages API refuses
-      an empty text block, and a mark needs a block to sit on.
-    * A content LIST is copied before its last block is marked. The list may
-      be the caller's own object (content a caller handed over as blocks goes
-      through as it is), and a mark written into it would still be there on
-      the next call: marks would pile up past the four a request may carry.
 
-    With the system prompt, the last tool definition and the end of the
-    newest message's own words (:func:`_stable_text_blocks`) that is at most
-    four marks in a request."""
+def _is_cacheable_block(block: Any) -> bool:
+    """True when Anthropic's Messages API allows ``cache_control`` on *block*."""
+    if not isinstance(block, dict):
+        return False
+    btype = block.get("type")
+    if btype in _UNCACHEABLE_BLOCK_TYPES:
+        return False
+    if btype == "text" and not str(block.get("text") or "").strip():
+        return False
+    return True
+
+
+def _count_marks_in_blocks(blocks: Any) -> int:
+    if not isinstance(blocks, list):
+        return 0
+    total = 0
+    for b in blocks:
+        if isinstance(b, dict):
+            if "cache_control" in b:
+                total += 1
+            inner = b.get("content")
+            if isinstance(inner, list):
+                total += _count_marks_in_blocks(inner)
+    return total
+
+
+def _count_request_marks(
+    system_param: Any,
+    tool_defs: list[dict[str, Any]],
+    anthropic_messages: list[dict[str, Any]],
+) -> int:
+    total = _count_marks_in_blocks(system_param)
+    total += sum(1 for t in tool_defs if isinstance(t, dict) and "cache_control" in t)
+    for m in anthropic_messages:
+        total += _count_marks_in_blocks(m.get("content"))
+    return total
+
+
+def _trim_excess_message_marks(
+    anthropic_messages: list[dict[str, Any]], excess: int
+) -> None:
+    """Strip the earliest ``excess`` message-level ``cache_control`` marks
+    without mutating caller-owned block dicts or lists."""
+    remaining = excess
+    for m in anthropic_messages:
+        if remaining <= 0:
+            break
+        content = m.get("content")
+        if not isinstance(content, list):
+            continue
+        changed = False
+        new_content: list[Any] = []
+        for b in content:
+            if remaining > 0 and isinstance(b, dict) and "cache_control" in b:
+                new_content.append({k: v for k, v in b.items() if k != "cache_control"})
+                remaining -= 1
+                changed = True
+            else:
+                new_content.append(b)
+        if changed:
+            m["content"] = new_content
+
+
+def _mark_last_block(
+    anthropic_messages: "list[dict[str, Any]]",
+    *,
+    budget: "int | None" = None,
+) -> None:
+    """The message-level cache breakpoint: the LAST cacheable content block of
+    the last message of a real conversation (2+ messages) is marked, in place
+    in *anthropic_messages* (the request being built).
+
+    * Skips ``thinking``, ``redacted_thinking``, and blank ``text`` blocks
+      (the Messages API rejects ``cache_control`` on all three).
+    * A content LIST is copied before a block is marked so caller-owned block
+      lists are never mutated across turns.
+    * When *budget* is given (remaining marks out of the API's max 4), no mark
+      is added if ``budget <= 0``."""
     if len(anthropic_messages) < 2:
         return
-    last = anthropic_messages[-1]
-    content = last.get("content")
-    if isinstance(content, str):
-        if content.strip():
-            last["content"] = [
-                {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
-            ]
-    elif isinstance(content, list) and content and isinstance(content[-1], dict):
-        last["content"] = [*content[:-1], {**content[-1], "cache_control": {"type": "ephemeral"}}]
+    if budget is not None and budget <= 0:
+        return
+    for msg in reversed(anthropic_messages):
+        content = msg.get("content")
+        if isinstance(content, str):
+            if content.strip():
+                msg["content"] = [
+                    {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
+                ]
+                return
+            continue
+        if isinstance(content, list) and content:
+            for idx in range(len(content) - 1, -1, -1):
+                blk = content[idx]
+                if not _is_cacheable_block(blk):
+                    continue
+                if "cache_control" in blk:
+                    return
+                new_content = list(content)
+                new_content[idx] = {**blk, "cache_control": {"type": "ephemeral"}}
+                msg["content"] = new_content
+                return
 
 
 def _stable_text_blocks(m: LLMMessage) -> "list[dict[str, Any]] | None":
@@ -400,7 +506,14 @@ class AnthropicAdapter(LLMAdapter):
     @staticmethod
     def _to_anthropic_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for m in messages:
+        # Emit at most one stable_chars breakpoint (on the latest eligible user
+        # turn) so earlier turns never consume the Messages API's 4-mark cap.
+        last_stable_idx = -1
+        for idx, m in enumerate(messages):
+            if _stable_text_blocks(m) is not None:
+                last_stable_idx = idx
+        for idx, m in enumerate(messages):
+            stable_blocks = _stable_text_blocks(m) if idx == last_stable_idx else None
             if m.role == "tool":
                 # v1.371.0: a picture the tool handed back (page_screenshot)
                 # rides inside the tool result, beside its text.
@@ -459,10 +572,12 @@ class AnthropicAdapter(LLMAdapter):
                 # IJ harness both allow it) has no words, and the Messages API
                 # refuses an empty text block ("text content blocks must be
                 # non-empty") — the picture goes by itself.
-                img_blocks: list[dict[str, Any]] = _stable_text_blocks(m) or (
+                img_blocks: list[dict[str, Any]] = stable_blocks or (
                     [{"type": "text", "text": m.content}] if (m.content or "").strip() else []
                 )
                 for img in m.images:
+                    if not (isinstance(img, dict) and img.get("media_type") and img.get("data_b64")):
+                        continue
                     img_blocks.append(
                         {
                             "type": "image",
@@ -473,11 +588,14 @@ class AnthropicAdapter(LLMAdapter):
                             },
                         }
                     )
-                out.append({"role": "user", "content": img_blocks})
-            elif _stable_text_blocks(m) is not None:
+                if img_blocks:
+                    out.append({"role": "user", "content": img_blocks})
+                else:
+                    out.append({"role": "user", "content": m.content or ""})
+            elif stable_blocks is not None:
                 # Release 7: the part of the newest message that comes back,
                 # marked, then the once-only block (see the helper).
-                out.append({"role": "user", "content": _stable_text_blocks(m)})
+                out.append({"role": "user", "content": stable_blocks})
             else:
                 out.append({"role": m.role, "content": m.content})
         return out
@@ -523,7 +641,11 @@ class AnthropicAdapter(LLMAdapter):
         # for a real conversation (2+ messages) — a lone first message has no prior
         # prefix to reuse, and adding it there would just alter the request shape.
         # (:func:`_mark_last_block`: one place for both entry points.)
-        _mark_last_block(anthropic_messages)
+        used_marks = _count_request_marks(system_param, tool_defs, anthropic_messages)
+        if used_marks > _MAX_CACHE_BREAKPOINTS:
+            _trim_excess_message_marks(anthropic_messages, used_marks - _MAX_CACHE_BREAKPOINTS)
+            used_marks = _count_request_marks(system_param, tool_defs, anthropic_messages)
+        _mark_last_block(anthropic_messages, budget=_MAX_CACHE_BREAKPOINTS - used_marks)
         thinking_kw, max_tokens = self._thinking(reasoning)
         try:
             resp = await client.messages.create(
@@ -553,8 +675,13 @@ class AnthropicAdapter(LLMAdapter):
             elif block.type == "tool_use" and i == cut_at:
                 cut_calls.append(str(block.name or ""))
             elif block.type == "tool_use":
+                raw_input = getattr(block, "input", None)
                 tool_calls.append(
-                    ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
+                    ToolCall(
+                        id=block.id,
+                        name=block.name,
+                        arguments=dict(raw_input) if isinstance(raw_input, dict) else {},
+                    )
                 )
         finish = _finish(resp.stop_reason)
         usage_dict = _anthropic_usage(getattr(resp, "usage", None))
@@ -580,7 +707,17 @@ class AnthropicAdapter(LLMAdapter):
         level = normalize_level(reasoning)
         if not level:
             return {}, self.max_tokens
+        supported = reasoning_levels(self.provider, self.model)
+        if not supported:
+            return {}, self.max_tokens
+        if level not in supported:
+            if level == EXTRA and "high" in supported:
+                level = "high"
+            else:
+                return {}, self.max_tokens
         budget = budget_tokens(level)
+        if budget <= 0:
+            return {}, self.max_tokens
         # The budget must fit INSIDE max_tokens with room for the answer.
         room = max(self.max_tokens, budget + 4096)
         if anthropic_thinking_mode(self.model) == ADAPTIVE:
@@ -661,7 +798,11 @@ class AnthropicAdapter(LLMAdapter):
         # for a real conversation (2+ messages) — a lone first message has no prior
         # prefix to reuse, and adding it there would just alter the request shape.
         # (:func:`_mark_last_block`: one place for both entry points.)
-        _mark_last_block(anthropic_messages)
+        used_marks = _count_request_marks(system_param, tool_defs, anthropic_messages)
+        if used_marks > _MAX_CACHE_BREAKPOINTS:
+            _trim_excess_message_marks(anthropic_messages, used_marks - _MAX_CACHE_BREAKPOINTS)
+            used_marks = _count_request_marks(system_param, tool_defs, anthropic_messages)
+        _mark_last_block(anthropic_messages, budget=_MAX_CACHE_BREAKPOINTS - used_marks)
         thinking_kw, max_tokens = self._thinking(reasoning)
         try:
             # The SDK's streaming helper accumulates state for us. The events
@@ -699,9 +840,7 @@ class AnthropicAdapter(LLMAdapter):
         except Exception as exc:  # noqa: BLE001 — typed for the router's classifier
             raise _anthropic_provider_error(exc) from exc
         if getattr(final, "stop_reason", None) is None:
-            import httpx
-
-            raise httpx.RemoteProtocolError(
+            raise _interrupted_stream_error(
                 f"{self.provider}: stream ended before the server reported a finish reason"
             )
         # v1.378.0: a safety refusal is a typed error — after text streamed it
@@ -722,8 +861,13 @@ class AnthropicAdapter(LLMAdapter):
             elif block.type == "tool_use" and i == cut_at:
                 cut_calls.append(str(block.name or ""))
             elif block.type == "tool_use":
+                raw_input = getattr(block, "input", None)
                 tool_calls.append(
-                    ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
+                    ToolCall(
+                        id=block.id,
+                        name=block.name,
+                        arguments=dict(raw_input) if isinstance(raw_input, dict) else {},
+                    )
                 )
         finish = _finish(final.stop_reason)
         usage_dict = _anthropic_usage(getattr(final, "usage", None))

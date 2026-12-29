@@ -156,8 +156,14 @@ _GOOGLE_AQ_KEY_RX = re.compile(r"\b(AQ\.)(?![*]{3})[A-Za-z0-9_-]{20,}")
 _GOOGLE_YA29_TOK_RX = re.compile(
     r"\b(ya29\.)(?![*]{3})[A-Za-z0-9_-][A-Za-z0-9._-]{18,}[A-Za-z0-9_-]"
 )
+# C20-B5 (P1): Fast-path-gated O(N) helpers for Slack App-Level (`xapp-`),
+# Notion (`ntn_`), and non-HTTP auth-bearing userinfo-only URL schemes while
+# keeping `_RULES` in exact 1:1 lockstep with `dashboard/lib/stepDetail.ts` and
+# preserving username-only SQL DB URLs (`postgres://alice@localhost/app`).
+_SLACK_XAPP_RX = re.compile(r"\b(xapp-)(?![*]{3})[A-Za-z0-9_-]{8,}")
+_NOTION_NTN_RX = re.compile(r"\b(ntn_)(?![*]{3})[A-Za-z0-9_-]{10,}")
 _URL_USERINFO_ONLY_RX = re.compile(
-    r"""((?<![a-z0-9+.-])(?:git\+)?https?://)(?![*]{3}:?@)[^/\s:@?#"<>',;()\[\]{}]+(:?@)(?![^/\s?#"<>',;()\[\]{}]*@)""",
+    r"""((?<![a-z0-9+.-])(?:(?:git\+)?https?|wss?|rediss?|amqps?|mongodb(?:\+srv)?|ftps?|sftp)://)(?![*]{3}:?@)[^/\s:@?#"<>',;()\[\]{}]+(:?@)(?![^/\s?#"<>',;()\[\]{}]*@)""",
     re.IGNORECASE,
 )
 
@@ -176,6 +182,10 @@ def mask(value):
         value = _GOOGLE_AQ_KEY_RX.sub(r"\1" + MASK, value)
     if "ya29." in value:
         value = _GOOGLE_YA29_TOK_RX.sub(r"\1" + MASK, value)
+    if "xapp-" in value:
+        value = _SLACK_XAPP_RX.sub(r"\1" + MASK, value)
+    if "ntn_" in value:
+        value = _NOTION_NTN_RX.sub(r"\1" + MASK, value)
     if "/" in value:
         low = value.lower()
         if "/bot" in low:

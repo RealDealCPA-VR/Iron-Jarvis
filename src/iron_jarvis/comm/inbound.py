@@ -2057,7 +2057,9 @@ class InboundPoller:
         """
         # ALWAYS re-resolve per message — it heals a dashboard-deleted thread.
         try:
-            thread = self.thread_store.resolve(name, str(msg.sender_id), display)
+            thread = await asyncio.to_thread(
+                self.thread_store.resolve, name, str(msg.sender_id), display
+            )
         except Exception:  # noqa: BLE001 — store trouble gets an honest reply
             log.exception("comm thread resolve failed on %r", name)
             sent = await self.send_chunked(
@@ -2090,7 +2092,8 @@ class InboundPoller:
             {"attachmentNames": [k.name for k in kept], "attachmentPaths": [k.path for k in kept]}
             if kept else None
         )
-        tid = self._safe_append(
+        tid = await asyncio.to_thread(
+            self._safe_append,
             thread.id, "user", said,
             channel=name, sender_id=msg.sender_id, display=display, extra=chips,
         )
@@ -2099,7 +2102,9 @@ class InboundPoller:
         # remote as a conversation — not to Iron Jarvis — and its reply comes
         # back on this same thread and this same phone, named. "@jarvis" ends
         # it. A local agent named here still takes the Jarvis lane below.
-        remote_name, back_to_jarvis = self._remote_addressee(thread, tid, text)
+        remote_name, back_to_jarvis = await asyncio.to_thread(
+            self._remote_addressee, thread, tid, text
+        )
         if back_to_jarvis and _words_beyond_mentions(text):
             # "@jarvis what's my calendar?" — the hand-back happened (the
             # sticky is cleared); the question is Jarvis's to answer NOW, so
@@ -2109,7 +2114,8 @@ class InboundPoller:
             # The user's line is already on the thread (above) — only the
             # answer lands here, then goes to the phone.
             if tid:
-                self._safe_append(
+                await asyncio.to_thread(
+                    self._safe_append,
                     tid, "assistant", BACK_TO_JARVIS_REPLY,
                     channel=name, sender_id=msg.sender_id, display=display,
                 )
@@ -2121,7 +2127,7 @@ class InboundPoller:
             )
         # v1.506.0 (north-star 6.8): the WHOLE stored thread; the chat turn's
         # planner fits it to the model's window (never a fixed slice here).
-        history = self.thread_store.history_body(tid) if tid else []
+        history = await asyncio.to_thread(self.thread_store.history_body, tid) if tid else []
         if not history:
             # The append could not land (or the read hiccuped): the turn still
             # runs on the bare message — the phone gets its answer regardless.
@@ -2198,7 +2204,8 @@ class InboundPoller:
             reset_asking(asking_token)
             reply = f"I hit a problem: {_failure_words_for_phone(exc)}"
             if tid:
-                tid = self._safe_append(
+                tid = await asyncio.to_thread(
+                    self._safe_append,
                     tid, "assistant", reply,
                     channel=name, sender_id=msg.sender_id, display=display,
                 )
@@ -2211,7 +2218,8 @@ class InboundPoller:
             # v1.420.0 (C6.5): the run's plain sentence, never a class name.
             reply = f"I hit a problem: {_run_problem(exc, manager=self._providers(), started=False)}"
             if tid:
-                tid = self._safe_append(
+                tid = await asyncio.to_thread(
+                    self._safe_append,
                     tid, "assistant", reply,
                     channel=name, sender_id=msg.sender_id, display=display,
                 )
@@ -2223,9 +2231,12 @@ class InboundPoller:
         if not result.get("escalate"):
             reply = str(result.get("reply") or "").strip() or "(no reply)"
             if tid:
-                tid = self._safe_append(
-                    tid, "assistant", reply,
-                    channel=name, sender_id=msg.sender_id, display=display,
+                tid = (
+                    await asyncio.to_thread(
+                        self._safe_append,
+                        tid, "assistant", reply,
+                        channel=name, sender_id=msg.sender_id, display=display,
+                    )
                 ) or tid
             # PENDING PROMPTS: a free-form message never resolves an open gate
             # (see comm/prompts.py) — instead the OUTBOUND copy carries a
@@ -2280,9 +2291,12 @@ class InboundPoller:
             refusal = self._emergency_stop_reason(name)
         if refusal:
             if tid:
-                tid = self._safe_append(
-                    tid, "assistant", refusal,
-                    channel=name, sender_id=msg.sender_id, display=display,
+                tid = (
+                    await asyncio.to_thread(
+                        self._safe_append,
+                        tid, "assistant", refusal,
+                        channel=name, sender_id=msg.sender_id, display=display,
+                    )
                 ) or tid
             sent = await self.send_chunked(ch, refusal, chat_id=msg.reply_to)
             await self._send_asked_cards(name, ch, msg, who, tid=tid, display=display)
@@ -2295,9 +2309,12 @@ class InboundPoller:
             }
         agent_type, dyn_def, esc_provider, esc_model = self._escalate_plan(result)
         if tid:
-            tid = self._safe_append(
-                tid, "assistant", ESCALATE_ACK,
-                channel=name, sender_id=msg.sender_id, display=display,
+            tid = (
+                await asyncio.to_thread(
+                    self._safe_append,
+                    tid, "assistant", ESCALATE_ACK,
+                    channel=name, sender_id=msg.sender_id, display=display,
+                )
             ) or tid
         sent = await self.send_chunked(ch, ESCALATE_ACK, chat_id=msg.reply_to)
         await self._send_asked_cards(name, ch, msg, who, tid=tid, display=display)
@@ -2357,9 +2374,12 @@ class InboundPoller:
             # ack already went, so the phone hears the refusal too.
             why = str(exc)
             if tid:
-                tid = self._safe_append(
-                    tid, "assistant", why,
-                    channel=name, sender_id=msg.sender_id, display=display,
+                tid = (
+                    await asyncio.to_thread(
+                        self._safe_append,
+                        tid, "assistant", why,
+                        channel=name, sender_id=msg.sender_id, display=display,
+                    )
                 ) or tid
             await self.send_chunked(ch, why, chat_id=msg.reply_to)
             return {
@@ -2497,13 +2517,18 @@ class InboundPoller:
         if not _refused_local_only:
             try:
                 threads = AgentThreads(self.engine)
-                room = threads.for_chat(thread.id, title=text[:60])
-                threads.add_participants(
-                    room.id,
-                    clean_participants(
-                        [{"source": "remote", "name": remote_name, "role": "participant"}]
-                    ),
-                )
+
+                def _prepare_remote_room() -> Any:
+                    rm = threads.for_chat(thread.id, title=text[:60])
+                    threads.add_participants(
+                        rm.id,
+                        clean_participants(
+                            [{"source": "remote", "name": remote_name, "role": "participant"}]
+                        ),
+                    )
+                    return rm
+
+                room = await asyncio.to_thread(_prepare_remote_room)
                 # Build-out R0.1 review: the rows older than the tail are counted,
                 # so another Iron Jarvis says how many were left out, truly. 48-b:
                 # its older messages are counted too (a read of them), so off the
@@ -2542,15 +2567,20 @@ class InboundPoller:
         # The conversation is with the remote now — until "@jarvis" (not when refused).
         if tid:
             if not _refused_local_only:
-                self.thread_store.set_setup_value(tid, ADDRESSEE_KEY, who)
-            tid = self._safe_append(
-                tid, "assistant", reply,
-                channel=name, sender_id=msg.sender_id, display=display,
-                extra=(
-                    None
-                    if _refused_local_only
-                    else {"panelWho": who, **({"panelKind": "pending"} if pending else {})}
-                ),
+                await asyncio.to_thread(
+                    self.thread_store.set_setup_value, tid, ADDRESSEE_KEY, who
+                )
+            tid = (
+                await asyncio.to_thread(
+                    self._safe_append,
+                    tid, "assistant", reply,
+                    channel=name, sender_id=msg.sender_id, display=display,
+                    extra=(
+                        None
+                        if _refused_local_only
+                        else {"panelWho": who, **({"panelKind": "pending"} if pending else {})}
+                    ),
+                )
             ) or tid
         sent = await self.send_chunked(
             ch,
