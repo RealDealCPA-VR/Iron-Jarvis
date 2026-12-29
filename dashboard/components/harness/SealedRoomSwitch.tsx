@@ -102,14 +102,18 @@ export function SealedRoomSwitch({
   // "Getting ready": the session's view is read again, paced, bounded, and
   // paused while the tab is hidden.
   const readyLeftRef = useRef(READY_POLLS);
-  const readyAliveRef = useRef(true);
+  const readyAliveRef = useRef(false);
+  const pollSeqRef = useRef(0);
   useEffect(() => {
+    pollSeqRef.current += 1;
     readyLeftRef.current = READY_POLLS;
-    readyAliveRef.current = true;
+    readyAliveRef.current = getting;
     inFlightRef.current = false;
     setPollActive(getting);
     return () => {
+      pollSeqRef.current += 1;
       readyAliveRef.current = false;
+      inFlightRef.current = false;
     };
   }, [getting, threadId]);
   useVisibleInterval(() => {
@@ -121,15 +125,25 @@ export function SealedRoomSwitch({
     }
     inFlightRef.current = true;
     const gen = genRef.current;
+    const pollSeq = pollSeqRef.current;
     void get<Record<string, unknown>>(`/build/sessions/${encodeURIComponent(threadId)}`)
       .then((raw) => {
-        if (!readyAliveRef.current || !mountedRef.current || genRef.current !== gen) return;
+        if (
+          !readyAliveRef.current ||
+          !mountedRef.current ||
+          genRef.current !== gen ||
+          pollSeqRef.current !== pollSeq
+        ) {
+          return;
+        }
         const now = decodeSessionSealed(raw?.sealed);
         if (now?.state !== "getting_ready") onChangeRef.current(now);
       })
       .catch(() => undefined)
       .finally(() => {
-        if (genRef.current === gen) inFlightRef.current = false;
+        if (genRef.current === gen && pollSeqRef.current === pollSeq) {
+          inFlightRef.current = false;
+        }
       });
   }, READY_POLL_MS, getting && pollActive);
 

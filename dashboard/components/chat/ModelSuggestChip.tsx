@@ -37,7 +37,7 @@ export function ModelSuggestChip({ onOther }: { onOther?: () => void }) {
   const demo = isDemoDefault(health);
   const candidates = demo ? pressableCandidates(health) : [];
   const topProvider = candidates[0]?.provider ?? "";
-  const prevProviderRef = useRef(topProvider);
+  const lastProviderRef = useRef(topProvider);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -49,8 +49,17 @@ export function ModelSuggestChip({ onOther }: { onOther?: () => void }) {
   }, []);
 
   useEffect(() => {
-    if (prevProviderRef.current === topProvider) return;
-    prevProviderRef.current = topProvider;
+    if (!topProvider) {
+      // Leaving demo mode (topProvider -> "") happens during a successful
+      // chooseForAnswers(..., refresh) call; never cancel the in-flight press
+      // or drop its confirmation note when the candidate list empties.
+      if (!busyRef.current) setError("");
+      return;
+    }
+    if (lastProviderRef.current === topProvider) return;
+    const hadPrev = lastProviderRef.current !== "";
+    lastProviderRef.current = topProvider;
+    if (!hadPrev) return;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(false);

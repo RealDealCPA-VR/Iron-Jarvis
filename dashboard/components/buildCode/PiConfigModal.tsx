@@ -219,10 +219,10 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
   useEffect(() => {
     if (epoch === prevEpochRef.current) return;
     prevEpochRef.current = epoch;
-    if (open && epoch > 0 && loadError && !config && !actionBusyRef.current) {
+    if (open && epoch > 0 && !config && !actionBusyRef.current) {
       void load();
     }
-  }, [epoch, open, loadError, config, load]);
+  }, [epoch, open, config, load]);
 
   const busy = saving || syncingId !== null;
 

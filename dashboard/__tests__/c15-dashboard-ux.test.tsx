@@ -51,6 +51,7 @@
  *       `MinuteLink`, `InstallPresses`).
  */
 import React from "react";
+import { flushSync } from "react-dom";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -225,7 +226,7 @@ import { DesktopNotifyBridge } from "@/components/DesktopNotifyBridge";
 import { HarnessStartFolder } from "@/components/harness/HarnessStartFolder";
 import { FolderDefaultsPanel, useFolderDefaultsState } from "@/components/folders/FolderDefaultsPanel";
 import { StartComposer } from "@/components/buildCode/StartComposer";
-import { SealedRoomSwitch } from "@/components/harness/SealedRoomSwitch";
+import { READY_POLL_MS, READY_POLLS, SealedRoomSwitch } from "@/components/harness/SealedRoomSwitch";
 import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
 import { LibraryCards } from "@/components/harness/LibraryCards";
 import { TonightIssues } from "@/components/harness/TonightIssues";
@@ -724,6 +725,58 @@ describe("C15-D3: PiConfigModal ref lock, close guard & daemon epoch recovery", 
     });
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it("recovers when daemon epoch bumps while cold-start fetchPiConfig is still pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const coldGate = deferred<Response>();
+      let getCount = 0;
+      fetchHandler = (url, init) => {
+        if (url === "/build/app/pi/config" && (init?.method ?? "GET").toUpperCase() === "GET") {
+          getCount += 1;
+          if (getCount === 1) return coldGate.promise;
+          return jsonResp(sampleCfg);
+        }
+        return jsonResp({});
+      };
+
+      const view = render(
+        <DaemonEpochContext.Provider value={0}>
+          <PiConfigModal open onClose={vi.fn()} />
+        </DaemonEpochContext.Provider>,
+      );
+      expect(getCount).toBe(1);
+
+      // Advance past api.ts COALESCE_WINDOW_MS (100ms) while cold-start GET #1 is still pending.
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+
+      // Daemon reconnects (epoch 0 -> 1) BEFORE cold-start GET #1 rejects: must retry immediately.
+      await act(async () => {
+        view.rerender(
+          <DaemonEpochContext.Provider value={1}>
+            <PiConfigModal open onClose={vi.fn()} />
+          </DaemonEpochContext.Provider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getCount).toBe(2);
+      expect(screen.getByTestId("pi-config-save")).toBeTruthy();
+
+      // Late failure from superseded GET #1 must NOT clobber loaded config with an error.
+      await act(async () => {
+        coldGate.resolve(jsonResp({ detail: "booting" }, 503));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("pi-config-save")).toBeTruthy();
+      expect(screen.queryByText(/booting|could not be loaded/i)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1020,6 +1073,107 @@ describe("C15-D6: SealedRoomSwitch & SealedRoomCard locks, cross-session reset &
     await waitFor(() => expect(screen.queryByTestId("harness-sealed-room-ask")).toBeNull());
   });
 
+  it("SealedRoomSwitch getting_ready polls never overlap, drop stale poll on getting true->false, preserve inFlightRef on true->false->true, and tear down after READY_POLLS", async () => {
+    vi.useFakeTimers();
+    try {
+      const poll1Gate = deferred<Response>();
+      const poll2Gate = deferred<Response>();
+      const poll3Gate = deferred<Response>();
+      let pollCount = 0;
+      let autoResolve = false;
+      fetchHandler = (url, init) => {
+        if (url.startsWith("/build/sessions/") && (init?.method ?? "GET").toUpperCase() === "GET") {
+          pollCount += 1;
+          if (autoResolve) return jsonResp({ sealed: { state: "getting_ready" } });
+          if (pollCount === 1) return poll1Gate.promise;
+          if (pollCount === 2) return poll2Gate.promise;
+          return poll3Gate.promise;
+        }
+        return jsonResp({});
+      };
+
+      const onChange = vi.fn();
+      const gettingSealed = { state: "getting_ready", held: false, problem: "" } as never;
+      const view = render(
+        <SealedRoomSwitch threadId="t1" sealed={gettingSealed} hasCopy onChange={onChange} />,
+      );
+
+      // Tick 1 starts Poll #1; subsequent ticks while Poll #1 is in flight must NOT overlap.
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS);
+      });
+      expect(pollCount).toBe(1);
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS * 2);
+      });
+      expect(pollCount).toBe(1);
+
+      // Turn sealed OFF (getting: true -> false) on the SAME threadId while Poll #1 is in flight.
+      view.rerender(<SealedRoomSwitch threadId="t1" sealed={null} hasCopy onChange={onChange} />);
+      await act(async () => {
+        poll1Gate.resolve(jsonResp({ sealed: { state: "ready" } }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Stale Poll #1 must NOT turn sealed room back ON via onChange.
+      expect(onChange).not.toHaveBeenCalled();
+
+      // Now test getting: true -> false -> true on the SAME threadId:
+      // Poll #2 starts, then toggle off -> on, Poll #3 starts, Poll #2's finally must NOT clear inFlightRef!
+      view.rerender(<SealedRoomSwitch threadId="t1" sealed={gettingSealed} hasCopy onChange={onChange} />);
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS);
+      });
+      expect(pollCount).toBe(2);
+
+      view.rerender(<SealedRoomSwitch threadId="t1" sealed={null} hasCopy onChange={onChange} />);
+      view.rerender(<SealedRoomSwitch threadId="t1" sealed={gettingSealed} hasCopy onChange={onChange} />);
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS);
+      });
+      expect(pollCount).toBe(3);
+
+      // Settle stale Poll #2 -> its finally must NOT unlock inFlightRef while Poll #3 is in flight.
+      await act(async () => {
+        poll2Gate.resolve(jsonResp({ sealed: { state: "ready" } }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onChange).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS);
+      });
+      expect(pollCount).toBe(3);
+
+      await act(async () => {
+        poll3Gate.resolve(jsonResp({ sealed: { state: "getting_ready" } }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Bounded polling: after READY_POLLS ticks, pollActive flips false and interval tears down.
+      autoResolve = true;
+      pollCount = 0;
+      view.rerender(<SealedRoomSwitch threadId="t-bound" sealed={gettingSealed} hasCopy onChange={onChange} />);
+      for (let i = 0; i < READY_POLLS + 2; i += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(READY_POLL_MS);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+      const countAtLimit = pollCount;
+      expect(countAtLimit).toBe(READY_POLLS - 1);
+      await act(async () => {
+        vi.advanceTimersByTime(READY_POLL_MS * 10);
+        await Promise.resolve();
+      });
+      expect(pollCount).toBe(countAtLimit);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("SealedRoomCard prevents conflicting same-tick yes + no POSTs and resets error on folder change", async () => {
     const gate = deferred<Response>();
     let posts = 0;
@@ -1094,6 +1248,158 @@ describe("C15-D7: LibraryCards, TonightIssues & CouncilStartCard locks, isolatio
     fireEvent.click(screen.getByTestId("library-decline"));
     expect(decidePosts).toBe(1);
     decideGate.resolve(jsonResp({ ok: true }));
+  });
+
+  it("LibraryCards drops stale out-of-order read() via seqRef and defers hidden-tab timers without early or duplicate reads", async () => {
+    vi.useFakeTimers();
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    let isHidden = false;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => isHidden });
+    const setHidden = (nextHidden: boolean) => {
+      isHidden = nextHidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      // Part A: out-of-order read() cannot resurrect stale proposals.
+      const read1Gate = deferred<Response>();
+      let seqReads = 0;
+      fetchHandler = (url) => {
+        if (url.includes("/library")) {
+          seqReads += 1;
+          if (seqReads === 1) return read1Gate.promise;
+          return jsonResp({ folder_name: "shop", proposals: [], lessons: [], reflection: { running: false, due_at: null } });
+        }
+        return jsonResp({});
+      };
+
+      const seqView = render(
+        <DaemonEpochContext.Provider value={0}>
+          <LibraryCards threadId="t-seq" refreshKey={0} />
+        </DaemonEpochContext.Provider>,
+      );
+      expect(seqReads).toBe(1);
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      await act(async () => {
+        seqView.rerender(
+          <DaemonEpochContext.Provider value={0}>
+            <LibraryCards threadId="t-seq" refreshKey={1} />
+          </DaemonEpochContext.Provider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(seqReads).toBe(2);
+
+      // Resolve older Read #1 with a stale proposal -> seqRef must discard it.
+      await act(async () => {
+        read1Gate.resolve(
+          jsonResp({
+            folder_name: "shop",
+            proposals: [{ id: "stale-1", kind: "lesson", status: "proposed", text: "Stale lesson", path: "", before: "", after: "", new_file: false }],
+            lessons: [],
+            reflection: { running: false, due_at: null },
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId("library-card-stale-1")).toBeNull();
+      seqView.unmount();
+
+      // Part B: hiding tab while `next` is armed must NOT trigger an early read or a duplicate read on return.
+      let libGets = 0;
+      let reflectionRunning = true;
+      fetchHandler = (url) => {
+        if (url.includes("/library")) {
+          libGets += 1;
+          return jsonResp({
+            folder_name: "shop",
+            proposals: [],
+            lessons: [],
+            reflection: { running: reflectionRunning, due_at: null },
+          });
+        }
+        return jsonResp({});
+      };
+
+      const visView = render(
+        <DaemonEpochContext.Provider value={0}>
+          <LibraryCards threadId="t-vis" refreshKey={0} />
+        </DaemonEpochContext.Provider>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(libGets).toBe(1);
+
+      // Hide at +2s and return at +4s (11s before LIBRARY_RUNNING_MS = 15_000): NO early read.
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        setHidden(true);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        setHidden(false);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(libGets).toBe(1);
+
+      // Hide again at +10s (total +14s), stay hidden past 15s (to +19s): NO read while hidden.
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+        setHidden(true);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(libGets).toBe(1);
+
+      // Return to tab past due time -> EXACTLY ONE read fires (no duplicate!).
+      reflectionRunning = false;
+      await act(async () => {
+        setHidden(false);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(libGets).toBe(2);
+
+      // Part C: LIBRARY_REREAD_MS (3000ms) firing while hidden defers to ONE catch-up read on return.
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        visView.rerender(
+          <DaemonEpochContext.Provider value={0}>
+            <LibraryCards threadId="t-vis" refreshKey={1} />
+          </DaemonEpochContext.Provider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(libGets).toBe(3);
+
+      await act(async () => {
+        setHidden(true);
+        vi.advanceTimersByTime(3500);
+      });
+      expect(libGets).toBe(3);
+
+      await act(async () => {
+        setHidden(false);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(libGets).toBe(4);
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else delete (document as unknown as Record<string, unknown>).hidden;
+      vi.useRealTimers();
+    }
   });
 
   it("TonightIssues isolates concurrent folder switches and locks same-tick OfferRow & same-folder switches", async () => {
@@ -2091,6 +2397,81 @@ describe("C15-D12: 11 interactive controls locks, error surfacing, resets & Chan
     fireEvent.click(rfrBtn);
     expect(rfrGets).toBe(1);
     rfrGate.resolve(jsonResp({ text: "reply report" }));
+  });
+
+  it("ModelSuggestChip keeps Done confirmation visible when refresh() clears demo mode mid-request, yet cancels on switch to a different provider", async () => {
+    fetchHandler = (url) => {
+      if (url === "/onboarding/use-model") {
+        return jsonResp({ promoted: { provider: "claude-cli", model: "opus" } });
+      }
+      return jsonResp({});
+    };
+
+    mockDaemonState.health = {
+      default_provider: "mock",
+      providers: [{ provider: "claude-cli", available: true, configured: true, label: "Claude Code" }],
+    };
+
+    function Harness() {
+      const [, setTick] = React.useState(0);
+      mockDaemonState.refresh = vi.fn(() => {
+        // Simulates daemon refresh synchronously flipping demo true -> false
+        // (topProvider: "claude-cli" -> "") BEFORE chooseForAnswers() resolves.
+        mockDaemonState.health = {
+          default_provider: "claude-cli",
+          providers: [{ provider: "claude-cli", available: true, configured: true, label: "Claude Code" }],
+        };
+        flushSync(() => {
+          setTick((t) => t + 1);
+        });
+        return Promise.resolve();
+      });
+      return <ModelSuggestChip />;
+    }
+
+    const view = render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: /Use Claude Code for answers/i }));
+    const done = await screen.findByTestId("model-suggest-done");
+    expect(done.textContent).toContain("Claude Code now answers");
+    view.unmount();
+
+    // Switching to a DIFFERENT non-empty topProvider mid-flight still drops the stale press & unlocks.
+    const slowGate = deferred<Response>();
+    let calls = 0;
+    fetchHandler = (url) => {
+      if (url === "/onboarding/use-model") {
+        calls += 1;
+        return calls === 1
+          ? slowGate.promise
+          : jsonResp({ promoted: { provider: "codex-cli", model: "gpt-5" } });
+      }
+      return jsonResp({});
+    };
+    mockDaemonState.refresh = vi.fn(() => Promise.resolve());
+    mockDaemonState.health = {
+      default_provider: "mock",
+      providers: [{ provider: "claude-cli", available: true, configured: true, label: "Claude Code" }],
+    };
+    const v2 = render(<ModelSuggestChip />);
+    fireEvent.click(screen.getByRole("button", { name: /Use Claude Code for answers/i }));
+    expect(calls).toBe(1);
+
+    mockDaemonState.health = {
+      default_provider: "mock",
+      providers: [{ provider: "codex-cli", available: true, configured: true, label: "Codex" }],
+    };
+    v2.rerender(<ModelSuggestChip />);
+
+    await act(async () => {
+      slowGate.resolve(jsonResp({ promoted: { provider: "claude-cli", model: "opus" } }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("model-suggest-done")).toBeNull();
+    // Unlocked for the new provider.
+    fireEvent.click(screen.getByRole("button", { name: /Use Codex for answers/i }));
+    expect(calls).toBe(2);
+    await waitFor(() => expect(screen.getByTestId("model-suggest-done").textContent).toContain("Codex now answers"));
   });
 });
 

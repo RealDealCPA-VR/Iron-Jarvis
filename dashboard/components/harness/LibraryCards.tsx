@@ -255,6 +255,7 @@ export function LibraryCards({ threadId, refreshKey }: { threadId: string; refre
   const visible = useDocumentVisible();
 
   const read = useCallback(async () => {
+    pendingVisibleReadRef.current = false;
     const seq = ++seqRef.current;
     try {
       const v = await fetchSessionLibrary(threadId);
@@ -311,10 +312,7 @@ export function LibraryCards({ threadId, refreshKey }: { threadId: string; refre
   // or being made — one read each time, paused while hidden, never a fixed poll.
   useEffect(() => {
     if (!next) return;
-    if (!visible) {
-      pendingVisibleReadRef.current = true;
-      return;
-    }
+    if (!visible) return;
     const delay = Math.max(0, next.inMs - (Date.now() - next.at));
     const timer = setTimeout(() => {
       if (typeof document !== "undefined" && document.hidden) {
