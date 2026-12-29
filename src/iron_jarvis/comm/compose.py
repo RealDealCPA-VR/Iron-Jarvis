@@ -80,10 +80,28 @@ class ComposeError(ValueError):
 
 
 def _scrub_compose_text(text: Any, *, secret: str | None = None) -> str:
-    """Scrub active mail password and mask secret-shaped values (C18-B12)."""
+    """Scrub active mail password (including repr/backslash-escaped forms) and
+    mask secret-shaped values (C18-B12)."""
     out = str(text or "")
     if secret:
-        out = out.replace(secret, "***")
+        variants: list[str] = [secret]
+        escaped_bs = secret.replace("\\", "\\\\")
+        for cand in (
+            escaped_bs,
+            escaped_bs.replace("'", "\\'"),
+            escaped_bs.replace('"', '\\"'),
+            repr(secret)[1:-1],
+        ):
+            if cand and cand not in variants:
+                variants.append(cand)
+        try:
+            brepr_inner = repr(secret.encode("utf-8"))[2:-1]
+            if brepr_inner and brepr_inner not in variants:
+                variants.append(brepr_inner)
+        except Exception:  # noqa: BLE001
+            pass
+        for needle in sorted(variants, key=len, reverse=True):
+            out = out.replace(needle, "***")
     if out:
         try:
             from ..detections.redact import mask as _redact_mask

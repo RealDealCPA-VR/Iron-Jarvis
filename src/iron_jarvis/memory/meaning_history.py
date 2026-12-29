@@ -217,7 +217,18 @@ def live(embedder: Any, *, d: Any = None) -> "tuple[Any, str] | None":
             if type(base).__name__ == "OllamaEmbedder"
             else KIND_OPENAI
         )
-        if not model or model == "mock" or not where or not _stays_local(kind, model, where, d=d):
+        up_place = str(
+            getattr(base, "_upstream_place", None)
+            or getattr(embedder, "_upstream_place", None)
+            or ""
+        ).strip().lower()
+        if (
+            not model
+            or model == "mock"
+            or not where
+            or up_place == "cloud"
+            or not _stays_local(kind, model, where, d=d)
+        ):
             return None
         return base, model
     except Exception:  # noqa: BLE001 — cannot tell: words only

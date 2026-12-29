@@ -144,6 +144,7 @@ _GROK_AWS_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
 _GROK_IPV4_COMPAT_V6 = ipaddress.IPv6Network("::/96")
 _GROK_SIIT_V6 = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _GROK_NAT64_V6 = ipaddress.IPv6Network("64:ff9b::/96")
+_GROK_NAT64_LOCAL_V6 = ipaddress.IPv6Network("64:ff9b:1::/48")
 
 
 def _grok_is_noncanonical_ipv4(host: str) -> bool:
@@ -179,6 +180,7 @@ def _grok_is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
             (ip in _GROK_IPV4_COMPAT_V6 and ip != ipaddress.IPv6Address("::"))
             or ip in _GROK_SIIT_V6
             or ip in _GROK_NAT64_V6
+            or ip in _GROK_NAT64_LOCAL_V6
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     for cand in candidates:

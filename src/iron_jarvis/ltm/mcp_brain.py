@@ -511,7 +511,9 @@ class McpBrainConnector(LTMConnector):
         self._command = command
         self._args = list(args or [])
         self._env = dict(env or {})
-        self._allow_local = bool(allow_local)
+        from .http_rag import parse_ltm_bool
+
+        self._allow_local = parse_ltm_bool(allow_local, default=False)
         self._client = client  # injected in tests; built lazily otherwise
         self._tools: "list[dict[str, Any]] | None" = None
         # Health-probe state (v1.173.0): the cached verdict + its stamp, and a

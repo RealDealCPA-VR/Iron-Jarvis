@@ -28,9 +28,10 @@ _ONEDRIVE_ID_RX = re.compile(r"^[A-Za-z0-9!_-]{1,256}$")
 
 
 def _safe_onedrive_item_id(raw: Any, *, label: str = "item id") -> str:
-    val = str(raw or "").strip()
+    val = str(raw) if raw is not None else ""
     if (
         not val
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in val)
         or val in (".", "..")
         or ".." in val
         or "/" in val

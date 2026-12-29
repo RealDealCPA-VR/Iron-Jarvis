@@ -224,6 +224,9 @@ def own_channel_words(channel: str, error: str) -> str:
 
 _SLACK_WS_ALLOWED_SUFFIXES = (".slack.com", ".slack-msgs.com")
 _SLACK_WS_ALLOWED_HOSTS = frozenset({"slack.com", "slack-msgs.com"})
+_SLACK_HOST_LABEL_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 _SLACK_WS_SECRET_RE = re.compile(
     r"([?&](?:ticket|token|app_token)=)[^&\s'\"]+|(xapp-)[A-Za-z0-9_-]+",
     re.IGNORECASE,
@@ -263,7 +266,11 @@ def _validate_slack_ws_url(url: Any) -> str:
     except ValueError as exc:
         if "cannot target" in str(exc):
             raise
-    if host not in _SLACK_WS_ALLOWED_HOSTS and not host.endswith(_SLACK_WS_ALLOWED_SUFFIXES):
+    if (
+        len(host) > 253
+        or not _SLACK_HOST_LABEL_RX.fullmatch(host)
+        or (host not in _SLACK_WS_ALLOWED_HOSTS and not host.endswith(_SLACK_WS_ALLOWED_SUFFIXES))
+    ):
         raise ValueError("Slack Socket Mode URL must point to a Slack host")
     return raw
 
@@ -282,6 +289,17 @@ def _scrub_socket_error(exc: BaseException) -> str:
     except Exception:  # noqa: BLE001
         pass
     return cleaned[:300]
+
+
+def _scrub_socket_exc(exc: BaseException) -> BaseException:
+    """Return a scrubbed copy of *exc* for health/diagnostic callbacks (C18-B9)."""
+    safe = _scrub_socket_error(exc)
+    if safe == str(exc or ""):
+        return exc
+    try:
+        return type(exc)(safe)
+    except Exception:  # noqa: BLE001 — non-1-arg exception subclass
+        return RuntimeError(f"{type(exc).__name__}: {safe}")
 
 
 def _default_open_ws(app_token: str) -> str:
@@ -966,7 +984,7 @@ class SlackSocketMode:
                 raise
             except Exception as exc:  # noqa: BLE001 — reconnect with backoff
                 log.warning("slack socket for %r dropped: %s", name, _scrub_socket_error(exc))
-                self._tick(False, exc)
+                self._tick(False, _scrub_socket_exc(exc))
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=delay)
                 except asyncio.TimeoutError:

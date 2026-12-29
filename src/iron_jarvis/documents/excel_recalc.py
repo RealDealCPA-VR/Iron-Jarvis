@@ -28,6 +28,7 @@ import os
 import re
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,23 +74,65 @@ def _exceeds_expansion_ratio(uncompressed: int, compressed: int) -> bool:
     return uncompressed > MAX_MEMBER_EXPANSION_RATIO * denom
 
 
-def _archive_exceeds_bounds(path: "str | Path") -> bool:
-    """Fast header-level check for ZIP bombs / oversized non-sheet members."""
+def _scan_archive_bounds(path: "str | Path") -> "tuple[bool, int]":
+    """Stream-verify ACTUAL decompressed bytes of every ZIP member in O(1) RAM
+    before ``openpyxl.load_workbook`` ever opens *path* (C18-B13).
+
+    Returns ``(exceeded_or_corrupt, actual_worksheet_xml_bytes)``.
+    A non-ZIP file returns ``(False, 0)`` so callers fall through to their normal
+    non-ZIP handling; an opened ZIP whose headers are forged or whose actual
+    decompressed bytes exceed per-member, expansion-ratio, or cumulative limits
+    returns ``(True, 0)``.
+    """
     try:
-        total = 0
-        with zipfile.ZipFile(path) as z:
+        z = zipfile.ZipFile(path)
+    except Exception:  # noqa: BLE001 — not a readable ZIP archive
+        return False, 0
+    total = 0
+    worksheet_bytes = 0
+    try:
+        with z:
             for item in z.infolist():
-                size = int(item.file_size or 0)
-                if size < 0 or size > _member_limit(item.filename):
-                    return True
-                if _exceeds_expansion_ratio(size, int(item.compress_size or 0)):
-                    return True
-                total += size
-                if total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                    return True
+                limit = _member_limit(item.filename)
+                hdr_size = int(item.file_size or 0)
+                compressed = int(item.compress_size or 0)
+                if hdr_size < 0 or hdr_size > limit:
+                    return True, 0
+                if _exceeds_expansion_ratio(hdr_size, compressed):
+                    return True, 0
+                if total + hdr_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    return True, 0
+                if item.is_dir():
+                    continue
+                is_ws = _is_worksheet_member(item.filename)
+                read_here = 0
+                with z.open(item, "r") as fh:
+                    while True:
+                        chunk = fh.read(_ZIP_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        n = len(chunk)
+                        read_here += n
+                        total += n
+                        if read_here > limit or total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                            return True, 0
+                        if _exceeds_expansion_ratio(read_here, compressed):
+                            return True, 0
+                if is_ws:
+                    worksheet_bytes += read_here
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
+        # Corrupted or forged-header member inside an opened ZIP (e.g. spoofed
+        # file_size / CRC mismatch): refuse before openpyxl decompresses it.
+        return True, 0
     except Exception:  # noqa: BLE001
-        return False
-    return False
+        return False, 0
+    return False, worksheet_bytes
+
+
+def _archive_exceeds_bounds(path: "str | Path") -> bool:
+    """True when *path* exceeds ZIP decompression bounds on ACTUAL bytes."""
+    exceeded, _ws_bytes = _scan_archive_bounds(path)
+    return exceeded
 
 
 def _read_zip_bounded(
@@ -227,14 +270,20 @@ def has_formulas(path: "str | Path") -> bool:
                     continue
                 if int(item.file_size or 0) > _member_limit(item.filename):
                     return True
+                compressed = int(item.compress_size or 0)
+                read_here = 0
                 with z.open(item) as fh:
                     tail = b""
                     while True:
                         chunk = fh.read(_ZIP_CHUNK_BYTES)
                         if not chunk:
                             break
+                        read_here += len(chunk)
                         total_read += len(chunk)
-                        if total_read > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        if (
+                            total_read > MAX_ARCHIVE_UNCOMPRESSED_BYTES
+                            or _exceeds_expansion_ratio(read_here, compressed)
+                        ):
                             return True
                         block = tail + chunk
                         if b"<f>" in block or b"<f " in block or b"<f/>" in block:
@@ -252,14 +301,10 @@ def cell_estimate(path: "str | Path") -> int:
     such 800,000-cell file went straight past the first reading; measured,
     a cell takes about 45 bytes). 0 when it cannot tell."""
     stated = by_size = 0
-    if _archive_exceeds_bounds(path):
+    exceeded, ws_bytes = _scan_archive_bounds(path)
+    if exceeded:
         return MAX_CELLS + 1
-    try:
-        with zipfile.ZipFile(path) as z:
-            by_size = sum(i.file_size for i in z.infolist()
-                          if i.filename.startswith("xl/worksheets/") and i.filename.endswith(".xml")) // 40
-    except Exception:  # noqa: BLE001
-        by_size = 0
+    by_size = ws_bytes // 40
     if by_size > MAX_CELLS:
         return by_size  # already too large: the second reading is not paid for
     try:
@@ -282,8 +327,6 @@ def too_large(path: "str | Path") -> str:
             return "the workbook is too large to recalculate here"
     except OSError as exc:
         return f"the workbook could not be read ({type(exc).__name__})"
-    if _archive_exceeds_bounds(path):
-        return "the workbook is too large to recalculate here"
     if cell_estimate(path) > MAX_CELLS:
         return "the workbook is too large to recalculate here"
     return ""
@@ -609,6 +652,10 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
         if (stored or cleared) and _stored_reads_back(tmp, res):
             os.replace(tmp, p)
             res.stored = stored
+    except ValueError as exc:
+        res.stored = 0
+        if "ZIP " in str(exc):
+            res.why_not = "the workbook is too large to recalculate here"
     except Exception:  # noqa: BLE001 - the workbook as written stays as it was
         res.stored = 0
     finally:

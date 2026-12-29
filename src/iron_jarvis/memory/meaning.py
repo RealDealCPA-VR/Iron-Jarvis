@@ -551,8 +551,16 @@ def state(platform: Any) -> str:
     return OFFERED if read(getattr(cfg, "home", ".")).get("asked_at") else OFF
 
 
-def build_base(kind: str, model: str, where: str, *, headers: "dict[str, str] | None" = None,
-               http: Any = None, timeout: float | None = None) -> Any:
+def build_base(
+    kind: str,
+    model: str,
+    where: str,
+    *,
+    headers: "dict[str, str] | None" = None,
+    http: Any = None,
+    timeout: float | None = None,
+    upstream_place: Any = None,
+) -> Any:
     from .embeddings import OllamaEmbedder, OpenAICompatEmbedder
 
     if kind == KIND_BUILTIN:
@@ -567,6 +575,8 @@ def build_base(kind: str, model: str, where: str, *, headers: "dict[str, str] | 
         kw["timeout"] = timeout
     if kind == KIND_OLLAMA:
         return OllamaEmbedder(where, model=model, **kw)
+    if upstream_place is not None:
+        kw["upstream_place"] = upstream_place
     return OpenAICompatEmbedder(where, model, headers=headers, **kw)
 
 
@@ -636,10 +646,16 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
         provider = str(getattr(config, "embedder_provider", "auto") or "auto")
         url = getattr(config, "ollama_base_url", None)
         model = getattr(config, "embedder_model", "nomic-embed-text")
+        try:
+            from ..fleet.library import is_cloud_name
+
+            cloud_model = is_cloud_name(str(model or ""))
+        except Exception:  # noqa: BLE001 — fail closed
+            cloud_model = True
         if provider == "auto" and url and not _stays_local(KIND_OLLAMA, str(model or ""), str(url)):
             url = None  # "auto" never sends text off this network (incl. Ollama :cloud)
-        elif url and not _stays_local(KIND_OLLAMA, str(model or ""), str(url)) and _private(str(url)):
-            url = None  # Ollama :cloud/-cloud tags leave this network even on localhost
+        elif url and cloud_model:
+            url = None  # Ollama :cloud/-cloud tags leave this network regardless of URL
         base = _build_base_embedder(provider, url, model, http=http, reachable=reachable)
         _remember_setup(home, data, base)
     sw = SwitchableEmbedder(base if base is not None else MockEmbedder(), held=held, held_why=why)
@@ -1181,10 +1197,21 @@ def _resolve(d: Any, value: Any) -> Any:
         # Asked before any look (a fresh start): look now, bounded.
         data = look(d)
         found = list(data.get("found") or [])
+    def _cached_choice_ok(choice: str) -> bool:
+        pc = parse_choice(choice)
+        if pc is None:
+            return False
+        if pc[0] == KIND_BUILTIN:
+            own = BUILTIN()
+            return own is not None and own["choice"] == choice
+        t = _target_for(d, pc[2])
+        if t is None:
+            return False
+        return _stays_local(pc[0], pc[1], pc[2], d=d, target=t)
+
     if low in ("on", "true", "yes"):
         last = str(data.get("last_choice") or "")
-        parsed_last = parse_choice(last)
-        if parsed_last is not None and _stays_local(parsed_last[0], parsed_last[1], parsed_last[2], d=d):
+        if last and _cached_choice_ok(last):
             return last
         costs = data.get("costs") or {}
 
@@ -1196,18 +1223,23 @@ def _resolve(d: Any, value: Any) -> Any:
             for c in found:
                 if works(c) is not want:
                     continue
-                pc = parse_choice(c.get("choice"))
-                if pc is not None and _stays_local(pc[0], pc[1], pc[2], d=d):
-                    return c["choice"]
+                cand_choice = str(c.get("choice") or "")
+                if cand_choice and _cached_choice_ok(cand_choice):
+                    return cand_choice
         raise ValueError(NONE_FOUND)
     from ..fleet.library import same_model
 
     for c in found:
         if same_model(c["model"], text):
-            pc = parse_choice(c.get("choice"))
-            if pc is not None and not _stays_local(pc[0], pc[1], pc[2], d=d):
-                raise ValueError(OFF_NETWORK)
-            return c["choice"]
+            cand_choice = str(c.get("choice") or "")
+            pc = parse_choice(cand_choice)
+            if pc is not None and pc[0] != KIND_BUILTIN:
+                t = _target_for(d, pc[2])
+                if t is None:
+                    raise ValueError(NOT_A_SERVER)
+                if not _stays_local(pc[0], pc[1], pc[2], d=d, target=t):
+                    raise ValueError(OFF_NETWORK)
+            return cand_choice
     raise ValueError(NOT_FOUND.format(name=text[:80]))
 
 
@@ -1239,7 +1271,21 @@ def prepare(d: Any, value: Any, *, restoring: bool = False) -> Prepared:
                 "was not changed."
             ) from None
         return Prepared(clean, base)
-    base = build_base(kind, model, where, headers=_headers_for(d, where))
+    target = _target_for(d, where)
+    table = _routes_for_target(d, target)
+    upstream_place: Any = None
+    if table is not None and callable(getattr(table, "place", None)):
+        try:
+            upstream_place = table.place(model)
+        except Exception:  # noqa: BLE001
+            upstream_place = None
+    base = build_base(
+        kind,
+        model,
+        where,
+        headers=_headers_for(d, where),
+        upstream_place=upstream_place,
+    )
     try:
         vec = base.embed(PROBE_TEXT)
         if not vec:
@@ -1921,9 +1967,11 @@ def reread_pass(platform: Any, *, limit: int = REREAD_BATCH,
         if type(live_base).__name__ == "OllamaEmbedder"
         else KIND_OPENAI
     )
+    up_place = str(getattr(live_base, "_upstream_place", None) or "").strip().lower()
     if (
         not where
         or model in ("", "mock")
+        or up_place == "cloud"
         or not _stays_local(live_kind, model, where, d=_deps_of(platform))
     ):
         return {"skipped": "not on this network", "read": 0, "more": False}

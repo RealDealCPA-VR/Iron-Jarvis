@@ -267,6 +267,55 @@ def test_c18_b2_meaning_blocks_ollama_cloud_and_litellm_cloud_aliases(tmp_path: 
         M._resolve(d_with_routes, unknown_litellm_choice)
     assert M._stays_local("litellm", "unlisted-embed", "http://127.0.0.1:4000") is False
 
+    # 7. Stale cached LiteLLM choice in meaning-search.json when TARGETS(d) no longer
+    #    lists that server MUST NOT pass _resolve("on") or _resolve("<bare name>").
+    stale_home = tmp_path / "home_stale"
+    stale_home.mkdir()
+    M.update(
+        stale_home,
+        value=None,
+        last_choice=cloud_litellm_choice,
+        found=[{"choice": cloud_litellm_choice, "kind": M.KIND_OPENAI, "model": "text-embedding-3-small", "where": "http://127.0.0.1:4000"}],
+    )
+    stale_cfg = SimpleNamespace(home=stale_home, embedder_provider="auto", ollama_base_url="http://127.0.0.1:11434", embedder_model="nomic-embed-text")
+    d_empty = SimpleNamespace(platform=SimpleNamespace(config=stale_cfg), fleet=SimpleNamespace(routes_for=lambda _id: None))
+    with monkeypatch.context() as mp:
+        mp.setattr(M, "TARGETS", lambda _d: [])
+        with pytest.raises(ValueError):
+            M._resolve(d_empty, "on")
+        with pytest.raises(ValueError):
+            M._resolve(d_empty, "text-embedding-3-small")
+
+    # 8. meaning_history.live() & reread_pass() reject OpenAICompatEmbedder with
+    #    _upstream_place=PLACE_CLOUD even when d=None, and build_base/prepare propagate it.
+    from iron_jarvis.memory.embeddings import OpenAICompatEmbedder, SwitchableEmbedder
+
+    cloud_compat = OpenAICompatEmbedder("http://127.0.0.1:4000", "text-embedding-3-small", upstream_place=PLACE_CLOUD)
+    assert MH.live(cloud_compat) is None
+    sw_cloud = SwitchableEmbedder(cloud_compat)
+    plat_cloud = SimpleNamespace(
+        config=stale_cfg,
+        embedder=sw_cloud,
+        engine=None,
+    )
+    M.update(stale_home, value=cloud_litellm_choice)
+    assert M.reread_pass(plat_cloud)["skipped"] == "not on this network"
+
+    local_built = M.build_base(M.KIND_OPENAI, "bge-m3-local", "http://127.0.0.1:4000", upstream_place=PLACE_LOCAL)
+    assert getattr(local_built, "_upstream_place", None) == PLACE_LOCAL
+
+    # 9. boot_embedder refuses Ollama :cloud even when provider="ollama" on non-private URL.
+    home_pub_cloud = tmp_path / "home_pub_cloud"
+    home_pub_cloud.mkdir()
+    cfg_pub_cloud = SimpleNamespace(
+        home=home_pub_cloud,
+        embedder_provider="ollama",
+        ollama_base_url="http://public-ollama.example.com:11434",
+        embedder_model="nomic-embed-text:cloud",
+    )
+    sw_pub_cloud = M.boot_embedder(cfg_pub_cloud, reachable=lambda _u: True)
+    assert sw_pub_cloud.model == "mock"
+
 
 # =========================================================================== #
 # C18-B3 (P0): Client Wall isolation in phone_send.phone_card & media.send_to_phone
@@ -465,6 +514,8 @@ def test_c18_b5_anthropic_compat_and_fleet_routes(tmp_path: Path, monkeypatch):
     # 1. address_problem blocks IMDS, creds, query/fragment, plaintext public key.
     assert address_problem("http://169.254.169.254/v1") != ""
     assert address_problem("http://[fd00:ec2::254]/v1") != ""
+    assert address_problem("http://[64:ff9b:1::169.254.169.254]/v1") != ""
+    assert address_problem("http://[64:ff9b:1::100.100.100.200]/v1") != ""
     assert address_problem("http://metadata.google.internal/v1") != ""
     assert address_problem("http://user:pass@127.0.0.1:4000") != ""
     assert address_problem("http://127.0.0.1:4000/v1?x=1") != ""
@@ -581,6 +632,12 @@ def test_c18_b6_allow_local_string_false_cannot_bypass_ssrf(tmp_path: Path):
     mcp_conn = connector_from_record(mcp_rec, secret_resolver=lambda _n: None, http_factory=lambda: None)
     assert mcp_conn._allow_local is False
 
+    # Direct McpBrainConnector instantiation with string "false" must also coerce to False.
+    from iron_jarvis.ltm.mcp_brain import McpBrainConnector
+
+    direct_mcp = McpBrainConnector(name="m_direct", url="http://10.0.0.5:9000/sse", allow_local="false")  # type: ignore[arg-type]
+    assert direct_mcp._allow_local is False
+
 
 # =========================================================================== #
 # C18-B7 (P1): OpenCode blocks LiteLLM Ollama :cloud & malformed litellm_params
@@ -672,6 +729,7 @@ async def test_c18_b8_grok_base_url_validation_and_sse_hardening():
         "http://cli-chat-proxy.grok.com/v1",
         "https://user:pw@cli-chat-proxy.grok.com/v1",
         "https://127.0.0.1/v1",
+        "https://[64:ff9b:1::169.254.169.254]/v1",
     ):
         sess = {"token": "tok-c18", "base_url": bad_url, "expires_at": "2999-01-01T00:00:00Z"}
         ad = GrokCliAdapter(http=_RecordingHTTP(), session_provider=lambda s=sess: dict(s))
@@ -744,8 +802,19 @@ async def test_c18_b9_comm_ssrf_and_slack_socket_hardening(monkeypatch, caplog):
     monkeypatch.setattr(comm_base, "_comm_http_client", lambda: _GoodPool())
     assert slack_socket._default_open_ws(app_tok).startswith("wss://wss-primary.slack.com/")
 
-    # _pump passes proxy=None when connect supports it and masks logged exception secrets.
+    # Malformed Slack hostnames (empty/leading-hyphen labels) are rejected.
+    for bad_ws in (
+        "wss://.slack.com/link",
+        "wss://..slack.com/link",
+        "wss://a..slack.com/link",
+        "wss://-bad.slack.com/link",
+    ):
+        with pytest.raises(ValueError):
+            slack_socket._validate_slack_ws_url(bad_ws)
+
+    # _pump passes proxy=None when connect supports it and masks both logs and on_tick exceptions.
     got_kw: list[dict[str, Any]] = []
+    tick_events: list[tuple[bool, BaseException | None]] = []
     stop = asyncio.Event()
 
     @asynccontextmanager
@@ -762,11 +831,15 @@ async def test_c18_b9_comm_ssrf_and_slack_socket_hardening(monkeypatch, caplog):
         lambda: {},
         open_ws=lambda _tok: f"wss://wss-primary.slack.com/link/?ticket={app_tok}",
         ws_connect=_fake_connect,
+        on_tick=lambda ok, exc: tick_events.append((ok, exc)),
     )
     with caplog.at_level(logging.WARNING):
         await sock._pump("hq", app_tok, _fake_connect, stop=stop)
     assert got_kw and got_kw[0]["proxy"] is None
     assert app_tok not in caplog.text
+    assert tick_events and tick_events[0][0] is False
+    assert isinstance(tick_events[0][1], RuntimeError)
+    assert app_tok not in str(tick_events[0][1])
 
 
 # =========================================================================== #
@@ -782,7 +855,7 @@ def test_c18_b10_onedrive_rejects_traversal_and_empty_ids():
         return httpx.Response(200, json={"value": []})
 
     client = httpx.Client(transport=httpx.MockTransport(_handler))
-    for bad_folder in ("..", ".", "../other", "a/b", "a:b"):
+    for bad_folder in ("..", ".", "../other", "a/b", "a:b", "abc\n", " abc", "abc\r"):
         od = OneDriveConnector(token_resolver=lambda: "tok", http=client, folder=bad_folder)
         with pytest.raises(ValueError):
             od._search_files("tax", {}, 5)
@@ -790,7 +863,7 @@ def test_c18_b10_onedrive_rejects_traversal_and_empty_ids():
             od._upload("note", "body", {})
 
     od_ok = OneDriveConnector(token_resolver=lambda: "tok", http=client)
-    for bad_id in ("", "..", ".", "id/../../etc", "id:colon", "bad id"):
+    for bad_id in ("", "..", ".", "id/../../etc", "id:colon", "bad id", "abc\n", " abc"):
         with pytest.raises(ValueError):
             od_ok._download({"id": bad_id}, {})
     assert calls == []
@@ -832,7 +905,7 @@ def test_c18_b12_compose_and_email_route_scrub_passwords_and_tokens(tmp_path: Pa
     from iron_jarvis.comm import compose
     from iron_jarvis.daemon.app import create_app
 
-    pw = "MyMailAppPassword!9988"
+    pw = r"P@ss'word\99"
     tok = _syn_anthropic_key()
 
     class _FakeEmailChannel:
@@ -848,10 +921,10 @@ def test_c18_b12_compose_and_email_route_scrub_passwords_and_tokens(tmp_path: Pa
         def _resolve_secret(self, _name: str | None) -> str:
             return pw
 
-    # 1. save_draft scrubs echoed password & token on login error.
+    # 1. save_draft scrubs literal, repr-escaped, and bytes-wrapped password + token.
     class _BadImap:
         def login(self, _u: str, _p: str) -> None:
-            raise RuntimeError(f"NO LOGIN failed pw={pw} tok={tok}")
+            raise RuntimeError(f"NO LOGIN failed raw={pw} repr={pw!r} bytes={pw.encode()!r} tok={tok}")
 
         def logout(self) -> None:
             pass
@@ -866,10 +939,10 @@ def test_c18_b12_compose_and_email_route_scrub_passwords_and_tokens(tmp_path: Pa
 
     draft_res = compose.save_draft(_FakeEmailChannel(), msg)
     assert draft_res["ok"] is False
-    assert pw not in draft_res["detail"]
-    assert tok not in draft_res["detail"]
+    for leaked in (pw, repr(pw)[1:-1], pw.replace("\\", "\\\\"), tok):
+        assert leaked not in draft_res["detail"]
 
-    # 2. send_mail scrubs echoed password & token on transport error.
+    # 2. send_mail scrubs literal, repr-escaped, and bytes-wrapped password + token.
     class _BadSmtp:
         def __enter__(self):
             return self
@@ -881,13 +954,13 @@ def test_c18_b12_compose_and_email_route_scrub_passwords_and_tokens(tmp_path: Pa
             pass
 
         def login(self, _u: str, _p: str) -> None:
-            raise RuntimeError(f"535 auth rejected {pw} {tok}")
+            raise RuntimeError(f"535 auth rejected ({pw!r}, {pw.encode()!r}, {tok})")
 
     monkeypatch.setattr(compose, "_smtp_connect", lambda h, p, **_kw: _BadSmtp())
     send_res = compose.send_mail(_FakeEmailChannel(), msg)
     assert send_res["ok"] is False
-    assert pw not in send_res["detail"]
-    assert tok not in send_res["detail"]
+    for leaked in (pw, repr(pw)[1:-1], pw.replace("\\", "\\\\"), tok):
+        assert leaked not in send_res["detail"]
 
     # 3. ledger_payload masks secrets in detail & subject.
     plan = compose.ComposePlan(
@@ -925,7 +998,10 @@ def test_c18_b12_compose_and_email_route_scrub_passwords_and_tokens(tmp_path: Pa
 # =========================================================================== #
 # C18-B13 (P1): ZIP bomb decompression protection in excel_recalc
 # =========================================================================== #
-def test_c18_b13_excel_recalc_blocks_zip_bomb_and_keeps_normal_workbooks(tmp_path: Path):
+def test_c18_b13_excel_recalc_blocks_zip_bomb_and_keeps_normal_workbooks(tmp_path: Path, monkeypatch):
+    import struct
+
+    import openpyxl
     from openpyxl import Workbook
 
     from iron_jarvis.documents import excel_recalc as ER
@@ -957,8 +1033,37 @@ def test_c18_b13_excel_recalc_blocks_zip_bomb_and_keeps_normal_workbooks(tmp_pat
     assert res_bomb.stored == 0
     assert res_bomb.why_not != ""
 
-    # 3. _read_zip_bounded & _copy_zip_member_bounded enforce ACTUAL decompressed
-    #    bytes even if ZIP header file_size is spoofed low.
+    # 3. Spoofed-header ZIP bomb: 25 MiB xl/styles.xml whose local + central
+    #    file_size headers are forged to 50 bytes MUST be caught BEFORE
+    #    openpyxl.load_workbook ever runs.
+    spoof_raw = tmp_path / "spoof_raw.xlsx"
+    big_styles = b"<styleSheet>" + (b" " * (25 * 1024 * 1024)) + b"</styleSheet>"
+    with zipfile.ZipFile(normal, "r") as zin, zipfile.ZipFile(spoof_raw, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            if item.filename == "xl/styles.xml":
+                zout.writestr("xl/styles.xml", big_styles)
+            else:
+                zout.writestr(item, zin.read(item.filename))
+    raw_bytes = bytearray(spoof_raw.read_bytes())
+    real_len_le = struct.pack("<I", len(big_styles))
+    forged_le = struct.pack("<I", 50)
+    assert raw_bytes.count(real_len_le) >= 2
+    spoof = tmp_path / "spoof_forged.xlsx"
+    spoof.write_bytes(bytes(raw_bytes).replace(real_len_le, forged_le))
+    with zipfile.ZipFile(spoof, "r") as zchk:
+        assert zchk.getinfo("xl/styles.xml").file_size == 50
+
+    loaded: list[str] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(openpyxl, "load_workbook", lambda *a, **kw: loaded.append(str(a)))
+        assert ER.too_large(spoof) != ""
+        assert ER.cell_estimate(spoof) > ER.MAX_CELLS
+        res_spoof = ER.store_results(spoof, force_recalc=True)
+        assert res_spoof.stored == 0
+        assert res_spoof.why_not != ""
+    assert loaded == []
+
+    # 4. _read_zip_bounded enforces ACTUAL decompressed bytes even if header is spoofed.
     import io
 
     class _SpoofZip:

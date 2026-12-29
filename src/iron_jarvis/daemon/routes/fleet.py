@@ -582,6 +582,7 @@ def _is_metadata_or_link_local_ip(ip: Any) -> bool:
     ipv4_compat = ipaddress.IPv6Network("::/96")
     siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
     nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
+    nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
     this_net = ipaddress.IPv4Network("0.0.0.0/8")
     candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
@@ -595,6 +596,7 @@ def _is_metadata_or_link_local_ip(ip: Any) -> bool:
             (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
             or ip in siit_net
             or ip in nat64_wk
+            or ip in nat64_local
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     for cand in candidates:
