@@ -183,21 +183,27 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
     const rUnauth = await rawRequest(proc.port, { reqPath: "/v1/models" });
     assert.equal(rUnauth.status, 200, rUnauth.text);
 
-    const rBadBearer = await rawRequest(proc.port, {
-      reqPath: "/v1/models",
-      headers: { Authorization: "Bearer completely-wrong-token" },
-    });
-    assert.equal(rBadBearer.status, 401, rBadBearer.text);
-    const badBearerJson = JSON.parse(rBadBearer.text);
-    assert.equal(String((badBearerJson.error && badBearerJson.error.code) || badBearerJson.code || "").toLowerCase(), "auth_required");
-
-    const rBadHeader = await rawRequest(proc.port, {
-      reqPath: "/v1/models",
-      headers: { "x-iron-token": "completely-wrong-token" },
-    });
-    assert.equal(rBadHeader.status, 401, rBadHeader.text);
-    const badHeaderJson = JSON.parse(rBadHeader.text);
-    assert.equal(String((badHeaderJson.error && badHeaderJson.error.code) || badHeaderJson.code || "").toLowerCase(), "auth_required");
+    for (const [label, hdrs] of [
+      ["bad Bearer", { Authorization: "Bearer completely-wrong-token" }],
+      ["Basic auth", { Authorization: "Basic Zm9vOmJhcg==" }],
+      ["Token scheme", { Authorization: "Token wrong" }],
+      ["bare Bearer with space", { Authorization: "Bearer " }],
+      ["bare Bearer", { Authorization: "Bearer" }],
+      ["bad x-iron-token", { "x-iron-token": "completely-wrong-token" }],
+      ["empty x-iron-token", { "x-iron-token": "" }],
+    ]) {
+      const rBad = await rawRequest(proc.port, {
+        reqPath: "/v1/models",
+        headers: hdrs,
+      });
+      assert.equal(rBad.status, 401, `/v1/models must reject ${label} with 401, got ${rBad.status}: ${rBad.text}`);
+      const badJson = JSON.parse(rBad.text);
+      assert.equal(
+        String((badJson.error && badJson.error.code) || badJson.code || "").toLowerCase(),
+        "auth_required",
+        `Expected auth_required for ${label}: ${rBad.text}`
+      );
+    }
 
     const rGoodBearer = await rawRequest(proc.port, {
       reqPath: "/v1/models",
@@ -205,15 +211,23 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
     });
     assert.equal(rGoodBearer.status, 200, rGoodBearer.text);
 
-    // 2. POST /iron/profiles rejects cli.binary and dangerous cli.env keys.
+    // 2. POST /iron/profiles rejects cli.binary, cli.home, and dangerous cli.env keys.
     const badCreates = [
       {
         label: "cli.binary override",
         cli: { binary: "C:\\Windows\\System32\\cmd.exe" },
       },
       {
+        label: "cli.home override",
+        cli: { home: path.join(os.tmpdir(), "outside-cli-home") },
+      },
+      {
         label: "NODE_OPTIONS",
         cli: { env: { NODE_OPTIONS: "--require=/tmp/payload.js" } },
+      },
+      {
+        label: "NODE_EXTRA_CA_CERTS",
+        cli: { env: { NODE_EXTRA_CA_CERTS: "/tmp/rogue.pem" } },
       },
       {
         label: "PATH",
@@ -222,6 +236,10 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
       {
         label: "LD_PRELOAD",
         cli: { env: { LD_PRELOAD: "/tmp/evil.so" } },
+      },
+      {
+        label: "LD_DEBUG_OUTPUT",
+        cli: { env: { LD_DEBUG_OUTPUT: "/tmp/leak" } },
       },
       {
         label: "DYLD_INSERT_LIBRARIES",
@@ -234,6 +252,30 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
       {
         label: "PYTHONPATH",
         cli: { env: { PYTHONPATH: "/tmp/evilpy" } },
+      },
+      {
+        label: "PYTHONHOME",
+        cli: { env: { PYTHONHOME: "/tmp/evilpyhome" } },
+      },
+      {
+        label: "CLAUDE_CONFIG_DIR",
+        cli: { env: { CLAUDE_CONFIG_DIR: "/tmp/hijack-claude" } },
+      },
+      {
+        label: "CODEX_HOME",
+        cli: { env: { CODEX_HOME: "/tmp/hijack-codex" } },
+      },
+      {
+        label: "HOME",
+        cli: { env: { HOME: "/tmp/hijack-home" } },
+      },
+      {
+        label: "USERPROFILE",
+        cli: { env: { USERPROFILE: "C:\\evil-user" } },
+      },
+      {
+        label: "GIT_SSH_COMMAND",
+        cli: { env: { GIT_SSH_COMMAND: "evil-cmd" } },
       },
       {
         label: "ELECTRON_RUN_AS_NODE",
@@ -275,12 +317,18 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
     assert.equal(created.cli?.binary, undefined);
     assert.equal(created.cli?.env?.SAFE_CUSTOM_VAR, "yes");
 
-    // 4. PATCH /iron/profiles/:id rejects cli.binary and dangerous cli.env keys.
+    // 4. PATCH /iron/profiles/:id rejects cli.binary, cli.home, and dangerous cli.env keys.
+    const originalHome = created.cli?.home;
+    assert.ok(originalHome && originalHome.includes("cli-homes"), `Expected isolated cli-homes path: ${originalHome}`);
     for (const badPatch of [
       { cli: { binary: "C:\\Windows\\System32\\cmd.exe" } },
+      { cli: { home: path.join(os.tmpdir(), "attacker-outside-home") } },
       { cli: { env: { NODE_OPTIONS: "--inspect" } } },
       { cli: { env: { ld_preload: "/tmp/x.so" } } },
       { cli: { env: { Path: "C:\\evil" } } },
+      { cli: { env: { CLAUDE_CONFIG_DIR: "/tmp/hijack" } } },
+      { cli: { env: { CODEX_HOME: "/tmp/hijack" } } },
+      { cli: { env: { GIT_SSH_COMMAND: "evil" } } },
     ]) {
       const rPatch = await rawRequest(proc.port, {
         method: "PATCH",
@@ -293,7 +341,7 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
       assert.equal(String((rPatchJson.error && rPatchJson.error.code) || rPatchJson.code || "").toLowerCase(), "invalid_request");
     }
 
-    // 5. Benign PATCH with safe env succeeds and profiles.json contains no cli.binary.
+    // 5. Benign PATCH with safe env succeeds and profiles.json keeps original home & no cli.binary.
     const rGoodPatch = await rawRequest(proc.port, {
       method: "PATCH",
       reqPath: `/iron/profiles/${created.id}`,
@@ -305,7 +353,19 @@ test("C17-C8: iron-proxy.mjs stays pure LF, matches SOURCE.txt, rejects cli.bina
     const saved = persisted.profiles.find((p) => p.id === created.id);
     assert.ok(saved);
     assert.equal(saved.cli?.binary, undefined);
+    assert.equal(saved.cli?.home, originalHome);
     assert.equal(saved.cli?.env?.ANOTHER_SAFE_FLAG, "ok");
+
+    // 6. Verify CliLane.env() spreads safeCliEnv before homeEnv and findBinary() pins spec.binary.
+    const proxySrc = rawBytes.toString("utf8");
+    assert.ok(
+      proxySrc.includes("baseEnv({ ...safeCliEnv, [this.spec.homeEnv]: profile.cli.home })"),
+      "CliLane.env() must set this.spec.homeEnv after safeCliEnv"
+    );
+    assert.ok(
+      proxySrc.includes("async findBinary(_profile) {\n    return which(this.spec.binary);\n  }"),
+      "CliLane.findBinary() must pin this.spec.binary"
+    );
   } finally {
     if (proc) await stopChild(proc.child);
     fs.rmSync(dataDir, { recursive: true, force: true });

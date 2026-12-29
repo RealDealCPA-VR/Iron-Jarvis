@@ -2253,11 +2253,23 @@ def register(app: FastAPI, d) -> None:
             ):
                 if getattr(other, "local_only", False):
                     return False
-                fkeys = {
-                    _wkeys.folder_key(_wkeys.home_folder(f))
-                    for f in other_folders
-                    if f
-                }
+                fkeys: set[str] = set()
+                for f in other_folders:
+                    if not f:
+                        continue
+                    fk = _wkeys.folder_key(_wkeys.home_folder(f))
+                    if fk:
+                        fkeys.update(_client_store._ancestors(fk))
+                    rf = _wall.real_folder(f)
+                    if rf:
+                        rfk = _wkeys.folder_key(_wkeys.home_folder(rf))
+                        if rfk:
+                            fkeys.update(_client_store._ancestors(rfk))
+                for root in o_roots:
+                    for rkey in (getattr(root, "key", ""), getattr(root, "home_key", "")):
+                        rk = str(rkey or "").strip()
+                        if rk:
+                            fkeys.update(_client_store._ancestors(rk))
                 fkeys.discard("")
                 seen_root_ids: set[str] = set()
                 with _scope(engine) as db:
@@ -2365,14 +2377,19 @@ def register(app: FastAPI, d) -> None:
                 _, _, root = _wall._owner_of_folder(cmap, f)
                 if root is not None:
                     roots.append(root)
+                    for rkey in (getattr(root, "key", ""), getattr(root, "home_key", "")):
+                        rk = str(rkey or "").strip()
+                        if rk:
+                            fkeys.update(_client_store._ancestors(rk))
                 fk = _wkeys.folder_key(_wkeys.home_folder(f))
                 if fk:
-                    fkeys.add(fk)
+                    fkeys.update(_client_store._ancestors(fk))
                 rf = _wall.real_folder(f)
                 if rf:
                     rfk = _wkeys.folder_key(_wkeys.home_folder(rf))
                     if rfk:
-                        fkeys.add(rfk)
+                        fkeys.update(_client_store._ancestors(rfk))
+            fkeys.discard("")
             seen_root_ids: set[str] = set()
             with _scope(engine) as db:
                 for root in roots:

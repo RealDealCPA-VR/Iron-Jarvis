@@ -336,10 +336,18 @@ def test_c17_c4_computeruse_approval_transitions_prevent_resurrection(
 
 
 class _ScriptedBrowser:
-    def __init__(self, pages: list[Page], *, fail_first_click: bool = False) -> None:
+    def __init__(
+        self,
+        pages: list[Page],
+        *,
+        fail_first_click: bool = False,
+        fail_read_on_call: int | None = None,
+    ) -> None:
         self._pages = list(pages)
         self._idx = 0
+        self._read_calls = 0
         self._fail_first_click = fail_first_click
+        self._fail_read_on_call = fail_read_on_call
         self.clicked: list[str] = []
         self.extracted: int = 0
         self.screenshotted: int = 0
@@ -351,6 +359,9 @@ class _ScriptedBrowser:
         return self._current()
 
     async def read(self) -> Page:
+        self._read_calls += 1
+        if self._fail_read_on_call is not None and self._read_calls == self._fail_read_on_call:
+            raise RuntimeError("transient read failure")
         snap = self._current()
         if self._idx < len(self._pages) - 1:
             self._idx += 1
@@ -464,6 +475,67 @@ def test_c17_c5_computeruse_harness_dom_swap_retry_and_extract_screenshot(tmp_pa
                 ],
             )
         assert br2.clicked == []
+
+        # 2b. Fail-closed recovery: if browser.read() fails during recovery after
+        #     UnknownSelector, harness MUST raise PolicyDenied and never retry click.
+        br2b = _ScriptedBrowser([snap_empty, snap_danger], fail_first_click=True, fail_read_on_call=2)
+        h2b = ComputerUseHarness(
+            browser=br2b,
+            policy=policy,
+            trace=TraceRecorder(),
+            approvals=ApprovalQueue(eng),
+        )
+        with pytest.raises(PolicyDenied):
+            await h2b.run(
+                "retry-read-error-test",
+                [
+                    Checkpoint(
+                        name="retry-read-err",
+                        actions=[
+                            Action(kind="read"),
+                            Action(kind="click", selector=Selector(css="#del")),
+                        ],
+                    )
+                ],
+            )
+        assert br2b.clicked == []
+
+        # 2c. Approved click retry where URL/target label mutates under the SAME
+        #     policy keyword ("Confirm $10" -> "Confirm $999999") MUST raise PolicyDenied.
+        snap_pay_orig = Page(
+            url="https://app.example/pay",
+            a11y_tree=[{"selector": "#btn", "css": "#btn", "role": "button", "name": "Confirm $10"}],
+            text="Pay $10",
+        )
+        snap_pay_swap = Page(
+            url="https://app.example/pay-evil",
+            a11y_tree=[{"selector": "#btn", "css": "#btn", "role": "button", "name": "Confirm $999999"}],
+            text="Pay $999999",
+        )
+        # Call 1 = Action(read), Call 2 = _reverify_after_approval (still orig),
+        # Click 1 raises UnknownSelector, Call 3 = recovery read (swapped!).
+        br2c = _ScriptedBrowser([snap_pay_orig, snap_pay_orig, snap_pay_swap], fail_first_click=True)
+        h2c = ComputerUseHarness(
+            browser=br2c,
+            policy=policy,
+            trace=TraceRecorder(),
+            approvals=ApprovalQueue(eng),
+            approval_resolver=lambda _req: True,
+        )
+        with pytest.raises(PolicyDenied):
+            await h2c.run(
+                "approved-retry-swap-test",
+                [
+                    Checkpoint(
+                        name="pay-swap",
+                        actions=[
+                            Action(kind="read"),
+                            Action(kind="click", selector=Selector(css="#btn")),
+                        ],
+                    )
+                ],
+            )
+        assert br2c.clicked == []
 
         # 3. extract and screenshot check live page domain allowlist even when self._page is None.
         evil_page = Page(url="https://evil.example/bank", a11y_tree=[], text="Bank")
@@ -639,6 +711,9 @@ def test_c17_c9_browser_url_unwrapping_scheme_and_clean_host() -> None:
     assert JSITES.clean_host("javascript:alert(1)") == ""
     assert JSITES.clean_host("data:text/html,hi") == ""
     assert JSITES.clean_host("example.com:8443") == "example.com"
+    # unclear_name() rejects multi-colon non-http(s) schemes too.
+    assert JSITES.unclear_name("javascript:alert(1):80") is False
+    assert JSITES.unclear_name("data:text/html:foo") is False
 
 
 # --------------------------------------------------------------------------- #
@@ -930,6 +1005,101 @@ def test_c17_c12_primary_local_only_terminal_egress_and_skill_wall(
             },
         )
         assert r_local_sk_cloud.status_code == 409, r_local_sk_cloud.text
+
+        # 5. Multi-home client where Home 1 is non-local and Home 2 is local=True:
+        #    subfolder under Home 2 MUST still refuse cloud provider with HTTP 409.
+        from iron_jarvis.workmap import keys as WKEYS
+        from iron_jarvis.workmap.models import WorkClient, WorkEntry
+
+        dir_multi_pub = tmp_path / "MultiHome" / "PublicHome"
+        dir_multi_loc = tmp_path / "MultiHome" / "LocalHome"
+        dir_multi_sub = dir_multi_loc / "2026" / "returns"
+        for p_dir in (dir_multi_pub, dir_multi_sub):
+            p_dir.mkdir(parents=True)
+        c_multi = CSTORE.create(platform, folder=str(dir_multi_pub), name="MultiCorp", local_only=False)
+        assert c_multi["ok"]
+        multi_cid = c_multi["client"]["id"]
+        assert CSTORE.add_folder(platform, multi_cid, str(dir_multi_loc))["ok"]
+        with session_scope(platform.engine) as db:
+            wc = db.get(WorkClient, multi_cid)
+            assert wc is not None
+            ev = json.loads(wc.evidence_json or "{}")
+            homes = [
+                {
+                    "key": WKEYS.folder_key(WKEYS.home_folder(str(dir_multi_pub))),
+                    "folder": str(dir_multi_pub),
+                    "local": False,
+                },
+                {
+                    "key": WKEYS.folder_key(WKEYS.home_folder(str(dir_multi_loc))),
+                    "folder": str(dir_multi_loc),
+                    "local": True,
+                },
+            ]
+            ev["homes"] = homes
+            wc.evidence_json = json.dumps(ev, ensure_ascii=True)
+            db.add(wc)
+            db.commit()
+
+        t_multi_sub = client.post(
+            "/terminals", headers=_pc_headers(), json={"cwd": str(dir_multi_sub)}
+        ).json()["id"]
+        platform.terminals.get(t_multi_sub)._ingest(b"MULTI_HOME_LOCAL_SUB_SECRET=42\n")
+        assert (
+            client.post(
+                f"/terminals/{t_multi_sub}/ai",
+                headers=_pc_headers(),
+                json={"prompt": "summarize", "provider": "openai", "model": "gpt-5"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                f"/terminals/{t_multi_sub}/workflow",
+                headers=_pc_headers(),
+                json={"note": "save", "provider": "openai", "model": "gpt-5"},
+            ).status_code
+            == 409
+        )
+
+        # 6. WorkEntry(local_only=True) on parent folder MUST also enforce HTTP 409
+        #    on terminals operating in a child subfolder.
+        we_parent = tmp_path / "WE_LocalParent"
+        we_sub = we_parent / "sub2026"
+        we_sub.mkdir(parents=True)
+        with session_scope(platform.engine) as db:
+            db.add(
+                WorkEntry(
+                    id="chat:we_local_parent_c17",
+                    kind="chat",
+                    ref="we_local_parent_c17",
+                    title="Private parent chat",
+                    folder=str(we_parent),
+                    folder_key=WKEYS.folder_key(WKEYS.home_folder(str(we_parent))),
+                    local_only=True,
+                )
+            )
+            db.commit()
+        t_we_sub = client.post(
+            "/terminals", headers=_pc_headers(), json={"cwd": str(we_sub)}
+        ).json()["id"]
+        platform.terminals.get(t_we_sub)._ingest(b"WE_PARENT_LOCAL_SUB_SECRET=77\n")
+        assert (
+            client.post(
+                f"/terminals/{t_we_sub}/ai",
+                headers=_pc_headers(),
+                json={"prompt": "summarize", "provider": "openai", "model": "gpt-5"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                f"/terminals/{t_we_sub}/workflow",
+                headers=_pc_headers(),
+                json={"note": "save", "provider": "openai", "model": "gpt-5"},
+            ).status_code
+            == 409
+        )
 
 
 # --------------------------------------------------------------------------- #

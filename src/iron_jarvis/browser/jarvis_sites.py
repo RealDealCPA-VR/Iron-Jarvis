@@ -192,7 +192,9 @@ def unclear_name(raw: str) -> bool:
         found = url_host.parse(cleaned)
         return found.scheme in ("http", "https") and bool(found.host.strip().rstrip("."))
     authority = cleaned.lower().split("/", 1)[0]
-    if ":" in authority and not authority.startswith("[") and authority.count(":") == 1:
+    if ":" in authority and not authority.startswith("["):
+        if authority.count(":") >= 2:
+            return False
         host_part, port_part = authority.split(":", 1)
         if not port_part or not port_part.isascii() or not port_part.isdigit() or int(port_part) > 65535:
             return False

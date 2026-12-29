@@ -2394,10 +2394,7 @@ function renderPrompt(req) {
 const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "NODE_OPTIONS",
   "NODE_PATH",
-  "LD_PRELOAD",
-  "LD_LIBRARY_PATH",
-  "LD_AUDIT",
-  "LD_DYNAMIC_WEAK",
+  "NODE_EXTRA_CA_CERTS",
   "PATH",
   "PATHEXT",
   "COMSPEC",
@@ -2407,16 +2404,31 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "ZDOTDIR",
   "PYTHONPATH",
   "PYTHONSTARTUP",
+  "PYTHONHOME",
+  "PYTHONUSERBASE",
   "RUBYOPT",
+  "RUBYLIB",
   "PERL5OPT",
+  "PERL5LIB",
+  "PERLLIB",
   "IFS",
-  "ELECTRON_RUN_AS_NODE"
+  "ELECTRON_RUN_AS_NODE",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "XDG_CONFIG_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "GEMINI_CLI_HOME",
+  "GIT_SSH_COMMAND",
+  "GIT_EXEC_PATH",
+  "GIT_CONFIG_PARAMETERS"
 ]);
 function isDangerousCliEnvKey(key) {
   const up = String(key || "").trim().toUpperCase();
   if (!up) return true;
   if (DANGEROUS_CLI_ENV_KEYS.has(up)) return true;
-  if (up.startsWith("DYLD_")) return true;
+  if (up.startsWith("LD_") || up.startsWith("DYLD_")) return true;
   return false;
 }
 function validateCliMutation(cliPatch) {
@@ -2427,6 +2439,12 @@ function validateCliMutation(cliPatch) {
     throw new IronProxyError(
       "INVALID_REQUEST",
       "Custom CLI binaries cannot be configured via profile mutations."
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(cliPatch, "home") && cliPatch.home !== void 0) {
+    throw new IronProxyError(
+      "INVALID_REQUEST",
+      "CLI home directories cannot be changed via profile mutations."
     );
   }
   let cleanEnv;
@@ -2448,7 +2466,7 @@ function validateCliMutation(cliPatch) {
       cleanEnv[k] = v;
     }
   }
-  const { binary: _binary, env: _env, ...rest } = cliPatch;
+  const { binary: _binary, home: _home, env: _env, ...rest } = cliPatch;
   return { ...rest, ...cleanEnv !== void 0 ? { env: cleanEnv } : {} };
 }
 var CliLane = class {
@@ -2475,7 +2493,7 @@ var CliLane = class {
     for (const [k, v] of Object.entries(profile.cli.env ?? {})) {
       if (!isDangerousCliEnvKey(k) && typeof v === "string") safeCliEnv[k] = v;
     }
-    const env = baseEnv({ [this.spec.homeEnv]: profile.cli.home, ...safeCliEnv });
+    const env = baseEnv({ ...safeCliEnv, [this.spec.homeEnv]: profile.cli.home });
     for (const k of this.spec.stripEnv) delete env[k];
     return env;
   }
@@ -2503,14 +2521,15 @@ var CliLane = class {
     const full = this.env(profile);
     const set = { [this.spec.homeEnv]: full[this.spec.homeEnv] };
     for (const k of Object.keys(profile.cli?.env ?? {})) {
+      if (isDangerousCliEnvKey(k)) continue;
       const v = full[k];
       if (v !== void 0 && !this.spec.stripEnv.includes(k) && !/^path$/i.test(k)) set[k] = v;
     }
     return { set, unset: [...this.spec.stripEnv] };
   }
   /** Where the profile's binary resolves on this machine, or undefined when it is not installed. */
-  async findBinary(profile) {
-    return which(profile?.cli?.binary ?? this.spec.binary);
+  async findBinary(_profile) {
+    return which(this.spec.binary);
   }
   /** Create the isolated home. An adopted home belongs to the user and is never touched. */
   async ensureHome(profile) {
@@ -4849,23 +4868,8 @@ var IronProxy = class {
     }
     if (patch.cli && p.cli) {
       const cleanCli = validateCliMutation(patch.cli);
-      const { adopted: _adopted, home, ...rest } = cleanCli;
-      const newHome = home !== void 0 && !p.cli.adopted ? home : void 0;
-      if (newHome !== void 0) {
-        const owner = (await this.profiles.list()).find(
-          (o) => o.id !== id && !!o.cli?.home && samePath(o.cli.home, newHome)
-        );
-        if (owner)
-          throw new IronProxyError(
-            "INVALID_REQUEST",
-            `Profile "${owner.title}" already uses "${resolve(newHome)}".`,
-            {
-              details: { home: resolve(newHome), profileId: owner.id },
-              hint: `Pick another directory; two profiles on one home would fail over onto the same account (${owner.id} uses it).`
-            }
-          );
-      }
-      p.cli = { ...p.cli, ...rest, ...newHome !== void 0 ? { home: newHome } : {} };
+      const { adopted: _adopted, home: _home, ...rest } = cleanCli;
+      p.cli = { ...p.cli, ...rest };
     }
     if (patch.apiKey && p.apiKey) p.apiKey = { ...p.apiKey, ...patch.apiKey };
     if (patch.oauth && p.oauth) p.oauth = { ...p.oauth, ...patch.oauth };
@@ -5726,10 +5730,17 @@ function createProxyServer(opts) {
     };
   }
   function presentedToken(req) {
-    const auth = req.headers.authorization;
-    if (auth?.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
-    const x = req.headers["x-iron-token"];
-    if (typeof x === "string") return x.trim();
+    if (Object.prototype.hasOwnProperty.call(req.headers, "authorization")) {
+      const auth = req.headers.authorization;
+      if (typeof auth === "string" && auth.toLowerCase().startsWith("bearer ")) {
+        return auth.slice(7).trim();
+      }
+      return "";
+    }
+    if (Object.prototype.hasOwnProperty.call(req.headers, "x-iron-token")) {
+      const x = req.headers["x-iron-token"];
+      return typeof x === "string" ? x.trim() : "";
+    }
     return void 0;
   }
   function tokenOk(presented) {
