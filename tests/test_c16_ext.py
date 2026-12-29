@@ -531,6 +531,21 @@ def test_c16_a3_write_notes_and_append_notes_preserve_hidden_client_and_local_no
         assert "CONFIDENTIAL_CLIENT_A_SECRET_NOTE" in after_append
         assert len(after_append.encode("utf-8")) <= NOTES_CAP_BYTES
 
+    # Production NotebookTool path: append_notes called WITHOUT engine= inside
+    # Client B's turn over >16 KB must keep Client A's hidden note intact AND
+    # continue rotating Client B's own notes so the latest note is retained.
+    files_no_eng = AgentFiles(tmp_path / "home_no_eng")
+    with client_wall.turn_scope(acme_turn), egress.local_only_scope(True):
+        files_no_eng.append_notes("tax", "CONFIDENTIAL_CLIENT_A_NO_ENG_NOTE")
+    with client_wall.turn_scope(beta_turn), egress.local_only_scope(False):
+        for idx in range(60):
+            files_no_eng.append_notes("tax", f"Beta turn line {idx:03d} " + ("b" * 300))
+    raw_no_eng = files_no_eng.read_notes("tax")
+    assert len(raw_no_eng.encode("utf-8")) <= NOTES_CAP_BYTES
+    assert "CONFIDENTIAL_CLIENT_A_NO_ENG_NOTE" in raw_no_eng
+    assert "Beta turn line 059" in raw_no_eng
+    assert "Beta turn line 000" not in raw_no_eng
+
 
 def test_c16_a3_atomic_write_rejects_symlink_and_uses_unique_tmp(tmp_path, monkeypatch):
     """`_atomic_write` refuses symlink/junction targets and avoids predictable
@@ -547,20 +562,26 @@ def test_c16_a3_atomic_write_rejects_symlink_and_uses_unique_tmp(tmp_path, monke
     assert fixed_tmp.read_text(encoding="utf-8") == "pre-existing sentinel"
 
     # Symlink / junction rejection (works on both Windows non-admin and Linux).
-    outside = tmp_path / "outside.txt"
+    outside_dir = tmp_path / "outside_dir"
+    (outside_dir / "sub").mkdir(parents=True)
+    outside = outside_dir / "outside.txt"
     outside.write_text("keep", encoding="utf-8")
     link_path = target_dir / "LINK.md"
     if os.name == "nt":
-        # Test real junction on parent directory via non-admin `mklink /J`.
+        # Test real junction on parent AND grandparent directory (including root=None)
+        # via non-admin `mklink /J`.
         junc_dir = tmp_path / "agents" / "junc_agent"
         res = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(junc_dir), str(tmp_path)],
+            ["cmd", "/c", "mklink", "/J", str(junc_dir), str(outside_dir)],
             capture_output=True,
             text=True,
         )
         assert res.returncode == 0, res.stderr
         with pytest.raises(ValueError, match="symbolic link or junction"):
             _atomic_write(junc_dir / "NOTES.md", "pwn", root=tmp_path / "agents")
+        with pytest.raises(ValueError, match="symbolic link or junction"):
+            _atomic_write(junc_dir / "sub" / "escape.md", "pwn")
+        assert not (outside_dir / "sub" / "escape.md").exists()
         # Also test target symlink detection via monkeypatch.
         real_is_symlink = Path.is_symlink
         monkeypatch.setattr(
@@ -575,6 +596,11 @@ def test_c16_a3_atomic_write_rejects_symlink_and_uses_unique_tmp(tmp_path, monke
         with pytest.raises(ValueError, match="symbolic link or junction"):
             _atomic_write(link_path, "pwn", root=tmp_path / "agents")
         assert outside.read_text(encoding="utf-8") == "keep"
+        junc_dir = tmp_path / "agents" / "link_agent"
+        os.symlink(outside_dir, junc_dir)
+        with pytest.raises(ValueError, match="symbolic link or junction"):
+            _atomic_write(junc_dir / "sub" / "escape.md", "pwn")
+        assert not (outside_dir / "sub" / "escape.md").exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -673,6 +699,12 @@ def test_c16_a4_set_reach_rejects_unc_and_protected_roots_without_resolve(
         "https://10.1/internal",
         "https://192.168.1/lan",
         "https://0177.0.0.1/oauth",
+        "https://169-254-169-254.ipv6-literal.net/latest",
+        "https://fe80--1.ipv6-literal.net/latest",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://metadata.goog/computeMetadata/v1/",
+        "https://metadata.azure.internal/metadata/instance",
+        "https://instance-data/latest/meta-data/",
     ],
 )
 def test_c16_a5_non_canonical_ipv4_blocked_across_all_three_validators(url):
@@ -841,47 +873,98 @@ async def test_c16_a6_record_sha_confinement_and_shell_one_call_dos_fixed(tmp_pa
 def test_c16_a7_direct_launch_probes_never_receive_vaulted_secrets_or_daemon_env(
     tmp_path, monkeypatch
 ):
-    """Vaulted `env_secrets` and daemon `IRONJARVIS_TOKEN` stay out of
-    `direct_launch` (`npx`/`uvx`/`npm pack`) probe environments, while the
-    actual `StdioTransport` server env still receives the resolved secret."""
+    """Vaulted `env_secrets` (including non-secret-keyword names like
+    `ACME_FOO`) and daemon `IRONJARVIS_TOKEN` stay out of `direct_launch`
+    (`npx`/`uvx`/`npm pack`) probe environments on both Windows and Linux,
+    while the actual `StdioTransport` server env still receives the resolved
+    secrets."""
     monkeypatch.setenv("IRONJARVIS_TOKEN", "demo-daemon-bearer-value")
-    monkeypatch.setattr(direct_launch.os, "name", "nt")
-    monkeypatch.setattr(mcp_tools, "resolve_launcher", lambda _c: r"C:\node\npx.cmd")
+    fake_npx = tmp_path / "npx.cmd"
+    fake_npm = tmp_path / "npm.cmd"
+    fake_npx.write_text("", encoding="utf-8")
+    fake_npm.write_text("", encoding="utf-8")
+    monkeypatch.setattr(mcp_tools, "resolve_launcher", lambda _c: str(fake_npx))
 
+    parse_envs: list[Any] = []
+    real_parse = direct_launch.parse
+
+    def spy_parse(command: str, args: Any, *, cwd: Any = None, env: Any = None) -> Any:
+        parse_envs.append(dict(env) if env is not None else None)
+        return real_parse(command, args, cwd=cwd, env=env)
+
+    monkeypatch.setattr(direct_launch, "parse", spy_parse)
+
+    vault_rows = {
+        "vault_secret_row": "VAULT_DEMO_VALUE_999",
+        "vault_acme_row": "VAULT_ACME_VALUE_777",
+    }
     transport = mcp_tools._build_transport(
         {
             "command": "npx",
             "args": ["-y", "@demo/mcp-server"],
             "env": {"npm_config_cache": str(tmp_path / "npmcache")},
-            "env_secrets": {"API_SECRET_KEY": "vault_secret_row"},
+            "env_secrets": {
+                "API_SECRET_KEY": "vault_secret_row",
+                "ACME_FOO": "vault_acme_row",
+            },
         },
-        secret_resolver=lambda name: (
-            "VAULT_DEMO_VALUE_999" if name == "vault_secret_row" else None
-        ),
+        secret_resolver=lambda name: vault_rows.get(name),
     )
     assert transport.env is not None
     assert transport.env.get("API_SECRET_KEY") == "VAULT_DEMO_VALUE_999"
+    assert transport.env.get("ACME_FOO") == "VAULT_ACME_VALUE_777"
     assert "IRONJARVIS_TOKEN" not in transport.env
 
-    spec = transport.direct
-    assert spec is not None
-    assert spec.env is not None
-    assert "API_SECRET_KEY" not in spec.env
-    assert "VAULT_DEMO_VALUE_999" not in spec.env.values()
-    assert "IRONJARVIS_TOKEN" not in spec.env
+    assert len(parse_envs) == 1 and isinstance(parse_envs[0], dict)
+    assert parse_envs[0].get("npm_config_cache") == str(tmp_path / "npmcache")
+    for forbidden_key in ("API_SECRET_KEY", "ACME_FOO", "IRONJARVIS_TOKEN"):
+        assert forbidden_key not in parse_envs[0]
+    for forbidden_val in ("VAULT_DEMO_VALUE_999", "VAULT_ACME_VALUE_777"):
+        assert forbidden_val not in parse_envs[0].values()
 
-    seen_envs: list[Any] = []
+    if os.name == "nt":
+        assert transport.direct is not None
+        assert transport.direct.env is not None
+        for forbidden_key in ("API_SECRET_KEY", "ACME_FOO", "IRONJARVIS_TOKEN"):
+            assert forbidden_key not in transport.direct.env
+        for forbidden_val in ("VAULT_DEMO_VALUE_999", "VAULT_ACME_VALUE_777"):
+            assert forbidden_val not in transport.direct.env.values()
 
-    def fake_runner(_argv: list[str], *, env: Any, cwd: Any, timeout: float) -> tuple[int, str]:
-        seen_envs.append(env)
-        return 1, ""
+    # Portable across Windows and Linux: verify _launcher_env, ask(spec), and
+    # check(spec) directly on LaunchSpec instances (both env=None and secret env).
+    scrubbed_none = direct_launch._launcher_env(None)
+    assert isinstance(scrubbed_none, dict)
+    assert "IRONJARVIS_TOKEN" not in scrubbed_none
+    scrubbed_dict = direct_launch._launcher_env(
+        {
+            "API_SECRET_KEY": "VAULT_DEMO_VALUE_999",
+            "IRONJARVIS_TOKEN": "demo-daemon-bearer-value",
+            "npm_config_cache": str(tmp_path / "npmcache"),
+        }
+    )
+    assert scrubbed_dict.get("npm_config_cache") == str(tmp_path / "npmcache")
+    assert "API_SECRET_KEY" not in scrubbed_dict
+    assert "IRONJARVIS_TOKEN" not in scrubbed_dict
 
-    monkeypatch.setattr(direct_launch, "ask_runner", fake_runner)
-    direct_launch.ask(spec)
-    # Also test a manually created LaunchSpec with env=None or secret env.
+    spec_with_env = LaunchSpec(
+        kind="npx",
+        launcher=str(fake_npx),
+        launcher_args=(),
+        spec="@demo/mcp-server",
+        name="@demo/mcp-server",
+        version="",
+        server_args=(),
+        cwd=None,
+        env={
+            "API_SECRET_KEY": "VAULT_DEMO_VALUE_999",
+            "IRONJARVIS_TOKEN": "demo-daemon-bearer-value",
+            "npm_config_cache": str(tmp_path / "npmcache"),
+        },
+        key="c16a7-k1",
+    )
     bare_spec = LaunchSpec(
         kind="npx",
-        launcher=r"C:\node\npx.cmd",
+        launcher=str(fake_npx),
         launcher_args=(),
         spec="@demo/mcp-server",
         name="@demo/mcp-server",
@@ -889,15 +972,40 @@ def test_c16_a7_direct_launch_probes_never_receive_vaulted_secrets_or_daemon_env
         server_args=(),
         cwd=None,
         env=None,
-        key="k1",
+        key="c16a7-k2",
     )
+
+    ask_envs: list[Any] = []
+    check_envs: list[Any] = []
+
+    def fake_ask_runner(_argv: list[str], *, env: Any, cwd: Any, timeout: float) -> tuple[int, str]:
+        ask_envs.append(env)
+        return 1, ""
+
+    def fake_check_runner(_argv: list[str], *, env: Any, cwd: Any, timeout: float) -> tuple[int, str]:
+        check_envs.append(env)
+        return 1, ""
+
+    monkeypatch.setattr(direct_launch, "ask_runner", fake_ask_runner)
+    monkeypatch.setattr(direct_launch, "check_runner", fake_check_runner)
+    monkeypatch.setattr(direct_launch, "_CHECK_FAILED", {})
+    monkeypatch.setattr(direct_launch, "record_for", lambda _s: {"cache": str(tmp_path)})
+    monkeypatch.setattr(direct_launch, "_installed_version", lambda _s, _r: "1.0.0")
+
+    direct_launch.ask(spec_with_env)
     direct_launch.ask(bare_spec)
-    assert len(seen_envs) == 2
-    for env in seen_envs:
+    direct_launch.check(spec_with_env)
+    direct_launch.check(bare_spec)
+
+    assert len(ask_envs) == 2
+    assert len(check_envs) == 2
+    for env in (*ask_envs, *check_envs):
         assert isinstance(env, dict), "probe env must never be None"
         assert "IRONJARVIS_TOKEN" not in env
         assert "API_SECRET_KEY" not in env
         assert "VAULT_DEMO_VALUE_999" not in env.values()
+    assert ask_envs[0].get("npm_config_cache") == str(tmp_path / "npmcache")
+    assert check_envs[0].get("npm_config_cache") == str(tmp_path / "npmcache")
 
 
 # --------------------------------------------------------------------------- #
@@ -1031,6 +1139,15 @@ async def test_c16_a8_mcp_remote_tool_execute_offloads_refusal_here_off_loop(
         'git -c core.fsmonitor="evil_cmd" status',
         "git -ccore.hooksPath=/tmp/evil status",
         "git -c credential.helper=evil fetch",
+        "git -c credential.https://github.com.helper=evil fetch",
+        "git -c filter.my.filter.clean=evil status",
+        "git -c include.path=/tmp/evil.gitconfig status",
+        "git -c includeIf.gitdir:/.path=/tmp/evil.gitconfig status",
+        "git -c remote.origin.uploadpack=evil fetch",
+        "git -c remote.origin.receivepack=evil push",
+        "git -c core.alternateRefsCommand=evil fetch",
+        "git --exec-path=/tmp/evil status",
+        "git --exec-path /tmp/evil status",
     ],
 )
 def test_c16_a9_attached_c_config_env_and_exec_config_overrides_blocked(tmp_path, cmd):
@@ -1477,6 +1594,11 @@ async def test_c16_a15_swarm_tools_offload_disk_io_and_validate_wait_timeout(
         ):
             rw = await wait_tool.execute({"since": 1, "timeout_s": bad_timeout}, ctx)
             assert rw.ok is False, f"expected refusal for timeout_s={bad_timeout!r}"
+
+        # Direct board wait_for_mention rejects bool, NaN, inf, and negative timeouts.
+        for bad_board_timeout in (True, False, float("nan"), float("inf"), -0.5):
+            with pytest.raises(ValueError):
+                await board.wait_for_mention("worker", 1, timeout_s=bad_board_timeout)
 
         # Cross-thread wakeup: post from SwarmPostTool wakes waiting SwarmWaitTool
         # (event-synchronized, zero sleeps).

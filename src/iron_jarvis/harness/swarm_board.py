@@ -964,6 +964,8 @@ class SwarmBoard:
 
         loop = asyncio.get_running_loop()
         if timeout_s is not None:
+            if isinstance(timeout_s, bool):
+                raise ValueError("timeout_s must be a non-negative finite number of seconds.")
             val = float(timeout_s)
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError("timeout_s must be a non-negative finite number of seconds.")

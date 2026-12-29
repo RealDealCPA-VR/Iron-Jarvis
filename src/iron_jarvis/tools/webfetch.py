@@ -107,8 +107,15 @@ _MAX_PDF_PAGES = 300
 #: The reading runs on a worker thread; the call stops waiting after this.
 _PDF_READ_SECONDS = 30.0
 
-# Hostname suffixes that always mean "this machine / this LAN" (mDNS etc.).
-_PRIVATE_HOST_SUFFIXES = (".local", ".localhost")
+# Hostname suffixes that always mean "this machine / this LAN / cloud metadata" (mDNS, internal, Windows ipv6-literal).
+_PRIVATE_HOST_SUFFIXES = (".local", ".localhost", ".internal", ".ipv6-literal.net")
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "ipv6-literal.net",
+})
 
 # Content inside these elements is never readable prose — dropped entirely.
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head", "template", "iframe"})
@@ -214,8 +221,10 @@ def _refusal_reason(url: str) -> str | None:
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
         return "URL has no host"
-    if host == "localhost" or host.endswith(_PRIVATE_HOST_SUFFIXES):
+    if host == "localhost" or host.endswith((".local", ".localhost")):
         return f"host {host!r} is local/loopback"
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith((".internal", ".ipv6-literal.net")):
+        return f"host {host!r} is internal/metadata"
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:

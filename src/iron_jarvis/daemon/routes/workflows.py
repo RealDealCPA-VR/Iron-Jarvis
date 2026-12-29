@@ -679,10 +679,6 @@ def register(app: FastAPI, d) -> None:
         rec = store.get(name)
         if rec is None:
             raise HTTPException(status_code=404, detail="no such workflow")
-        if rec.name != name:
-            grants = getattr(d.platform, "grants", None)
-            if grants is not None and hasattr(grants, "refresh"):
-                grants.refresh()
         out = rec.model_dump()
         out["project_id"] = store.get_project_id(name)
         return out

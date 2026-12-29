@@ -396,6 +396,14 @@ def _is_blocked_ip(
 
 
 _IPV4_PART_RX = re.compile(r"0[xX][0-9A-Fa-f]+|[0-9]+")
+_BLOCKED_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "ipv6-literal.net",
+})
+_BLOCKED_HOST_SUFFIXES = (".internal", ".ipv6-literal.net")
 
 
 def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
@@ -451,9 +459,10 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
     itself on this PC), with no name or password in it, one a request can be
     built to (:func:`_buildable`), and never a link-local/IMDS, private
-    RFC1918, CGNAT, multicast, reserved, unspecified, or non-canonical numeric
-    IPv4 literal (even when ``allow_http=True``, C5-A7 / C16-A5); loopback
-    hosts/IPs are exempt ONLY when ``allow_http=True``; else :class:`SignInError`."""
+    RFC1918, CGNAT, multicast, reserved, unspecified, cloud metadata /
+    ``ipv6-literal.net``, or non-canonical numeric IPv4 literal (even when
+    ``allow_http=True``, C5-A7 / C16-A5); loopback hosts/IPs are exempt ONLY
+    when ``allow_http=True``; else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
@@ -468,6 +477,8 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     if not _buildable(url):
         raise SignInError(UNREADABLE_ADDRESS)
     low_host = host.strip("[]").lower().rstrip(".")
+    if low_host in _BLOCKED_HOSTNAMES or low_host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise SignInError(NOT_SAFE.format(host=host))
     if not allow_http:
         if _is_loopback_host(low_host) or low_host.endswith(".localhost"):
             raise SignInError(NOT_SAFE.format(host=host))

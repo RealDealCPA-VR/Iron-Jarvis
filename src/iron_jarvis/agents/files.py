@@ -420,20 +420,21 @@ def _is_link_or_junction(path: Path) -> bool:
 
 def _reject_symlink_path(path: Path, *, root: Path | None = None) -> None:
     """C16-A3 (P0): Refuse writing through a symlinked/junctioned target or
-    parent directory (skipping OS-managed POSIX /var, /tmp, /etc)."""
+    ancestor directory (skipping OS-managed POSIX /var, /tmp, /etc)."""
     if _is_link_or_junction(path):
         raise ValueError(f"refusing to write through a symbolic link or junction: {path.name}")
     stop = Path(os.path.abspath(str(root))) if root is not None else None
     cur = Path(os.path.abspath(str(path.parent)))
     while True:
-        if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            break
-        if _is_link_or_junction(cur):
-            raise ValueError(f"refusing to write inside a symbolic link or junction: {cur.name}")
+        if not (os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS):
+            if _is_link_or_junction(cur):
+                raise ValueError(
+                    f"refusing to write inside a symbolic link or junction: {cur.name}"
+                )
         if stop is not None and cur == stop:
             break
         parent = cur.parent
-        if parent == cur or stop is None:
+        if parent == cur:
             break
         cur = parent
 
@@ -785,7 +786,46 @@ class AgentFiles:
         path = self._notes_path(name)
         if current:
             entries = _notes_entries(current)
-            verdicts = _told_verdicts(entries, engine=engine)
+            if engine is None:
+                # Production callers such as NotebookTool invoke append_notes()
+                # without an engine. Keep the current turn's own matching notes
+                # oldest-first trimmable so rotation keeps working past
+                # NOTES_CAP_BYTES while other clients', orphan, unmarked (under
+                # a strict/folder wall), and Local-only-on-cloud notes stay
+                # preserved in `hidden` (C16-A3).
+                try:
+                    from ..workmap.clients import wall
+
+                    turn = wall.current()
+                    turn_ok = bool(getattr(turn, "ok", True))
+                    outside = bool(getattr(turn, "outside", False))
+                    strict = bool(
+                        outside
+                        or getattr(turn, "owner", None) is not None
+                        or getattr(turn, "spans", False)
+                        or bool(getattr(turn, "folder_key", ""))
+                    )
+                except Exception:  # noqa: BLE001 — fail closed on wall error
+                    turn_ok = False
+                    outside = True
+                    strict = True
+                if not turn_ok:
+                    verdicts = [False] * len(entries)
+                elif key:
+                    can_trim_local = local_only and not outside
+                    verdicts = [
+                        (k == key and (not is_local or can_trim_local))
+                        for (k, is_local, _lines, _raw) in entries
+                    ]
+                elif not strict:
+                    verdicts = [
+                        (k == "" and (not is_local or local_only))
+                        for (k, is_local, _lines, _raw) in entries
+                    ]
+                else:
+                    verdicts = [False] * len(entries)
+            else:
+                verdicts = _told_verdicts(entries, engine=engine)
             hidden: list[str] = []
             visible: list[str] = []
             for (_k, _loc, _lines, raw), ok in zip(entries, verdicts):

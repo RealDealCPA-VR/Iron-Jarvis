@@ -422,8 +422,10 @@ _EXEC_CONFIG_KEYS = frozenset({
     "core.editor",
     "core.gitproxy",
     "core.askpass",
+    "core.alternaterefscommand",
     "credential.helper",
     "diff.external",
+    "include.path",
     "uploadpack.packobjectshook",
     "sequence.editor",
     "gpg.program",
@@ -431,9 +433,10 @@ _EXEC_CONFIG_KEYS = frozenset({
     "protocol.ext.allow",
 })
 _EXEC_CONFIG_KEY_RX = re.compile(
-    r"^(?:filter\.[^.]+\.(?:clean|smudge|process)|credential\.[^.]+\.helper|"
-    r"diff\.[^.]+\.(?:command|textconv)|mergetool\.[^.]+\.cmd|difftool\.[^.]+\.cmd|"
-    r"gpg\.[^.]+\.program|pager\..+)$",
+    r"^(?:filter\..+\.(?:clean|smudge|process)|credential\..+\.helper|"
+    r"diff\..+\.(?:command|textconv)|mergetool\..+\.cmd|difftool\..+\.cmd|"
+    r"gpg\..+\.program|pager\..+|includeif\..+\.path|"
+    r"remote\..+\.(?:uploadpack|receivepack))$",
     re.IGNORECASE,
 )
 
@@ -476,6 +479,14 @@ def _config_override_acts(tokens: list[str]) -> list[GitAct]:
             key = spec.split("=", 1)[0].strip().lower()
             if not key or key.startswith("alias.") or _is_exec_config_key(key):
                 acts.append(GitAct("config_exec", careful=True))
+            i += 1
+            continue
+        if tok == "--exec-path" and i + 1 < len(tokens):
+            acts.append(GitAct("config_exec", careful=True))
+            i += 2
+            continue
+        if tok.startswith("--exec-path="):
+            acts.append(GitAct("config_exec", careful=True))
             i += 1
             continue
         if tok in _GLOBAL_WITH_VALUE:
