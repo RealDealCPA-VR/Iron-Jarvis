@@ -1586,6 +1586,7 @@ async function requireKey(ctx) {
   return key;
 }
 async function postJson(provider, call, ctx) {
+  validateApiKeyBaseUrlC18(call.url, ctx.profile?.provider ?? provider);
   let res;
   try {
     res = await ctx.fetch(call.url, {
@@ -1698,15 +1699,16 @@ var AnthropicApiLane = class {
     return { "anthropic-version": ANTHROPIC_VERSION, ...sanitizeApiHeadersC19(profile.apiKey?.headers), ...auth };
   }
   base(profile) {
-    return profile.apiKey?.baseUrl ?? ANTHROPIC_BASE_URL;
+    return validateApiKeyBaseUrlC18(profile.apiKey?.baseUrl ?? ANTHROPIC_BASE_URL, profile.provider ?? "anthropic");
   }
   async complete(req, ctx) {
+    const baseUrl = this.base(ctx.profile);
     const key = await requireKey(ctx);
     const model = req.model ?? ctx.profile.defaultModel ?? ANTHROPIC_DEFAULT_MODEL;
     const res = await postJson(
       "anthropic",
       {
-        url: joinUrl(this.base(ctx.profile), "/messages"),
+        url: joinUrl(baseUrl, "/messages"),
         headers: this.headers(ctx.profile, key),
         body: toAnthropicRequest(req, model, false)
       },
@@ -1720,12 +1722,13 @@ var AnthropicApiLane = class {
     return fromAnthropicResponse(json);
   }
   async *stream(req, ctx) {
+    const baseUrl = this.base(ctx.profile);
     const key = await requireKey(ctx);
     const model = req.model ?? ctx.profile.defaultModel ?? ANTHROPIC_DEFAULT_MODEL;
     const res = await postJson(
       "anthropic",
       {
-        url: joinUrl(this.base(ctx.profile), "/messages"),
+        url: joinUrl(baseUrl, "/messages"),
         headers: this.headers(ctx.profile, key),
         body: toAnthropicRequest(req, model, true)
       },
@@ -1765,8 +1768,9 @@ var AnthropicApiLane = class {
     if (profile.apiKey?.secretRef) await vault.delete(profile.apiKey.secretRef);
   }
   async listModels(profile, ctx) {
+    const baseUrl = this.base(profile);
     const key = await requireKey(ctx);
-    const res = await ctx.fetch(joinUrl(this.base(profile), "/models?limit=100"), {
+    const res = await ctx.fetch(joinUrl(baseUrl, "/models?limit=100"), {
       headers: this.headers(profile, key),
       redirect: "error",
       signal: ctx.signal
@@ -1980,21 +1984,37 @@ var GOOGLE_DEFAULT_MODEL = "gemini-2.5-pro";
 var GoogleApiLane = class {
   kind = "api-key";
   base(profile) {
-    return profile.apiKey?.baseUrl ?? GOOGLE_BASE_URL;
+    return validateApiKeyBaseUrlC18(profile.apiKey?.baseUrl ?? GOOGLE_BASE_URL, profile.provider ?? "google");
   }
   headers(profile, key) {
     return { ...sanitizeApiHeadersC19(profile.apiKey?.headers), "x-goog-api-key": key };
   }
   modelPath(model) {
-    return model.startsWith("models/") ? model : `models/${model}`;
+    if (typeof model !== "string") {
+      throw new IronProxyError("INVALID_REQUEST", "Invalid Google model identifier.");
+    }
+    const bare = model.startsWith("models/") ? model.slice(7) : model;
+    if (
+      !bare ||
+      bare.length > 256 ||
+      bare === "." ||
+      bare === ".." ||
+      bare.includes("..") ||
+      !/^[A-Za-z0-9._-]+$/.test(bare)
+    ) {
+      throw new IronProxyError("INVALID_REQUEST", "Invalid Google model identifier.");
+    }
+    return `models/${bare}`;
   }
   async complete(req, ctx) {
-    const key = await requireKey(ctx);
+    const baseUrl = this.base(ctx.profile);
     const model = req.model ?? ctx.profile.defaultModel ?? GOOGLE_DEFAULT_MODEL;
+    const mpath = this.modelPath(model);
+    const key = await requireKey(ctx);
     const res = await postJson(
       "google",
       {
-        url: joinUrl(this.base(ctx.profile), `${this.modelPath(model)}:generateContent`),
+        url: joinUrl(baseUrl, `${mpath}:generateContent`),
         headers: this.headers(ctx.profile, key),
         body: toGeminiRequest(req)
       },
@@ -2003,14 +2023,16 @@ var GoogleApiLane = class {
     return fromGeminiResponse(await res.json(), model);
   }
   async *stream(req, ctx) {
-    const key = await requireKey(ctx);
+    const baseUrl = this.base(ctx.profile);
     const model = req.model ?? ctx.profile.defaultModel ?? GOOGLE_DEFAULT_MODEL;
+    const mpath = this.modelPath(model);
+    const key = await requireKey(ctx);
     const res = await postJson(
       "google",
       {
         url: joinUrl(
-          this.base(ctx.profile),
-          `${this.modelPath(model)}:streamGenerateContent?alt=sse`
+          baseUrl,
+          `${mpath}:streamGenerateContent?alt=sse`
         ),
         headers: this.headers(ctx.profile, key),
         body: toGeminiRequest(req)
@@ -2041,8 +2063,9 @@ var GoogleApiLane = class {
     if (profile.apiKey?.secretRef) await vault.delete(profile.apiKey.secretRef);
   }
   async listModels(profile, ctx) {
+    const baseUrl = this.base(profile);
     const key = await requireKey(ctx);
-    const res = await ctx.fetch(joinUrl(this.base(profile), "/models?pageSize=200"), {
+    const res = await ctx.fetch(joinUrl(baseUrl, "/models?pageSize=200"), {
       headers: this.headers(profile, key),
       redirect: "error",
       signal: ctx.signal
@@ -2061,19 +2084,20 @@ var OpenAIChatLane = class {
   opts;
   kind = "api-key";
   base(profile) {
-    return profile.apiKey?.baseUrl ?? this.opts.defaultBaseUrl;
+    return validateApiKeyBaseUrlC18(profile.apiKey?.baseUrl ?? this.opts.defaultBaseUrl, profile.provider ?? this.opts.provider);
   }
   headers(profile, key) {
     const auth = this.opts.authHeader ? this.opts.authHeader(key) : { authorization: `Bearer ${key}` };
     return { ...sanitizeApiHeadersC19(profile.apiKey?.headers), ...auth };
   }
   async complete(req, ctx) {
+    const baseUrl = this.base(ctx.profile);
     const key = await requireKey(ctx);
     const model = req.model ?? ctx.profile.defaultModel ?? this.opts.defaultModel;
     const res = await postJson(
       this.opts.provider,
       {
-        url: joinUrl(this.base(ctx.profile), "/chat/completions"),
+        url: joinUrl(baseUrl, "/chat/completions"),
         headers: this.headers(ctx.profile, key),
         body: toOpenAIRequest(req, model, false)
       },
@@ -2087,12 +2111,13 @@ var OpenAIChatLane = class {
     return fromOpenAIResponse(json);
   }
   async *stream(req, ctx) {
+    const baseUrl = this.base(ctx.profile);
     const key = await requireKey(ctx);
     const model = req.model ?? ctx.profile.defaultModel ?? this.opts.defaultModel;
     const res = await postJson(
       this.opts.provider,
       {
-        url: joinUrl(this.base(ctx.profile), "/chat/completions"),
+        url: joinUrl(baseUrl, "/chat/completions"),
         headers: this.headers(ctx.profile, key),
         body: toOpenAIRequest(req, model, true)
       },
@@ -2153,8 +2178,9 @@ var OpenAIChatLane = class {
     if (profile.apiKey?.secretRef) await vault.delete(profile.apiKey.secretRef);
   }
   async listModels(profile, ctx) {
+    const baseUrl = this.base(profile);
     const key = await requireKey(ctx);
-    const res = await ctx.fetch(joinUrl(this.base(profile), "/models"), {
+    const res = await ctx.fetch(joinUrl(baseUrl, "/models"), {
       headers: this.headers(profile, key),
       redirect: "error",
       signal: ctx.signal
@@ -2231,8 +2257,17 @@ function isExistingFileSyncC12(candidate) {
     return false;
   }
 }
+function isSafePathDirC20(dir) {
+  if (typeof dir !== "string" || !dir) return false;
+  const norm = dir.replace(/\//g, "\\");
+  if (norm.startsWith("\\\\") || norm.startsWith("\\??\\")) return false;
+  if (process.platform === "win32") {
+    return /^[A-Za-z]:[\\/]/.test(dir);
+  }
+  return isAbsoluteC12(dir);
+}
 function whichSyncC12(binary, env) {
-  if (!binary) return void 0;
+  if (!binary || isUncOrDevicePathC18(binary)) return void 0;
   const pathEnv = envLookupC12(env, "PATH") ?? process.env.PATH ?? process.env.Path ?? "";
   const pathext = envLookupC12(env, "PATHEXT") ?? process.env.PATHEXT;
   const exts = candidateExtensions(binary, process.platform, pathext);
@@ -2248,7 +2283,7 @@ function whichSyncC12(binary, env) {
   const dirs = pathEnv.split(delimiter).filter(Boolean);
   for (const rawDir of dirs) {
     const dir = rawDir.replace(/^"+|"+$/g, "");
-    if (!dir) continue;
+    if (!isSafePathDirC20(dir)) continue;
     for (const ext of exts) {
       const candidate = joinC12(dir, binary + ext);
       if (isExistingFileSyncC12(candidate)) return candidate;
@@ -2400,6 +2435,7 @@ function candidateExtensions(binary, platform, pathext) {
   return own && exts.includes(own) ? [""] : exts;
 }
 async function which(binary, env) {
+  if (!binary || isUncOrDevicePathC18(binary)) return void 0;
   const { stat } = await import("fs/promises");
   const { isAbsolute: isAbsolute2, join: join8 } = await import("path");
   const isFile = async (p) => {
@@ -2418,7 +2454,7 @@ async function which(binary, env) {
   const exts = candidateExtensions(binary, process.platform, pathextVal);
   for (const rawDir of dirs) {
     const dir = rawDir.replace(/^"+|"+$/g, "");
-    if (!dir) continue;
+    if (!isSafePathDirC20(dir)) continue;
     for (const ext of exts) {
       const candidate = join8(dir, binary + ext);
       if (await isFile(candidate)) return candidate;
@@ -2476,6 +2512,7 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "ANTHROPIC_API_URL",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_API_KEY",
+  "ANTHROPIC_CUSTOM_HEADERS",
   "OPENAI_BASE_URL",
   "OPENAI_API_BASE",
   "OPENAI_API_KEY",
@@ -2483,11 +2520,15 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
   "GROK_BASE_URL",
+  "GROK_HOME",
+  "GROK_API_KEY",
   "XAI_BASE_URL",
   "XAI_API_KEY",
   "PATH",
   "PATHEXT",
   "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
   "SHELL",
   "BASH_ENV",
   "ENV",
@@ -2504,6 +2545,8 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "IFS",
   "ELECTRON_RUN_AS_NODE",
   "HOME",
+  "HOMEDRIVE",
+  "HOMEPATH",
   "USERPROFILE",
   "APPDATA",
   "LOCALAPPDATA",
@@ -2511,6 +2554,9 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "XDG_DATA_HOME",
   "XDG_CACHE_HOME",
   "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_GIT_BASH_PATH",
+  "CLAUDE_CODE_SHELL",
+  "CLAUDE_CODE_PLUGIN_DIRS",
   "CODEX_HOME",
   "GEMINI_CLI_HOME",
   "GIT_SSH_COMMAND",
@@ -2537,7 +2583,9 @@ function isDangerousCliEnvKey(key) {
     up.startsWith("GIT_CONFIG_KEY_") ||
     up.startsWith("GIT_CONFIG_VALUE_") ||
     up.startsWith("BASH_FUNC_") ||
-    up.startsWith("NPM_CONFIG_")
+    up.startsWith("NPM_CONFIG_") ||
+    up.startsWith("IRONJARVIS_") ||
+    up.startsWith("CLAUDE_CODE_")
   ) return true;
   return false;
 }
@@ -2630,7 +2678,10 @@ function ipv4OctetsFromHostC18(host) {
         return [(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255];
       }
     }
-    if (g[0] === 100 && g[1] === 65435 && (g[2] === 0 || g[2] === 1) && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 65535 && g[5] === 0) {
+      return [(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255];
+    }
+    if (g[0] === 100 && g[1] === 65435 && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 1)) {
       return [(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255];
     }
     if (g[0] === 8194) {

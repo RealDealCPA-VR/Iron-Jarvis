@@ -52,6 +52,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+from pathlib import PureWindowsPath
 
 #: The menu's words for each shell name (POSIX shells are their own name).
 LABELS = {
@@ -68,6 +69,17 @@ def _is_unc_or_device(raw: str) -> bool:
     mixed-slash variants ``\\/host\\share`` or ``/\\host/share``; C18-C4)."""
     norm = str(raw or "").strip().strip('"').replace("/", "\\")
     return norm.startswith(("\\\\", "\\??\\"))
+
+
+def _is_safe_abs_dir(raw: str) -> bool:
+    """True when *raw* is an explicit absolute local directory: drive-anchored
+    (``X:\\...``) on Windows, absolute POSIX path off Windows — never UNC/device
+    or drive-relative (``\\foo`` / ``/foo`` on Windows; C20-C14)."""
+    if not raw or _is_unc_or_device(raw):
+        return False
+    if os.name == "nt":
+        return PureWindowsPath(raw).is_absolute()
+    return os.path.isabs(raw)
 
 
 def _pwsh_candidates() -> list[str]:
@@ -87,14 +99,14 @@ def _pwsh_candidates() -> list[str]:
         folder = folder.strip().strip('"')
         # A PATH folder on a network share is never looked in here: a stat
         # of a share path is an SMB connection (the v1.379.0 lesson). Nor a
-        # RELATIVE one (".", "bin"): it would be read against the daemon's
-        # current folder, and a pwsh.exe dropped there must never become
-        # every new terminal's shell.
-        if folder and os.path.isabs(folder) and not _is_unc_or_device(folder):
+        # RELATIVE or drive-relative one (".", "bin", "\\temp"): it would be
+        # read against the daemon's current folder or current drive, and a
+        # pwsh.exe dropped there must never become every new terminal's shell.
+        if _is_safe_abs_dir(folder):
             add(os.path.join(folder, "pwsh.exe"))
     for raw_base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432")):
         base = (raw_base or "").strip().strip('"')
-        if base and os.path.isabs(base) and not _is_unc_or_device(base):
+        if _is_safe_abs_dir(base):
             for sub in ("7", "7-preview"):
                 add(os.path.join(base, "PowerShell", sub, "pwsh.exe"))
     # v1.422.0 review: no ``shutil.which("pwsh")`` after the walk above. It

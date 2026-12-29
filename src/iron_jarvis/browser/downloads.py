@@ -219,12 +219,15 @@ class DownloadLedger:
 
     def moved(self, entry_id: str, new_path: str) -> None:
         """The file of ``entry_id`` is now at ``new_path`` (a rename or move)."""
+        cleaned = str(new_path or "").strip()
+        if not _is_safe_download_path(cleaned):
+            raise ValueError("Refused unsafe download path")
         with self._lock:
             rows = self._read()
             for row in rows:
                 if row.get("id") == entry_id:
-                    row["path"] = new_path
-                    row["name"] = Path(new_path).name
+                    row["path"] = cleaned
+                    row["name"] = Path(cleaned).name
                     self._write(rows)
                     return
 
@@ -237,8 +240,8 @@ class DownloadLedger:
         out = []
         for row in reversed(rows):
             item = dict(row)
-            raw_path = str(item.get("path") or "")
-            if not raw_path or _is_network_or_device(raw_path):
+            raw_path = str(item.get("path") or "").strip()
+            if not _is_safe_download_path(raw_path):
                 item["exists"] = False
             else:
                 try:

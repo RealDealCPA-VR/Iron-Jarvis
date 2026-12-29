@@ -344,7 +344,7 @@ class PlaywrightBrowser:
             return True
         raw_hay = " ".join(
             str(attrs.get(k) or "")
-            for k in ("name", "id", "ariaLabel", "placeholder", "autocomplete")
+            for k in ("name", "id", "ariaLabel", "placeholder", "autocomplete", "label", "title")
         ).lower()
         norm_hay = raw_hay.replace("_", " ").replace("-", " ")
         hay = f"{raw_hay} {norm_hay}"
@@ -361,14 +361,21 @@ class PlaywrightBrowser:
     ) -> Page:
         page = await self._ensure()
         locator = self._locator(page, selector)
-        live_attrs = await self._probe_live_target(locator)
-        if not allow_sensitive and self._attrs_sensitive(live_attrs):
-            # C14-C11: fail closed whenever allow_sensitive is False and the
-            # live DOM target is a password/2FA/payment/PII field — regardless
-            # of whether a prior snapshot matched or missed this selector.
-            raise PolicyDenied(
-                "refused typing into a sensitive field without explicit approval"
-            )
+        if not allow_sensitive:
+            live_attrs = await self._probe_live_target(locator)
+            if live_attrs is None:
+                # C20-C10: fail closed when live DOM target attributes cannot be
+                # verified (detached/cross-origin frame or evaluate failure).
+                raise PolicyDenied(
+                    "refused typing into an unverified field without explicit approval"
+                )
+            if self._attrs_sensitive(live_attrs):
+                # C14-C11: fail closed whenever allow_sensitive is False and the
+                # live DOM target is a password/2FA/payment/PII field — regardless
+                # of whether a prior snapshot matched or missed this selector.
+                raise PolicyDenied(
+                    "refused typing into a sensitive field without explicit approval"
+                )
         await locator.fill(value)
         return await self._snapshot(page)
 
@@ -394,14 +401,38 @@ class PlaywrightBrowser:
         self._pw = self._browser = self._context = self._page = None
 
 
-_LIVE_FIELD_ATTRS_JS = """(el) => ({
-  type: el.getAttribute('type') || '',
-  autocomplete: el.getAttribute('autocomplete') || '',
-  name: el.getAttribute('name') || '',
-  id: el.getAttribute('id') || '',
-  ariaLabel: el.getAttribute('aria-label') || '',
-  placeholder: el.getAttribute('placeholder') || '',
-})"""
+_LIVE_FIELD_ATTRS_JS = """(el) => {
+  const parts = [];
+  if (el.labels && el.labels.length) {
+    for (const lb of el.labels) {
+      const t = ((lb && (lb.innerText || lb.textContent)) || '').trim();
+      if (t && !parts.includes(t)) parts.push(t);
+    }
+  }
+  const anc = typeof el.closest === 'function' ? el.closest('label') : null;
+  if (anc) {
+    const t = (anc.innerText || anc.textContent || '').trim();
+    if (t && !parts.includes(t)) parts.push(t);
+  }
+  const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+  if (labelledBy && typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
+    for (const refId of labelledBy.split(/\\s+/)) {
+      const refEl = refId ? document.getElementById(refId) : null;
+      const t = refEl ? (refEl.innerText || refEl.textContent || '').trim() : '';
+      if (t && !parts.includes(t)) parts.push(t);
+    }
+  }
+  return {
+    type: el.getAttribute('type') || '',
+    autocomplete: el.getAttribute('autocomplete') || '',
+    name: el.getAttribute('name') || '',
+    id: el.getAttribute('id') || '',
+    ariaLabel: el.getAttribute('aria-label') || '',
+    placeholder: el.getAttribute('placeholder') || '',
+    label: parts.join(' '),
+    title: el.getAttribute('title') || '',
+  };
+}"""
 
 _FIELD_NODES_JS = """() => {
   const els = document.querySelectorAll('input, select, textarea');
@@ -413,18 +444,42 @@ _FIELD_NODES_JS = """() => {
     const elName = el.getAttribute('name');
     const placeholder = el.getAttribute('placeholder');
     const ariaLabel = el.getAttribute('aria-label');
+    const title = el.getAttribute('title') || '';
+    const labelParts = [];
+    if (el.labels && el.labels.length) {
+      for (const lb of el.labels) {
+        const t = ((lb && (lb.innerText || lb.textContent)) || '').trim();
+        if (t && !labelParts.includes(t)) labelParts.push(t);
+      }
+    }
+    const anc = typeof el.closest === 'function' ? el.closest('label') : null;
+    if (anc) {
+      const t = (anc.innerText || anc.textContent || '').trim();
+      if (t && !labelParts.includes(t)) labelParts.push(t);
+    }
+    const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+    if (labelledBy) {
+      for (const refId of labelledBy.split(/\\s+/)) {
+        const refEl = refId ? document.getElementById(refId) : null;
+        const t = refEl ? (refEl.innerText || refEl.textContent || '').trim() : '';
+        if (t && !labelParts.includes(t)) labelParts.push(t);
+      }
+    }
+    const labelText = labelParts.join(' ');
     let css = null;
     if (elId) {
       css = '#' + elId;
     } else if (elName) {
       css = '[name="' + elName + '"]';
     }
-    const name = ariaLabel || placeholder || elName || elId || '';
+    const name = ariaLabel || labelText || placeholder || title || elName || elId || '';
     out.push({
       role: 'textbox',
       name: name,
       type: elType || 'text',
       autocomplete: autocomplete || '',
+      label: labelText,
+      title: title,
       css: css,
       selector: css,
       field: true,

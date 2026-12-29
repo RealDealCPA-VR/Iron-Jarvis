@@ -1044,7 +1044,12 @@ def mirror_status(home: Path, config=None) -> dict:
         else:
             try:
                 cand = Path(folder).expanduser()
-                missing = False if _is_unc_or_device(str(cand)) else not cand.is_dir()
+                if _is_unc_or_device(str(cand)):
+                    missing = False
+                elif _is_link_or_junction(str(cand)) or _has_link_ancestor(cand):
+                    missing = True
+                else:
+                    missing = not cand.is_dir()
             except OSError:
                 missing = True
     last = _read_mirror_state(home)
@@ -1468,21 +1473,34 @@ _REPORT_REST_DIR = "."
 def _walk_dir(root: Path) -> "tuple[int, int, float]":
     """``(files, bytes, newest mtime)`` under ``root``; zeros when it is absent.
 
-    The same ``os.walk`` + ``stat`` accounting :func:`mirror_media` uses, so the
-    report and the mirror can never disagree about the same folder. A file that
-    vanishes mid-walk is skipped rather than raising: this runs while the app is
-    still writing.
+    The same ``os.walk`` accounting :func:`mirror_media` uses, refusing symlinks
+    and Windows NTFS junctions so a link planted under home never pulls outside
+    files or UNC shares into the storage report (C20-C13). A file that vanishes
+    mid-walk is skipped rather than raising: this runs while the app is still
+    writing.
     """
     files = 0
     total = 0
     newest = 0.0
-    if not root.is_dir():
+    if _is_unc_or_device(str(root)) or _is_link_or_junction(str(root)):
         return (0, 0, 0.0)
-    for dirpath, _dirnames, filenames in os.walk(root):
+    try:
+        if not root.is_dir():
+            return (0, 0, 0.0)
+    except OSError:
+        return (0, 0, 0.0)
+    for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath)
+        dirnames[:] = [dn for dn in dirnames if not _is_link_or_junction(str(base / dn))]
         for fn in filenames:
+            fp = base / fn
+            if _is_link_or_junction(str(fp)):
+                continue
             try:
-                st = (Path(dirpath) / fn).stat()
+                st = os.lstat(fp)
             except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             files += 1
             total += st.st_size
@@ -1499,19 +1517,36 @@ def _walk_rest(home: Path, skip: "set[str]") -> "tuple[int, int, float]":
     files = 0
     total = 0
     newest = 0.0
-    if not home.is_dir():
+    if _is_unc_or_device(str(home)) or _is_link_or_junction(str(home)):
+        return (0, 0, 0.0)
+    try:
+        if not home.is_dir():
+            return (0, 0, 0.0)
+    except OSError:
         return (0, 0, 0.0)
     db_names = {_DB_NAME, _DB_NAME + "-wal", _DB_NAME + "-shm"}
     for dirpath, dirnames, filenames in os.walk(home):
-        at_top = Path(dirpath) == home
+        base = Path(dirpath)
+        at_top = base == home
         if at_top:
-            dirnames[:] = [dn for dn in dirnames if dn not in skip]
+            dirnames[:] = [
+                dn
+                for dn in dirnames
+                if dn not in skip and not _is_link_or_junction(str(base / dn))
+            ]
+        else:
+            dirnames[:] = [dn for dn in dirnames if not _is_link_or_junction(str(base / dn))]
         for fn in filenames:
             if at_top and fn in db_names:
                 continue  # the Database row already has these
+            fp = base / fn
+            if _is_link_or_junction(str(fp)):
+                continue
             try:
-                st = (Path(dirpath) / fn).stat()
+                st = os.lstat(fp)
             except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             files += 1
             total += st.st_size

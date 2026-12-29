@@ -228,6 +228,17 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "autonomy_tick_seconds",
     "sentinels_tick_seconds",
     "calendar_lead_minutes",
+    # C20-C5: external coding-tool transcript ingestion, local-vs-cloud quality
+    # thresholds, calendar/fleet poller cadence, host code editor, and OCR stay PC-only.
+    "other_tools_in_memory",
+    "work_recaps_coding_tools",
+    "local_quality_bar",
+    "local_quality_min_samples",
+    "calendar_tick_seconds",
+    "fleet_sampling_enabled",
+    "fleet_sampling_seconds",
+    "code_editor",
+    "ocr_enabled",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
@@ -575,15 +586,23 @@ class ConfigWriter:
             elif d.type == "dict" and not isinstance(value, dict):
                 raise SettingError(f"{d.label} must be a set of name: value pairs.")
             if d.check is not None:
-                try:
-                    d.check(value)
-                except ValueError as exc:
-                    raise SettingError(f"{d.label} {exc}.") from None
+                skip_legacy_path = (
+                    d.check in schema._LOCAL_PATH_CHECKS
+                    and (restoring or value == self.current(key))
+                )
+                if not skip_legacy_path:
+                    try:
+                        d.check(value)
+                    except ValueError as exc:
+                        raise SettingError(f"{d.label} {exc}.") from None
             if d.normalize is not None:
-                try:
-                    value = d.normalize(value)
-                except ValueError as exc:
-                    raise SettingError(f"{d.label} {exc}.") from None
+                if key == "nightly_test_folders" and (restoring or value == self.current(key)):
+                    pass
+                else:
+                    try:
+                        value = d.normalize(value)
+                    except ValueError as exc:
+                        raise SettingError(f"{d.label} {exc}.") from None
             refusal_after = phone_setting_refusal(key, d, value, cfg)
             if refusal_after is not None:
                 raise SettingError(refusal_after)
@@ -646,6 +665,11 @@ class ConfigWriter:
 
             from ..core.self_dev import _is_iron_jarvis_repo
 
+            if schema._is_unc_or_device_path(clean["self_dev_root"]):
+                raise SettingError(
+                    f"{_label('self_dev_root')} must be a local folder on this PC, "
+                    "not a network share or device path."
+                )
             try:
                 ok = _is_iron_jarvis_repo(Path(str(clean["self_dev_root"])).expanduser().resolve())
             except Exception:  # noqa: BLE001 — a folder that cannot be read is not the source

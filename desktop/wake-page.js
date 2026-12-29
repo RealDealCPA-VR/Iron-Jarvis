@@ -137,42 +137,57 @@
         }
         return;
       }
-      let ctx;
       try {
-        ctx = new env.AudioContext({ sampleRate: SAMPLE_RATE });
-      } catch {
-        ctx = new env.AudioContext();
-      }
-      st.stream = stream;
-      st.ctx = ctx;
-      try {
-        if (typeof ctx.resume === "function") await ctx.resume();
-      } catch {
-        /* it runs or it does not: the frames say */
-      }
-      if (gen !== st.gen) {
-        closeMic();
-        return;
-      }
-      const src = ctx.createMediaStreamSource(stream);
-      const proc = ctx.createScriptProcessor(FRAME, 1, 1);
-      proc.onaudioprocess = (e) => {
-        if (gen !== st.gen) return;
-        const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
-        if (!pcm.byteLength) return;
+        st.stream = stream;
+        let ctx;
         try {
-          env.bridge.frame(pcm);
+          ctx = new env.AudioContext({ sampleRate: SAMPLE_RATE });
         } catch {
-          /* main gone */
+          ctx = new env.AudioContext();
         }
-      };
-      src.connect(proc);
-      // A script processor runs only when connected; its output stays silent.
-      proc.connect(ctx.destination);
-      st.src = src;
-      st.proc = proc;
-      st.mic = true;
-      report(true, "");
+        st.ctx = ctx;
+        try {
+          if (typeof ctx.resume === "function") await ctx.resume();
+        } catch {
+          /* it runs or it does not: the frames say */
+        }
+        if (gen !== st.gen || !st.want) {
+          closeMic();
+          return;
+        }
+        const src = ctx.createMediaStreamSource(stream);
+        st.src = src;
+        const proc = ctx.createScriptProcessor(FRAME, 1, 1);
+        st.proc = proc;
+        proc.onaudioprocess = (e) => {
+          if (gen !== st.gen) return;
+          const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
+          if (!pcm.byteLength) return;
+          try {
+            env.bridge.frame(pcm);
+          } catch {
+            /* main gone */
+          }
+        };
+        src.connect(proc);
+        // A script processor runs only when connected; its output stays silent.
+        proc.connect(ctx.destination);
+        st.mic = true;
+        report(true, "");
+      } catch {
+        if (st.stream !== stream) {
+          try {
+            stream.getTracks().forEach((t) => t.stop());
+          } catch {
+            /* already stopped */
+          }
+        }
+        if (gen === st.gen) {
+          stop(WHY.noMic, true);
+        } else {
+          closeMic();
+        }
+      }
     }
 
     /** main's word: listen now (its socket to Iron Jarvis is ready), or pause

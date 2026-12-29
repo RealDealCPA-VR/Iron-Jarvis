@@ -1947,11 +1947,63 @@ function fileLogger(label) {
 // `{ ok: true, path }` or `{ ok: false, path, error }` — never throws, so a
 // missing file manager is a sentence in the UI, not a swallowed rejection.
 function openLogsFolder() {
-  const dir = path.join(userDataDir || "", "logs");
+  const base = userDataDir || "";
+  const dir = path.join(base, "logs");
+  const isUncOrDev = (v) => {
+    const n = String(v || "").trim().replace(/\//g, "\\");
+    return n.startsWith("\\\\") || n.startsWith("\\??\\");
+  };
+  if (!dir || isUncOrDev(dir) || (base && isUncOrDev(base))) {
+    return Promise.resolve({ ok: false, path: dir, error: "Refused to open an unsafe folder path." });
+  }
+  const hasLstat = typeof fs.lstatSync === "function";
+  if (hasLstat) {
+    if (base) {
+      try {
+        const baseSt = fs.lstatSync(base);
+        if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
+          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+        }
+      } catch (e) {
+        if (e && e.code !== "ENOENT") {
+          return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+        }
+      }
+    }
+    try {
+      const preSt = fs.lstatSync(dir);
+      if (preSt.isSymbolicLink() || !preSt.isDirectory()) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
+    } catch (e) {
+      if (e && e.code !== "ENOENT") {
+        return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+      }
+    }
+  }
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {
-    /* openPath reports the real failure below */
+    /* openPath or verification below reports the real failure */
+  }
+  if (hasLstat) {
+    try {
+      const st = fs.lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
+      if (typeof fs.realpathSync === "function") {
+        const realDir = fs.realpathSync(dir);
+        const parentRef = base ? base : path.dirname(path.resolve(dir));
+        const realParent = fs.realpathSync(parentRef);
+        const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+        if (isUncOrDev(realDir) || cmp(path.dirname(realDir)) !== cmp(realParent)) {
+          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a folder outside its expected directory." });
+        }
+      }
+    } catch (e) {
+      return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+    }
   }
   return shell.openPath(dir).then(
     (err) => (err ? { ok: false, path: dir, error: String(err) } : { ok: true, path: dir }),
@@ -1963,11 +2015,63 @@ function openLogsFolder() {
 // file manager (creates it first, no caller-supplied path).
 function openCustomToolsFolder() {
   const home = codeHostHome();
-  const dir = path.join(home || path.join(userDataDir || "", ".ironjarvis"), "custom-tools");
+  const base = home || path.join(userDataDir || "", ".ironjarvis");
+  const dir = path.join(base, "custom-tools");
+  const isUncOrDev = (v) => {
+    const n = String(v || "").trim().replace(/\//g, "\\");
+    return n.startsWith("\\\\") || n.startsWith("\\??\\");
+  };
+  if (!dir || isUncOrDev(dir) || (base && isUncOrDev(base))) {
+    return Promise.resolve({ ok: false, path: dir, error: "Refused to open an unsafe folder path." });
+  }
+  const hasLstat = typeof fs.lstatSync === "function";
+  if (hasLstat) {
+    if (base) {
+      try {
+        const baseSt = fs.lstatSync(base);
+        if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
+          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+        }
+      } catch (e) {
+        if (e && e.code !== "ENOENT") {
+          return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+        }
+      }
+    }
+    try {
+      const preSt = fs.lstatSync(dir);
+      if (preSt.isSymbolicLink() || !preSt.isDirectory()) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
+    } catch (e) {
+      if (e && e.code !== "ENOENT") {
+        return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+      }
+    }
+  }
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {
-    /* openPath reports the real failure below */
+    /* openPath or verification below reports the real failure */
+  }
+  if (hasLstat) {
+    try {
+      const st = fs.lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return Promise.resolve({ ok: false, path: dir, error: "Refused to open a linked or non-directory folder." });
+      }
+      if (typeof fs.realpathSync === "function") {
+        const realDir = fs.realpathSync(dir);
+        const parentRef = base ? base : path.dirname(path.resolve(dir));
+        const realParent = fs.realpathSync(parentRef);
+        const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+        if (isUncOrDev(realDir) || cmp(path.dirname(realDir)) !== cmp(realParent)) {
+          return Promise.resolve({ ok: false, path: dir, error: "Refused to open a folder outside its expected directory." });
+        }
+      }
+    } catch (e) {
+      return Promise.resolve({ ok: false, path: dir, error: String((e && e.message) || e) });
+    }
   }
   return shell.openPath(dir).then(
     (err) => (err ? { ok: false, path: dir, error: String(err) } : { ok: true, path: dir }),
@@ -2074,11 +2178,29 @@ function isProtectedStatePath(realPath, stateHome) {
       if (left.length !== 8) return false;
       groups = left;
     }
+    const embeddedV4IsLoopbackOrUnspec = (hi16, lo16) =>
+      (((hi16 >>> 8) & 0xff) === 127) || (hi16 === 0 && lo16 === 0);
     const prefixZero = (n) => groups.slice(0, n).every((g) => g === 0);
     if (prefixZero(7) && (groups[7] === 0 || groups[7] === 1)) return true;
+    // IPv4-mapped ::ffff:x.x.x.x
     if (prefixZero(5) && groups[5] === 0xffff) {
-      if (((groups[6] >>> 8) & 0xff) === 127) return true;
-      if (groups[6] === 0 && groups[7] === 0) return true;
+      return embeddedV4IsLoopbackOrUnspec(groups[6], groups[7]);
+    }
+    // IPv4-compatible ::x.x.x.x (RFC 4291)
+    if (prefixZero(6) && !(groups[6] === 0 && (groups[7] === 0 || groups[7] === 1))) {
+      return embeddedV4IsLoopbackOrUnspec(groups[6], groups[7]);
+    }
+    // SIIT IPv4-translated ::ffff:0:x.x.x.x (RFC 2765)
+    if (prefixZero(4) && groups[4] === 0xffff && groups[5] === 0) {
+      return embeddedV4IsLoopbackOrUnspec(groups[6], groups[7]);
+    }
+    // NAT64 well-known 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
+    if (
+      groups[0] === 0x0064 &&
+      groups[1] === 0xff9b &&
+      ((groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) || groups[2] === 1)
+    ) {
+      return embeddedV4IsLoopbackOrUnspec(groups[6], groups[7]);
     }
     return false;
   };
@@ -2103,7 +2225,8 @@ function isProtectedStatePath(realPath, stateHome) {
       return (
         isLoopbackOrUnspecIpv6(cand) ||
         /^(?:0+:)*0*[01]$/.test(cand) ||
-        /^(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}$/.test(cand)
+        /^(?:0+:)*(?:ffff:(?:0+:)?|0*64:ff9b:(?:0*1:)?(?:[0-9a-f]{1,4}:)*)?0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}$/.test(cand) ||
+        /^(?:0+:)*(?:ffff:(?:0+:)?|0*64:ff9b:(?:0*1:)?(?:[0-9a-f]{1,4}:)*)0+:0+$/.test(cand)
       );
     }
     if (h.includes(":")) {
@@ -4710,24 +4833,44 @@ function findCachedInstaller() {
     if (UPDATE_PLATFORM === "linux") return null;
     const base = process.env.LOCALAPPDATA;
     if (!base) return null;
-    const pending = path.resolve(base, "iron-jarvis-desktop-updater", "pending");
-    const info = JSON.parse(fs.readFileSync(path.join(pending, "update-info.json"), "utf8"));
+    const normBase = String(base).trim().replace(/\//g, "\\");
+    if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\")) return null;
+    const updaterDir = path.resolve(base, "iron-jarvis-desktop-updater");
+    const updaterStat = fs.lstatSync(updaterDir);
+    if (updaterStat.isSymbolicLink() || !updaterStat.isDirectory()) return null;
+    const pending = path.resolve(updaterDir, "pending");
+    const pendingStat = fs.lstatSync(pending);
+    if (pendingStat.isSymbolicLink() || !pendingStat.isDirectory()) return null;
+    const infoPath = path.join(pending, "update-info.json");
+    const infoStat = fs.lstatSync(infoPath);
+    if (infoStat.isSymbolicLink() || !infoStat.isFile()) return null;
+    const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
     if (!info || typeof info.fileName !== "string" || !info.fileName) return null;
     // C2-28: fail closed when sha512 is missing/empty (never run unverified installers).
     if (typeof info.sha512 !== "string" || !info.sha512.trim()) return null;
-    // C2-28: reject path separators, traversal segments, and escapes outside pending/.
+    // C2-28 + C20-C7: reject path separators, ADS colons, NUL bytes, traversal segments,
+    // and non-.exe script/batch files before spawn().
     if (
       info.fileName.includes("/") ||
       info.fileName.includes("\\") ||
+      info.fileName.includes(":") ||
+      info.fileName.includes("\0") ||
       info.fileName === "." ||
       info.fileName === ".." ||
-      path.basename(info.fileName) !== info.fileName
+      path.basename(info.fileName) !== info.fileName ||
+      !/\.exe$/i.test(info.fileName)
     ) {
       return null;
     }
     const exe = path.resolve(pending, info.fileName);
     if (path.dirname(exe) !== pending) return null;
-    const digest = crypto.createHash("sha512").update(fs.readFileSync(exe)).digest("base64");
+    const exeStat = fs.lstatSync(exe);
+    if (exeStat.isSymbolicLink() || !exeStat.isFile()) return null;
+    const realPending = fs.realpathSync(pending);
+    const realExe = fs.realpathSync(exe);
+    const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+    if (cmp(path.dirname(realExe)) !== cmp(realPending)) return null;
+    const digest = crypto.createHash("sha512").update(fs.readFileSync(realExe)).digest("base64");
     if (digest !== info.sha512) return null;
     return exe;
   } catch {

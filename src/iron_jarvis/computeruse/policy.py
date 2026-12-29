@@ -221,11 +221,13 @@ class ComputerUsePolicy:
         return "" if (bare.bad_port or bare.problem) else bare.host
 
     def domain_allowed(self, url: str | None) -> bool:
-        host = self._http_host(url)
+        host = self._http_host(url).strip().lower().rstrip(".")
         if not host:
             return False
         for entry in self.domain_allowlist:
-            e = entry.lower().lstrip(".")
+            e = str(entry or "").strip().lower().strip(".")
+            if not e:
+                continue
             if host == e or host.endswith("." + e):
                 return True
         return False
