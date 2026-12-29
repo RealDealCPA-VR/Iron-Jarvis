@@ -462,11 +462,16 @@ def address_ok(url: Any) -> bool:
         return False
     if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         return False
+    clean_host = host.rstrip(".")
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(clean_host)
     except ValueError:
-        return "." in host
-    return ip.is_global
+        from ..mcp import sign_in
+
+        if sign_in._parse_numeric_ipv4(clean_host) is not None:
+            return False
+        return "." in clean_host
+    return ip.is_global and not ip.is_private and not ip.is_loopback and not ip.is_link_local and not ip.is_reserved and not ip.is_multicast and not ip.is_unspecified
 
 
 def _hosted(server: dict[str, Any]) -> dict[str, Any] | None:

@@ -1455,16 +1455,20 @@ class ScriptTool(Tool):
         except ScriptToolError as exc:
             return ToolResult(ok=False, error=redact_mask(exc.message))
 
-        # 1b. C6-A10 (P1): Belt-and-suspenders kit enabled / scope / P6 reach
-        # check (also enforced authoritatively in ToolRegistry.invoke).
+        # 1b. C6-A10 (P1) + C16-A12 (P1): Belt-and-suspenders kit enabled /
+        # scope / P6 reach check and Local-only evaluation (honouring
+        # ctx.local_only, egress scope.on, scope.unread, and fail-closed on
+        # error across both policy and host-reach checks).
+        _is_local = bool(getattr(ctx, "local_only", False))
+        if not _is_local:
+            try:
+                _scope = egress.current_scope()
+                _is_local = bool(_scope.on or getattr(_scope, "unread", False))
+            except Exception:  # noqa: BLE001 — fail closed
+                _is_local = True
+
         _home = getattr(getattr(ctx, "config", None), "home", None)
         if _home:
-            _is_local = bool(getattr(ctx, "local_only", False))
-            if not _is_local:
-                try:
-                    _is_local = bool(egress.current_scope().on)
-                except Exception:  # noqa: BLE001 — fail closed
-                    _is_local = True
             _pol_deny, _pol_label = await asyncio.to_thread(
                 check_script_tool_policy,
                 _home,
@@ -1479,7 +1483,7 @@ class ScriptTool(Tool):
                 return ToolResult(ok=False, error=redact_mask(_pol_deny))
 
         # 2. Strict Local only host-reach refusal BEFORE spawning anything.
-        if egress.current_scope().on:
+        if _is_local:
             if self.reach_hosts:
                 hosts_text = ", ".join(self.reach_hosts)
                 return ToolResult(

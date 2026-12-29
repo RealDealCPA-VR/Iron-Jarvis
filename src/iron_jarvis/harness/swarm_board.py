@@ -960,8 +960,16 @@ class SwarmBoard:
     ) -> list[dict[str, Any]]:
         """Event-driven async wait (ZERO sleeps) until a matching message
         arrives after *since*, the board closes, or *timeout_s* elapses."""
+        import math
+
         loop = asyncio.get_running_loop()
-        deadline = (loop.time() + float(timeout_s)) if timeout_s is not None else None
+        if timeout_s is not None:
+            val = float(timeout_s)
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError("timeout_s must be a non-negative finite number of seconds.")
+            deadline: float | None = loop.time() + val
+        else:
+            deadline = None
         while True:
             ev = asyncio.Event()
             entry = (loop, ev)
@@ -970,7 +978,7 @@ class SwarmBoard:
             try:
                 msgs = self.unread_since(member_name, since, mentions_only=mentions_only)
                 if msgs:
-                    self.mark_read(member_name, msgs[-1]["seq"])
+                    await asyncio.to_thread(self.mark_read, member_name, msgs[-1]["seq"])
                     return msgs
                 if self.is_closed:
                     return []
@@ -984,7 +992,9 @@ class SwarmBoard:
                         # Final check in case a post raced right at timeout expiry.
                         final_msgs = self.unread_since(member_name, since, mentions_only=mentions_only)
                         if final_msgs:
-                            self.mark_read(member_name, final_msgs[-1]["seq"])
+                            await asyncio.to_thread(
+                                self.mark_read, member_name, final_msgs[-1]["seq"]
+                            )
                             return final_msgs
                         return []
                 else:

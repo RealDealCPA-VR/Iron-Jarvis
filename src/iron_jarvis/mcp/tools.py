@@ -423,15 +423,15 @@ _SCAN_READ_MAX = 50_000
 def _vet_text(text: Any, cap: int) -> "tuple[str, bool]":
     """``(text capped, flagged)`` for one pack-written text. Scanned WHOLE (up
     to :data:`_SCAN_READ_MAX`) by ``core/promptguard`` before the cap, so an
-    instruction past the cap still marks the tool. Never raises: a scanner
-    fault passes the capped text, unflagged (promptguard's own rule)."""
+    instruction past the cap still marks the tool. C16-A8 (P1): fails CLOSED
+    (``"", True``) if the scanner raises."""
     raw = str(text or "")
     try:
         from ..core.promptguard import scan_context
 
         flagged = bool(scan_context(raw[:_SCAN_READ_MAX], source="an app's tool description", cap=None).blocked)
-    except Exception:  # noqa: BLE001
-        flagged = False
+    except Exception:  # noqa: BLE001 — fail closed on scanner fault
+        return "", True
     if flagged:
         return "", True
     if len(raw) > cap:
@@ -440,29 +440,51 @@ def _vet_text(text: Any, cap: int) -> "tuple[str, bool]":
 
 
 def _vet_schema(node: Any, depth: int = 0) -> "tuple[Any, bool]":
-    """A COPY of a pack's input schema with every ``description`` / ``title``
-    text capped, and a flagged one dropped; and whether any was flagged."""
+    """C16-A8 (P1): A COPY of a pack's input schema with ALL string values and
+    dict property keys scanned and capped (covering ``description``, ``title``,
+    ``default``, ``const``, ``enum``, ``examples``, ``$comment``, ``pattern``,
+    ``format``, property names, and nested objects/arrays), dropping any
+    flagged field or key and failing closed (``flagged=True``) beyond
+    ``depth > 12``."""
     if depth > 12:
-        return node, False
+        return ([] if isinstance(node, list) else {}), True
+    if isinstance(node, str):
+        return _vet_text(node, SCHEMA_TEXT_CAP)
     if isinstance(node, dict):
         out: dict[str, Any] = {}
         flagged = False
         for key, value in node.items():
-            if key in ("description", "title") and isinstance(value, str):
+            if isinstance(key, str):
+                clean_key, key_bad = _vet_text(key, SCHEMA_TEXT_CAP)
+                if key_bad:
+                    flagged = True
+                    continue
+            else:
+                clean_key = key
+            if isinstance(value, str):
                 text, bad = _vet_text(value, SCHEMA_TEXT_CAP)
                 flagged = flagged or bad
                 if not bad:
-                    out[key] = text
+                    out[clean_key] = text
                 continue
-            out[key], bad = _vet_schema(value, depth + 1)
+            vetted, bad = _vet_schema(value, depth + 1)
             flagged = flagged or bad
+            if isinstance(value, list) and clean_key in ("enum", "examples") and bad and not vetted:
+                continue
+            out[clean_key] = vetted
         return out, flagged
     if isinstance(node, list):
         items, flagged = [], False
         for value in node:
+            if isinstance(value, str):
+                text, bad = _vet_text(value, SCHEMA_TEXT_CAP)
+                flagged = flagged or bad
+                if not bad:
+                    items.append(text)
+                continue
             v, bad = _vet_schema(value, depth + 1)
-            items.append(v)
             flagged = flagged or bad
+            items.append(v)
         return items, flagged
     return node, False
 
@@ -693,7 +715,9 @@ class MCPRemoteTool(Tool):
         return chat_only_refusal(self.app_name, ctx, tool=self) or local_only_refusal(self.app_name)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        refusal = self.refusal_here(ctx)
+        # C16-A8 (P1): Offload refusal_here (which may query SQLite via
+        # _session_is_scheduled_local) off the asyncio event loop.
+        refusal = await asyncio.to_thread(self.refusal_here, ctx)
         if refusal:
             return ToolResult(ok=False, error=refusal)
         changes = not _reads_only(self)
@@ -899,6 +923,8 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
 
     env: dict[str, str] = dict(cfg.get("env") or {})
     env_secrets = cfg.get("env_secrets")
+    secret_env_keys = set(str(k) for k in env_secrets.keys()) if isinstance(env_secrets, dict) else set()
+    non_secret_env = {str(k): str(v) for k, v in env.items() if str(k) not in secret_env_keys}
     if isinstance(env_secrets, dict) and secret_resolver is not None:
         for env_key, secret_name in env_secrets.items():
             try:
@@ -914,9 +940,15 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
         # wider ENABLED_TOOLS / NODE_OPTIONS must not hand it on.
         from ..connectors.locked_pack import clean_env as _clean_env
 
-        merged_env = {**_clean_env(_clean_base()), **env}
+        launcher_base = _clean_env(_clean_base())
+        merged_env = {**launcher_base, **env}
     else:
-        merged_env = {**_clean_base(), **env}
+        launcher_base = _clean_base()
+        merged_env = {**launcher_base, **env}
+    # C16-A7 (P1): Never pass plaintext vaulted env_secrets into direct_launch
+    # probe subprocesses (`npx`/`uvx`/`npm pack`); keep merged_env strictly on
+    # StdioTransport for the actual MCP server process.
+    launcher_env = {**launcher_base, **non_secret_env}
     # v1.351.0 (G12): an argument that carried a secret (an mcp-remote
     # `--header "Authorization: Bearer …"`, `--api-key …`, a connection
     # string's password) is stored MASKED with `arg_secrets[i]` naming its
@@ -953,7 +985,7 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
         env=merged_env,
         cwd=cfg.get("cwd"),
         request_timeout=None,
-        direct=_direct_parse(launcher, args, cwd=cfg.get("cwd"), env=merged_env),
+        direct=_direct_parse(launcher, args, cwd=cfg.get("cwd"), env=launcher_env),
     )
 
 

@@ -702,11 +702,56 @@ def change_for_review(wt: Path, base_sha: str) -> str:
         used += len(text)
     new = B._g(["ls-files", "--others", "--exclude-standard", "-z"], wt, reads=True)
     names = [n for n in (new.out or "").split("\0") if n.strip()] if new.ok else []
+    import os
+    import stat as _stat
+
+    from ..tools.base import _is_link_or_junction, _network_spelling
+
+    max_read_bytes = MAX_NEW_FILE_CHARS * 4
+    try:
+        if _network_spelling(str(wt)):
+            return "\n\n".join(blocks)
+        wt_resolved = wt.resolve()
+    except OSError:
+        return "\n\n".join(blocks)
+
     for rel in names[:MAX_NEW_FILES]:
+        # C16-A10 (P1): Never follow untracked symlinks/junctions or read
+        # unbounded files into memory before forwarding to cloud reviewers.
+        if _network_spelling(rel):
+            continue
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            continue
+        walk = wt
+        is_link = False
+        for part in rel_path.parts:
+            if part in ("", "."):
+                continue
+            walk = walk / part
+            if _is_link_or_junction(walk):
+                is_link = True
+                break
+        if is_link:
+            blocks.append(f"New file `{rel}` (link, not shown)")
+            continue
         try:
-            data = (wt / rel).read_bytes()
+            st = os.lstat(walk)
         except OSError:
             continue
+        if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISREG(st.st_mode):
+            continue
+        try:
+            resolved_file = walk.resolve()
+            if not resolved_file.is_relative_to(wt_resolved):
+                continue
+            with open(walk, "rb") as fh:
+                data = fh.read(max_read_bytes + 1)
+        except OSError:
+            continue
+        truncated_bytes = len(data) > max_read_bytes
+        if truncated_bytes:
+            data = data[:max_read_bytes]
         if b"\0" in data[:8000]:
             blocks.append(f"New file `{rel}` (binary, not shown)")
             continue
@@ -715,7 +760,7 @@ def change_for_review(wt: Path, base_sha: str) -> str:
         if room < 200:
             blocks.append(f"New file `{rel}` (not shown, to keep this short)")
             continue
-        if len(body) > room:
+        if len(body) > room or truncated_bytes:
             body = body[:room].rstrip() + "\n[… the rest is left out]"
         used += len(body)
         blocks.append(f"New file `{rel}`:\n{body}")

@@ -134,7 +134,7 @@ _PROG_RX = re.compile(
 _CONTINUATION_RX = re.compile(r"[\\^]\r?\n")
 #: What ends one command of a line.
 _END_RX = re.compile(r"&&|\|\||[;|\n\r)]|(?<![<>0-9])&(?![>&])")
-_TOKEN_RX = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+_TOKEN_RX = re.compile(r"""(?:[^\s"']|"[^"]*"|'[^']*')+|\S+""")
 #: git's global options that take a separate value.
 _GLOBAL_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env",
                                 "--exec-path", "--super-prefix", "--list-cmds"})
@@ -165,7 +165,9 @@ class GitAct:
 
 #: The kinds the tool refuses outright (the plan: no force push, no history
 #: rewrite, no deleting a branch).
-REFUSED_KINDS = frozenset({"force", "delete_remote", "rewrite", "delete_branch", "worktree", "delete_repo"})
+REFUSED_KINDS = frozenset({
+    "force", "delete_remote", "rewrite", "delete_branch", "worktree", "delete_repo", "config_exec",
+})
 
 #: The kinds that run without their card when the approval level is Auto (the
 #: owner, 2026-12-04). Everything else this guard reads cannot be put back, or
@@ -351,15 +353,39 @@ def _in_tree(word: str) -> bool:
         return False
 
 
+def _unquote_token(raw: str) -> str:
+    """Unquote a single shell word, supporting embedded quotes like
+    ``-c"alias.p=push --force"`` and ``-calias.d="branch -D main"`` while
+    still stripping stray trailing quote marks from outer wrappers."""
+    out: list[str] = []
+    i, n = 0, len(raw)
+    matched_any = False
+    while i < n:
+        ch = raw[i]
+        if ch in "\"'":
+            end = raw.find(ch, i + 1)
+            if end != -1:
+                out.append(raw[i + 1 : end])
+                i = end + 1
+                matched_any = True
+                continue
+        out.append(ch)
+        i += 1
+    res = "".join(out)
+    return res if matched_any else res.strip(_STRAY)
+
+
 def _tokens(segment: str) -> list[str]:
     out = []
     for t in _TOKEN_RX.findall(segment):
-        if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
-            t = t[1:-1]
-        else:
-            t = t.strip(_STRAY)
-        if t:
-            out.append(t)
+        cleaned = _unquote_token(t)
+        if not cleaned:
+            continue
+        # Strip stray outer quote/backtick characters left by wrapper shells
+        # (`cmd /c "git push"` -> `push"`).
+        cleaned = cleaned.strip(_STRAY) if cleaned[0] in _STRAY or cleaned[-1] in _STRAY else cleaned
+        if cleaned:
+            out.append(cleaned)
     return out
 
 
@@ -387,6 +413,81 @@ _ALIAS_DEPTH = 6
 _SHELL_ALIAS = "!"
 
 
+#: Code-executing git config keys refused on `-c` / `--config-env` (C16-A9).
+_EXEC_CONFIG_KEYS = frozenset({
+    "core.sshcommand",
+    "core.fsmonitor",
+    "core.hookspath",
+    "core.pager",
+    "core.editor",
+    "core.gitproxy",
+    "core.askpass",
+    "credential.helper",
+    "diff.external",
+    "uploadpack.packobjectshook",
+    "sequence.editor",
+    "gpg.program",
+    "sendemail.sendmailcmd",
+    "protocol.ext.allow",
+})
+_EXEC_CONFIG_KEY_RX = re.compile(
+    r"^(?:filter\.[^.]+\.(?:clean|smudge|process)|credential\.[^.]+\.helper|"
+    r"diff\.[^.]+\.(?:command|textconv)|mergetool\.[^.]+\.cmd|difftool\.[^.]+\.cmd|"
+    r"gpg\.[^.]+\.program|pager\..+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_exec_config_key(key: str) -> bool:
+    low = str(key or "").strip().lower()
+    return low in _EXEC_CONFIG_KEYS or bool(_EXEC_CONFIG_KEY_RX.match(low))
+
+
+def _config_override_acts(tokens: list[str]) -> list[GitAct]:
+    """C16-A9 (P1): Detect dangerous code-executing ``-c`` config overrides and
+    unknown ``--config-env`` aliases/exec keys passed before the subcommand."""
+    acts: list[GitAct] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "-c" and i + 1 < len(tokens):
+            spec = tokens[i + 1]
+            key = spec.split("=", 1)[0].strip().lower()
+            if _is_exec_config_key(key):
+                acts.append(GitAct("config_exec", careful=True))
+            i += 2
+            continue
+        if tok.startswith("-c") and len(tok) > 2:
+            spec = tok[2:]
+            key = spec.split("=", 1)[0].strip().lower()
+            if _is_exec_config_key(key):
+                acts.append(GitAct("config_exec", careful=True))
+            i += 1
+            continue
+        if tok == "--config-env" and i + 1 < len(tokens):
+            spec = tokens[i + 1]
+            key = spec.split("=", 1)[0].strip().lower()
+            if not key or key.startswith("alias.") or _is_exec_config_key(key):
+                acts.append(GitAct("config_exec", careful=True))
+            i += 2
+            continue
+        if tok.startswith("--config-env="):
+            spec = tok[len("--config-env="):]
+            key = spec.split("=", 1)[0].strip().lower()
+            if not key or key.startswith("alias.") or _is_exec_config_key(key):
+                acts.append(GitAct("config_exec", careful=True))
+            i += 1
+            continue
+        if tok in _GLOBAL_WITH_VALUE:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    return acts
+
+
 def _subcommand(tokens: list[str], depth: int = 0) -> "tuple[str, list[str]]":
     aliases: dict[str, str] = {}
     i = 0
@@ -399,6 +500,13 @@ def _subcommand(tokens: list[str], depth: int = 0) -> "tuple[str, list[str]]":
                 if m:
                     aliases[m.group(1).lower()] = m.group(2)
             i += 2
+            continue
+        if tok.startswith("-c") and len(tok) > 2:
+            # C16-A9 (P1): Attached `-calias.p=push` / `-c"alias.p=push --force"`.
+            m = re.fullmatch(r"alias\.([^=]+)=(.*)", tok[2:], re.S | re.I)
+            if m:
+                aliases[m.group(1).lower()] = m.group(2)
+            i += 1
             continue
         if tok.startswith("-"):
             i += 1
@@ -776,7 +884,7 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
         return GitAct("delete_branch")
     if sub == "tag" and ("--delete" in low or "d" in short):
         return GitAct("delete_branch")
-    if sub == "worktree" and args and low[0] in ("remove", "prune", "move"):
+    if sub == "worktree" and args and low[0] in ("add", "remove", "prune", "move", "repair"):
         return GitAct("worktree")
     if sub == "checkout":
         if "B" in short:
@@ -964,6 +1072,7 @@ def classify(command: Any, _depth: int = 0) -> list[GitAct]:
                             if _depth < _ALIAS_DEPTH else [])
                 else:
                     acts = [a for a in (_git_act(sub, args),) if a is not None]
+                acts.extend(_config_override_acts(toks))
                 if not _typed_directly(toks):
                     acts = [replace(a, careful=True) for a in acts]
             _keep(found, acts)
@@ -1112,6 +1221,10 @@ _REFUSALS = {
         "removed with Discard."
     ),
     "delete_repo": "Refused: this deletes a repository on GitHub. A coding session never does that.",
+    "config_exec": (
+        "Refused: this passes a git setting that can run another program or an unknown alias from "
+        "the environment, and a coding session that works on its own branch never does that."
+    ),
 }
 
 
@@ -1140,6 +1253,11 @@ def card_words(acts: list[GitAct]) -> str:
     if "stash" in kinds:
         return (f"This takes work from git's stash into {branch}. The stash is shared with your own "
                 "checkout, so the entry may be your work, not this session's. It asks you every time.")
+    if "config_exec" in kinds:
+        return (
+            "This passes a git setting that can run another program or an unknown alias from "
+            "the environment. It asks you every time."
+        )
     if "config" in kinds:
         return ("This changes a git setting (the repository's, which your own checkout reads too, "
                 "or yours). It asks you every time.")
@@ -1166,6 +1284,8 @@ _FOLDER_WORDS: "tuple[tuple[str, str], ...]" = (
     ("push", "This pushes from your own folder{to}. Every push asks you first."),
     ("stash", "This takes work from git's stash into your own folder. The stash is shared by every "
               "copy of the repository, so the entry may hold other work. It asks you every time."),
+    ("config_exec", "This passes a git setting that can run another program or an unknown alias "
+                    "from the environment. It asks you every time."),
     ("config", "This changes a git setting of the repository in your own folder (or one of yours). "
                "It asks you every time."),
 )

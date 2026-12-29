@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ntpath
 import re
 import time
 from pathlib import Path
@@ -228,21 +229,31 @@ def network_path(value: Any, key: str = "") -> bool:
         return False  # a local drive behind a long-path prefix
     if key and _PATH_KEY.search(key):
         return True
-    # C11-A13 (P2): Match Win32 device-namespace UNC (\\.\UNC\..., \\?\UNC\...,
-    # //./UNC/...) and named-pipe/device prefixes (\\.\pipe\..., \\.\..., \\?\...)
-    # unconditionally regardless of argument key name, matching tools/base.py.
+    # C11-A13 (P2) + C16-A11 (P1): Match Win32 device-namespace UNC
+    # (\\.\UNC\..., \\?\UNC\..., //./UNC/...) and named-pipe/device prefixes
+    # unconditionally, and match UNC host/share against `backslashed` so
+    # forward/mixed slashes (//host/share, /\host\share, \/host/share) cannot
+    # bypass carry refusal under non-_PATH_KEY argument names.
     low = backslashed.lower()
     if low.startswith(("\\\\?\\unc\\", "\\\\.\\unc\\", "\\\\.\\", "\\\\?\\")):
         return True
-    return bool(_UNC.match(text))
+    if key and key.lower() in ("pattern", "regex", "regexp") and text.startswith("\\\\") and not _UNC.match(text):
+        return False
+    return bool(_UNC.match(backslashed))
 
 
 def _network_path_in(args: Any, workspace: Any) -> str:
     """The first network path a call's arguments carry, cut for a sentence;
     "" for none. A path inside the turn's own working folder is not one (a
-    firm whose client folders live on a share works there all day)."""
+    firm whose client folders live on a share works there all day).
+
+    C16-A11 (P1): Normalizes share paths via ``ntpath.normpath`` before
+    applying workspace containment (blocking ``..`` traversal across shares)
+    and fails CLOSED when nesting exceeds depth 3 or string count exceeds 400.
+    """
     try:
-        home = str(workspace or "").replace("/", "\\").rstrip("\\").lower()
+        raw_home = str(workspace or "").strip().replace("/", "\\")
+        home = ntpath.normpath(raw_home).rstrip("\\").lower() if raw_home else ""
     except Exception:  # noqa: BLE001
         home = ""
     on_share = home.startswith("\\\\")
@@ -250,23 +261,35 @@ def _network_path_in(args: Any, workspace: Any) -> str:
 
     def walk(value: Any, key: str, depth: int) -> str:
         nonlocal seen
-        if seen > 400 or depth > 3:
-            return ""
+        if depth > 3 or seen > 400:
+            return "(argument too deeply nested or large to inspect)"
         if isinstance(value, str):
             seen += 1
+            if seen > 400:
+                return "(argument too deeply nested or large to inspect)"
             if not network_path(value, key):
                 return ""
-            spelled = value.strip().replace("/", "\\").lower()
-            if on_share and (spelled == home or spelled.startswith(home + "\\")):
+            raw_spelled = value.strip().replace("/", "\\")
+            spelled = ntpath.normpath(raw_spelled).rstrip("\\").lower()
+            if (
+                on_share
+                and "\\..\\" not in (spelled + "\\")
+                and not spelled.endswith("\\..")
+                and (spelled == home or spelled.startswith(home + "\\"))
+            ):
                 return ""
             return value.strip()[:80]
         if isinstance(value, dict):
-            for k, v in list(value.items())[:60]:
+            if len(value) > 60:
+                return "(argument too deeply nested or large to inspect)"
+            for k, v in value.items():
                 found = walk(v, str(k), depth + 1)
                 if found:
                     return found
         elif isinstance(value, (list, tuple)):
-            for v in list(value)[:200]:
+            if len(value) > 200:
+                return "(argument too deeply nested or large to inspect)"
+            for v in value:
                 found = walk(v, key, depth + 1)
                 if found:
                     return found

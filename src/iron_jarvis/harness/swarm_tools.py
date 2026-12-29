@@ -18,6 +18,8 @@ outside an active :class:`~iron_jarvis.harness.swarm.SwarmSession`
 
 from __future__ import annotations
 
+import asyncio
+import math
 from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
@@ -83,6 +85,20 @@ def _format_messages(messages: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+#: C16-A15 (P2): Sane upper bound for `swarm_wait` timeout_s.
+MAX_WAIT_TIMEOUT_S = 300.0
+
+
+def _use_direct_board_offload(swarm: Any, method_name: str) -> bool:
+    """True when *swarm* is a live SwarmSession without an instance-level
+    monkeypatch on *method_name*, so blocking board disk I/O runs in
+    ``asyncio.to_thread`` while ``_emit`` still runs on the event loop."""
+    return (
+        isinstance(swarm, SwarmSession)
+        and method_name not in getattr(swarm, "__dict__", {})
+    )
+
+
 class SwarmPlanTool(Tool):
     name = SWARM_PLAN
     description = (
@@ -124,12 +140,25 @@ class SwarmPlanTool(Tool):
         tasks = a.get("tasks") if isinstance(a.get("tasks"), dict) else None
         title = str(a.get("title") or "").strip() or None
         try:
-            plan = swarm.set_plan(
-                goal={"title": goal_title, "line": goal_line},
-                threads=threads,
-                tasks=tasks,
-                title=title,
-            )
+            if _use_direct_board_offload(swarm, "set_plan"):
+                if swarm.is_closed:
+                    raise SwarmRefused("This Swarm session is already closed.")
+                plan = await asyncio.to_thread(
+                    swarm.board.set_plan,
+                    goal={"title": goal_title, "line": goal_line},
+                    threads=threads,
+                    tasks=tasks,
+                    title=title,
+                )
+                swarm._emit("swarm_plan", plan)
+            else:
+                plan = await asyncio.to_thread(
+                    swarm.set_plan,
+                    goal={"title": goal_title, "line": goal_line},
+                    threads=threads,
+                    tasks=tasks,
+                    title=title,
+                )
         except SwarmRefused as exc:
             return ToolResult(ok=False, error=str(exc))
         return ToolResult(
@@ -232,7 +261,18 @@ class SwarmPostTool(Tool):
         if not text:
             return ToolResult(ok=False, error="Write a non-empty message to post to the swarm board.")
         try:
-            msg = swarm.post_as(actor, text)
+            if _use_direct_board_offload(swarm, "post_as"):
+                if swarm.is_closed:
+                    raise SwarmRefused("This Swarm session is already closed.")
+                msg = await asyncio.to_thread(swarm.board.post, actor, text)
+                w = swarm._workers.get(actor)
+                if w is not None:
+                    w.posts_made += 1
+                    if msg.get("done"):
+                        w.step_posted_done = True
+                swarm._emit("swarm_message", msg)
+            else:
+                msg = await asyncio.to_thread(swarm.post_as, actor, text)
         except (SwarmRefused, ValueError) as exc:
             return ToolResult(ok=False, error=str(exc))
         return ToolResult(
@@ -274,7 +314,7 @@ class SwarmReadTool(Tool):
             return err or ToolResult(ok=False, error=NO_ACTIVE_SWARM)
         a = args or {}
         if bool(a.get("status")):
-            snap = swarm.board.read_snapshot(after=0)
+            snap = await asyncio.to_thread(swarm.board.read_snapshot, after=0)
             members = snap.get("members") or []
             lines = [
                 f"- {m['name']} ({m.get('swarm_role', m['role'])}) [{m['state']}] "
@@ -322,9 +362,11 @@ class SwarmReadTool(Tool):
                 except (TypeError, ValueError):
                     return ToolResult(ok=False, error="`seqs` must contain integer sequence numbers.")
 
-        msgs = swarm.board.read_messages(since=since, limit=limit, seqs=seqs)
+        msgs = await asyncio.to_thread(
+            swarm.board.read_messages, since=since, limit=limit, seqs=seqs
+        )
         if msgs and not getattr(ctx, "rehearsal_id", ""):
-            swarm.board.mark_read(actor, msgs[-1]["seq"])
+            await asyncio.to_thread(swarm.board.mark_read, actor, msgs[-1]["seq"])
         return ToolResult(
             ok=True,
             output=_format_messages(msgs),
@@ -375,11 +417,25 @@ class SwarmWaitTool(Tool):
         mentions_only = True if a.get("mentions_only") is None else bool(a.get("mentions_only"))
         timeout_raw = a.get("timeout_s")
         timeout_s: float | None = None
-        if timeout_raw is not None and not isinstance(timeout_raw, bool):
+        if timeout_raw is not None:
+            if isinstance(timeout_raw, bool):
+                return ToolResult(
+                    ok=False,
+                    error=f"timeout_s must be a finite number of seconds between 0 and {int(MAX_WAIT_TIMEOUT_S)}.",
+                )
             try:
-                timeout_s = max(0.0, float(timeout_raw))
+                parsed_timeout = float(timeout_raw)
             except (TypeError, ValueError):
-                return ToolResult(ok=False, error="timeout_s must be a number of seconds.")
+                return ToolResult(
+                    ok=False,
+                    error=f"timeout_s must be a finite number of seconds between 0 and {int(MAX_WAIT_TIMEOUT_S)}.",
+                )
+            if not math.isfinite(parsed_timeout) or parsed_timeout < 0.0 or parsed_timeout > MAX_WAIT_TIMEOUT_S:
+                return ToolResult(
+                    ok=False,
+                    error=f"timeout_s must be a finite number of seconds between 0 and {int(MAX_WAIT_TIMEOUT_S)}.",
+                )
+            timeout_s = parsed_timeout
 
         msgs = await swarm.board.wait_for_mention(
             actor,

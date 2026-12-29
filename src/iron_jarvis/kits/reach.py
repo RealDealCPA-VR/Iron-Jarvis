@@ -291,9 +291,15 @@ def list_reaches(home: Path | str) -> dict[str, dict[str, Any]]:
 
 def is_widening(current: dict[str, Any] | None, level: str, hosts: list[str], folder: str) -> bool:
     """True when changing from *current* to *(level, hosts, folder)* grants
-    more access than before — which ALWAYS requires an approval card."""
+    more access than before — which ALWAYS requires an approval card.
+
+    C16-A4 (P0): Under ``sealed`` and ``may_reach``, ``folder == ""`` denies ALL
+    file access (``check_tool_reach``), so ``None -> folder`` and ``"" -> folder``
+    are ALWAYS widening while ``folder -> ""`` is narrowing.
+    """
+    clean_folder = str(folder or "").strip()
     if current is None:
-        return level != "sealed" or bool(hosts)
+        return level != "sealed" or bool(hosts) or bool(clean_folder)
     cur_level = str(current.get("level") or "sealed")
     if _LEVEL_RANK.get(level, 0) > _LEVEL_RANK.get(cur_level, 0):
         return True
@@ -301,10 +307,24 @@ def is_widening(current: dict[str, Any] | None, level: str, hosts: list[str], fo
     if set(hosts) - cur_hosts:
         return True
     cur_folder = str(current.get("folder") or "").strip()
-    if cur_folder and not folder:
-        return True
-    if cur_folder and folder and not pathcase.same(Path(folder), Path(cur_folder)) and not pathcase.within(Path(folder), Path(cur_folder)):
-        return True
+    if cur_level in ("sealed", "may_reach") and level in ("sealed", "may_reach"):
+        if not cur_folder and clean_folder:
+            return True
+        if cur_folder and not clean_folder:
+            return False
+        if (
+            cur_folder
+            and clean_folder
+            and not pathcase.same(Path(clean_folder), Path(cur_folder))
+            and not pathcase.within(Path(clean_folder), Path(cur_folder))
+        ):
+            return True
+    elif cur_folder and clean_folder:
+        if (
+            not pathcase.same(Path(clean_folder), Path(cur_folder))
+            and not pathcase.within(Path(clean_folder), Path(cur_folder))
+        ):
+            return True
     return False
 
 
@@ -337,10 +357,32 @@ def set_reach(
         raise ValueError("A May reach policy must name at least one exact host.")
     clean_folder = str(folder or "").strip()
     if clean_folder:
+        from ..core.fs_policy import fs_read_ok
+        from .script_tools import (
+            has_link_or_junction_ancestor,
+            is_link_or_junction,
+            is_unsafe_path_spelling,
+        )
+
+        # C16-A4 (P0): Reject UNC/SMB/NT-namespace/device spellings, symlinks or
+        # junctions, and protected roots BEFORE calling Path.resolve().
+        unsafe_why = is_unsafe_path_spelling(clean_folder)
+        if unsafe_why:
+            raise ValueError(f"Invalid folder: {unsafe_why}")
+        cand = Path(clean_folder)
+        if is_link_or_junction(cand) or has_link_or_junction_ancestor(cand):
+            raise ValueError("Invalid folder: symbolic links and junctions are not allowed.")
+        fs_ok, fs_why = fs_read_ok(clean_folder)
+        if not fs_ok:
+            raise ValueError(f"Invalid folder: {fs_why}")
         try:
-            clean_folder = str(Path(clean_folder).resolve())
-        except OSError:
-            pass
+            resolved = cand.resolve()
+        except OSError as exc:
+            raise ValueError("Invalid folder: that folder could not be inspected.") from exc
+        fs_ok2, fs_why2 = fs_read_ok(str(resolved))
+        if not fs_ok2:
+            raise ValueError(f"Invalid folder: {fs_why2}")
+        clean_folder = str(resolved)
 
     ik = _item_key(kind, clean_id)
     with _LOCK:

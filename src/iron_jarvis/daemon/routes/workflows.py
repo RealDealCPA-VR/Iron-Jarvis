@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import weakref
 
 from fastapi import FastAPI, HTTPException
 from sqlmodel import select
@@ -77,6 +78,24 @@ def _workflow_references(d, name: str) -> list[dict[str, Any]]:
 
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
+    # C16-A13 (P1): Keep platform.grants live cache in sync whenever a workflow
+    # is renamed via WorkflowStore.patch (HTTP route, chat tool, or internal).
+    _eng = getattr(getattr(d, "platform", None), "engine", None)
+    _grants = getattr(getattr(d, "platform", None), "grants", None)
+    if _eng is not None and _grants is not None and hasattr(_grants, "refresh"):
+        from ...workflows.store import on_renamed as _wf_on_renamed
+
+        _grants_ref = weakref.ref(_grants)
+
+        def _refresh_grants(_old: str, _new: str) -> None:
+            g = _grants_ref()
+            if g is not None:
+                g.refresh()
+
+        try:
+            _wf_on_renamed(_eng, _refresh_grants)
+        except TypeError:
+            pass
 
     async def _spawn_run_or_interrupt(rec_id: str, coro) -> None:
         """Spawn a workflow-run coroutine, honestly. During daemon drain the
@@ -660,6 +679,10 @@ def register(app: FastAPI, d) -> None:
         rec = store.get(name)
         if rec is None:
             raise HTTPException(status_code=404, detail="no such workflow")
+        if rec.name != name:
+            grants = getattr(d.platform, "grants", None)
+            if grants is not None and hasattr(grants, "refresh"):
+                grants.refresh()
         out = rec.model_dump()
         out["project_id"] = store.get_project_id(name)
         return out
@@ -687,6 +710,10 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=409, detail=plain_failure("That workflow could not be changed.", exc))
         if rec is None:
             raise HTTPException(status_code=404, detail="no such workflow")
+        if rec.name != name:
+            grants = getattr(d.platform, "grants", None)
+            if grants is not None and hasattr(grants, "refresh"):
+                grants.refresh()
         out = rec.model_dump()
         out["project_id"] = store.get_project_id(rec.name)
         return out

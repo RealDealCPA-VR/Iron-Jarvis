@@ -37,11 +37,17 @@ from .models import VERSIONS_MAX, WorkflowRecord, WorkflowVersionRecord
 #: workflow's standing OKs are revoked when it is removed). Keyed weakly by
 #: the engine, since a ``WorkflowStore`` is made wherever one is needed.
 _ON_REMOVED: "weakref.WeakKeyDictionary[Engine, Callable[[str], None]]" = weakref.WeakKeyDictionary()
+_ON_RENAMED: "weakref.WeakKeyDictionary[Engine, Callable[[str, str], None]]" = weakref.WeakKeyDictionary()
 
 
 def on_removed(engine: Engine, callback: "Callable[[str], None]") -> None:
     """Register what runs after a saved workflow is removed from ``engine``."""
     _ON_REMOVED[engine] = callback
+
+
+def on_renamed(engine: Engine, callback: "Callable[[str, str], None]") -> None:
+    """C16-A13 (P1): Register what runs after a saved workflow is renamed on ``engine``."""
+    _ON_RENAMED[engine] = callback
 
 
 def def_of(rec: WorkflowRecord, project_id: "str | None") -> WorkflowDef:
@@ -233,15 +239,20 @@ class WorkflowStore:
         """
         target = (new_name or "").strip()
         if target:
-            # Self-heal like __init__'s pin-table create: the reflex table may
-            # not exist on a DB predating the Reflex Loop. DDL runs BEFORE the
-            # session opens so it can never contend with our own transaction.
-            try:
-                from ..reflex.models import ReflexRule
-
-                ReflexRule.__table__.create(self.engine, checkfirst=True)
-            except Exception:  # noqa: BLE001 — already exists / created concurrently
-                pass
+            # Self-heal like __init__'s pin-table create: sibling tables may not
+            # exist on minimal/older DBs. DDL runs BEFORE the session opens so
+            # it can never contend with our own transaction.
+            for _tbl_getter in (
+                lambda: __import__("iron_jarvis.reflex.models", fromlist=["ReflexRule"]).ReflexRule.__table__,
+                lambda: __import__("iron_jarvis.scheduling.offers", fromlist=["ScheduleOfferRecord"]).ScheduleOfferRecord.__table__,
+                lambda: __import__("iron_jarvis.core.grants", fromlist=["StandingGrantRecord"]).StandingGrantRecord.__table__,
+                lambda: __import__("iron_jarvis.scheduling.models", fromlist=["ScheduledTaskRecord"]).ScheduledTaskRecord.__table__,
+            ):
+                try:
+                    _tbl_getter().create(self.engine, checkfirst=True)
+                except Exception:  # noqa: BLE001 — already exists / created concurrently
+                    pass
+        renamed = False
         with session_scope(self.engine) as db:
             row = db.exec(
                 select(WorkflowRecord).where(WorkflowRecord.name == name)
@@ -282,7 +293,47 @@ class WorkflowStore:
                 for offer in db.exec(select(ScheduleOfferRecord).where(ScheduleOfferRecord.workflow_name == name)):
                     offer.workflow_name = target
                     db.add(offer)
+                # C16-A13 (P1): Migrate workflow-scoped standing grants so old
+                # grants follow the renamed workflow and can never be hijacked
+                # by a future workflow created under the old name.
+                from ..core.grants import StandingGrantRecord
+                from .engine import workflow_grant_scope_id
+
+                old_scope_id = workflow_grant_scope_id(name)
+                new_scope_id = workflow_grant_scope_id(target)
+                for grant in db.exec(
+                    select(StandingGrantRecord).where(
+                        StandingGrantRecord.scope_kind == "workflow",
+                        StandingGrantRecord.scope_id == old_scope_id,
+                    )
+                ):
+                    grant.scope_id = new_scope_id
+                    db.add(grant)
+                # C16-A13 (P1): Retarget workflow schedules referencing the old
+                # workflow name inside `payload_json` (`workflow` / `name`).
+                from ..scheduling.models import ScheduledTaskRecord
+
+                for task in db.exec(
+                    select(ScheduledTaskRecord).where(ScheduledTaskRecord.kind == "workflow")
+                ):
+                    try:
+                        payload = json.loads(task.payload_json or "{}")
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    payload_changed = False
+                    if payload.get("workflow") == name:
+                        payload["workflow"] = target
+                        payload_changed = True
+                    if payload.get("name") == name:
+                        payload["name"] = target
+                        payload_changed = True
+                    if payload_changed:
+                        task.payload_json = dumps(payload)
+                        db.add(task)
                 changed = True
+                renamed = True
             if description is not None and description != row.description:
                 row.description = description
                 changed = True
@@ -302,7 +353,19 @@ class WorkflowStore:
                         f"a workflow named '{target or name}' already exists"
                     ) from None
             db.refresh(row)  # un-expire attrs so the detached record stays usable
-            return row
+        if renamed:
+            rename_hook = _ON_RENAMED.get(self.engine)
+            if rename_hook is not None:
+                try:
+                    rename_hook(name, target)
+                except Exception:  # noqa: BLE001 — best-effort cache refresh
+                    logging.getLogger(__name__).warning(
+                        "workflows: the rename hook failed for %r -> %r",
+                        name,
+                        target,
+                        exc_info=True,
+                    )
+        return row
 
     def version_counts(self) -> dict[str, int]:
         """How many earlier versions each saved workflow has, by its id (one
