@@ -37,16 +37,19 @@ def register(app: FastAPI, d) -> None:
     @app.post("/computeruse/enable")
     def computeruse_enable(body: ComputerUseEnable) -> dict[str, Any]:
         from ...computeruse import ComputerUsePolicy, PlaywrightBrowser
+        from ...core.config import persist_config_values
+        from ...phone.context import from_phone
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Computer use settings are changed on your PC only. Open this on your PC: Browser.",
+            )
 
         cu = d.platform.computeruse
-        # UPDATED IN PLACE, NEVER REBOUND (v1.235.0). This used to assign a NEW
-        # ComputerUsePolicy onto cu.policy, which was invisible while computer use
-        # was the only holder — and became a real defect the moment a second
-        # feature shared the object: the Browser capability (D01) is built with
-        # THIS instance so the two cannot grow competing policies, and a rebind
-        # here left it holding the boot-time configuration forever. So the browser
-        # would have kept enforcing the domain allowlist the user replaced, with
-        # nothing on any screen to say so. One object, every holder current.
+        # Build the proposed policy without mutating live state yet (C16-C11).
         fresh = ComputerUsePolicy.from_config(
             {
                 "enabled": body.enabled,
@@ -61,6 +64,32 @@ def register(app: FastAPI, d) -> None:
                 "max_retries": cu.policy.max_retries,
             }
         )
+        cfg = d.platform.config
+        old_cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
+        old_enabled = cu.policy.enabled
+
+        # C16-C11: validate and persist through config_writer FIRST before
+        # mutating live cu.policy or cfg.computer_use, so any refusal or failure
+        # leaves live policy and config completely untouched.
+        try:
+            config_writer(d).apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+        new_cu_cfg = dict(getattr(cfg, "computer_use", {}) or old_cu_cfg)
+        new_cu_cfg["enabled"] = bool(fresh.enabled)
+        new_cu_cfg["domain_allowlist"] = list(fresh.domain_allowlist)
+        new_cu_cfg["action_allowlist"] = list(fresh.action_allowlist)
+        try:
+            persist_config_values(cfg.home, {"computer_use": new_cu_cfg})
+        except Exception:
+            cfg.computer_use = old_cu_cfg
+            cu.policy.enabled = old_enabled
+            raise
+        cfg.computer_use = new_cu_cfg
+
+        # UPDATED IN PLACE, NEVER REBOUND (v1.235.0): Browser capability holds
+        # the same ComputerUsePolicy instance as computeruse.
         for field in (
             "enabled",
             "domain_allowlist",
@@ -70,18 +99,6 @@ def register(app: FastAPI, d) -> None:
             "max_retries",
         ):
             setattr(cu.policy, field, getattr(fresh, field))
-        # Redesign S2 / AUDIT Q15: DURABLE now. The switch and the allowlists
-        # used to live in memory only and were lost on restart; the allowlists
-        # ride the config dict and the switch goes through the one writer
-        # (persisted, ledger + Undo).
-        from .settings import config_writer
-
-        cfg = d.platform.config
-        cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
-        cu_cfg["domain_allowlist"] = list(cu.policy.domain_allowlist)
-        cu_cfg["action_allowlist"] = list(cu.policy.action_allowlist)
-        cfg.computer_use = cu_cfg
-        config_writer(d).apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
         # Switch to a real isolated browser when enabling (needs `playwright install`).
         if body.enabled and type(cu.browser).__name__ == "FakeBrowser":
             cu.browser = PlaywrightBrowser()

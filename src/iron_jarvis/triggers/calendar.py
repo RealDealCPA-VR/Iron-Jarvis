@@ -74,23 +74,35 @@ _MAX_CAL_REDIRECTS = 5
 _CAL_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
-def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
-    """Validate an ICS feed URL against SSRF (C8-B9).
+def normalize_calendar_url(url: str) -> str:
+    """Normalize a calendar feed URL, converting ``webcal://`` to ``https://`` (C16-C7)."""
+    candidate = str(url or "").strip()
+    if candidate.lower().startswith("webcal://"):
+        candidate = "https://" + candidate[len("webcal://") :]
+    return candidate
 
-    Always rejects non-http(s) schemes, missing hosts, blocked IP literals
-    (loopback, RFC1918, link-local/metadata), and ``localhost``/private
-    suffixes. When ``resolve_dns=True`` (used immediately before every fetch
-    and every redirect hop), runs full fail-closed DNS validation via
-    :func:`~iron_jarvis.webhooks.validate.assert_safe_webhook_url`."""
+
+def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
+    """Validate an ICS feed URL against SSRF (C8-B9 / C16-C7).
+
+    Normalizes ``webcal://`` to ``https://``, requires ``https://``, and rejects
+    embedded userinfo, missing hosts, blocked IP literals (loopback, RFC1918,
+    link-local/metadata), Windows ``*.ipv6-literal.net`` spellings, and
+    ``localhost``/private suffixes. When ``resolve_dns=True`` (used immediately
+    before every fetch and every redirect hop), runs full fail-closed DNS
+    validation via :func:`~iron_jarvis.webhooks.validate.assert_safe_webhook_url`."""
     import ipaddress
     from urllib.parse import urlsplit
 
     from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
 
-    parts = urlsplit(str(url or "").strip())
+    normalized = normalize_calendar_url(url)
+    parts = urlsplit(normalized)
     scheme = (parts.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        raise ValueError("calendar feed URL must use http:// or https://")
+    if scheme != "https":
+        raise ValueError("calendar feed URL must use https:// or webcal://")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("calendar feed URL must not include a username or password")
     try:
         host = (parts.hostname or "").strip().lower().rstrip(".")
         _ = parts.port
@@ -98,7 +110,9 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
         raise ValueError("calendar feed URL has an invalid host or port") from exc
     if not host:
         raise ValueError("calendar feed URL has no host")
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+    if host == "localhost" or host.endswith(
+        (".localhost", ".local", ".internal", ".ipv6-literal.net")
+    ):
         raise ValueError("calendar feed URL must not target a local/private host")
     # Legacy inet_aton IPv4 forms (e.g. 127.1, 0177.0.0.1, 0x7f000001, 2130706433).
     labels = host.split(".")
@@ -118,7 +132,7 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
     if ip is not None and _is_blocked_ip(ip):
         raise ValueError("calendar feed URL must not target a private or loopback address")
     if resolve_dns:
-        assert_safe_webhook_url(str(url or "").strip(), allow_internal=False)
+        assert_safe_webhook_url(normalized, allow_internal=False)
 
 
 def _calendar_http_client() -> Any:
@@ -250,8 +264,9 @@ class CalendarPoller:
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
 
-        from urllib.parse import urljoin
+        from urllib.parse import urljoin, urlsplit
 
+        url = normalize_calendar_url(url)
         try:
             validate_calendar_url(url, resolve_dns=True)
         except ValueError as exc:
@@ -279,6 +294,11 @@ class CalendarPoller:
             client = _calendar_http_client()
             for hop in range(_MAX_CAL_REDIRECTS + 1):
                 if hop > 0:
+                    if (urlsplit(current).scheme or "").lower() != "https":
+                        log.warning("calendar trigger: refusing non-https ICS redirect target")
+                        raise ValueError(
+                            "calendar feed redirect targets a blocked or insecure address"
+                        )
                     try:
                         validate_calendar_url(current, resolve_dns=True)
                     except ValueError:
@@ -413,13 +433,15 @@ class CalendarPoller:
         on ``core.http.ssl_context()``."""
         if self.http_get is not None:
             return self.http_get(url) or ""
-        # Only fetch over http(s): refuse a scheme that could read the local disk.
-        if not url.lower().startswith(("http://", "https://")):
-            log.warning("calendar trigger: refusing non-http(s) ICS url")
+        normalized = normalize_calendar_url(url)
+        try:
+            validate_calendar_url(normalized, resolve_dns=True)
+        except ValueError:
+            log.warning("calendar trigger: refusing unsafe ICS url")
             return ""
         with _calendar_http_client().stream(
             "GET",
-            url,
+            normalized,
             headers={"User-Agent": "IronJarvis"},
             timeout=_FETCH_TIMEOUT,
         ) as resp:

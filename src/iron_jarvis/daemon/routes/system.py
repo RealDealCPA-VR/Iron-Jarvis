@@ -209,6 +209,13 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/system/incident")
     async def system_incident(body: DesktopIncidentBody) -> dict[str, Any]:
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="That door is for this PC's own app, not for your phone.",
+            )
         kind = (
             "".join(
                 c for c in (body.kind or "").strip().lower() if c.isalnum() or c in "-_"
@@ -319,6 +326,13 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/worktrees/prune")
     def prune_worktrees(all: bool = False) -> dict[str, Any]:
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Local git worktrees are cleaned up on your PC only. Open this on your PC: Build.",
+            )
         return {"pruned": d.orchestrator.prune_orphan_worktrees(include_completed=all)}
 
     @app.get("/metrics")

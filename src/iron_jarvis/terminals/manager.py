@@ -1586,7 +1586,10 @@ class TerminalManager:
         name = entry.get("shell")
         argv = entry.get("argv")
         if not argv:
-            name, argv = resolve_shell(name)
+            try:
+                name, argv = resolve_shell(name)
+            except ValueError:
+                name, argv = resolve_shell(None)
         else:
             # v1.422.2 review: Windows PowerShell's script-policy flag is
             # today's (a policy the user set since must win).

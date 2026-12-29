@@ -325,6 +325,8 @@ TAINTED_DENY: frozenset[str] = frozenset(
         "web_search",
         "browse",
         "web_action",
+        "web_extract",
+        "web_look",
     }
 )
 
@@ -371,6 +373,23 @@ SWARM_LOW_TRUST_DENY: frozenset[str] = frozenset(
 #: ``low_trust_overrides``, and ``kept_away`` enforce them across every lane.
 OUTBOUND_LOW_TRUST_DENY: frozenset[str] = frozenset(
     {"pixio_upload", "integration_test"}
+)
+
+#: C16-C4 (P1): C5 PC-chat spawn/mutation tools (starting/steering coding
+#: sessions, starting missions, managing assignments) are kept away from every
+#: low-trust or tainted run. Kept apart from ``LOW_TRUST_DENY`` / ``CODE_DENY``
+#: (matching ``REHEARSE_LOW_TRUST_DENY``, ``SWARM_LOW_TRUST_DENY``, and
+#: ``OUTBOUND_LOW_TRUST_DENY``) so dashboard ``lib/trustWords.ts`` stays in
+#: lockstep with ``LOW_TRUST_DENY | CODE_DENY`` and ``OUTBOUND_LOW_TRUST_DENY``
+#: stays pinned while ``deny_names``, ``low_trust_overrides``, and
+#: ``kept_away`` enforce them across every lane.
+LOW_TRUST_MUTATION_DENY: frozenset[str] = frozenset(
+    {
+        "coding_session_start",
+        "coding_session_steer",
+        "mission_start",
+        "assignment_manage",
+    }
 )
 
 
@@ -539,6 +558,7 @@ def deny_names(
         | REHEARSE_LOW_TRUST_DENY
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
+        | LOW_TRUST_MUTATION_DENY
     )
     if tainted:
         names = names | TAINTED_DENY
@@ -642,6 +662,7 @@ def low_trust_overrides(
         | REHEARSE_LOW_TRUST_DENY
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
+        | LOW_TRUST_MUTATION_DENY
     ),
     *,
     registry: Any = None,
@@ -716,6 +737,7 @@ def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
         | REHEARSE_LOW_TRUST_DENY
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
+        | LOW_TRUST_MUTATION_DENY
         | (custom_deny_names(registry) if registry is not None else frozenset())
     )
     return [str(t) for t in armed if str(t) in blocked]

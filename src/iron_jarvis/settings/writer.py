@@ -184,6 +184,16 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "tool_call_timeout_s",
     "autonomy_max_actions_per_day",
     "autonomy_max_tokens_per_day",
+    # C16-C10: git worktree isolation, Notion LTM routing, durable memory
+    # profile, taught-skill model routing, and local/custom/voice model selection.
+    "git_native",
+    "notion_database_id",
+    "brain_profile",
+    "taught_model",
+    "opencode_local_models",
+    "ollama_model",
+    "custom_model",
+    "voice_transcribe_model",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."

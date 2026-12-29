@@ -601,10 +601,14 @@ def register(app: FastAPI, d) -> None:
                 detail=PHONE_SECURITY_WORDS.format(label=_label(phone_disallowed[0])),
             )
         device_id = str(body.get("device_id") or "")
-        # v1.438.0 (Wave 4 group C): the desktop app writes its tray's two
-        # switches back here, so the ledger says who changed them. Only that
-        # one other word is taken; anything else is the Settings page.
-        actor = "desktop" if body.get("actor") == "desktop" else "settings_page"
+        # v1.438.0 (Wave 4 group C) / C16-C9: the desktop app writes its tray's
+        # two switches back here, so the ledger says who changed them. Over a
+        # paired phone door, record actor="phone" unconditionally so a phone can
+        # never spoof actor="desktop" in the audit ledger.
+        if is_phone:
+            actor = "phone"
+        else:
+            actor = "desktop" if body.get("actor") == "desktop" else "settings_page"
         try:
             change = config_writer(d).apply(values, actor=actor, device_id=device_id)
         except SettingError as exc:

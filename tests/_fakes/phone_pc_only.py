@@ -26,9 +26,11 @@ from __future__ import annotations
 #: the PC). Each is in ``PHONE_HELD_TOOLS`` with those words, never in
 #: ``PHONE_SAFE_RECORD_TOOLS``.
 PC_ONLY_TOOLS: dict[str, tuple[str, str]] = {
-    # the sealed room (29-b)
+    # the sealed room (29-b / C16-C5)
     "coding_session_sealed": ("_SEALED_ROOM_WORDS",
                               "off lets a coding session's commands reach your files and the network"),
+    "night_room_set": ("_SEALED_ROOM_WORDS",
+                       "off lets night-shift coding sessions run outside the sealed room"),
     # keys (11-a)
     "config_secret": ("_SECRETS", "a key is typed on the PC's secure card only, never in a turn"),
     "secret_set": ("_SECRETS", "a key is typed on the PC's secure card only, never in a turn"),
@@ -72,7 +74,8 @@ PC_ONLY_TOOL_ARGS: dict[str, tuple[str, frozenset[str], str, str]] = {
 #: ``PHONE_UNDO_KINDS``). Putting one back lets something in again, sends data
 #: to a place, or turns off a wall.
 PC_ONLY_UNDO_KINDS: dict[str, str] = {
-    # the sealed room (29-b)
+    # the sealed room (29-b / C16-C5)
+    "night_room": "putting the night shift's sealed room back as it was can turn it off",
     "session_sealed": "putting a session's sealed room back as it was can turn it off",
     # Local only (11-a)
     "chat_local_only": "putting a chat's Local only back can turn it off, and its work then leaves the PC",
@@ -339,12 +342,14 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('WS', '/browser/ws'): 'other_doors',
     ('POST', '/comm/slack/events/{name}'): 'other_doors',
     ('POST', '/system/idle'): 'other_doors',
+    ('POST', '/system/incident'): 'other_doors',
     ('POST', '/desktop/acting/shown'): 'other_doors',  # H-15: the desktop app says its Stop control is up
     ('GET', '/desktop/acting/tasks'): 'other_doors',  # 35-c: the desktop app reads a task's steps to show Stop
     ('WS', '/voice/wake'): 'other_doors',  # 37-c: "Hey Jarvis" streams THIS PC's microphone, from its own app
     ('POST', '/webhooks/{slug}'): 'other_doors',
     # programs
     ('POST', '/agents/{name}/files/open'): 'programs',
+    ('GET', '/browser/downloads'): 'programs',
     ('POST', '/browser/jarvis/open'): 'programs',
     ('POST', '/browser/jarvis/precheck'): 'programs',
     ('GET', '/browser/jarvis/view'): 'programs',
@@ -395,6 +400,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('PUT', '/profile/share'): 'programs',
     ('POST', '/profile/share/{cli}/keep'): 'programs',
     ('POST', '/profile/share/{cli}/overwrite'): 'programs',
+    ('POST', '/worktrees/prune'): 'programs',
     # phones
     ('GET', '/phone'): 'phones',
     ('POST', '/phone/code'): 'phones',

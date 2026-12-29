@@ -252,24 +252,31 @@ TERMINAL_WITHHELD_NOTE = (
 def _fence_terminal_output(text: str) -> tuple[str, dict[str, Any]]:
     """A terminal's output, ready for a model prompt: ``(fenced, scan)``.
 
-    TM1 (third north-star fix plan): every prompt built from a terminal's
-    output goes through here. The house scan first (``detect_injection``),
-    then the house fence (``wrap_untrusted``, which neutralises any fence
-    marker inside the text, so a printed ``[END UNTRUSTED CONTENT]`` cannot
-    close it early). A scan hit is withheld, in the very words every chat
-    lane uses for a tool's outside text; the caller decides what a withheld
-    output means for its own answer. Pure and fast (regexes over at most a
-    few thousand characters); never raises.
+    TM1 (third north-star fix plan) + C16-C13: every prompt built from a
+    terminal's output goes through here. Secrets are redacted via
+    ``detections.redact.mask`` before entering the prompt, the house scan
+    (``detect_injection``) checks for prompt injection, and the house fence
+    (``wrap_untrusted``) neutralises any fence marker inside the text so a
+    printed ``[END UNTRUSTED CONTENT]`` cannot close it early. A scan hit is
+    withheld, in the very words every chat lane uses for a tool's outside
+    text; the caller decides what a withheld output means for its own answer.
+    Pure and fast (regexes over at most a few thousand characters); never
+    raises.
     """
     from ...computeruse.safety import detect_injection, wrap_untrusted
+    from ...detections.redact import mask as _mask_secrets
 
-    inj = detect_injection(text)
+    raw = str(text or "")
+    masked = _mask_secrets(raw)
+    inj = detect_injection(raw)
+    if not inj["flagged"] and masked != raw:
+        inj = detect_injection(masked)
     if inj["flagged"]:
         return (
             wrap_untrusted(f"[content withheld — suspected {inj['category']}: {inj['reason']}]"),
             inj,
         )
-    return wrap_untrusted(text), inj
+    return wrap_untrusted(masked), inj
 
 
 def _snippet_reference(cli: str, path) -> str:
@@ -1289,6 +1296,21 @@ def register(app: FastAPI, d) -> None:
         # is loopback HTTP to Iron-Proxy and must stay off the event loop.
         from ...terminals.pane_accounts import PaneAccountRefused
 
+        # C16-C14: strictly validate body.shell against the OS allowlist before
+        # touching accounts or spawning anything (rejects UNC/SMB paths,
+        # arbitrary binaries, NUL bytes, and whitespace).
+        if body.shell is not None and body.shell != "":
+            from ...terminals.shells import available_shells, resolve_shell
+
+            try:
+                resolve_shell(body.shell)
+            except ValueError:
+                allowed = ", ".join(sh["name"] for sh in available_shells())
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"That shell is not available on this PC. Choose one of: {allowed}.",
+                ) from None
+
         # H-39: a terminal made WITH a coding tool named (``agent_cli``, or
         # the tool a launch recipe sets up) is refused in a sealed room's
         # copy before anything is made, in the Launch catalog's own words.
@@ -1309,6 +1331,14 @@ def register(app: FastAPI, d) -> None:
                 # first free account while it is on; nothing while it is off).
                 accounts=dict(getattr(body, "accounts", None) or {}),
             )
+        except ValueError:
+            from ...terminals.shells import available_shells
+
+            allowed = ", ".join(sh["name"] for sh in available_shells())
+            raise HTTPException(
+                status_code=400,
+                detail=f"That shell is not available on this PC. Choose one of: {allowed}.",
+            ) from None
         except PaneAccountRefused as refused:  # no pane was created
             raise HTTPException(status_code=refused.status, detail=refused.sentence)
         except StartFolderGone as exc:  # third plan TM7: the user's folder, said
@@ -2137,6 +2167,128 @@ def register(app: FastAPI, d) -> None:
             return ""
         return "\n\n" + text.strip("\n")
 
+    async def _sibling_terminal_allowed(
+        primary_cwd: str,
+        primary_tail: str,
+        primary_whole: bool,
+        other: Any,
+        other_tail: str,
+        provider: str,
+        model: str,
+    ) -> bool:
+        """C16-C13: fail-closed client-wall & Local-only check before folding a
+        sibling terminal's scrollback into ``POST /terminals/{term_id}/ai``."""
+        other_cwd = str(getattr(other, "cwd", "") or "").strip()
+        other_is_whole = getattr(other, "output_tail_is_whole", None)
+        other_whole = bool(other_is_whole()) if callable(other_is_whole) else False
+        primary_live = _live_folder(primary_cwd, primary_tail, whole=primary_whole)
+        other_live = _live_folder(other_cwd, other_tail, whole=other_whole)
+        engine = getattr(d.platform, "engine", None)
+        if engine is None:
+            return not bool(getattr(other, "local_only", False))
+
+        def _check() -> bool:
+            import json as _json
+
+            from sqlmodel import select as _select
+
+            from ...core.db import session_scope as _scope
+            from ...providers.egress import stays_on_this_network
+            from ...workmap import keys as _wkeys
+            from ...workmap.clients import store as _client_store
+            from ...workmap.clients import wall as _wall
+            from ...workmap.models import WorkClient, WorkEntry
+
+            cmap = _client_store.load_wall_map(engine)
+            o_start_owner, _, o_start_root = _wall._owner_of_folder(cmap, other_cwd)
+            o_live_owner, _, o_live_root = (
+                _wall._owner_of_folder(cmap, other_live) if other_live else (None, "", None)
+            )
+            o_spans = bool(
+                (other_cwd and cmap.spans(other_cwd))
+                or (other_live and cmap.spans(other_live))
+            )
+            if o_start_owner is not None or o_live_owner is not None or o_spans:
+                if not other_live:
+                    return False
+                if o_spans and o_start_owner is None and o_live_owner is None:
+                    return False
+                if o_start_owner != o_live_owner:
+                    return False
+                if not primary_live:
+                    return False
+                p_start_owner, _, _ = _wall._owner_of_folder(cmap, primary_cwd)
+                p_live_owner, _, _ = _wall._owner_of_folder(cmap, primary_live)
+                if p_start_owner is None or p_start_owner != p_live_owner:
+                    return False
+                if o_start_owner != p_start_owner:
+                    return False
+
+            # Local-only guard: never send a Local-only sibling pane or client
+            # folder's scrollback to a cloud/off-network model.
+            if not stays_on_this_network(
+                provider, d.platform.providers, d.platform.config, model=model
+            ):
+                if getattr(other, "local_only", False):
+                    return False
+                fkeys = {
+                    _wkeys.folder_key(_wkeys.home_folder(f))
+                    for f in (other_cwd, other_live)
+                    if f
+                }
+                fkeys.discard("")
+                root = o_start_root or o_live_root
+                with _scope(engine) as db:
+                    if root is not None:
+                        wc = db.get(WorkClient, root.client_id)
+                        if wc is not None:
+                            try:
+                                ev = _json.loads(wc.evidence_json or "{}")
+                            except Exception:  # noqa: BLE001
+                                return False
+                            if isinstance(ev, dict):
+                                if ev.get("made_local"):
+                                    return False
+                                homes = ev.get("homes") or []
+                                if homes and all(
+                                    isinstance(h, dict) and bool(h.get("local"))
+                                    for h in homes
+                                ):
+                                    return False
+                                for h in homes:
+                                    if (
+                                        isinstance(h, dict)
+                                        and bool(h.get("local"))
+                                        and str(h.get("key") or "") in fkeys
+                                    ):
+                                        return False
+                    if fkeys:
+                        rows = list(
+                            db.exec(
+                                _select(WorkEntry).where(
+                                    WorkEntry.folder_key.in_(list(fkeys)),
+                                    WorkEntry.archived == False,  # noqa: E712
+                                )
+                            )
+                        )
+                        if any(bool(r.local_only or r.keep_home) for r in rows):
+                            return False
+            return True
+
+        try:
+            from ...workmap import clients as _clients
+
+            return bool(
+                await asyncio.wait_for(
+                    asyncio.to_thread(_check),
+                    timeout=float(_clients.CLIENT_HOP_MAX_S),
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — fail closed on any wall/DB error
+            return False
+
     @app.post("/terminals/{term_id}/ai")
     async def terminal_ai(term_id: str, body: TerminalAIBody) -> dict[str, Any]:
         """Per-terminal AI assist with a PER-PANE model choice.
@@ -2264,6 +2416,8 @@ def register(app: FastAPI, d) -> None:
         # Cross-terminal sharing: fold in the recent output of OTHER terminals
         # the user selected, clearly labeled, so this pane's model (whichever
         # provider it is) can reason across sessions. Bounded: max 3, 4KB each.
+        # C16-C13: enforce the client-wall & Local-only guard on every sibling
+        # pane before folding its scrollback into the prompt.
         shared = ""
         for other_id in (body.include_terminals or [])[:3]:
             if other_id == term_id:
@@ -2271,7 +2425,12 @@ def register(app: FastAPI, d) -> None:
             other = d.platform.terminals.get(other_id)
             if other is None:
                 continue
-            other_tail = other.output_tail()[-4000:]
+            other_full_tail = other.output_tail()
+            if not await _sibling_terminal_allowed(
+                _cwd, _kept_tail, _whole, other, other_full_tail, provider, model
+            ):
+                continue
+            other_tail = other_full_tail[-4000:]
             if other_tail.strip():
                 fenced_other, _other_scan = _fence_terminal_output(other_tail)  # TM1
                 withheld = withheld or bool(_other_scan["flagged"])

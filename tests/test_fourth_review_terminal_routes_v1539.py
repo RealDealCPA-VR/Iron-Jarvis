@@ -471,9 +471,13 @@ def test_a_new_terminal_whose_shell_cannot_start_is_refused_in_words(proj, monke
             raise exc
 
     monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _Raises)
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [{"name": "fish", "argv": ["/opt/x/fish"], "label": "fish"}],
+    )
     with TestClient(create_app(str(proj)), raise_server_exceptions=False) as c:
         _manager(c)._pty_ok = True
-        r = c.post("/terminals", json={"shell": "/opt/x/fish"})
+        r = c.post("/terminals", json={"shell": "fish"})
     assert r.status_code == 400, r.text
     assert r.json()["detail"] == said
     assert not _engine_words(r.json()["detail"])

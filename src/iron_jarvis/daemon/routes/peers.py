@@ -642,6 +642,7 @@ def register(app: FastAPI, d: Any) -> None:
         store = await asyncio.to_thread(_store)
         try:
             address = S.normalize_address(body.address)
+            S.validate_peer_address_target(address)
         except S.AddressProblem as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         code = C.normalize(body.code)

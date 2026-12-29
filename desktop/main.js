@@ -415,7 +415,112 @@ function getTokenForSender(event, token) {
 async function pickFolder(owner, raw) {
   const opts = { title: "Choose a folder to work in", properties: ["openDirectory"] };
   const start = raw && typeof raw === "object" && typeof raw.defaultPath === "string" ? raw.defaultPath.trim() : "";
-  if (start && start.length <= 4096) opts.defaultPath = start;
+  if (start && start.length <= 4096) {
+    // C16-C15: reject UNC/SMB/device paths, NUL/control chars, relative paths,
+    // symlinks/reparse points, and protected Iron Jarvis state dirs before
+    // forwarding defaultPath to dialog.showOpenDialog(). Invalid values simply
+    // omit opts.defaultPath so the picker opens safely without error.
+    let safeStart = "";
+    const hasCtrl = /[\x00-\x1f\x7f]/.test(start);
+    const slashNorm = start.replace(/\\/g, "/");
+    const isUncOrDevice =
+      start.startsWith("\\\\") ||
+      slashNorm.startsWith("//") ||
+      slashNorm.startsWith("/??/") ||
+      slashNorm.startsWith("/./");
+    const isWinAbs = /^[A-Za-z]:[\\/]/.test(start);
+    const isPosixAbs = process.platform !== "win32" && start.startsWith("/") && !start.startsWith("//");
+    if (!hasCtrl && !isUncOrDevice && (isWinAbs || isPosixAbs)) {
+      const lexicalSegs = (rawPath) => {
+        const s = String(rawPath || "").replace(/\\/g, "/");
+        const parts = s.split("/");
+        const out = [];
+        const drive = /^[A-Za-z]:$/.test(parts[0] || "") ? parts[0].toLowerCase() : "";
+        const startIdx = drive ? 1 : 0;
+        for (let i = startIdx; i < parts.length; i += 1) {
+          const seg = parts[i];
+          if (!seg || seg === ".") continue;
+          if (seg === "..") {
+            if (out.length > 0) out.pop();
+            continue;
+          }
+          const cleaned = seg.split(":")[0].replace(/[. ]+$/, "").toLowerCase();
+          if (cleaned) out.push(cleaned);
+        }
+        return { drive, segs: out };
+      };
+      const isProtectedSpelling = (rawPath) => {
+        const { segs } = lexicalSegs(rawPath);
+        if (segs.includes(".ironjarvis") || segs.includes(".iron-proxy")) return true;
+        const joined = "/" + segs.join("/") + "/";
+        return (
+          joined.includes("/appdata/roaming/iron jarvis/") ||
+          joined.includes("/appdata/local/iron jarvis/") ||
+          joined.includes("/library/application support/iron jarvis/") ||
+          joined.includes("/.config/iron jarvis/")
+        );
+      };
+      const cmpPath = (v) => {
+        const { drive, segs } = lexicalSegs(v);
+        return (drive ? drive + "/" : "/") + segs.join("/");
+      };
+      const matchesProtectedRoot = (candidate, root) => {
+        if (!candidate || !root) return false;
+        const c = cmpPath(candidate);
+        const r = cmpPath(root);
+        return c === r || c.startsWith(r + "/");
+      };
+      const pathMod = typeof path !== "undefined" && path ? path : require("path");
+      const fsMod = typeof fs !== "undefined" && fs ? fs : require("fs");
+      const stateHome = typeof codeHostHome === "function" ? codeHostHome() : "";
+      const roots = [];
+      if (stateHome) {
+        roots.push(stateHome);
+        const parentDir = pathMod.dirname(stateHome);
+        if (pathMod.basename(parentDir).toLowerCase() === "iron jarvis") {
+          roots.push(parentDir);
+        }
+      }
+      try {
+        if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
+          const ud = app.getPath("userData");
+          if (ud) roots.push(ud);
+        }
+      } catch {
+        /* ignore */
+      }
+      let blocked =
+        isProtectedSpelling(start) ||
+        (typeof isProtectedStatePath === "function" && isProtectedStatePath(start, stateHome)) ||
+        roots.some((r) => matchesProtectedRoot(start, r));
+      if (!blocked) {
+        try {
+          const st = fsMod.lstatSync(start);
+          if (st.isSymbolicLink() || !st.isDirectory()) {
+            blocked = true;
+          } else {
+            const real =
+              typeof fsMod.realpathSync.native === "function"
+                ? fsMod.realpathSync.native(start)
+                : fsMod.realpathSync(start);
+            if (
+              isProtectedSpelling(real) ||
+              (typeof isProtectedStatePath === "function" && isProtectedStatePath(real, stateHome)) ||
+              roots.some((r) => matchesProtectedRoot(real, r))
+            ) {
+              blocked = true;
+            }
+          }
+        } catch (err) {
+          if (err && err.code !== "ENOENT") {
+            blocked = true;
+          }
+        }
+      }
+      if (!blocked) safeStart = start;
+    }
+    if (safeStart) opts.defaultPath = safeStart;
+  }
   try {
     const live = owner && typeof owner.isDestroyed === "function" && !owner.isDestroyed() ? owner : null;
     const res = live ? await dialog.showOpenDialog(live, opts) : await dialog.showOpenDialog(opts);
