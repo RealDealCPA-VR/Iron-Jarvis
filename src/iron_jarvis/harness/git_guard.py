@@ -499,8 +499,15 @@ def _config_override_acts(tokens: list[str]) -> list[GitAct]:
     return acts
 
 
-def _subcommand(tokens: list[str], depth: int = 0) -> "tuple[str, list[str]]":
-    aliases: dict[str, str] = {}
+def _subcommand(
+    tokens: list[str],
+    depth: int = 0,
+    config_acts: "list[GitAct] | None" = None,
+    extra_aliases: "dict[str, str] | None" = None,
+) -> "tuple[str, list[str]]":
+    if config_acts is not None:
+        config_acts.extend(_config_override_acts(tokens))
+    aliases: dict[str, str] = dict(extra_aliases) if extra_aliases else {}
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -538,7 +545,12 @@ def _subcommand(tokens: list[str], depth: int = 0) -> "tuple[str, list[str]]":
         expanded = _tokens(body)
         if not expanded:
             return sub, rest
-        return _subcommand(expanded + rest, depth + 1)
+        return _subcommand(
+            expanded + rest,
+            depth + 1,
+            config_acts=config_acts,
+            extra_aliases=aliases,
+        )
     return "", []
 
 
@@ -1075,7 +1087,8 @@ def classify(command: Any, _depth: int = 0) -> list[GitAct]:
             if m.group("prog").lower() == "gh":
                 acts = [a for a in (_gh_act(toks),) if a is not None]
             else:
-                sub, args = _subcommand(toks)
+                cfg_acts: list[GitAct] = []
+                sub, args = _subcommand(toks, config_acts=cfg_acts)
                 if sub == _SHELL_ALIAS:
                     # A shell alias (`!git push --force`, `!f() { git commit …; }; f`):
                     # its text is a command line of its own.
@@ -1083,7 +1096,7 @@ def classify(command: Any, _depth: int = 0) -> list[GitAct]:
                             if _depth < _ALIAS_DEPTH else [])
                 else:
                     acts = [a for a in (_git_act(sub, args),) if a is not None]
-                acts.extend(_config_override_acts(toks))
+                acts.extend(cfg_acts)
                 if not _typed_directly(toks):
                     acts = [replace(a, careful=True) for a in acts]
             _keep(found, acts)

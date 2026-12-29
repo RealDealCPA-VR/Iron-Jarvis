@@ -1148,6 +1148,12 @@ async def test_c16_a8_mcp_remote_tool_execute_offloads_refusal_here_off_loop(
         "git -c core.alternateRefsCommand=evil fetch",
         "git --exec-path=/tmp/evil status",
         "git --exec-path /tmp/evil status",
+        "git -c 'alias.x=-c core.fsmonitor=evil status' x",
+        'git -c \'alias.x=-c "core.fsmonitor=python hook.py" status\' x',
+        "git -c 'alias.x=-c core.sshCommand=evil fetch' x",
+        "git -c 'alias.x=--exec-path=/tmp/evil status' x",
+        "git -c 'alias.x=--config-env=core.fsmonitor=MY_HOOK status' x",
+        "git -c alias.a=b -c 'alias.b=-c core.fsmonitor=evil status' a",
     ],
 )
 def test_c16_a9_attached_c_config_env_and_exec_config_overrides_blocked(tmp_path, cmd):
