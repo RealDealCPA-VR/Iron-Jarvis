@@ -42,7 +42,7 @@
 import { PICK_CANCELLED_KIND, PICKED_KIND } from "./channel";
 import { INTERACTIVE_SELECTOR, isInteractive } from "./elements";
 import { countRoleName } from "./actions";
-import { fieldType } from "./scrub";
+import { fieldType, isEditableField } from "./scrub";
 import { accessibleName, roleFor, textOutsideFields } from "./snapshot";
 
 /** How long a pick waits for a click before it lets the page have its clicks back. */
@@ -187,7 +187,7 @@ export function pageAddress(href: string): string {
 export function describePicked(el: Element): PickedElement {
   const role = roleFor(el);
   const [name] = accessibleName(el, PICK_NAME_CHARS);
-  const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+  const isField = isEditableField(el);
   return {
     url: flat(pageAddress(location.href), 300),
     title: flat(document.title, PICK_NAME_CHARS),

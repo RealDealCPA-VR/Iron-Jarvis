@@ -527,7 +527,10 @@ def wsl_path_of(path: Any) -> str:
     """A Windows folder as ``mount -t drvfs`` takes it: ``C:\\…`` on a drive
     with a letter; "" for anything else (a share, a device path). PURE."""
     text = str(path or "")
-    if re.match(r"^[A-Za-z]:[\\/]", text) and "\x00" not in text and "\n" not in text:
+    if (
+        re.match(r"^[A-Za-z]:[\\/]", text)
+        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+    ):
         return text.replace("/", "\\")
     return ""
 
@@ -543,7 +546,7 @@ def misfit(*places: "tuple[str, Any]") -> str:
 
 def mounts_of(name: str) -> "tuple[str, str]":
     """A room's two mount points inside the small Linux. PURE."""
-    if not _SAFE_NAME.match(name):
+    if not isinstance(name, str) or name in (".", "..") or ".." in name or not _SAFE_NAME.match(name):
         raise R.RoomRefused("That is not a name of a sealed room.")
     work, git = f"{MOUNT_TOP}/{name}/work", f"{MOUNT_TOP}/{name}/git"
     for p in (work, git):

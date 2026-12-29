@@ -535,7 +535,8 @@ def resource_of(url: str) -> str:
     8707): its scheme and host in lower case, its path, no query, no part
     after ``#``, no trailing ``/``."""
     p = urlparse(str(url))
-    netloc = (p.hostname or "").lower()
+    host = (p.hostname or "").strip("[]").lower()
+    netloc = f"[{host}]" if ":" in host else host
     if p.port is not None:
         netloc = f"{netloc}:{p.port}"
     path = p.path.rstrip("/")

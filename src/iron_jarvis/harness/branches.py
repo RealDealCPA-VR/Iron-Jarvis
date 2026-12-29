@@ -307,6 +307,107 @@ def worktrees_dir_for(main: str) -> str:
     return str(p.parent / f"{p.name}{WORKTREES_SUFFIX}")
 
 
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+_MAX_LINK_HOPS = 16
+
+
+def _is_net_or_device_spelling(text: str) -> bool:
+    """True for UNC shares (``\\\\host\\share``, ``//host/share``,
+    ``\\\\?\\UNC\\...``, ``\\??\\UNC\\...``) or device paths; lets through
+    local drives behind extended prefixes (``\\\\?\\C:\\...``, ``\\\\.\\C:\\...``,
+    ``\\??\\C:\\...``). Checked purely on text BEFORE any filesystem call."""
+    from .sessions import _network_spelling
+
+    s = str(text or "").strip().replace("/", "\\")
+    if s.startswith("\\??\\"):
+        return re.match(r"^\\\?\?\\[A-Za-z]:(\\|$)", s) is None
+    return _network_spelling(s)
+
+
+def _strip_local_long_prefix(raw: str) -> str:
+    norm = str(raw or "").strip().replace("/", "\\")
+    m = re.match(r"^(?:\\\\[?.]\\|\\\?\?\\)([A-Za-z]:(?:\\|$).*)$", norm)
+    return m.group(1) if m else raw
+
+
+def _is_win_rooted(s: str) -> bool:
+    """True only for rooted Windows drive paths (``C:\\...`` or ``C:/...``),
+    never drive-relative paths like ``C:sub``."""
+    return len(s) >= 3 and s[0].isalpha() and s[1] == ":" and s[2] in ("\\", "/")
+
+
+def _has_win_drive_prefix(s: str) -> bool:
+    return len(s) >= 2 and s[0].isalpha() and s[1] == ":"
+
+
+def _is_network_folder(folder: str) -> bool:
+    """C19-A3: True when *folder* is a UNC/SMB/device path OR traverses any
+    symlink/Windows NTFS junction that resolves to one — checked top-down
+    before ``Path.is_dir()``, ``Path.resolve()``, or ``git`` can trigger an
+    outbound SMB/NTLM handshake."""
+    text = str(folder or "").strip()
+    if not text:
+        return False
+    # Check network spelling BEFORE Path.is_absolute() (PosixPath("\\...") is False on Linux).
+    if _is_net_or_device_spelling(text):
+        return True
+    cleaned_root = _strip_local_long_prefix(text)
+    if _is_win_rooted(cleaned_root) or (
+        not _has_win_drive_prefix(cleaned_root) and Path(cleaned_root).is_absolute()
+    ):
+        cur_path = Path(cleaned_root)
+    else:
+        cur_path = Path(os.path.abspath(cleaned_root))
+
+    is_junc = getattr(os.path, "isjunction", None)
+    hops = 0
+    while True:
+        parts = cur_path.parts
+        if not parts:
+            return False
+        walk = Path(parts[0])
+        rest = list(parts[1:])
+        restarted = False
+        for idx, part in enumerate(rest):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                walk = walk.parent
+                continue
+            walk = walk / part
+            if os.name != "nt" and str(walk) in _POSIX_OS_SYMLINK_DIRS:
+                continue
+            try:
+                linked = os.path.islink(walk) or (callable(is_junc) and bool(is_junc(walk)))
+            except OSError:
+                linked = False
+            if linked:
+                hops += 1
+                if hops > _MAX_LINK_HOPS:
+                    return True
+                try:
+                    target_raw = os.readlink(str(walk))
+                except OSError:
+                    return True
+                if _is_net_or_device_spelling(target_raw):
+                    return True
+                cleaned = _strip_local_long_prefix(target_raw)
+                if _is_win_rooted(cleaned) or (
+                    not _has_win_drive_prefix(cleaned) and Path(cleaned).is_absolute()
+                ):
+                    next_base = Path(cleaned)
+                elif _has_win_drive_prefix(cleaned):
+                    next_base = Path(os.path.abspath(cleaned))
+                else:
+                    next_base = walk.parent / cleaned
+                tail = rest[idx + 1 :]
+                cur_path = next_base.joinpath(*tail) if tail else next_base
+                restarted = True
+                break
+        if not restarted:
+            return False
+
+
 def inspect_folder(folder: str) -> dict[str, Any]:
     """What New session needs to know about ``folder`` (``GET
     /build/git/folder``): ``git`` (installed), ``repo`` (inside a
@@ -323,10 +424,14 @@ def inspect_folder(folder: str) -> dict[str, Any]:
             out["note"] = NO_GIT
             return out
         out["git"] = True
-        if not folder or not Path(folder).is_dir():
+        text = str(folder or "").strip()
+        if text and _is_network_folder(text):
+            out["note"] = NETWORK_FOLDER
+            return out
+        if not text or not Path(text).is_dir():
             out["note"] = NOT_A_REPO
             return out
-        top = _g(["rev-parse", "--show-toplevel"], folder, reads=True)
+        top = _g(["rev-parse", "--show-toplevel"], text, reads=True)
         if not top.ok or not top.out.strip():
             out["note"] = NOT_A_REPO
             return out

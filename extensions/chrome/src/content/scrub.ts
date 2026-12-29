@@ -100,7 +100,7 @@ export interface FieldFacts {
 
 /** Whether `el` is a form control. */
 export function isField(el: Element): boolean {
-  return FIELD_TAGS.has(el.tagName);
+  return FIELD_TAGS.has(el.tagName.toUpperCase());
 }
 
 /**
@@ -153,13 +153,14 @@ export function isEditableField(el: Element): boolean {
  * changes how a row is described, never whether its contents were collected.
  */
 export function fieldType(el: Element): string {
-  if (el.tagName === "TEXTAREA") {
+  const tag = el.tagName.toUpperCase();
+  if (tag === "TEXTAREA") {
     return "textarea";
   }
-  if (el.tagName === "SELECT") {
+  if (tag === "SELECT") {
     return "select";
   }
-  if (el.tagName !== "INPUT" && isEditableHost(el)) {
+  if (tag !== "INPUT" && isEditableHost(el)) {
     return EDITABLE_HOST_TYPE;
   }
   const raw = (el.getAttribute("type") ?? "").trim().toLowerCase();
@@ -219,7 +220,7 @@ export function fieldFacts(el: Element): FieldFacts | null {
  * header, and only for the three non-data input types.
  */
 export function buttonLabel(el: Element): string {
-  if (el.tagName !== "INPUT" || !LABEL_ATTRIBUTE_TYPES.has(fieldType(el))) {
+  if (el.tagName.toUpperCase() !== "INPUT" || !LABEL_ATTRIBUTE_TYPES.has(fieldType(el))) {
     return "";
   }
   return (el.getAttribute("value") ?? "").trim();

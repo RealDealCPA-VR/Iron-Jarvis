@@ -69,20 +69,38 @@ class ImportRefused(Exception):
     """A refusal in one plain sentence (the route answers 400 with it)."""
 
 
-def _default_http_get(url: str, accept: str = "") -> tuple[int, bytes]:
+def _default_http_get(
+    url: str, accept: str = "", *, max_bytes: int = MAX_TREE_BYTES
+) -> tuple[int, bytes]:
     """GET ``url`` (one of the two GitHub hosts). ``(status, body)``.
 
     Redirects are followed by hand, at most :data:`MAX_HOPS`, and only to one
-    of the two hosts. The body is read up to :data:`MAX_TREE_BYTES` + 1."""
+    of the two hosts (with no userinfo and no non-443 port). The body is read
+    up to ``max_bytes`` + 1."""
     import httpx
 
     headers = {"User-Agent": USER_AGENT}
     if accept:
         headers["Accept"] = accept
+    limit = max(1, int(max_bytes))
     current = url
     for _ in range(MAX_HOPS + 1):
-        host = (urlsplit(current).hostname or "").lower()
-        if urlsplit(current).scheme != "https" or host not in ALLOWED_HOSTS:
+        try:
+            parts = urlsplit(current)
+            port = parts.port
+        except ValueError:
+            raise ImportRefused(
+                "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
+            ) from None
+        host = (parts.hostname or "").lower()
+        if (
+            parts.scheme != "https"
+            or host not in ALLOWED_HOSTS
+            or parts.username is not None
+            or parts.password is not None
+            or "@" in parts.netloc
+            or port not in (None, 443)
+        ):
             raise ImportRefused("GitHub sent Iron Jarvis to another site, so nothing was read.")
         import inspect
 
@@ -103,17 +121,51 @@ def _default_http_get(url: str, accept: str = "") -> tuple[int, bytes]:
                 cm = cls(timeout=timeout_arg, **extra)
             except (TypeError, ValueError):
                 cm = cls(follow_redirects=False, timeout=timeout_arg)
-        with cm as client:
-            with client.stream("GET", current, headers=headers) as resp:
-                if resp.status_code in (301, 302, 307, 308) and resp.headers.get("location"):
-                    current = str(httpx.URL(current).join(resp.headers["location"]))
-                    continue
-                body = b""
-                for chunk in resp.iter_bytes():
-                    body += chunk
-                    if len(body) > MAX_TREE_BYTES:
-                        break
-                return resp.status_code, body
+        try:
+            with cm as client:
+                with client.stream("GET", current, headers=headers) as resp:
+                    if resp.status_code in (301, 302, 307, 308) and resp.headers.get("location"):
+                        raw_loc = str(resp.headers["location"])
+                        try:
+                            loc_parts = urlsplit(raw_loc)
+                            loc_port = loc_parts.port
+                        except ValueError:
+                            raise ImportRefused(
+                                "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
+                            ) from None
+                        if (
+                            loc_parts.username is not None
+                            or loc_parts.password is not None
+                            or "@" in loc_parts.netloc
+                            or (loc_port is not None and loc_port != 443)
+                        ):
+                            raise ImportRefused(
+                                "GitHub sent Iron Jarvis to another site, so nothing was read."
+                            )
+                        try:
+                            current = str(httpx.URL(current).join(raw_loc))
+                        except (ValueError, httpx.InvalidURL):
+                            raise ImportRefused(
+                                "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
+                            ) from None
+                        continue
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = (limit + 1) - len(buf)
+                        if remaining <= 0:
+                            break
+                        buf.extend(chunk[:remaining])
+                        if len(buf) > limit:
+                            break
+                    return resp.status_code, bytes(buf)
+        except ImportRefused:
+            raise
+        except (httpx.HTTPError, OSError):
+            raise ImportRefused(
+                "Could not reach GitHub right now. Check your connection and try again."
+            ) from None
     raise ImportRefused("GitHub redirected too many times, so nothing was read.")
 
 
@@ -215,7 +267,10 @@ def _safe_path(path: str) -> bool:
 
 def _raw(owner: str, repo: str, commit: str, path: str) -> str:
     url = f"https://{RAW_HOST}/{quote(owner)}/{quote(repo)}/{commit}/{quote(path)}"
-    status, body = HTTP_GET(url, "")
+    if HTTP_GET is _default_http_get:
+        status, body = HTTP_GET(url, "", max_bytes=MAX_SKILL_BYTES)
+    else:
+        status, body = HTTP_GET(url, "")
     if status != 200:
         raise ImportRefused(f"{path} could not be read from GitHub (it said {status}).")
     if len(body) > MAX_SKILL_BYTES:

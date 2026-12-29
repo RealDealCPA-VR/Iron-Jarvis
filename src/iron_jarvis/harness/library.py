@@ -749,6 +749,8 @@ def _harness_dir(folder: str) -> Path:
 def read_layer_file(folder: str, name: str) -> str | None:
     """The folder's harness file ``name`` as text ("" = it does not exist),
     or None when it cannot be read as UTF-8 text. BLOCKING."""
+    if _link_problem(folder, name):
+        return None
     path = _harness_dir(folder) / name
     try:
         if not path.exists():
@@ -768,20 +770,45 @@ def layer_with_edit_problem(home: Any, folder: str, name: str, after: str, known
     The current layer is copied to a scratch folder under the app's home, the
     edit applied there, and Phase 3's validator reads it. None = valid; else
     the validator's note. BLOCKING."""
+    from ..core import pathcase
     from .components import HARNESS_PARTS, read_project_layer
 
+    link_err = _link_problem(folder, name)
+    if link_err:
+        return link_err
     scratch = Path(home) / "tmp" / f"library-check-{new_id('lc')}"
     try:
         target = scratch.joinpath(*HARNESS_PARTS)
         src = _harness_dir(folder)
         if src.is_dir():
+            is_junc = getattr(os.path, "isjunction", None)
+            for walk_root, walk_dirs, walk_files in os.walk(src, followlinks=False):
+                wr = Path(walk_root)
+                for entry_name in (*walk_dirs, *walk_files):
+                    entry = wr / entry_name
+                    if callable(is_junc) and is_junc(entry):
+                        rel = entry.relative_to(src).as_posix()
+                        return LINK_SENTENCE.format(name=rel)
             shutil.copytree(src, target, symlinks=True)
         else:
             target.mkdir(parents=True, exist_ok=True)
+        # C19-A1: Never follow a symlink or NTFS junction in scratch before
+        # writing ``after``.
+        rel_parts = _safe_layer_rel_parts(name)
+        if rel_parts is None:
+            return LINK_SENTENCE.format(name=name)
+        cur = target
+        for seg in rel_parts:
+            cur = cur / seg
+            if _is_link(cur):
+                return LINK_SENTENCE.format(name=name)
+        dest = target.joinpath(*rel_parts)
         # v1.423.0: a role brief lives one folder down (``sub_agents/``),
         # which a layer that has no brief yet does not have.
-        (target / name).parent.mkdir(parents=True, exist_ok=True)
-        (target / name).write_bytes(after.encode("utf-8"))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link(dest) or not pathcase.within(dest.resolve(), target.resolve()):
+            return LINK_SENTENCE.format(name=name)
+        dest.write_bytes(after.encode("utf-8"))
         layer = read_project_layer(scratch, known_tools=known_tools, session_id=None)
         if layer.used:
             return None
@@ -1439,9 +1466,15 @@ async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Refl
         return out
     layer_at = evidence.layer_folder or evidence.folder
     layer_files = {}
+    blocked_files: set[str] = set()
     for name in EDIT_FILES:
+        if await asyncio.to_thread(_link_problem, layer_at, name):
+            blocked_files.add(name)
+            layer_files[name] = ""
+            continue
         layer_files[name] = await asyncio.to_thread(read_layer_file, layer_at, name) or ""
     _notes, shown_full = notes_shown(layer_files)
+    shown_full -= blocked_files
     if before_call is not None:
         # 17-c: the night budget, with what the request will really use (the
         # turn's own model, the session's account and Local only reading:
@@ -1509,7 +1542,9 @@ async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Refl
     if (kept_lesson and isinstance(edit, dict) and str(edit.get("file") or "") in EDIT_FILES
             and str(edit.get("file")) in shown_full):
         name = str(edit["file"])
-        before = await asyncio.to_thread(read_layer_file, layer_at, name)
+        before = None if await asyncio.to_thread(_link_problem, layer_at, name) else (
+            await asyncio.to_thread(read_layer_file, layer_at, name)
+        )
         after = str(edit.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
         old_lines = set((before or "").splitlines())
         added_text = "\n".join(ln for ln in after.splitlines() if ln not in old_lines)
@@ -1914,10 +1949,30 @@ def _is_link(path: Path) -> bool:
         return False
     if _stat.S_ISLNK(st.st_mode):
         return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc) and is_junc(path):
+        return True
     attrs = getattr(st, "st_file_attributes", 0) or 0
     if not attrs & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
         return False
     return bool((getattr(st, "st_reparse_tag", 0) or 0) & 0x20000000)
+
+
+def _safe_layer_rel_parts(name: str) -> "tuple[str, ...] | None":
+    """Return validated relative path segments for a harness file name, or
+    None when *name* is empty, absolute, drive-relative (``C:memory.md``),
+    traverses ``..``, or contains NUL / colon characters."""
+    raw = str(name or "")
+    if not raw or "\x00" in raw:
+        return None
+    norm = raw.replace("\\", "/")
+    p = Path(norm)
+    if p.is_absolute() or p.drive:
+        return None
+    parts = p.parts
+    if not parts or any(seg in ("", ".", "..") or ":" in seg for seg in parts):
+        return None
+    return parts
 
 
 def _link_problem(folder: str, name: str) -> str:
@@ -1933,20 +1988,26 @@ def _link_problem(folder: str, name: str) -> str:
     before anything below it is touched; nothing is resolved or read through
     a link (``lstat`` of a deeper part would follow it, and a junction to a
     network share is a sign-in sent to that host)."""
+    from ..tools.base import _network_spelling as _net_spelling
     from .components import _inside
 
+    if _net_spelling(str(folder or "")):
+        return LINK_SENTENCE.format(name=name)
+    rel_parts = _safe_layer_rel_parts(name)
+    if rel_parts is None:
+        return LINK_SENTENCE.format(name=name)
     try:
         root = Path(folder).resolve()
     except OSError:
         return LINK_SENTENCE.format(name=name)
     hdir = _harness_dir(folder)
-    path = hdir / name
-    # v1.423.0: a role brief's own folder (``sub_agents``) is checked too —
-    # a junction there would carry the write elsewhere just the same.
+    # v1.423.0 / C19-A1: walk every segment under ``folder`` shallowest first
+    # (``.ironjarvis``, ``harness``, any intermediate folders, and the file).
     parts = [hdir.parent, hdir]
-    if path.parent != hdir:
-        parts.append(path.parent)
-    parts.append(path)
+    cur = hdir
+    for seg in rel_parts:
+        cur = cur / seg
+        parts.append(cur)
     for part in parts:
         try:
             if _is_link(part) or (part.exists() and not _inside(part, root)):

@@ -100,17 +100,67 @@ def is_muted(home: Path | str, kit_id: str) -> bool:
     return kit_id in set(_read_prefs(home).get("muted") or [])
 
 
+def _is_link_or_junction_entry(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction (fail-closed on OSError)."""
+    from .script_tools import is_link_or_junction
+
+    if is_link_or_junction(path):
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(path):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _assert_no_links_in_tree(root: Path, *, label: str) -> None:
+    """C19-A8: Refuse any symbolic link or Windows NTFS directory junction at
+    or under *root* before ``shutil.copytree`` can dereference it."""
+    if _is_link_or_junction_entry(root):
+        raise KitLifecycleError(
+            "symlink_refused",
+            f"{label} cannot be a symbolic link or junction.",
+        )
+    if not root.is_dir():
+        return
+    for walk_root, walk_dirs, walk_files in os.walk(root, followlinks=False):
+        wr = Path(walk_root)
+        for entry_name in (*walk_dirs, *walk_files):
+            entry = wr / entry_name
+            if _is_link_or_junction_entry(entry):
+                rel = entry.relative_to(root).as_posix()
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    f"{label} contains a symbolic link or junction ('{rel}').",
+                )
+
+
 def _file_hashes(directory: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
-    if not directory.is_dir():
+    if not directory.is_dir() or _is_link_or_junction_entry(directory):
         return hashes
-    for p in sorted(directory.rglob("*")):
-        if p.is_file() and p.name != STATE_FILE:
-            rel = p.relative_to(directory).as_posix()
-            raw = p.read_bytes()
-            if rel == MANIFEST_FILE:
-                raw = raw.replace(b"\r\n", b"\n")
-            hashes[rel] = hashlib.sha256(raw).hexdigest()
+    entries: list[tuple[str, Path]] = []
+    for walk_root, walk_dirs, walk_files in os.walk(directory, followlinks=False):
+        wr = Path(walk_root)
+        walk_dirs[:] = sorted(
+            d for d in walk_dirs if not _is_link_or_junction_entry(wr / d)
+        )
+        for fname in sorted(walk_files):
+            if fname == STATE_FILE:
+                continue
+            fp = wr / fname
+            if _is_link_or_junction_entry(fp):
+                continue
+            if fp.is_file():
+                entries.append((fp.relative_to(directory).as_posix(), fp))
+    for rel, p in sorted(entries, key=lambda item: item[0]):
+        raw = p.read_bytes()
+        if rel == MANIFEST_FILE:
+            raw = raw.replace(b"\r\n", b"\n")
+        hashes[rel] = hashlib.sha256(raw).hexdigest()
     return hashes
 
 
@@ -774,6 +824,7 @@ def apply_update(
     prev_ver = str(cur_manifest.get("version") or "0.0.0")
 
     with _LOCK:
+        _assert_no_links_in_tree(kit_dir, label=f"Installed kit '{kit_id}'")
         snap_root = _versions_root(home) / kit_id
         snap_root.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -806,6 +857,12 @@ def apply_update(
                 side_effects=list(cur_state.get("side_effects") or []) or None,
             )
         except Exception:
+            if _is_link_or_junction_entry(kit_dir):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    f"Installed kit '{kit_id}' cannot be a symbolic link or junction.",
+                )
+            _assert_no_links_in_tree(snap_dir, label=f"Version snapshot '{snap_dir.name}'")
             if kit_dir.exists():
                 shutil.rmtree(kit_dir, ignore_errors=True)
             shutil.copytree(
@@ -852,7 +909,13 @@ def rollback_version(
     if snapshot_id:
         if "/" in snapshot_id or "\\" in snapshot_id or ".." in snapshot_id:
             raise KitLifecycleError("invalid_snapshot", "Invalid version snapshot identifier.")
-        chosen = (snap_root / snapshot_id).resolve()
+        chosen_raw = snap_root / snapshot_id
+        if _is_link_or_junction_entry(chosen_raw):
+            raise KitLifecycleError(
+                "symlink_refused",
+                f"Version snapshot '{snapshot_id}' cannot be a symbolic link or junction.",
+            )
+        chosen = chosen_raw.resolve()
         if not pathcase.within(chosen, snap_root) or not chosen.is_dir():
             raise KitLifecycleError("not_found", f"Version snapshot '{snapshot_id}' was not found.")
     else:
@@ -862,6 +925,14 @@ def rollback_version(
         chosen = candidates[0]
 
     with _LOCK:
+        # C19-A8: Refuse symlinks/junctions in the snapshot or target kit_dir
+        # BEFORE mutating kit_dir, skills, workflows, or custom tools.
+        _assert_no_links_in_tree(chosen, label=f"Version snapshot '{chosen.name}'")
+        if _is_link_or_junction_entry(kit_dir):
+            raise KitLifecycleError(
+                "symlink_refused",
+                f"Installed kit '{kit_id}' cannot be a symbolic link or junction.",
+            )
         cur_state: dict[str, Any] = {}
         cur_manifest: dict[str, Any] = {}
         if (kit_dir / STATE_FILE).is_file():

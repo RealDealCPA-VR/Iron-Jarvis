@@ -620,6 +620,7 @@ def add_from_target(
     side_effects: list[dict[str, Any]] = []
     custom_tool_effect_by_dir: dict[str, dict[str, Any]] = {}
     expected_custom_tool_names: list[str] = []
+    seen_skill_slugs: set[str] = set()
 
     try:
         for unit in manifest.get("units") or []:
@@ -805,8 +806,15 @@ def add_from_target(
 
                 from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
 
-                skill_name = uname if kind == "kit_manifest" else report["name"]
-                target_skill_dir = home / "skills" / _skill_slugify(skill_name)
+                skill_name = uname if (kind in ("kit_manifest", "project_plugin") and uname) else report["name"]
+                skill_slug = _skill_slugify(skill_name)
+                if skill_slug in seen_skill_slugs:
+                    raise KitLifecycleError(
+                        "skill_collision",
+                        f"This kit defines more than one skill with the same name '{skill_slug}'.",
+                    )
+                seen_skill_slugs.add(skill_slug)
+                target_skill_dir = home / "skills" / skill_slug
                 if is_link_or_junction(target_skill_dir) or has_link_or_junction_ancestor(
                     target_skill_dir, stop_at=home / "skills"
                 ):

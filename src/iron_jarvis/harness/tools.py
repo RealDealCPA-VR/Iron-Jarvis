@@ -930,6 +930,7 @@ class GlobTool(Tool):
                 SEARCH_DEADLINE_S,
                 GlobReport,
                 _rel,
+                _safe_glob_start,
                 glob_files as _real_glob_files,
             )
 
@@ -975,10 +976,8 @@ class GlobTool(Tool):
             start = base
             prefix = literal_prefix(norm)
             if prefix:
-                candidate = base / prefix
-                if not candidate.is_dir():
-                    return GlobReport()
-                if _skip_dir(candidate):
+                candidate = _safe_glob_start(base, ws_res, prefix, skip_dir=_skip_dir)
+                if candidate is None:
                     return GlobReport()
                 start = candidate
             report = GlobReport()
