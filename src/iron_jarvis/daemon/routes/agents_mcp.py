@@ -1435,7 +1435,7 @@ def register(
             ],
         )
         spec = loads_object(resp.text or "")
-        if not isinstance(spec, dict):
+        if not isinstance(spec, dict) or not isinstance(spec.get("command"), list):
             raise HTTPException(
                 status_code=422,
                 detail="the model did not return a valid tool spec — try rephrasing",
@@ -1445,11 +1445,12 @@ def register(
             timeout_s = int(spec.get("timeout_seconds") or 60)
         except (TypeError, ValueError):
             timeout_s = 60
+        raw_params = spec.get("parameters")
         create = CustomToolCreate(
             name=str(spec.get("name") or ""),
             description=str(spec.get("description") or body.description)[:300],
-            parameters=[p for p in (spec.get("parameters") or []) if isinstance(p, dict)],
-            command=[str(c) for c in (spec.get("command") or [])],
+            parameters=[p for p in raw_params if isinstance(p, dict)] if isinstance(raw_params, list) else [],
+            command=[str(c) for c in spec["command"]],
             timeout_seconds=timeout_s,
         )
         result = await asyncio.to_thread(create_custom_tool, create)

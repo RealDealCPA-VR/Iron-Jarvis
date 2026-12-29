@@ -325,8 +325,19 @@ def _is_net_or_device_spelling(text: str) -> bool:
 
 
 def _strip_local_long_prefix(raw: str) -> str:
-    m = re.match(r"^(?:\\\\[?.]\\|\\\?\?\\)([A-Za-z]:(?:\\|$).*)$", raw)
+    norm = str(raw or "").strip().replace("/", "\\")
+    m = re.match(r"^(?:\\\\[?.]\\|\\\?\?\\)([A-Za-z]:(?:\\|$).*)$", norm)
     return m.group(1) if m else raw
+
+
+def _is_win_rooted(s: str) -> bool:
+    """True only for rooted Windows drive paths (``C:\\...`` or ``C:/...``),
+    never drive-relative paths like ``C:sub``."""
+    return len(s) >= 3 and s[0].isalpha() and s[1] == ":" and s[2] in ("\\", "/")
+
+
+def _has_win_drive_prefix(s: str) -> bool:
+    return len(s) >= 2 and s[0].isalpha() and s[1] == ":"
 
 
 def _is_network_folder(folder: str) -> bool:
@@ -340,9 +351,10 @@ def _is_network_folder(folder: str) -> bool:
     # Check network spelling BEFORE Path.is_absolute() (PosixPath("\\...") is False on Linux).
     if _is_net_or_device_spelling(text):
         return True
-    is_win_abs = len(text) >= 2 and text[0].isalpha() and text[1] == ":"
     cleaned_root = _strip_local_long_prefix(text)
-    if is_win_abs or (len(cleaned_root) >= 2 and cleaned_root[0].isalpha() and cleaned_root[1] == ":") or Path(cleaned_root).is_absolute():
+    if _is_win_rooted(cleaned_root) or (
+        not _has_win_drive_prefix(cleaned_root) and Path(cleaned_root).is_absolute()
+    ):
         cur_path = Path(cleaned_root)
     else:
         cur_path = Path(os.path.abspath(cleaned_root))
@@ -380,9 +392,12 @@ def _is_network_folder(folder: str) -> bool:
                 if _is_net_or_device_spelling(target_raw):
                     return True
                 cleaned = _strip_local_long_prefix(target_raw)
-                tgt_win_abs = len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":"
-                if tgt_win_abs or Path(cleaned).is_absolute():
+                if _is_win_rooted(cleaned) or (
+                    not _has_win_drive_prefix(cleaned) and Path(cleaned).is_absolute()
+                ):
                     next_base = Path(cleaned)
+                elif _has_win_drive_prefix(cleaned):
+                    next_base = Path(os.path.abspath(cleaned))
                 else:
                     next_base = walk.parent / cleaned
                 tail = rest[idx + 1 :]

@@ -379,13 +379,14 @@ _URL_QUERY_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+"
 
 
 def _scrub_transport_error(exc: BaseException, token: str) -> str:
-    """Scrub bearer token, URL credentials/query params, and secret-shaped
+    """Scrub URL credentials/query params, bearer token, and secret-shaped
     tokens from transport exception details before surfacing (C19-A12)."""
     from ..detections.redact import mask as _redact_mask
 
-    text = _without_token(str(exc), token)
+    text = str(exc)
     text = _URL_USERINFO_RX.sub(r"\1***@", text)
     text = _URL_QUERY_RX.sub(r"\1?***", text)
+    text = _without_token(text, token)
     return _redact_mask(text)
 
 

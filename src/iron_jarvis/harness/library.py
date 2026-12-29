@@ -794,16 +794,15 @@ def layer_with_edit_problem(home: Any, folder: str, name: str, after: str, known
             target.mkdir(parents=True, exist_ok=True)
         # C19-A1: Never follow a symlink or NTFS junction in scratch before
         # writing ``after``.
-        raw_name = str(name or "").replace("\\", "/")
-        rel_parts = Path(raw_name).parts
-        if not rel_parts or Path(raw_name).is_absolute() or any(p in ("", ".", "..") for p in rel_parts):
+        rel_parts = _safe_layer_rel_parts(name)
+        if rel_parts is None:
             return LINK_SENTENCE.format(name=name)
         cur = target
         for seg in rel_parts:
             cur = cur / seg
             if _is_link(cur):
                 return LINK_SENTENCE.format(name=name)
-        dest = target / name
+        dest = target.joinpath(*rel_parts)
         # v1.423.0: a role brief lives one folder down (``sub_agents/``),
         # which a layer that has no brief yet does not have.
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1959,6 +1958,23 @@ def _is_link(path: Path) -> bool:
     return bool((getattr(st, "st_reparse_tag", 0) or 0) & 0x20000000)
 
 
+def _safe_layer_rel_parts(name: str) -> "tuple[str, ...] | None":
+    """Return validated relative path segments for a harness file name, or
+    None when *name* is empty, absolute, drive-relative (``C:memory.md``),
+    traverses ``..``, or contains NUL / colon characters."""
+    raw = str(name or "")
+    if not raw or "\x00" in raw:
+        return None
+    norm = raw.replace("\\", "/")
+    p = Path(norm)
+    if p.is_absolute() or p.drive:
+        return None
+    parts = p.parts
+    if not parts or any(seg in ("", ".", "..") or ":" in seg for seg in parts):
+        return None
+    return parts
+
+
 def _link_problem(folder: str, name: str) -> str:
     """Why writing ``<folder>/.ironjarvis/harness/<name>`` would land
     OUTSIDE the folder ("" = it would not): the harness folder must resolve
@@ -1972,20 +1988,19 @@ def _link_problem(folder: str, name: str) -> str:
     before anything below it is touched; nothing is resolved or read through
     a link (``lstat`` of a deeper part would follow it, and a junction to a
     network share is a sign-in sent to that host)."""
+    from ..tools.base import _network_spelling as _net_spelling
     from .components import _inside
-    from .sessions import _network_spelling
 
-    if _network_spelling(str(folder or "")):
+    if _net_spelling(str(folder or "")):
+        return LINK_SENTENCE.format(name=name)
+    rel_parts = _safe_layer_rel_parts(name)
+    if rel_parts is None:
         return LINK_SENTENCE.format(name=name)
     try:
         root = Path(folder).resolve()
     except OSError:
         return LINK_SENTENCE.format(name=name)
     hdir = _harness_dir(folder)
-    raw_name = str(name or "").replace("\\", "/")
-    rel_parts = Path(raw_name).parts
-    if not rel_parts or Path(raw_name).is_absolute() or any(p in ("", ".", "..") for p in rel_parts):
-        return LINK_SENTENCE.format(name=name)
     # v1.423.0 / C19-A1: walk every segment under ``folder`` shallowest first
     # (``.ironjarvis``, ``harness``, any intermediate folders, and the file).
     parts = [hdir.parent, hdir]

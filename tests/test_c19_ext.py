@@ -99,8 +99,16 @@ def test_c19_a1_library_blocks_symlink_and_junction_read_and_overwrite(tmp_path:
     assert outside_brief.read_text(encoding="utf-8") == "ORIGINAL_BRIEF_SECRET\n"
 
     # Verify _reflect() never feeds outside junction content into the reflection prompt
-    # and never proposes/validates an edit against the linked file.
+    # and never proposes/validates an edit against a real EDIT_FILES target ("memory.md").
     from iron_jarvis.core.db import init_db, make_engine
+
+    repo_ref = tmp_path / "repo_reflect"
+    (repo_ref / ".ironjarvis").mkdir(parents=True)
+    outside_harness = outside / "harness_target"
+    outside_harness.mkdir()
+    outside_mem = outside_harness / "memory.md"
+    outside_mem.write_text("ORIGINAL_MEMORY_SECRET\n", encoding="utf-8")
+    _make_dir_link(repo_ref / ".ironjarvis" / "harness", outside_harness)
 
     ref_engine = make_engine(tmp_path / "reflect.db")
     init_db(ref_engine)
@@ -116,7 +124,7 @@ def test_c19_a1_library_blocks_symlink_and_junction_read_and_overwrite(tmp_path:
                 text=json.dumps({
                     "lesson": 'Check `app.py` for "ok_token".',
                     "edit": {
-                        "file": "sub_agents/reviewer.md",
+                        "file": "memory.md",
                         "text": 'OVERWRITTEN_BY_REFLECT `app.py` "ok_token"\n',
                         "why": "overwrite attempt",
                     },
@@ -127,14 +135,14 @@ def test_c19_a1_library_blocks_symlink_and_junction_read_and_overwrite(tmp_path:
     ev = L.Evidence(
         thread_id="th-1",
         turn_id="t-1",
-        folder=str(repo),
+        folder=str(repo_ref),
         question="fix app.py",
         reply='checked "ok_token" in app.py',
         route={"provider": "real", "model": "m1", "reason": ""},
         transcript='fix app.py checked "ok_token" in app.py',
         paths={"app.py"},
         changed_files=["app.py"],
-        layer_folder=str(repo),
+        layer_folder=str(repo_ref),
         low_trust=False,
     )
     orig_stretch = L.stretch_evidence
@@ -155,9 +163,15 @@ def test_c19_a1_library_blocks_symlink_and_junction_read_and_overwrite(tmp_path:
         L.stretch_evidence = orig_stretch  # type: ignore[assignment]
         L._complete = orig_complete  # type: ignore[assignment]
         L.account_refusal = orig_acct  # type: ignore[assignment]
-    assert seen_prompts and "ORIGINAL_BRIEF_SECRET" not in seen_prompts[0]
+    assert seen_prompts and "ORIGINAL_MEMORY_SECRET" not in seen_prompts[0]
     assert all(m.kind != L.KIND_LAYER_EDIT for m in res_ref.minted)
-    assert outside_brief.read_text(encoding="utf-8") == "ORIGINAL_BRIEF_SECRET\n"
+    assert outside_mem.read_text(encoding="utf-8") == "ORIGINAL_MEMORY_SECRET\n"
+
+    # NT object-manager UNC prefix and drive-relative names must also be refused.
+    assert L._link_problem(r"\??\UNC\attacker.invalid\share", "memory.md") != ""
+    assert L._link_problem("/??/UNC/attacker.invalid/share", "memory.md") != ""
+    assert L._link_problem(str(repo), "C:memory.md") != ""
+    assert L.layer_with_edit_problem(home, str(repo), "C:memory.md", "bad\n") is not None
 
     # Also ensure layer_with_edit_problem refuses even when editing a sibling file
     # while a junction exists inside .ironjarvis/harness on Windows.
@@ -316,6 +330,20 @@ def test_c19_a3_inspect_folder_and_route_block_unc_and_network_links(
     assert probed_dirs == []
     assert git_calls == []
 
+    # Forward-slash NT local prefix (/??/C:/...) and drive-relative (C:sub) still walk junctions.
+    assert branches._strip_local_long_prefix("/??/C:/work/repo") == r"C:\work\repo"
+    if os.name == "nt":
+        nt_fwd = "/??/" + str(fake_link / "sub").replace("\\", "/")
+        assert branches._is_network_folder(nt_fwd) is True
+    orig_abspath = os.path.abspath
+    monkeypatch.setattr(
+        os.path,
+        "abspath",
+        lambda p: str(fake_link / "sub") if str(p) == "C:sub" else orig_abspath(p),
+    )
+    assert branches._is_network_folder("C:sub") is True
+    monkeypatch.setattr(os.path, "abspath", orig_abspath)
+
     # Route GET /build/git/folder blocks UNC BEFORE fs_read_ok and BEFORE git/is_dir.
     app = FastAPI()
     d = SimpleNamespace(platform=SimpleNamespace(engine=None))
@@ -457,13 +485,9 @@ def test_c19_a5_chrome_extension_scrub_and_picker_case_and_contenteditable() -> 
     assert "isEditableField" in picker_src
     assert "const isField = isEditableField(el);" in picker_src
 
-    # Runtime verification when Node + esbuild are available locally.
-    esbuild_candidates = [
-        root / "extensions/chrome/node_modules/esbuild/lib/main.js",
-        Path("C:/Users/VR/Projects/Iron-Jarvis/extensions/chrome/node_modules/esbuild/lib/main.js"),
-    ]
-    esbuild_js = next((p for p in esbuild_candidates if p.is_file()), None)
-    if esbuild_js is None:
+    # Runtime verification when repo-local esbuild is installed.
+    esbuild_js = root / "extensions/chrome/node_modules/esbuild/lib/main.js"
+    if not esbuild_js.is_file():
         return
     script = f"""
 import {{ build }} from {json.dumps(esbuild_js.as_uri())};
@@ -806,7 +830,12 @@ def test_c19_a10_agents_mcp_parses_braces_in_strings_and_offloads(tmp_path: Path
         "env": {},
         "reply": "Connects with a brace } safely.",
     })
-    replies = [tool_json, mcp_json]
+    replies = [
+        tool_json,
+        mcp_json,
+        json.dumps({"name": "bad_cmd_int", "command": 123}),
+        json.dumps({"name": "bad_cmd_str", "command": "echo"}),
+    ]
 
     async def _one_shot(provider: str, adapter: Any, *, system: str, messages: Any) -> tuple[Any, str, str]:
         loop_tids.append(threading.get_ident())
@@ -835,8 +864,14 @@ def test_c19_a10_agents_mcp_parses_braces_in_strings_and_offloads(tmp_path: Path
     assert r2.json()["suggestion"]["name"] == "brace-mcp"
     assert "console.log('}')" in r2.json()["suggestion"]["args"]
 
-    assert len(loop_tids) == 2
-    assert len(provider_tids) == 2
+    # Non-list command specs return clean 422 (never HTTP 500 TypeError or string char splitting).
+    r3 = client.post("/tools/custom/generate", json={"description": "bad int command"})
+    assert r3.status_code == 422
+    r4 = client.post("/tools/custom/generate", json={"description": "bad str command"})
+    assert r4.status_code == 422
+
+    assert len(loop_tids) == 4
+    assert len(provider_tids) == 4
     assert len(register_tids) == 1
     assert all(t != loop_tids[0] for t in provider_tids)
     assert register_tids[0] != loop_tids[0]
@@ -945,8 +980,14 @@ def test_c19_a12_remote_agent_offload_and_scrubbed_transport_errors(
     assert out_run["ok"] is False
     assert "pw123" not in out_run["detail"]
     assert tok not in out_run["detail"]
+    assert "hidden]" not in out_run["detail"]
+    assert "https://***@peer.invalid/v1?***" in out_run["detail"]
     assert "request failed:" in out_run["detail"]
     assert out_door["ok"] is False
+    # Bare token outside a URL query is still masked cleanly by _without_token.
+    bare_scrubbed = remote_mod._scrub_transport_error(RuntimeError(f"auth failed for {tok}"), tok)
+    assert tok not in bare_scrubbed
+    assert remote_mod.TOKEN_HIDDEN in bare_scrubbed
 
     # Route POST /agents/remote/{name}/run offloads reg.get(name) off the event loop.
     route_get_tids: list[int] = []
@@ -1149,7 +1190,16 @@ def test_c19_a14_github_import_errors_redirects_and_bounded_raw(
     with pytest.raises(GI.ImportRefused):
         GI._default_http_get("https://api.github.com/repos/o/r")
 
-    # 2. Redirect with userinfo or non-443 port is refused BEFORE fetching target.
+    # 1b. Malformed IPv6 URL & empty-userinfo direct URLs raise ImportRefused (never ValueError / 200).
+    for bad_direct in (
+        "https://[invalid/x",
+        "https://@api.github.com/repos/o/r",
+        "https://:@api.github.com/repos/o/r",
+    ):
+        with pytest.raises(GI.ImportRefused):
+            GI._default_http_get(bad_direct)
+
+    # 2. Redirect with userinfo (including empty userinfo) or non-443 port is refused BEFORE fetching target.
     seen_urls: list[str] = []
 
     class _RedirResp:
@@ -1167,6 +1217,8 @@ def test_c19_a14_github_import_errors_redirects_and_bounded_raw(
             yield b""
 
     for bad_loc in (
+        "https://@api.github.com/redirected",
+        "https://:@api.github.com/redirected",
         "https://" + "user" + ":" + "pass@" + "api.github.com/redirected",
         "https://api.github.com:8443/redirected",
         "https://" + "user" + ":" + "pass@" + "api.github.com:8443/redirected",

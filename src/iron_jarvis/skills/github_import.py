@@ -85,19 +85,20 @@ def _default_http_get(
     limit = max(1, int(max_bytes))
     current = url
     for _ in range(MAX_HOPS + 1):
-        parts = urlsplit(current)
-        host = (parts.hostname or "").lower()
         try:
+            parts = urlsplit(current)
             port = parts.port
         except ValueError:
             raise ImportRefused(
                 "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
             ) from None
+        host = (parts.hostname or "").lower()
         if (
             parts.scheme != "https"
             or host not in ALLOWED_HOSTS
-            or parts.username
-            or parts.password
+            or parts.username is not None
+            or parts.password is not None
+            or "@" in parts.netloc
             or port not in (None, 443)
         ):
             raise ImportRefused("GitHub sent Iron Jarvis to another site, so nothing was read.")
@@ -124,8 +125,25 @@ def _default_http_get(
             with cm as client:
                 with client.stream("GET", current, headers=headers) as resp:
                     if resp.status_code in (301, 302, 307, 308) and resp.headers.get("location"):
+                        raw_loc = str(resp.headers["location"])
                         try:
-                            current = str(httpx.URL(current).join(resp.headers["location"]))
+                            loc_parts = urlsplit(raw_loc)
+                            loc_port = loc_parts.port
+                        except ValueError:
+                            raise ImportRefused(
+                                "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
+                            ) from None
+                        if (
+                            loc_parts.username is not None
+                            or loc_parts.password is not None
+                            or "@" in loc_parts.netloc
+                            or (loc_port is not None and loc_port != 443)
+                        ):
+                            raise ImportRefused(
+                                "GitHub sent Iron Jarvis to another site, so nothing was read."
+                            )
+                        try:
+                            current = str(httpx.URL(current).join(raw_loc))
                         except (ValueError, httpx.InvalidURL):
                             raise ImportRefused(
                                 "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
