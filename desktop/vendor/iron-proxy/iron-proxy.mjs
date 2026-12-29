@@ -2196,8 +2196,8 @@ import { mkdir as mkdir2 } from "fs/promises";
 
 // ../core/src/adapters/cli/runner.ts
 import { spawn } from "child_process";
-import { statSync as statSyncC12 } from "fs";
-import { delimiter, isAbsolute as isAbsoluteC12, join as joinC12 } from "path";
+import { lstatSync as lstatSyncC21, readFileSync as readFileSyncC21, realpathSync as realpathSyncC21, statSync as statSyncC12 } from "fs";
+import { delimiter, dirname as dirnameC21, isAbsolute as isAbsoluteC12, join as joinC12, resolve as resolveC21 } from "path";
 function baseEnv(extra = {}) {
   const keep = [
     "PATH",
@@ -2571,7 +2571,21 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "GIT_PAGER",
   "GIT_EDITOR",
   "NPM_CONFIG_SCRIPT_SHELL",
-  "NPM_CONFIG_REGISTRY"
+  "NPM_CONFIG_REGISTRY",
+  "OPENSSL_CONF",
+  "OPENSSL_MODULES",
+  "OPENSSL_ENGINES",
+  "SSLKEYLOGFILE",
+  "BROWSER",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "UV_INDEX_URL",
+  "PIP_INDEX_URL",
+  "DOTNET_STARTUP_HOOKS",
+  "JAVA_TOOL_OPTIONS",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "CODEX_API_KEY",
+  "CODEX_BASE_URL"
 ]);
 function isDangerousCliEnvKey(key) {
   if (typeof key !== "string" || !VALID_CLI_ENV_KEY_RE_C19.test(key)) return true;
@@ -2585,7 +2599,13 @@ function isDangerousCliEnvKey(key) {
     up.startsWith("BASH_FUNC_") ||
     up.startsWith("NPM_CONFIG_") ||
     up.startsWith("IRONJARVIS_") ||
-    up.startsWith("CLAUDE_CODE_")
+    up.startsWith("CLAUDE_CODE_") ||
+    up.startsWith("OPENSSL_") ||
+    up.startsWith("UV_") ||
+    up.startsWith("PIP_") ||
+    up.startsWith("DOTNET_") ||
+    up.startsWith("JAVA_") ||
+    up.startsWith("CODEX_")
   ) return true;
   return false;
 }
@@ -2691,11 +2711,12 @@ function ipv4OctetsFromHostC18(host) {
   return null;
 }
 function isLoopbackHostC18(host) {
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  const v4 = ipv4OctetsFromHostC18(host);
+  const h = String(host || "").replace(/\.+$/, "");
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  const v4 = ipv4OctetsFromHostC18(h);
   if (v4) return v4[0] === 127;
-  if (isIPC18(host) === 6) {
-    const g = expandIpv6C18(host);
+  if (isIPC18(h) === 6) {
+    const g = expandIpv6C18(h);
     if (g && g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) {
       return true;
     }
@@ -2703,31 +2724,49 @@ function isLoopbackHostC18(host) {
   return false;
 }
 function isBlockedMetadataOrLinkLocalC18(host) {
+  const h = String(host || "").replace(/\.+$/, "");
   if (
-    host === "metadata.google.internal" ||
-    host === "metadata.goog" ||
-    host === "metadata" ||
-    host === "instance-data" ||
-    host.endsWith(".metadata.google.internal") ||
-    host.endsWith(".ipv6-literal.net") ||
-    host === "ipv6-literal.net"
+    h === "metadata.google.internal" ||
+    h === "metadata.goog" ||
+    h === "metadata" ||
+    h === "instance-data" ||
+    h.endsWith(".metadata.google.internal") ||
+    h.endsWith(".ipv6-literal.net") ||
+    h === "ipv6-literal.net"
   ) {
     return true;
   }
-  const v4 = ipv4OctetsFromHostC18(host);
+  const v4 = ipv4OctetsFromHostC18(h);
   if (v4) {
     if (v4[0] === 169 && v4[1] === 254) return true;
     if (v4[0] === 0) return true;
     if (v4[0] === 100 && v4[1] === 100 && v4[2] === 100 && v4[3] === 200) return true;
   }
-  if (isIPC18(host) === 6) {
-    const g = expandIpv6C18(host);
+  if (isIPC18(h) === 6) {
+    const g = expandIpv6C18(h);
     if (!g) return true;
     if ((g[0] & 65472) === 65152) return true;
     if (g[0] === 64768 && g[1] === 3778 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 596) {
       return true;
     }
     if (g.every((x) => x === 0)) return true;
+  }
+  return false;
+}
+function isPrivateNetworkHostC18(host) {
+  const h = String(host || "").replace(/\.+$/, "");
+  const v4 = ipv4OctetsFromHostC18(h);
+  if (v4) {
+    if (v4[0] === 10) return true;
+    if (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) return true;
+    if (v4[0] === 192 && v4[1] === 168) return true;
+    if (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127) return true;
+  }
+  if (isIPC18(h) === 6) {
+    const g = expandIpv6C18(h);
+    if (!g) return true;
+    if ((g[0] & 65024) === 64512) return true;
+    if ((g[0] & 65472) === 65216) return true;
   }
   return false;
 }
@@ -2751,7 +2790,11 @@ function validateApiKeyBaseUrlC18(rawUrl, provider) {
   if (u.username || u.password) {
     throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must not include credentials.");
   }
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0].replace(/\.$/, "");
+  const rawHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!rawHost || rawHost.includes("..") || rawHost.startsWith(".")) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must include a valid host.");
+  }
+  const host = rawHost.replace(/\.+$/, "");
   if (!host) {
     throw new IronProxyError("INVALID_REQUEST", "Profile `apiKey.baseUrl` must include a host.");
   }
@@ -2769,6 +2812,25 @@ function validateApiKeyBaseUrlC18(rawUrl, provider) {
     }
     if (loopback) {
       throw new IronProxyError("INVALID_REQUEST", `Profile \`apiKey.baseUrl\` for "${provider}" cannot target a loopback address.`);
+    }
+    const isPrivateNet = typeof isPrivateNetworkHostC18 === "function" ? isPrivateNetworkHostC18(host) : (() => {
+      const v4 = ipv4OctetsFromHostC18(host);
+      if (v4) {
+        if (
+          v4[0] === 10 ||
+          v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31 ||
+          v4[0] === 192 && v4[1] === 168 ||
+          v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127
+        ) return true;
+      }
+      if (isIPC18(host) === 6) {
+        const g = expandIpv6C18(host);
+        if (!g || (g[0] & 65024) === 64512 || (g[0] & 65472) === 65216) return true;
+      }
+      return false;
+    })();
+    if (isPrivateNet) {
+      throw new IronProxyError("INVALID_REQUEST", `Profile \`apiKey.baseUrl\` for "${provider}" cannot target a private network address.`);
     }
   }
   return trimmed;
@@ -6769,9 +6831,19 @@ function isSerialized(err) {
 // src/launch.ts
 var CMD_META = /([()\][%!^"`<>&|;, *?])/g;
 function escapeCmdCommand(command) {
+  if (typeof command !== "string" || /[\r\n\0]/.test(command)) {
+    const msg = "CLI command path must not contain CR, LF, or NUL characters.";
+    if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
+    throw new Error(msg);
+  }
   return command.replace(CMD_META, "^$1");
 }
 function escapeCmdArgument(arg, doubleEscape = true) {
+  if (typeof arg !== "string" || /[\r\n\0]/.test(arg)) {
+    const msg = "CLI arguments passed to Windows .cmd/.bat shims must not contain CR, LF, or NUL characters.";
+    if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
+    throw new Error(msg);
+  }
   let a = arg.replace(/(\\*)"/g, '$1$1\\"');
   a = a.replace(/(\\*)$/, "$1$1");
   a = `"${a}"`;
@@ -6780,15 +6852,118 @@ function escapeCmdArgument(arg, doubleEscape = true) {
   return a;
 }
 function buildLaunch(resolved, args, platform = process.platform, comspec = process.env.ComSpec || "cmd.exe") {
+  const failReq = (msg) => {
+    if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
+    throw new Error(msg);
+  };
+  if (typeof resolved !== "string" || !resolved || /[\r\n\0]/.test(resolved)) {
+    failReq("CLI command path must be a non-empty string without CR, LF, or NUL characters.");
+  }
+  const argList = Array.isArray(args) ? args : [];
+  for (const a of argList) {
+    if (typeof a !== "string" || a.includes("\0")) {
+      failReq("CLI arguments must be strings without NUL characters.");
+    }
+  }
   if (platform === "win32" && /\.(cmd|bat)$/i.test(resolved)) {
-    const line = [escapeCmdCommand(resolved), ...args.map((a) => escapeCmdArgument(a))].join(" ");
+    if (/[\r\n\0]/.test(resolved)) {
+      failReq("CLI command path must not contain CR, LF, or NUL characters.");
+    }
+    if (typeof comspec !== "string" || !comspec || /[\r\n\0]/.test(comspec)) {
+      failReq("ComSpec path must not contain CR, LF, or NUL characters.");
+    }
+    // C21-C1: resolve verified npm-style .cmd shims directly to node + .js so
+    // multiline prompts bypass cmd.exe completely (with UNC/symlink/containment checks).
+    const normRes = resolved.trim().replace(/\//g, "\\");
+    const isUncRes = normRes.startsWith("\\\\") || normRes.startsWith("\\??\\");
+    const _lstat = typeof lstatSyncC21 === "function" ? lstatSyncC21 : typeof fs !== "undefined" && fs.lstatSync;
+    const _readFile = typeof readFileSyncC21 === "function" ? readFileSyncC21 : typeof fs !== "undefined" && fs.readFileSync;
+    const _realpath = typeof realpathSyncC21 === "function" ? realpathSyncC21 : typeof fs !== "undefined" && fs.realpathSync;
+    const _dirname = typeof dirnameC21 === "function" ? dirnameC21 : typeof path !== "undefined" && path.dirname;
+    const _resolve = typeof resolveC21 === "function" ? resolveC21 : typeof path !== "undefined" && path.resolve;
+    if (!isUncRes && _lstat && _readFile && _realpath && _dirname && _resolve) {
+      try {
+        const shimStat = _lstat(resolved);
+        if (!shimStat.isSymbolicLink() && shimStat.isFile() && shimStat.size <= 32768) {
+          const text = _readFile(resolved, "utf8");
+          const m = /(?:"%_prog%"|"%(?:~)?dp0%\\?node(?:\.exe)?"|\bnode(?:\.exe)?)\s+"%(?:~)?dp0%\\?([^"\r\n]+\.(?:[cm]?js))"\s+%\*/i.exec(text);
+          if (m && m[1]) {
+            const rawRel = m[1];
+            const parts = rawRel.split(/[\\/]+/).filter(Boolean);
+            const safeRel = !rawRel.startsWith("\\") && !rawRel.startsWith("/") && !rawRel.includes(":") && !rawRel.includes("\0") && !rawRel.includes("%") && parts.length > 0 && !parts.includes("..") && !parts.includes(".");
+            if (safeRel) {
+              const shimDir = _dirname(resolved);
+              const shimDirStat = _lstat(shimDir);
+              if (!shimDirStat.isSymbolicLink() && shimDirStat.isDirectory()) {
+                const scriptPath = _resolve(shimDir, ...parts);
+                let linksOk = true;
+                let cur = scriptPath;
+                const cmp = (p) => p.includes("\\") ? p.toLowerCase() : p;
+                for (let depth = 0; depth < 32; depth++) {
+                  const st = _lstat(cur);
+                  if (st.isSymbolicLink()) {
+                    linksOk = false;
+                    break;
+                  }
+                  if (depth === 0 && !st.isFile()) {
+                    linksOk = false;
+                    break;
+                  }
+                  if (depth > 0 && !st.isDirectory()) {
+                    linksOk = false;
+                    break;
+                  }
+                  const parent = _dirname(cur);
+                  if (cmp(parent) === cmp(shimDir)) break;
+                  if (parent === cur || depth === 31) {
+                    linksOk = false;
+                    break;
+                  }
+                  cur = parent;
+                }
+                if (linksOk) {
+                  const realShimDir = _realpath(shimDir);
+                  const realScript = _realpath(scriptPath);
+                  const sep = realShimDir.includes("\\") ? "\\" : "/";
+                  const prefix = cmp(realShimDir).endsWith(sep) ? cmp(realShimDir) : `${cmp(realShimDir)}${sep}`;
+                  if (cmp(realScript).startsWith(prefix)) {
+                    let nodeExe = "";
+                    const localNode = _resolve(shimDir, "node.exe");
+                    try {
+                      const nst = _lstat(localNode);
+                      if (!nst.isSymbolicLink() && nst.isFile()) {
+                        const realLocalNode = _realpath(localNode);
+                        if (cmp(realLocalNode).startsWith(prefix)) nodeExe = realLocalNode;
+                      }
+                    } catch {
+                    }
+                    if (!nodeExe && typeof whichSyncC12 === "function") {
+                      const foundNode = whichSyncC12("node");
+                      if (foundNode && /\.exe$/i.test(foundNode)) nodeExe = foundNode;
+                    }
+                    if (!nodeExe && /[/\\]node(?:\.exe)?$/i.test(process.execPath)) {
+                      nodeExe = process.execPath;
+                    }
+                    if (nodeExe) {
+                      return { command: nodeExe, args: [realScript, ...argList] };
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+      }
+    }
+    const line = [escapeCmdCommand(resolved), ...argList.map((a) => escapeCmdArgument(a))].join(" ");
     return {
       command: comspec,
       args: ["/d", "/s", "/c", `"${line}"`],
       windowsVerbatimArguments: true
     };
   }
-  return { command: resolved, args };
+  return { command: resolved, args: argList };
 }
 function launchInteractive(spawn2, spec, env) {
   return new Promise((resolve2, reject) => {
@@ -7003,11 +7178,33 @@ ${HELP}`);
 }
 async function printTerminalLogin(iron, id, out) {
   const cmdInfo = await iron.loginCommand(id);
-  const envLine = Object.entries(cmdInfo.env).filter(([k]) => /^(CLAUDE_CONFIG_DIR|CODEX_HOME|GROK_HOME|GEMINI_CLI_HOME)$/.test(k)).map(([k, v]) => process.platform === "win32" ? `$env:${k}="${v}";` : `${k}="${v}"`).join(" ");
+  const isWin = process.platform === "win32";
+  const failReq = (msg) => {
+    if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
+    throw new Error(msg);
+  };
+  const psQ = (v) => typeof psQuote === "function" ? psQuote(v) : `'${v.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`;
+  const shQ = (v) => typeof shQuote === "function" ? shQuote(v) : `'${v.replace(/'/g, `'\\''`)}'`;
+  const envParts = [];
+  for (const [k, v] of Object.entries(cmdInfo.env || {})) {
+    if (!/^(CLAUDE_CONFIG_DIR|CODEX_HOME|GROK_HOME|GEMINI_CLI_HOME)$/.test(k)) continue;
+    if (typeof v !== "string" || /[\x00-\x1f\x7f]/.test(v)) {
+      failReq(`Environment variable "${k}" must not contain control characters.`);
+    }
+    envParts.push(isWin ? `$env:${k}=${psQ(v)};` : `${k}=${shQ(v)}`);
+  }
+  const envLine = envParts.join(" ");
+  if (typeof cmdInfo.binary !== "string" || !cmdInfo.binary || /[\x00-\x1f\x7f]/.test(cmdInfo.binary)) {
+    failReq("CLI binary path must not contain control characters.");
+  }
+  const qBin = quote(cmdInfo.binary);
+  const binPart = isWin && qBin.startsWith("'") ? `& ${qBin}` : qBin;
+  const argParts = (cmdInfo.args || []).map((a) => quote(a));
+  const cmdLine = [envLine, binPart, ...argParts].filter(Boolean).join(" ");
   out(
     `Run this in a terminal window:
 
-  ${envLine} ${quote(cmdInfo.binary)} ${cmdInfo.args.map(quote).join(" ")}
+  ${cmdLine}
 `
   );
   if (cmdInfo.requiresTerminal)
@@ -7028,8 +7225,17 @@ function need(v, what) {
   if (!v) throw new IronProxyError("INVALID_REQUEST", `Missing ${what}.`);
   return v;
 }
-function quote(s) {
-  return /[\s"']/.test(s) || s === "" ? JSON.stringify(s) : s;
+function quote(s, platform = process.platform) {
+  if (typeof s !== "string" || /[\x00-\x1f\x7f]/.test(s)) {
+    const msg = "Shell-quoted token must be a string without control characters.";
+    if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
+    throw new Error(msg);
+  }
+  if (/^[A-Za-z0-9_./:+-]+$/.test(s)) return s;
+  if (platform === "win32") {
+    return typeof psQuote === "function" ? psQuote(s) : `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`;
+  }
+  return typeof shQuote === "function" ? shQuote(s) : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 async function serve(iron, io, dataDir, v) {
   const port = v.port !== void 0 ? Number(v.port) : 8791;

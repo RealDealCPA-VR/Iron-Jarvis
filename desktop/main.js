@@ -4834,10 +4834,10 @@ function findCachedInstaller() {
     const base = process.env.LOCALAPPDATA;
     if (!base) return null;
     const normBase = String(base).trim().replace(/\//g, "\\");
-    if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\")) return null;
+    if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\") || normBase.includes("\0")) return null;
     const updaterDir = path.resolve(base, "iron-jarvis-desktop-updater");
     const pending = path.resolve(updaterDir, "pending");
-    const osExempt = process.platform !== "win32" ? new Set(["/var", "/tmp", "/etc"]) : null;
+    const osExempt = path.sep === "/" ? new Set(["/var", "/tmp", "/etc"]) : null;
     let cur = pending;
     for (let i = 0; i < 64; i += 1) {
       if (!osExempt || !osExempt.has(cur)) {
@@ -12008,8 +12008,56 @@ function cachedInstallerState() {
         ? process.env.XDG_CACHE_HOME || path.join(require("os").homedir(), ".cache")
         : process.env.LOCALAPPDATA;
     if (!base) return "unknown";
-    const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
-    const infoPath = path.join(pending, "update-info.json");
+    // C21-C4: lexically reject UNC/NT-device/NUL cache dirs BEFORE any fs call.
+    const normBase = String(base).trim().replace(/\//g, "\\");
+    if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\") || normBase.includes("\0")) {
+      return "corrupt";
+    }
+    const pendingResolved = path.resolve(base, "iron-jarvis-desktop-updater", "pending");
+    // C21-C4: walk every ancestor of pending rejecting symlinks/junctions/non-dirs.
+    if (typeof fs.lstatSync === "function") {
+      const osExempt = path.sep === "/" ? new Set(["/var", "/tmp", "/etc"]) : null;
+      let cur = pendingResolved;
+      for (let i = 0; i < 64; i += 1) {
+        if (!osExempt || !osExempt.has(cur)) {
+          let ancStat;
+          try {
+            ancStat = fs.lstatSync(cur);
+          } catch (err) {
+            if (err && err.code === "ENOENT") return "unknown";
+            return "corrupt";
+          }
+          if (
+            !ancStat ||
+            (typeof ancStat.isSymbolicLink === "function" && ancStat.isSymbolicLink()) ||
+            (typeof ancStat.isDirectory === "function" && !ancStat.isDirectory())
+          ) {
+            return "corrupt";
+          }
+        }
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        if (i === 63) return "corrupt";
+        cur = parent;
+      }
+    }
+    const infoPath = path.join(pendingResolved, "update-info.json");
+    if (typeof fs.lstatSync === "function") {
+      let infoStat;
+      try {
+        infoStat = fs.lstatSync(infoPath);
+      } catch (err) {
+        if (err && err.code === "ENOENT") return "unknown";
+        return "corrupt";
+      }
+      if (
+        !infoStat ||
+        (typeof infoStat.isSymbolicLink === "function" && infoStat.isSymbolicLink()) ||
+        (typeof infoStat.isFile === "function" && !infoStat.isFile())
+      ) {
+        return "corrupt";
+      }
+    }
     let raw;
     try {
       raw = fs.readFileSync(infoPath, "utf8");
@@ -12027,19 +12075,27 @@ function cachedInstallerState() {
     if (
       info.fileName.includes("/") ||
       info.fileName.includes("\\") ||
+      info.fileName.includes(":") ||
+      info.fileName.includes("\0") ||
       info.fileName === "." ||
       info.fileName === ".." ||
       path.basename(info.fileName) !== info.fileName
     ) {
       return "corrupt";
     }
-    const pendingResolved = path.resolve(pending);
-    const exe = path.resolve(pendingResolved, info.fileName);
+    let exe = path.resolve(pendingResolved, info.fileName);
     if (path.dirname(exe) !== pendingResolved) return "corrupt";
     if (!fs.existsSync(exe)) return "missing";
+    if (UPDATE_PLATFORM !== "linux" && !/\.exe$/i.test(info.fileName)) return "corrupt";
     if (typeof fs.lstatSync === "function") {
       const st = fs.lstatSync(exe);
-      if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) return "corrupt";
+      if (
+        !st ||
+        (typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) ||
+        (typeof st.isFile === "function" && !st.isFile())
+      ) {
+        return "corrupt";
+      }
     }
     const realFn = (fs.realpathSync && fs.realpathSync.native) || fs.realpathSync;
     if (typeof realFn === "function") {
@@ -12047,6 +12103,21 @@ function cachedInstallerState() {
       const realExe = realFn(exe);
       const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
       if (norm(path.dirname(realExe)) !== norm(realPending)) return "corrupt";
+      if (fs.existsSync(realExe)) {
+        exe = realExe;
+      } else {
+        if (typeof fs.lstatSync === "function") {
+          const st2 = fs.lstatSync(exe);
+          if (
+            !st2 ||
+            (typeof st2.isSymbolicLink === "function" && st2.isSymbolicLink()) ||
+            (typeof st2.isFile === "function" && !st2.isFile())
+          ) {
+            return "corrupt";
+          }
+        }
+        if (realFn(exe) !== realExe) return "corrupt";
+      }
     }
     // C11-C3: fail closed when sha512 is missing or blank (matching findCachedInstaller C2-28).
     if (typeof info.sha512 !== "string" || !info.sha512.trim()) return "corrupt";
@@ -12068,8 +12139,56 @@ async function cachedInstallerStateAsync() {
         ? process.env.XDG_CACHE_HOME || path.join(require("os").homedir(), ".cache")
         : process.env.LOCALAPPDATA;
     if (!base) return "unknown";
-    const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
-    const infoPath = path.join(pending, "update-info.json");
+    // C21-C4: lexically reject UNC/NT-device/NUL cache dirs BEFORE any fs call.
+    const normBase = String(base).trim().replace(/\//g, "\\");
+    if (normBase.startsWith("\\\\") || normBase.startsWith("\\??\\") || normBase.includes("\0")) {
+      return "corrupt";
+    }
+    const pendingResolved = path.resolve(base, "iron-jarvis-desktop-updater", "pending");
+    // C21-C4: walk every ancestor of pending rejecting symlinks/junctions/non-dirs.
+    if (fs.promises && typeof fs.promises.lstat === "function") {
+      const osExempt = path.sep === "/" ? new Set(["/var", "/tmp", "/etc"]) : null;
+      let cur = pendingResolved;
+      for (let i = 0; i < 64; i += 1) {
+        if (!osExempt || !osExempt.has(cur)) {
+          let ancStat;
+          try {
+            ancStat = await fs.promises.lstat(cur);
+          } catch (err) {
+            if (err && err.code === "ENOENT") return "unknown";
+            return "corrupt";
+          }
+          if (
+            !ancStat ||
+            (typeof ancStat.isSymbolicLink === "function" && ancStat.isSymbolicLink()) ||
+            (typeof ancStat.isDirectory === "function" && !ancStat.isDirectory())
+          ) {
+            return "corrupt";
+          }
+        }
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        if (i === 63) return "corrupt";
+        cur = parent;
+      }
+    }
+    const infoPath = path.join(pendingResolved, "update-info.json");
+    if (fs.promises && typeof fs.promises.lstat === "function") {
+      let infoStat;
+      try {
+        infoStat = await fs.promises.lstat(infoPath);
+      } catch (err) {
+        if (err && err.code === "ENOENT") return "unknown";
+        return "corrupt";
+      }
+      if (
+        !infoStat ||
+        (typeof infoStat.isSymbolicLink === "function" && infoStat.isSymbolicLink()) ||
+        (typeof infoStat.isFile === "function" && !infoStat.isFile())
+      ) {
+        return "corrupt";
+      }
+    }
     let raw;
     try {
       raw = await fs.promises.readFile(infoPath, "utf8");
@@ -12087,19 +12206,26 @@ async function cachedInstallerStateAsync() {
     if (
       info.fileName.includes("/") ||
       info.fileName.includes("\\") ||
+      info.fileName.includes(":") ||
+      info.fileName.includes("\0") ||
       info.fileName === "." ||
       info.fileName === ".." ||
       path.basename(info.fileName) !== info.fileName
     ) {
       return "corrupt";
     }
-    const pendingResolved = path.resolve(pending);
-    const exe = path.resolve(pendingResolved, info.fileName);
+    let exe = path.resolve(pendingResolved, info.fileName);
     if (path.dirname(exe) !== pendingResolved) return "corrupt";
     try {
-      if (typeof fs.promises.lstat === "function") {
+      if (fs.promises && typeof fs.promises.lstat === "function") {
         const st = await fs.promises.lstat(exe);
-        if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) return "corrupt";
+        if (
+          !st ||
+          (typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) ||
+          (typeof st.isFile === "function" && !st.isFile())
+        ) {
+          return "corrupt";
+        }
       } else {
         await fs.promises.access(exe, fs.constants.F_OK);
       }
@@ -12107,12 +12233,35 @@ async function cachedInstallerStateAsync() {
       if (err && err.code === "ENOENT") return "missing";
       return "corrupt";
     }
+    if (UPDATE_PLATFORM !== "linux" && !/\.exe$/i.test(info.fileName)) return "corrupt";
     const realFn = (fs.realpathSync && fs.realpathSync.native) || fs.realpathSync;
     if (typeof realFn === "function") {
       const realPending = realFn(pendingResolved);
       const realExe = realFn(exe);
       const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
       if (norm(path.dirname(realExe)) !== norm(realPending)) return "corrupt";
+      let realReadable = false;
+      try {
+        await fs.promises.access(realExe, fs.constants.F_OK);
+        realReadable = true;
+      } catch {
+        realReadable = false;
+      }
+      if (realReadable) {
+        exe = realExe;
+      } else {
+        if (fs.promises && typeof fs.promises.lstat === "function") {
+          const st2 = await fs.promises.lstat(exe);
+          if (
+            !st2 ||
+            (typeof st2.isSymbolicLink === "function" && st2.isSymbolicLink()) ||
+            (typeof st2.isFile === "function" && !st2.isFile())
+          ) {
+            return "corrupt";
+          }
+        }
+        if (realFn(exe) !== realExe) return "corrupt";
+      }
     }
     // C11-C3: fail closed when sha512 is missing or blank.
     if (typeof info.sha512 !== "string" || !info.sha512.trim()) return "corrupt";

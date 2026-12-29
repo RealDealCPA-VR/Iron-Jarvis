@@ -2124,11 +2124,17 @@ def _inside(path: Any, workspace: "Path | None") -> bool:
     event loop."""
     if workspace is None or not isinstance(path, str) or not path.strip():
         return False
+    raw = path.strip()
+    ws_text = str(workspace)
+    # C21-C11: lexically reject UNC/device/NUL paths BEFORE Path.resolve() so
+    # Windows never initiates an outbound SMB connection.
+    if "\x00" in raw or "\x00" in ws_text or _is_unc_or_device(raw) or _is_unc_or_device(ws_text):
+        return False
     try:
         from .fs_policy import is_protected_path
 
         root = Path(workspace).resolve()
-        p = Path(path.strip())
+        p = Path(raw)
         target = (p if p.is_absolute() else root / p).resolve()
         if target != root and root not in target.parents:
             return False
@@ -2169,9 +2175,14 @@ def _target_parts(path: Any, workspace: "Path | None") -> "list[str] | None":
     not inside. Blocking (resolve)."""
     if workspace is None or not isinstance(path, str) or not path.strip():
         return None
+    raw = path.strip()
+    ws_text = str(workspace)
+    # C21-C11: lexically reject UNC/device/NUL paths BEFORE Path.resolve().
+    if "\x00" in raw or "\x00" in ws_text or _is_unc_or_device(raw) or _is_unc_or_device(ws_text):
+        return None
     try:
         root = Path(workspace).resolve()
-        p = Path(path.strip())
+        p = Path(raw)
         target = (p if p.is_absolute() else root / p).resolve()
         if target != root and root not in target.parents:
             return None
@@ -2228,6 +2239,10 @@ def _written_parts(path: Any, workspace: "Path | None") -> "list[str]":
     absolute path whose written form does not start with the folder leaves
     the decision to its resolved parts."""
     text = str(path or "").strip()
+    if not text or "\x00" in text or _is_unc_or_device(text):
+        return []
+    if workspace is not None and ("\x00" in str(workspace) or _is_unc_or_device(str(workspace))):
+        return []
     if Path(text).is_absolute():
         low = text.replace("/", "\\").lower()
         rest = None
