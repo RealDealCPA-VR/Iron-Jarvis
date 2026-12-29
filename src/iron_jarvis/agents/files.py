@@ -185,18 +185,22 @@ def _turn_folder() -> str:
 
 
 def _turn_local_only() -> bool:
-    """True when the turn or run in flight is Local only (not on the owner's
-    screen). Never raises (fails closed to False only when outside egress
-    scope; inside a Local-only scope returns True)."""
+    """True when the turn or run in flight is Local only (or its egress
+    status cannot be read) and not on the owner's screen. Fails closed (C21-A7)."""
     try:
-        from ..providers import egress
         from ..workmap.clients import wall
 
         if wall.on_owner_screen():
             return False
-        return bool(egress.local_only_now())
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception:  # noqa: BLE001 — fail closed when screen state is unreadable
+        return True
+    try:
+        from ..providers import egress
+
+        scope = egress.current_scope()
+        return bool(scope.on or scope.unread)
+    except Exception:  # noqa: BLE001 — fail closed when egress is unreadable
+        return True
 
 
 def _marked(line: str, key: str, *, local_only: bool = False) -> str:
@@ -524,28 +528,48 @@ class AgentFiles:
 
     def folder(self, name: str) -> Path:
         """``<home>/agents/<slug>/`` — raises ``ValueError`` if the sanitized
-        slug would still resolve outside the agents root (belt and braces: the
-        sanitizer leaves no separators, this check is the proof)."""
+        slug would still resolve outside the agents root or uses a symlink or
+        Windows NTFS junction (C21-A7)."""
         if not str(name or "").strip():
             raise ValueError("an agent name is required for a folder")
         slug = agent_slug(name)
         if not slug or slug in (".", ".."):
             raise ValueError("agent name does not make a folder")
+        _reject_symlink_path(self.root)
         self.root.mkdir(parents=True, exist_ok=True)
+        _reject_symlink_path(self.root)
+        cand = self.root / slug
+        if _is_link_or_junction(cand):
+            raise ValueError(f"refusing symbolic link or junction agent folder: {name!r}")
         root = _canonical(self.root)
-        target = _canonical(self.root / slug)
+        target = _canonical(cand)
         if target == root or not _within(target, root):
             raise ValueError(f"refusing a path outside the agents folder: {name!r}")
-        return self.root / slug
+        return cand
 
     def _instructions_path(self, name: str) -> Path:
-        return self.folder(name) / INSTRUCTIONS_FILE
+        cand = self.folder(name) / INSTRUCTIONS_FILE
+        if _is_link_or_junction(cand):
+            raise ValueError(f"refusing symbolic link or junction {INSTRUCTIONS_FILE}")
+        if not _within(_canonical(cand), _canonical(self.root)):
+            raise ValueError(f"refusing {INSTRUCTIONS_FILE} outside the agents folder")
+        return cand
 
     def _notes_path(self, name: str) -> Path:
-        return self.folder(name) / NOTES_FILE
+        cand = self.folder(name) / NOTES_FILE
+        if _is_link_or_junction(cand):
+            raise ValueError(f"refusing symbolic link or junction {NOTES_FILE}")
+        if not _within(_canonical(cand), _canonical(self.root)):
+            raise ValueError(f"refusing {NOTES_FILE} outside the agents folder")
+        return cand
 
     def _revisions_dir(self, name: str) -> Path:
-        return self.folder(name) / REVISIONS_DIRNAME
+        rdir = self.folder(name) / REVISIONS_DIRNAME
+        if _is_link_or_junction(rdir):
+            raise ValueError(f"refusing symbolic link or junction {REVISIONS_DIRNAME} folder")
+        if not _within(_canonical(rdir), _canonical(self.root)):
+            raise ValueError(f"refusing {REVISIONS_DIRNAME} outside the agents folder")
+        return rdir
 
     def _revision_path(self, name: str, revision_id: str) -> Path:
         rid = str(revision_id or "").strip()
@@ -553,7 +577,12 @@ class AgentFiles:
             raise ValueError("bad revision id")
         base = self._revisions_dir(name)
         target = base / (rid if rid.endswith(".md") else f"{rid}.md")
-        if not _within(_canonical(target), _canonical(base)):
+        if _is_link_or_junction(target):
+            raise ValueError("bad revision id")
+        root_c = _canonical(self.root)
+        base_c = _canonical(base)
+        target_c = _canonical(target)
+        if not _within(base_c, root_c) or not _within(target_c, base_c) or not _within(target_c, root_c):
             raise ValueError("bad revision id")
         return target
 
@@ -624,7 +653,7 @@ class AgentFiles:
         except OSError:
             return out
         for p in entries:
-            if p.suffix != ".md" or not p.is_file():
+            if p.suffix != ".md" or _is_link_or_junction(p) or not p.is_file():
                 continue
             try:
                 raw = p.read_text(encoding="utf-8")
@@ -893,20 +922,24 @@ class AgentFiles:
     def remove(self, name: str) -> Path | None:
         """MOVE the folder to ``<home>/trash/agents-<slug>-<stamp>/`` and
         return that path; ``None`` when there was no folder. Nothing is
-        deleted."""
+        deleted. Refuses symlinks and Windows NTFS junctions (C21-A7)."""
         try:
             src = self.folder(name)
         except ValueError:
             return None
-        if not src.is_dir():
+        if _is_link_or_junction(src) or not src.is_dir():
             return None
         trash = self.home / TRASH_DIRNAME
+        _reject_symlink_path(trash)
         trash.mkdir(parents=True, exist_ok=True)
+        _reject_symlink_path(trash)
         base = trash / f"agents-{src.name}-{_stamp()}"
         dest = base
         n = 2
-        while dest.exists():
+        while dest.exists() or _is_link_or_junction(dest):
             dest = base.with_name(f"{base.name}-{n}")
             n += 1
+        if not _within(_canonical(dest), _canonical(trash)):
+            raise ValueError("refusing trash destination outside trash folder")
         shutil.move(str(src), str(dest))
         return dest

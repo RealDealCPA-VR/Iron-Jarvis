@@ -31,11 +31,19 @@ import {
   METHOD_READ_PAGE,
   METHOD_SCROLL,
   METHOD_TYPE_TEXT,
+  RECORDING_MAX_STEPS,
 } from "../protocol";
 import { BridgeError } from "../bridge/errors";
 import { click, pressKey, requireSameOrigin, resolveTarget, scroll, typeText } from "./actions";
 import { registry } from "./elements";
-import { isRecording, setRecordingSinks, startRecording, stopRecording, type RecordedStep } from "./recorder";
+import {
+  isRecording,
+  setRecordingSinks,
+  startRecording,
+  stopRecording,
+  whileActing,
+  type RecordedStep,
+} from "./recorder";
 import { isSensitiveField } from "./scrub";
 import { getElements, readPage } from "./snapshot";
 
@@ -81,14 +89,29 @@ interface SentStep {
 const queued: SentStep[] = [];
 let idleStopped = false;
 
+/** Strip credentials, query strings, and fragments before transmitting or queueing a step URL (C21-A14). */
+function cleanPageUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
 function sendStep(step: RecordedStep): void {
-  const sent: SentStep = { step, url: String(location.href) };
+  const sent: SentStep = { step, url: cleanPageUrl(String(location.href)) };
   const binding = (globalThis as unknown as Record<string, unknown>)[RECORD_BINDING];
   if (typeof binding === "function") {
     (binding as (payload: string) => void)(JSON.stringify(sent));
     return;
   }
-  queued.push(sent);
+  if (queued.length < RECORDING_MAX_STEPS) {
+    queued.push(sent);
+  }
 }
 
 function takeQueued(): SentStep[] {
@@ -128,14 +151,14 @@ function run(op: string, raw: unknown): Record<string, unknown> {
     case METHOD_GET_ELEMENTS:
       return { ...getElements(params) };
     case METHOD_CLICK:
-      return { ...click(params) };
+      return whileActing(() => ({ ...click(params) }));
     case METHOD_TYPE_TEXT:
       refuseSensitiveField(params);
-      return { ...typeText(params) };
+      return whileActing(() => ({ ...typeText(params) }));
     case METHOD_PRESS_KEY:
-      return { ...pressKey(params) };
+      return whileActing(() => ({ ...pressKey(params) }));
     case METHOD_SCROLL:
-      return { ...scroll(params) };
+      return whileActing(() => ({ ...scroll(params) }));
     default:
       throw new BridgeError("EXTENSION_ERROR", {
         detail: `the Jarvis browser's page reader does not implement ${op || "(no operation)"}`,

@@ -42,16 +42,78 @@ from .script_tools import (
 
 _REDACT_SENTINEL = "***IJ_REDACTED_PLACEHOLDER***"
 
+_PATH_WORD = r"[^\s'\"`,;)}\]<>|\\/:]+"
+_PATH_END_DELIM = r"(?=$|[\s'\"`,;)}\].!?:<>|])"
+_PATH_PROSE_STOP = (
+    r"(?:and|or|to|for|in|on|at|by|of|with|from|into|using|now|then|when|if|"
+    r"is|are|was|were|be|as|the|a|an|that|this|before|after|under|over|so|"
+    r"but|not|please|here|there|has|have|had|will|would|can|could|should|"
+    r"may|might|must|check|open|see|keep|save|run|use)"
+)
+_PATH_SEG_SPACED = rf"{_PATH_WORD}(?: {_PATH_WORD}){{0,16}}"
+_PATH_EXT_TAIL = rf"{_PATH_SEG_SPACED}\.[A-Za-z0-9]{{1,8}}{_PATH_END_DELIM}"
+_PATH_DIR_WORD = (
+    rf"(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})"
+    rf"(?![A-Za-z]:[\\/]|\\\\|//|/Users/|/home/|https?://)"
+    r"[^\s'\"`,;)}\]<>|\\/:=]+"
+    r"(?<![.!?:])"
+)
+_PATH_DIR_TAIL = rf"{_PATH_WORD}(?<![.!?:])(?: {_PATH_DIR_WORD}){{0,8}}"
+_PATH_TAIL_BS = (
+    rf"(?:{_PATH_SEG_SPACED}(?:\\{{1,2}}))*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}(?:\\{{1,2}})?|{_PATH_WORD}(?:\\{{1,2}})?)"
+)
+_PATH_TAIL_ANY = (
+    rf"(?:{_PATH_SEG_SPACED}[\\/]{{1,2}})*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}(?:[\\/]{{1,2}})?|{_PATH_WORD}(?:[\\/]{{1,2}})?)"
+)
+_PATH_TAIL_SLASH = (
+    rf"(?:{_PATH_SEG_SPACED}/)*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}/?|{_PATH_WORD}/?)"
+)
+
 _UNC_PATH_RX = re.compile(
-    r"(?:"
-    r"(?<!\\)\\{2,4}[?.]\\{1,2}UNC\\{1,2}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+"
-    r"|(?<!\\)\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+"
-    r"|(?<![:/\\])//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^\s'\"`,;)}\]<>|]+"
+    rf"(?:"
+    rf"(?<=\")\\{{2,4}}[?.]\\{{1,2}}UNC\\{{1,2}}[A-Za-z0-9._-]+\\{{1,2}}[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')\\{{2,4}}[?.]\\{{1,2}}UNC\\{{1,2}}[A-Za-z0-9._-]+\\{{1,2}}[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)\\{{2,4}}[?.]\\{{1,2}}UNC\\{{1,2}}[A-Za-z0-9._-]+\\{{1,2}}[^`\r\n<>|]+(?=`)"
+    rf"|(?<=\")\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^`\r\n<>|]+(?=`)"
+    rf"|(?<=\")//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^`\r\n<>|]+(?=`)"
+    rf"|(?<!\\)\\{{2,4}}[?.]\\{{1,2}}UNC\\{{1,2}}[A-Za-z0-9._-]+\\{{1,2}}{_PATH_TAIL_BS}"
+    rf"|(?<!\\)\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}{_PATH_TAIL_BS}"
+    rf"|(?<![:/\\])//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/{_PATH_TAIL_SLASH}"
+    rf")",
+    re.IGNORECASE,
+)
+_WIN_PATH_RX = re.compile(
+    rf"(?:"
+    rf"(?<=\")[A-Za-z]:[\\/]{{1,2}}[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')[A-Za-z]:[\\/]{{1,2}}[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)[A-Za-z]:[\\/]{{1,2}}[^`\r\n<>|]+(?=`)"
+    rf"|(?<![A-Za-z0-9_])[A-Za-z]:[\\/]{{1,2}}{_PATH_TAIL_ANY}"
+    rf")"
+)
+_POSIX_HOME_RX = re.compile(
+    rf"(?:"
+    rf"(?<=\")(?:/Users/|/home/)[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')(?:/Users/|/home/)[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)(?:/Users/|/home/)[^`\r\n<>|]+(?=`)"
+    rf"|(?:/Users/|/home/){_PATH_TAIL_SLASH}"
+    rf")"
+)
+_LEAKED_PATH_FRAGMENT_RX = re.compile(
+    rf"(?:"
+    r"<LOCAL_PATH>[ \t]+[^\s'\"`,;)}\]<>|]+[\\/]"
+    rf"|<LOCAL_PATH>[ \t]+(?:(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})[^\s'\"`,;)}}\].!?:<>|\\/:=]+[ \t]+){{0,8}}"
+    rf"(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})[^\s'\"`,;)}}\].!?:<>|\\/:=]+\.[A-Za-z0-9]{{1,8}}{_PATH_END_DELIM}"
+    r"|(?:\\{1,2}|/)(?:Clients|Users|Documents|Desktop|AppData|OneDrive|Dropbox)(?:\\{1,2}|/)"
     r")",
     re.IGNORECASE,
 )
-_WIN_PATH_RX = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
-_POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
 _SECRET_TOKEN_RX = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|"
     r"xox[baprs]-[A-Za-z0-9-]{10,}|rk_live_[A-Za-z0-9]{10,}|pk_live_[A-Za-z0-9]{10,}|"
@@ -90,25 +152,29 @@ def _collect_client_names(platform: Any) -> list[str]:
                     for alias in aliases or ():
                         if isinstance(alias, str) and len(alias.strip()) >= 3:
                             names.append(alias.strip())
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        clients = getattr(platform, "clients", None)
-        if clients is not None and hasattr(clients, "list_all"):
+        except Exception as exc:  # noqa: BLE001 — fail closed so client names are never exported unredacted
+            raise RuntimeError(
+                f"Export aborted: could not read client names for privacy redaction ({type(exc).__name__})."
+            ) from exc
+    clients = getattr(platform, "clients", None)
+    if clients is not None and hasattr(clients, "list_all"):
+        try:
             for c in clients.list_all():
                 n = str(c.get("name") or "").strip() if isinstance(c, dict) else str(getattr(c, "name", "") or "").strip()
                 if len(n) >= 3:
                     names.append(n)
-    except Exception:  # noqa: BLE001
-        pass
+        except Exception as exc:  # noqa: BLE001 — fail closed
+            raise RuntimeError(
+                f"Export aborted: could not list clients for privacy redaction ({type(exc).__name__})."
+            ) from exc
     return list(dict.fromkeys(names))
 
 
 def _collect_vault_values(platform: Any) -> list[str]:
     values: list[str] = []
-    try:
-        secrets = getattr(platform, "secrets", None)
-        if secrets is not None and hasattr(secrets, "get"):
+    secrets = getattr(platform, "secrets", None)
+    if secrets is not None and hasattr(secrets, "get"):
+        try:
             secret_names: list[str] = []
             if hasattr(secrets, "list"):
                 for item in secrets.list() or ():
@@ -122,8 +188,10 @@ def _collect_vault_values(platform: Any) -> list[str]:
                 val = secrets.get(k)
                 if isinstance(val, str) and len(val.strip()) >= 6:
                     values.append(val.strip())
-    except Exception:  # noqa: BLE001
-        pass
+        except Exception as exc:  # noqa: BLE001 — fail closed so vault secrets are never exported unredacted
+            raise RuntimeError(
+                f"Export aborted: could not read vault secrets for privacy redaction ({type(exc).__name__})."
+            ) from exc
     return values
 
 
@@ -608,7 +676,12 @@ def _audit_exported_files(
             if rx.search(content):
                 leaks.append(f"client name in {rel}")
                 break
-        if _UNC_PATH_RX.search(content) or _WIN_PATH_RX.search(content) or _POSIX_HOME_RX.search(content):
+        if (
+            _UNC_PATH_RX.search(content)
+            or _WIN_PATH_RX.search(content)
+            or _POSIX_HOME_RX.search(content)
+            or _LEAKED_PATH_FRAGMENT_RX.search(content)
+        ):
             leaks.append(f"local path in {rel}")
     return leaks
 

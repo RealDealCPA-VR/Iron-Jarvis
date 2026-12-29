@@ -431,6 +431,97 @@ def _httpx_async_client_patched() -> bool:
     return init_mod not in ("httpx._client", "httpx")
 
 
+def _resolve_reply_target(
+    url: object,
+    *,
+    require_reply_path: bool = True,
+    resolve_dns: bool = False,
+    fail_on_gaierror: bool = False,
+) -> tuple[str, list[str]]:
+    """Validate *url* for a task-door reply and return ``(problem, resolved_ips)``
+    so callers can pin the outbound connection to the validated IP(s) without
+    re-querying DNS (C11-B4 + C21-A13)."""
+    import ipaddress
+    import socket
+
+    raw = str(url or "").strip()
+    if not raw:
+        return "the reply address is empty", []
+    try:
+        parsed = urlparse(raw)
+    except Exception:  # noqa: BLE001
+        return "the reply address could not be read", []
+    if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.netloc:
+        return "the reply address must be an http or https address", []
+    if parsed.username or parsed.password:
+        return "the reply address cannot hold a username or password", []
+    if parsed.query or parsed.fragment or parsed.params:
+        return "the reply address cannot carry a query string or fragment", []
+    path = parsed.path or ""
+    low_path = path.lower()
+    if "\\" in path or "%2f" in low_path or "%5c" in low_path or "%2e" in low_path:
+        return "the reply address path is not allowed", []
+    if any(seg in ("..", ".") for seg in path.split("/") if seg):
+        return "the reply address path is not allowed", []
+    if require_reply_path and not _REPLY_PATH.match(path):
+        return "the reply address must point to another Iron Jarvis inbound door", []
+    try:
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return "the reply address has an invalid host or port", []
+    if not host:
+        return "the reply address has no host", []
+    if host in _FORBIDDEN_REPLY_HOSTS or host.endswith(".localhost"):
+        return "the reply address cannot point to this computer or a local metadata host", []
+
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip_obj = _parse_numeric_ipv4(host)
+    if ip_obj is not None:
+        if _is_forbidden_reply_ip(ip_obj):
+            return "the reply address points to a loopback, link-local, or reserved address", []
+        return "", [str(ip_obj)]
+
+    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    dns_custom_stub = (
+        dns_mod not in ("socket", "_socket")
+        and not dns_mod.endswith(".no_network")
+        and dns_mod != "no_network"
+    )
+    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
+    resolved_ips: list[str] = []
+    seen: set[str] = set()
+    if dns_custom_stub or (resolve_dns and not dns_no_net_guard):
+        try:
+            infos = socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            if fail_on_gaierror:
+                return "the reply address host could not be resolved", []
+            return "", []
+        except ValueError:
+            return "the reply address has an invalid host or port", []
+        if not infos:
+            if fail_on_gaierror:
+                return "the reply address host could not be resolved", []
+            return "", []
+        for info in infos:
+            raw_ip = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+            except ValueError:
+                return "the reply address resolved to an invalid address", []
+            if _is_forbidden_reply_ip(resolved_ip):
+                return "the reply address resolves to a loopback, link-local, or reserved address", []
+            ip_str = str(resolved_ip)
+            if ip_str not in seen:
+                seen.add(ip_str)
+                resolved_ips.append(ip_str)
+    return "", resolved_ips
+
+
 def _reply_target_problem(
     url: object,
     *,
@@ -443,79 +534,13 @@ def _reply_target_problem(
     Blocks loopback/self-injection, link-local/cloud-metadata, unspecified,
     multicast/reserved addresses, query strings, fragments, path parameters,
     userinfo, traversal segments, and DNS rebinding to forbidden ranges."""
-    import ipaddress
-    import socket
-
-    raw = str(url or "").strip()
-    if not raw:
-        return "the reply address is empty"
-    try:
-        parsed = urlparse(raw)
-    except Exception:  # noqa: BLE001
-        return "the reply address could not be read"
-    if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.netloc:
-        return "the reply address must be an http or https address"
-    if parsed.username or parsed.password:
-        return "the reply address cannot hold a username or password"
-    if parsed.query or parsed.fragment or parsed.params:
-        return "the reply address cannot carry a query string or fragment"
-    path = parsed.path or ""
-    low_path = path.lower()
-    if "\\" in path or "%2f" in low_path or "%5c" in low_path or "%2e" in low_path:
-        return "the reply address path is not allowed"
-    if any(seg in ("..", ".") for seg in path.split("/") if seg):
-        return "the reply address path is not allowed"
-    if require_reply_path and not _REPLY_PATH.match(path):
-        return "the reply address must point to another Iron Jarvis inbound door"
-    try:
-        host = (parsed.hostname or "").strip().lower().rstrip(".")
-        port = parsed.port
-    except ValueError:
-        return "the reply address has an invalid host or port"
-    if not host:
-        return "the reply address has no host"
-    if host in _FORBIDDEN_REPLY_HOSTS or host.endswith(".localhost"):
-        return "the reply address cannot point to this computer or a local metadata host"
-
-    ip_obj = None
-    try:
-        ip_obj = ipaddress.ip_address(host.split("%", 1)[0])
-    except ValueError:
-        ip_obj = _parse_numeric_ipv4(host)
-    if ip_obj is not None:
-        if _is_forbidden_reply_ip(ip_obj):
-            return "the reply address points to a loopback, link-local, or reserved address"
-        return ""
-
-    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    dns_custom_stub = (
-        dns_mod not in ("socket", "_socket")
-        and not dns_mod.endswith(".no_network")
-        and dns_mod != "no_network"
+    problem, _ips = _resolve_reply_target(
+        url,
+        require_reply_path=require_reply_path,
+        resolve_dns=resolve_dns,
+        fail_on_gaierror=fail_on_gaierror,
     )
-    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
-    if dns_custom_stub or (resolve_dns and not dns_no_net_guard):
-        try:
-            infos = socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)
-        except socket.gaierror:
-            if fail_on_gaierror:
-                return "the reply address host could not be resolved"
-            return ""
-        except ValueError:
-            return "the reply address has an invalid host or port"
-        if not infos:
-            if fail_on_gaierror:
-                return "the reply address host could not be resolved"
-            return ""
-        for info in infos:
-            raw_ip = info[4][0]
-            try:
-                resolved_ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
-            except ValueError:
-                return "the reply address resolved to an invalid address"
-            if _is_forbidden_reply_ip(resolved_ip):
-                return "the reply address resolves to a loopback, link-local, or reserved address"
-    return ""
+    return problem
 
 
 def valid_reply_to(url: object) -> bool:
@@ -1659,8 +1684,8 @@ async def _bounded_post(
     )
     dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
     resolve_dns = dns_custom_stub or (not client_patched and not dns_no_net_guard)
-    problem = await asyncio.to_thread(
-        _reply_target_problem,
+    problem, pinned_ips = await asyncio.to_thread(
+        _resolve_reply_target,
         target,
         require_reply_path=False,
         resolve_dns=resolve_dns,
@@ -1668,6 +1693,27 @@ async def _bounded_post(
     )
     if problem:
         return 0, "", ValueError(problem), False
+    # C21-A13: Build IP-pinned targets (Host header + TLS sni_hostname) from the
+    # validated resolved IPs so DNS is never re-resolved after validation, and
+    # stream the response with a hard byte ceiling.
+    parsed_t = httpx.URL(target)
+    t_literal = parsed_t.host.strip("[]")
+    pin_targets: list[tuple[Any, dict[str, str], dict[str, Any]]] = []
+    use_pinning = False
+    for ip in pinned_ips:
+        if ip != t_literal:
+            use_pinning = True
+            req_headers = dict(headers)
+            req_headers["Host"] = parsed_t.netloc.decode("ascii")
+            exts: dict[str, Any] = {}
+            if parsed_t.scheme == "https":
+                exts["sni_hostname"] = parsed_t.raw_host.decode("ascii")
+            pin_targets.append((str(parsed_t.copy_with(host=ip)), req_headers, exts))
+        else:
+            pin_targets.append((target, dict(headers), {}))
+    if not pin_targets:
+        pin_targets.append((target, dict(headers), {}))
+
     # A TOTAL deadline (the v1.288.0 rule): httpx's timeout is per phase,
     # so a peer trickling bytes would never trip it. Only this scope
     # expiring earns the deadline wording; a TimeoutError raised inside
@@ -1675,18 +1721,57 @@ async def _bounded_post(
     deadline = asyncio.timeout(REPLY_TIMEOUT_S)
     try:
         async with deadline:
-            from .remote import _make_async_client, _pooled_remote_client
+            from .remote import (
+                MAX_DOOR_PROBE_BYTES,
+                _make_async_client,
+                _pooled_remote_client,
+                _read_bounded_response,
+            )
 
-            pooled = _pooled_remote_client(follow_redirects=False, trust_env=False)
-            if pooled is not None:
-                resp = await pooled.post(
-                    target, json=body, headers=headers, timeout=REPLY_TIMEOUT_S
-                )
-            else:
-                async with _make_async_client(
-                    httpx, timeout=REPLY_TIMEOUT_S, follow_redirects=False, trust_env=False
-                ) as client:
-                    resp = await client.post(target, json=body, headers=headers)
+            pooled = (
+                None
+                if use_pinning
+                else _pooled_remote_client(follow_redirects=False, trust_env=False)
+            )
+            resp = None
+            last_connect_err: BaseException | None = None
+            for idx, (req_url, req_headers, exts) in enumerate(pin_targets):
+                try:
+                    if pooled is not None:
+                        resp = await _read_bounded_response(
+                            pooled,
+                            "POST",
+                            req_url,
+                            max_bytes=MAX_DOOR_PROBE_BYTES,
+                            raise_on_overflow=False,
+                            json_body=body,
+                            headers=req_headers,
+                            timeout=REPLY_TIMEOUT_S,
+                            extensions=exts or None,
+                        )
+                    else:
+                        async with _make_async_client(
+                            httpx, timeout=REPLY_TIMEOUT_S, follow_redirects=False, trust_env=False
+                        ) as client:
+                            resp = await _read_bounded_response(
+                                client,
+                                "POST",
+                                req_url,
+                                max_bytes=MAX_DOOR_PROBE_BYTES,
+                                raise_on_overflow=False,
+                                json_body=body,
+                                headers=req_headers,
+                                extensions=exts or None,
+                            )
+                    last_connect_err = None
+                    break
+                except httpx.ConnectError as cerr:
+                    last_connect_err = cerr
+                    if idx + 1 < len(pin_targets):
+                        continue
+                    raise
+            if last_connect_err is not None:
+                raise last_connect_err
         status = int(getattr(resp, "status_code", 0) or 0)
         try:
             text = str(resp.text or "")[:500]

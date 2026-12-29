@@ -433,6 +433,7 @@ _EXEC_CONFIG_KEYS = frozenset({
     "sendemail.sendmailcmd",
     "sendemail.tocmd",
     "sendemail.cccmd",
+    "sendemail.headercmd",
     "protocol.allow",
     "protocol.ext.allow",
     "interactive.difffilter",
@@ -440,7 +441,8 @@ _EXEC_CONFIG_KEYS = frozenset({
 })
 _EXEC_CONFIG_KEY_RX = re.compile(
     r"^(?:filter\..+\.(?:clean|smudge|process)|credential\..+\.helper|"
-    r"diff\..+\.(?:command|textconv)|mergetool\..+\.cmd|difftool\..+\.cmd|"
+    r"diff\..+\.(?:command|textconv)|mergetool\..+\.(?:cmd|path)|difftool\..+\.(?:cmd|path)|"
+    r"sendemail\..+\.(?:sendmailcmd|tocmd|cccmd|headercmd)|"
     r"gpg\..+\.program|pager\..+|includeif\..+\.path|"
     r"remote\..+\.(?:uploadpack|receivepack)|protocol\..+\.allow|"
     r"merge\..+\.driver|submodule\..+\.update|browser\..+\.cmd|man\..+\.cmd)$",
@@ -911,6 +913,8 @@ _CONFIG_UNSET = frozenset({"--unset", "--unset-all", "--rename-section", "--remo
 _CLONE_SHORT_VALUED = frozenset({"o", "b", "j"})
 #: Value-taking short flags on ``git difftool`` (other than ``-x``).
 _DIFFTOOL_SHORT_VALUED = frozenset({"t", "O", "S", "G", "U", "l", "M", "C"})
+#: Value-taking short flags on ``git rebase`` (other than ``-x``).
+_REBASE_SHORT_VALUED = frozenset({"C", "s", "X"})
 
 
 def _config_exec_write(args: list[str]) -> bool:
@@ -1046,6 +1050,37 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
                         break
                 i += step
                 continue
+        if sub == "send-email":
+            if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd") or low.startswith(
+                ("--sendmail-cmd=", "--to-cmd=", "--cc-cmd=", "--header-cmd=")
+            ):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd") else 1
+                continue
+        if sub == "rebase":
+            if low == "--exec" or low.startswith("--exec="):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low == "--exec" else 1
+                continue
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                step = 1
+                for j in range(1, len(tok)):
+                    ch = tok[j]
+                    if ch == "x":
+                        acts.append(GitAct("config_exec", careful=True))
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                    if ch == "S":
+                        # `-S[<keyid>]` takes an optional attached GPG key ID (e.g.
+                        # `-S0xDEADBEEF`); stop scanning this token without
+                        # consuming the next argv element (`-S -x ...` still catches `-x`).
+                        step = 1
+                        break
+                    if ch in _REBASE_SHORT_VALUED:
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                i += step
+                continue
         i += 1
     return acts
 
@@ -1077,8 +1112,10 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
         return GitAct("delete_branch")
     if sub == "tag" and ("--delete" in low or "--force" in low or "d" in short or "f" in short):
         return GitAct("delete_branch")
-    if sub == "worktree" and args and low[0] in ("add", "remove", "prune", "move", "repair"):
-        return GitAct("worktree")
+    if sub == "worktree" and args:
+        wt_sub = next((a for a in low if a == "--" or (a and not a.startswith("-"))), "")
+        if wt_sub in ("add", "remove", "prune", "move", "repair"):
+            return GitAct("worktree")
     if sub == "checkout":
         if "B" in short:
             return GitAct("delete_branch")
@@ -1100,12 +1137,14 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
     if sub == "restore":
         staged_only = ("--staged" in low or "S" in short) and not ("--worktree" in low or "W" in short)
         return None if staged_only else GitAct("discard")
-    if sub == "stash" and args and low[0] in ("drop", "clear"):
-        return GitAct("discard")
-    if sub == "stash" and args and low[0] in ("pop", "apply", "branch"):
-        # v1.511.0 (T8): the stash is shared by every worktree of the
-        # repository — an entry popped here may be the user's own work.
-        return GitAct("stash")
+    if sub == "stash" and args:
+        stash_sub = next((a for a in low if a == "--" or (a and not a.startswith("-"))), "")
+        if stash_sub in ("drop", "clear"):
+            return GitAct("discard")
+        if stash_sub in ("pop", "apply", "branch"):
+            # v1.511.0 (T8): the stash is shared by every worktree of the
+            # repository — an entry popped here may be the user's own work.
+            return GitAct("stash")
     if sub == "config" and _config_writes(args):
         if _config_exec_write(args):
             return GitAct("config_exec", careful=True)

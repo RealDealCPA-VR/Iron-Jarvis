@@ -114,7 +114,7 @@ class NotebookTool(Tool):
         if not slug:
             return ToolResult(ok=False, output="", error=NO_NOTEBOOK)
         registry = getattr(self.platform, "agents_registry", None)
-        if registry is not None and registry.get(slug) is None:
+        if registry is not None and await asyncio.to_thread(registry.get, slug) is None:
             return ToolResult(ok=False, output="", error=NO_NOTEBOOK)
         try:
             if action == "read":

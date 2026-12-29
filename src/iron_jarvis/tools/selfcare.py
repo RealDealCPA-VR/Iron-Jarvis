@@ -554,6 +554,61 @@ class PackStatusTool(Tool):
 # ----------------------------------------------------------- pack_restart
 
 
+def _local_only_blocked() -> bool:
+    """C21-A8: Fail-closed check for Local-only mode (True when active,
+    unreadable, or egress lookup raises, unless explicitly lifted once while
+    scope is readable)."""
+    try:
+        from ..providers import egress
+
+        scope = egress.current_scope()
+        return bool(scope.unread or (scope.on and not scope.allowed_once))
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+
+def _pack_allowed_in_local_only(platform: Any, name: str) -> tuple[bool, str]:
+    """C21-A8: Under Local-only mode, allow restarting ONLY verified local
+    stdio packs or HTTP/SSE packs whose configured URL is strictly loopback
+    and passes ``sign_in._check_url`` (rejecting reserved control-plane ports)."""
+    from ..mcp.sign_in import SignInError, _check_url, is_loopback_url
+
+    servers = getattr(getattr(platform, "config", None), "mcp_servers", None) or []
+    cfg = next(
+        (s for s in servers if isinstance(s, dict) and str(s.get("name") or "") == name),
+        None,
+    )
+    if cfg is None:
+        return (
+            False,
+            f"Local-only mode is on: {name!r} could not be verified as a local extension and was not restarted.",
+        )
+    url = str(cfg.get("url") or "").strip()
+    transport = str(
+        cfg.get("transport") or ("stdio" if cfg.get("command") and not url else "")
+    ).strip().lower()
+    if url or transport in ("http", "sse", "streamable_http", "streamable-http"):
+        if url and is_loopback_url(url):
+            try:
+                _check_url(url, allow_http=True)
+            except SignInError:
+                return (
+                    False,
+                    f"Local-only mode is on: {name!r} points at a reserved or unsafe local address and cannot be restarted.",
+                )
+            return True, ""
+        return (
+            False,
+            f"Local-only mode is on: {name!r} connects to a remote address and cannot be restarted right now.",
+        )
+    if transport == "stdio" and cfg.get("command"):
+        return True, ""
+    return (
+        False,
+        f"Local-only mode is on: {name!r} could not be verified as a local-only extension and was not restarted.",
+    )
+
+
 class PackRestartTool(Tool):
     name = "pack_restart"
     description = (
@@ -586,12 +641,22 @@ class PackRestartTool(Tool):
         if not name:
             return ToolResult(ok=False, error="pack_restart needs the extension's name")
         platform = self._platform
+        local_only = _local_only_blocked()
+        if local_only:
+            allowed_local, why_local = _pack_allowed_in_local_only(platform, name)
+            if not allowed_local:
+                return ToolResult(ok=False, error=why_local)
         try:
             # Next leaps 45-a: the Tools page's Retry and this are one reload,
             # so a 401 from an extension that holds no credential is asked
-            # whether it signs in through the browser here too.
+            # whether it signs in through the browser here too (disabled under
+            # Local-only mode so remote OAuth discovery never fires, C21-A8).
             r = await asyncio.to_thread(
-                reload_pack, platform, name, home=platform.config.home, offer_sign_in=True
+                reload_pack,
+                platform,
+                name,
+                home=platform.config.home,
+                offer_sign_in=not local_only,
             )
         except KeyError:
             servers = [str(s.get("name")) for s in (getattr(platform.config, "mcp_servers", None) or []) if isinstance(s, dict) and s.get("name")]
@@ -656,6 +721,11 @@ class ProviderRescanTool(Tool):
         self._platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if _local_only_blocked():
+            return ToolResult(
+                ok=False,
+                error="Local-only mode is on: provider_rescan cannot probe external providers right now.",
+            )
         try:
             data = await asyncio.to_thread(self._rescan)
         except Exception as exc:  # noqa: BLE001

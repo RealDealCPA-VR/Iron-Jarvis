@@ -63,9 +63,20 @@ def compose_skill_md(meta: dict[str, Any], body: str) -> str:
 def read_skill_md(skill_dir: Path) -> tuple[dict[str, Any], str]:
     """``(frontmatter dict, body)`` of ``<skill_dir>/SKILL.md``.
 
-    Raises ``FileNotFoundError`` when there is no SKILL.md.
+    Raises ``FileNotFoundError`` when there is no SKILL.md, and ``ValueError``
+    when ``skill_dir``, an ancestor, or ``SKILL.md`` is a symbolic link or
+    Windows NTFS junction (C21-A6).
     """
-    md = Path(skill_dir) / SKILL_FILE
+    sdir = Path(skill_dir)
+    md = sdir / SKILL_FILE
+    if (
+        _is_link_or_junction(sdir)
+        or _has_link_or_junction_ancestor(sdir)
+        or _is_link_or_junction(md)
+    ):
+        raise ValueError(
+            "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
+        )
     if not md.is_file():
         raise FileNotFoundError(f"no {SKILL_FILE} found in skill dir: {skill_dir}")
     return _parse_frontmatter(md.read_text(encoding="utf-8"))
@@ -308,9 +319,16 @@ class Skill:
 
 
 def _list_files(directory: Path) -> list[str]:
-    """Return sorted filenames directly inside ``directory`` (empty if absent)."""
-    if directory.is_dir():
-        return sorted(p.name for p in directory.iterdir() if p.is_file())
+    """Return sorted filenames directly inside ``directory`` (empty if absent),
+    refusing symlinked/junctioned directories or entries (C21-A6)."""
+    d = Path(directory)
+    if _is_link_or_junction(d) or _has_link_or_junction_ancestor(d):
+        return []
+    if d.is_dir():
+        return sorted(
+            p.name for p in d.iterdir()
+            if not _is_link_or_junction(p) and p.is_file()
+        )
     return []
 
 
@@ -375,7 +393,16 @@ def _codex_allows_implicit(skill_dir: Path) -> bool:
     """Codex 0.157.0: ``agents/openai.yaml`` ``policy.allow_implicit_invocation:
     false`` keeps a skill out of the model's list (measured with ``codex debug
     prompt-input``: ``review-agent`` is not listed). Absent/unreadable = True."""
-    path = Path(skill_dir) / "agents" / "openai.yaml"
+    sdir = Path(skill_dir)
+    agents_dir = sdir / "agents"
+    path = agents_dir / "openai.yaml"
+    if (
+        _is_link_or_junction(sdir)
+        or _has_link_or_junction_ancestor(sdir)
+        or _is_link_or_junction(agents_dir)
+        or _is_link_or_junction(path)
+    ):
+        return True
     try:
         if not path.is_file() or path.stat().st_size > _OPENAI_YAML_BYTES:
             return True

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 import os
 import time
 from pathlib import Path
@@ -391,6 +392,64 @@ class ReplTool(Tool):
             )
         return None
 
+    @staticmethod
+    def _validate_workspace(ctx: ToolContext) -> tuple[Path | None, str]:
+        """C21-A9: Validate *ctx.workspace* against network/device spellings,
+        fs_policy, and fail-closed Client Wall BEFORE starting the REPL or
+        walking the workspace."""
+        from ..core.fs_policy import fs_read_ok, is_protected_path
+        from .base import _network_spelling
+
+        raw_ws = str(getattr(ctx, "workspace", ".") or ".").strip() or "."
+        if raw_ws.startswith(("\\\\", "//")) or _network_spelling(raw_ws):
+            return None, "the REPL cannot run in a network or device path"
+        ws = Path(raw_ws)
+        if is_protected_path(ws):
+            return None, "the REPL cannot run in a protected folder"
+        try:
+            ws_res = ws.resolve()
+        except OSError:
+            return None, "the REPL workspace could not be resolved safely"
+        if is_protected_path(ws_res):
+            return None, "the REPL cannot run in a protected folder"
+        ok, why = fs_read_ok(ws_res)
+        if not ok:
+            return None, f"the REPL cannot run in this folder: {why}"
+
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients import wall
+
+        if not wall.on_owner_screen():
+            inherited = wall.inherited()
+            turn = wall.current()
+            strict = bool(
+                getattr(turn, "outside", False)
+                or getattr(turn, "owner", None) is not None
+                or getattr(turn, "spans", False)
+                or not getattr(turn, "ok", True)
+            )
+            if inherited is not None or strict:
+                if not getattr(turn, "ok", True):
+                    return None, "The Client Wall could not be verified, so the REPL did not run."
+                engine = getattr(ctx, "engine", None)
+                try:
+                    cmap = client_store.load_wall_map(engine) if engine is not None else None
+                    if not isinstance(cmap, client_store.ClientMap):
+                        cmap = None
+                except Exception:  # noqa: BLE001 — fail closed
+                    cmap = None
+                if cmap is None:
+                    return None, "The Client Wall could not be verified, so the REPL did not run."
+                if not wall.may_tell(turn, cmap, folder=str(ws_res), title=ws_res.name):
+                    return None, "That folder belongs to a client and the REPL cannot run there from this turn."
+                if cmap.spans(str(ws_res)) or (
+                    getattr(turn, "spans", False)
+                    and bool(getattr(turn, "folder_key", ""))
+                    and wall._key(str(ws_res)) == getattr(turn, "folder_key", "")
+                ):
+                    return None, "That folder spans client folders and the REPL cannot run there from this turn."
+        return ws, ""
+
     # -- execute -----------------------------------------------------------
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -401,11 +460,17 @@ class ReplTool(Tool):
             timeout = float(args.get("timeout_s") or DEFAULT_TIMEOUT_S)
         except (TypeError, ValueError):
             timeout = DEFAULT_TIMEOUT_S
+        if not math.isfinite(timeout):
+            timeout = DEFAULT_TIMEOUT_S
         timeout = min(max(timeout, 1.0), MAX_TIMEOUT_S)
 
         refused = await self._check_confinement(args, ctx)
         if refused is not None:
             return refused
+
+        workspace, ws_err = await asyncio.to_thread(self._validate_workspace, ctx)
+        if ws_err or workspace is None:
+            return ToolResult(ok=False, error=ws_err or "the REPL workspace is not allowed")
 
         try:
             registry = self._resolve_registry(ctx)
@@ -446,7 +511,6 @@ class ReplTool(Tool):
         from .registry import values_key
 
         session_id = values_key(ctx)
-        workspace = Path(getattr(ctx, "workspace", ".") or ".")
 
         try:
             try:

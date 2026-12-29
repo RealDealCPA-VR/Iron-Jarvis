@@ -196,13 +196,53 @@ export function fieldType(el: Element): string {
   return raw || "text";
 }
 
-/** The field's `autocomplete` tokens, lowercased. Empty when it declares none. */
-export function autocompleteTokens(el: Element): string[] {
+function ownAutocompleteTokens(el: Element): string[] {
   const raw = (el.getAttribute("autocomplete") ?? "").trim().toLowerCase();
   if (!raw || raw === "off" || raw === "on") {
     return [];
   }
   return raw.split(/\s+/).filter((token) => token.length > 0);
+}
+
+/**
+ * The field's `autocomplete` tokens, lowercased. Empty when it declares none.
+ *
+ * For non-form descendants inside a `contenteditable` host (e.g. a `<span>`
+ * inside `<div contenteditable="true" autocomplete="...">`), also inherits
+ * tokens declared on enclosing `contenteditable` ancestors up to any
+ * `contenteditable="false"` boundary so sensitivity guards cannot be bypassed
+ * by targeting a child node (C21-A15).
+ */
+export function autocompleteTokens(el: Element): string[] {
+  const tokens = ownAutocompleteTokens(el);
+  if (isField(el) || FIELD_CHILD_TAGS.has(el.tagName.toUpperCase())) {
+    return tokens;
+  }
+  const selfAttr = el.getAttribute("contenteditable");
+  if (selfAttr !== null && selfAttr.trim().toLowerCase() === "false") {
+    return tokens;
+  }
+  const seen = new Set<string>(tokens);
+  let cur: Element | null = el.parentElement;
+  while (cur !== null) {
+    if (isField(cur)) {
+      break;
+    }
+    const attr = cur.getAttribute("contenteditable");
+    if (attr !== null) {
+      if (attr.trim().toLowerCase() === "false") {
+        break;
+      }
+      for (const token of ownAutocompleteTokens(cur)) {
+        if (!seen.has(token)) {
+          seen.add(token);
+          tokens.push(token);
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return tokens;
 }
 
 /**

@@ -513,13 +513,53 @@ export async function closeTab(params: Record<string, unknown>): Promise<Record<
   return { tab_id: raw, closed: true };
 }
 
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const RESERVED_LOCAL_PORTS: ReadonlySet<string> = new Set(["8787", "8788", "8765"]);
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  "127.0.0.1",
+  "localhost",
+  "[::1]",
+  "::1",
+  "[::]",
+  "::",
+  "0.0.0.0",
+]);
+
+function isLoopbackHost(hostname: string): boolean {
+  const low = hostname.trim().toLowerCase().replace(/\.$/, "");
+  if (LOOPBACK_HOSTS.has(low) || low.endsWith(".localhost")) {
+    return true;
+  }
+  const bare = low.startsWith("[") && low.endsWith("]") ? low.slice(1, -1) : low;
+  if (
+    bare === "::1" ||
+    bare === "::" ||
+    bare === "0:0:0:0:0:0:0:1" ||
+    bare === "0:0:0:0:0:0:0:0" ||
+    bare === "::ffff:127.0.0.1" ||
+    bare === "::ffff:7f00:1" ||
+    bare === "::ffff:0:0" ||
+    bare === "::ffff:0.0.0.0" ||
+    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare) ||
+    /^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Allowlist check for navigation/tab creation URLs (C17-A10): only `http:` and
- * `https:` URLs may be opened or navigated to. Rejects `file://`, internal
- * browser schemes (`brave://`, `chrome-untrusted://`, ...), and OS external
- * protocol handlers (`ms-msdt:`, `search-ms:`, `vscode:`, `ssh:`, ...).
+ * Allowlist check for navigation/tab creation URLs (C17-A10 + C21-A15): only
+ * canonical `http:` and `https:` URLs without ASCII control characters,
+ * embedded credentials/userinfo, or Iron Jarvis's reserved loopback
+ * control-plane origins (`8787`, `8788`, `8765`) may be opened or navigated to.
+ * Returns `parsed.href` so callers pass the validated canonical URL to Chrome.
  */
-function assertHttpOrHttpsUrl(url: string): void {
+function assertHttpOrHttpsUrl(url: string): string {
+  if (CONTROL_CHAR_RE.test(url)) {
+    throw new BridgeError("NAVIGATION_FAILED", { url });
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -529,6 +569,14 @@ function assertHttpOrHttpsUrl(url: string): void {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new BridgeError("UNSUPPORTED_PAGE", { scheme: parsed.protocol });
   }
+  if (parsed.username || parsed.password) {
+    throw new BridgeError("NAVIGATION_FAILED", { url });
+  }
+  const effPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  if (isLoopbackHost(parsed.hostname) && RESERVED_LOCAL_PORTS.has(effPort)) {
+    throw new BridgeError("UNSUPPORTED_PAGE", { scheme: parsed.origin });
+  }
+  return parsed.href;
 }
 
 /** `create_tab`: open a new tab, optionally at a URL. */
@@ -539,13 +587,14 @@ export async function createTab(
   if (!hostPermission) {
     throw new BridgeError("PERMISSION_DENIED");
   }
-  const url = String(params["url"] ?? "").trim();
+  const rawUrl = String(params["url"] ?? "");
+  let url = CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : rawUrl.trim();
   if (url) {
-    const scheme = unsupportedScheme(url);
+    const scheme = unsupportedScheme(url.trim());
     if (scheme) {
       throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
     }
-    assertHttpOrHttpsUrl(url);
+    url = assertHttpOrHttpsUrl(url);
   }
   let created: chrome.tabs.Tab;
   try {
@@ -596,15 +645,16 @@ export async function navigate(
   if (!hostPermission) {
     throw new BridgeError("PERMISSION_DENIED");
   }
-  const url = String(params["url"] ?? "").trim();
+  const rawUrl = String(params["url"] ?? "");
+  let url = CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : rawUrl.trim();
   if (!url) {
     throw new BridgeError("NAVIGATION_FAILED", { url: "(no address)" });
   }
-  const scheme = unsupportedScheme(url);
+  const scheme = unsupportedScheme(url.trim());
   if (scheme) {
     throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
   }
-  assertHttpOrHttpsUrl(url);
+  url = assertHttpOrHttpsUrl(url);
   const tab = await pageTab(params["tab_id"]);
   const tabId = tab.id as number;
   const prevUrl = tab.url ?? "";
