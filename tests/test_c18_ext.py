@@ -174,14 +174,29 @@ def test_c18_a2_pr_ref_and_api_block_ssrf_http_and_flag_injection(
         "git.corp.example", "org", "repo", "5"
     )
 
-    # Direct _api() call with forged PrRef or flag-like path refuses before invoking _gh.
+    # Direct _api() call with forged PrRef or flag-like path refuses before invoking _gh,
+    # while legitimate collaborator permission checks remain allowed (pr_comments_night.py).
     gh_calls: list[list[str]] = []
-    monkeypatch.setattr(B, "_gh", lambda args, wt: gh_calls.append(list(args)))
+
+    def _fake_gh(args: list[str], _wt: Path):
+        gh_calls.append(list(args))
+        return SimpleNamespace(ok=True, timed_out=False, out='{"permission":"write"}', err="")
+
+    monkeypatch.setattr(B, "_gh", _fake_gh)
     with pytest.raises(B.GitRefused):
         PC._api(PC.PrRef("-github", "org", "repo", "1"), "repos/org/repo/pulls/1", tmp_path)
     with pytest.raises(B.GitRefused):
+        PC._api(PC.PrRef("github.com", "--evil", "-repo", "1"), "repos/--evil/-repo/pulls/1", tmp_path)
+    with pytest.raises(B.GitRefused):
         PC._api(PC.PrRef("github.com", "org", "repo", "1"), "--method=DELETE", tmp_path)
     assert gh_calls == []
+    perm_out = PC._api(
+        PC.PrRef("github.com", "acme", "proj", "7"),
+        "repos/acme/proj/collaborators/octocat/permission",
+        tmp_path,
+    )
+    assert "write" in perm_out
+    assert gh_calls == [["api", "repos/acme/proj/collaborators/octocat/permission"]]
 
 
 # =========================================================================== #
@@ -252,6 +267,35 @@ def test_c18_a3_tryout_outputs_attempt_folder_and_stop_at_guard(tmp_path: Path) 
     with pytest.raises(ValueError):
         T.practice_copy(ref_outside, junc_dest)
     assert (escape_victim / "keep.txt").exists()
+
+    # _result_block and leaks_result MUST ALSO fail closed when base is None / ref.folder is "".
+    ref_no_folder = T.Reference(
+        words="summarize",
+        folder="",
+        inputs=[],
+        outputs=[str(outside_secret)],
+        reply="Done",
+        provider="mock",
+        model="m",
+        account="",
+        local_only=False,
+        agent_type="",
+        tools=["read_file", "write_file"],
+        trace=[],
+        raw=[],
+    )
+    assert "TOP_SECRET_SALARY_999" not in T._result_block("Done", [str(outside_secret)], base=None)
+    assert T.leaks_result("TOP_SECRET_SALARY_999", ref_no_folder) is False
+
+    # sweep() refuses junctioned root and skips junctioned children without deleting victims.
+    sweep_victim = tmp_path / "sweep_victim"
+    sweep_victim.mkdir()
+    (sweep_victim / "precious.txt").write_text("keep", encoding="utf-8")
+    sweep_home = tmp_path / "sweep_home"
+    T.root(sweep_home).mkdir(parents=True)
+    _make_dir_link(T.root(sweep_home) / "junc_child", sweep_victim)
+    T.sweep(sweep_home, keep=set())
+    assert (sweep_victim / "precious.txt").exists()
 
     # _has_link_or_junction_ancestor rejects symlinked/junctioned stop_at without crashing.
     junc_stop = tmp_path / "junc_stop"
@@ -358,7 +402,11 @@ def test_c18_a5_kits_reach_malformed_ipv6_and_non_http_schemes(tmp_path: Path) -
         sr, _ = KR.check_screen_reach(home, "kit1", "custom", {"u": uri})
         assert sr is not None, uri
 
-    # 3. Local file:/// URI without remote host is not misclassified as a network host.
+    # 3. Tuples are walked just like lists in both extractors.
+    assert KR._extract_hosts({"u": ("wss://evil.example/x",)}) == ["evil.example"]
+    assert KST._extract_arg_hosts({"u": ("wss://evil.example/x",)}) == ["evil.example"]
+
+    # 4. Local file:/// URI without remote host is not misclassified as a network host.
     assert KR._extract_hosts({"path": "file:///tmp/demo.txt"}) == []
     assert KST._extract_arg_hosts({"path": "file:///tmp/demo.txt"}) == []
 
@@ -535,13 +583,24 @@ def test_c18_a8_windows_fence_env_tmp_for_and_label_low(
     assert "IRONJARVIS_TOKEN" not in env
     assert env["TEMP"] == str(tmp_path / "low")
 
-    # 2. tmp_for("..") and tmp_for(".") stay strictly inside <home>/fence/tmp.
+    # 2. tmp_for(".."), ".", Windows device names, and junctioned fence/tmp are rejected/confined.
     home = tmp_path / "home"
     tmp_base = (home / F.FENCE_DIR / "tmp").resolve()
-    for bad_tid in ("..", ".", "", "../escape", "../../etc"):
+    for bad_tid in ("..", ".", "", "../escape", "../../etc", "NUL", "CON", "COM1"):
         out = F.tmp_for(home, bad_tid).resolve()
         assert out != tmp_base and out != (home / F.FENCE_DIR).resolve()
         assert tmp_base in out.parents
+        assert out.name.lower() not in ("nul", "con", "com1")
+
+    junc_home = tmp_path / "junc_fence_home"
+    victim = tmp_path / "fence_victim"
+    (victim / "sub").mkdir(parents=True)
+    (victim / "sub" / "keep.txt").write_text("do not delete", encoding="utf-8")
+    _make_dir_link(junc_home / F.FENCE_DIR / "tmp", victim)
+    with pytest.raises(F.FenceRefused):
+        F.tmp_for(junc_home, "sess1")
+    F.forget_tmp({"tmp": str(junc_home / F.FENCE_DIR / "tmp" / "sub")})
+    assert (victim / "sub" / "keep.txt").exists()
 
     # 3. label_low rejects junction/symlink AND passes /L to icacls.exe on real dirs.
     real_dir = tmp_path / "real_folder"
@@ -628,7 +687,9 @@ def test_c18_a9_bwrap_allowlist_venv_base_and_make_place(tmp_path: Path) -> None
 # =========================================================================== #
 
 
-def test_c18_a10_kit_door_urls_and_lifecycle_symlinks(tmp_path: Path) -> None:
+def test_c18_a10_kit_door_urls_and_lifecycle_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from iron_jarvis.kits import door as KD
     from iron_jarvis.kits import lifecycle as KL
 
@@ -638,12 +699,20 @@ def test_c18_a10_kit_door_urls_and_lifecycle_symlinks(tmp_path: Path) -> None:
         "http://0--1.ipv6-literal.net:8787/api",
         "http://metadata.goog/computeMetadata/v1/",
         "http://metadata.azure.internal/",
+        "http://metadata.local/",
         "http://ip6-localhost:8787/api",
+        "http://host.docker.internal:8787/api",
+        "http://127.0.0.1.local:8787/api",
     ]
     for url in blocked_urls:
         with pytest.raises(KL.KitLifecycleError) as exc_info:
             KD._validate_web_service_base_url(url, "svc")
         assert exc_info.value.code == "unsafe_base_url", url
+
+    monkeypatch.setenv("IJ_DAEMON_PORT", "9444")
+    with pytest.raises(KL.KitLifecycleError) as exc_port:
+        KD._validate_web_service_base_url("http://localhost:9444/api", "svc")
+    assert exc_port.value.code == "unsafe_base_url"
 
     # Normal HTTPS API URL still allowed.
     KD._validate_web_service_base_url("https://api.example.com/v1", "svc")
@@ -886,6 +955,11 @@ def test_c18_a14_connector_and_chat_error_redaction(
     assert "TopSecret99" not in str(res_mem["error"])
     assert "QuerySecret12345" not in str(res_mem["error"])
 
+    # 2b. Passwords containing '@' are scrubbed cleanly across connectors & chat.
+    at_pass_url = "http://" + "user" + ":" + "p@ss99@" + "10.0.0.9/v1"
+    masked_at = conn_svc._mask_error_text(f"connect failed {at_pass_url}")
+    assert "ss99" not in masked_at and "p@ss99" not in masked_at
+
     # 3. Live FastAPI routes: POST /chat/threads/{id}/remember and /crystallize.
     app = create_app(str(tmp_path / "daemon_home"))
     client = TestClient(app)
@@ -948,7 +1022,23 @@ async def test_c18_a15_swarm_and_skill_learning_offload_blocking_io(
     ws.mkdir()
     platform = build_platform(str(home))
 
-    # --- Part A: SwarmSession async entrypoints + swarm_runtime._on_event ---
+    # --- Part A: SwarmSession __init__ + async entrypoints + swarm_runtime._on_event ---
+    from iron_jarvis.harness.swarm_board import SwarmBoard
+
+    on_loop_calls: list[str] = []
+    off_loop_calls: list[str] = []
+    for meth_name in ("upsert_member", "post", "read_snapshot", "close", "set_streams"):
+        orig_cls_meth = getattr(SwarmBoard, meth_name)
+
+        def _make_cls_spy(name: str, fn: Any):
+            def _wrapped(self: Any, *args: Any, **kwargs: Any):
+                (on_loop_calls if threading.get_ident() == loop_tid else off_loop_calls).append(name)
+                return fn(self, *args, **kwargs)
+
+            return _wrapped
+
+        monkeypatch.setattr(SwarmBoard, meth_name, _make_cls_spy(meth_name, orig_cls_meth))
+
     seat = SW.ModelSeat(
         seat_id="local-w",
         role_kind="worker",
@@ -982,29 +1072,12 @@ async def test_c18_a15_swarm_and_skill_learning_offload_blocking_io(
     )
     sw.run_worker_step = fake_step
 
-    # Wait for initial swarm_started background emit to drain before spying.
-    if sw._bg_callbacks:
-        await asyncio.gather(*list(sw._bg_callbacks), return_exceptions=True)
-
-    on_loop_calls: list[str] = []
-    for meth_name in ("upsert_member", "post", "read_snapshot", "close", "set_streams"):
-        orig = getattr(sw.board, meth_name)
-
-        def _make_spy(name: str, fn: Any):
-            def _wrapped(*args: Any, **kwargs: Any):
-                if threading.get_ident() == loop_tid:
-                    on_loop_calls.append(name)
-                return fn(*args, **kwargs)
-
-            return _wrapped
-
-        monkeypatch.setattr(sw.board, meth_name, _make_spy(meth_name, orig))
-
     await sw.spawn_worker(role="doer", name="doer-1", brief="Complete task")
     msgs = await sw.board.wait_for_mention("coordinator", 0, timeout_s=5.0)
     assert any("[done]" in m["text"] for m in msgs)
     await SR.close_turn_swarm(reg_key, sw, stok, atok, platform=platform, local_only=True, notify=False)
     assert on_loop_calls == [], f"blocking SwarmBoard calls on event loop: {on_loop_calls}"
+    assert "upsert_member" in off_loop_calls and "post" in off_loop_calls and "close" in off_loop_calls
     assert any(ev[1].get("event") == "swarm_closed" for ev in emitted)
 
     # --- Part B: SkillLearningEngine._distill() offloads DB reads/writes ---
@@ -1044,6 +1117,7 @@ async def test_c18_a15_swarm_and_skill_learning_offload_blocking_io(
     orig_set_status = engine._set_candidate_status
     orig_trusted = engine._candidate_trusted
     orig_local = engine._candidate_local_only
+    orig_slug_taken = engine._slug_taken
 
     def spy_scope(*args: Any, **kwargs: Any):
         (learning_on_loop if threading.get_ident() == loop_tid else learning_off_loop).append("session_scope")
@@ -1061,18 +1135,46 @@ async def test_c18_a15_swarm_and_skill_learning_offload_blocking_io(
         (learning_on_loop if threading.get_ident() == loop_tid else learning_off_loop).append("_candidate_local_only")
         return orig_local(*args, **kwargs)
 
+    def spy_slug_taken(*args: Any, **kwargs: Any):
+        (learning_on_loop if threading.get_ident() == loop_tid else learning_off_loop).append("_slug_taken")
+        return orig_slug_taken(*args, **kwargs)
+
     monkeypatch.setattr(SL, "session_scope", spy_scope)
     monkeypatch.setattr(engine, "_set_candidate_status", spy_set_status)
     monkeypatch.setattr(engine, "_candidate_trusted", spy_trusted)
     monkeypatch.setattr(engine, "_candidate_local_only", spy_local)
+    monkeypatch.setattr(engine, "_slug_taken", spy_slug_taken)
 
     async def _dummy_complete(_sys: str, _prompt: str) -> str:
         return ""
 
     res_distill = await engine._distill(_dummy_complete, limit=5, announce=False)
     assert res_distill["dismissed"] >= 2
+
+    # Also verify _distill_taught_create offloads _slug_taken off the event loop.
+    monkeypatch.setattr(engine, "_outside_context", lambda _t: ("record", ["raw"]))
+
+    async def _draft_complete(_sys: str, _prompt: str) -> str:
+        return (
+            "---\nname: sample-taught-skill\ndescription: demo repeatable procedure\n---\n\n"
+            "## Steps\n"
+            "1. Inspect the target workspace files and confirm the required layout.\n"
+            "2. Apply the requested edits cleanly and verify the output summary.\n"
+        )
+
+    taught_cand = SkillCandidateRecord(
+        session_id="claude-code:s1",
+        task="Taught",
+        kind="create",
+        signature="sig-taught",
+        status="pending",
+        evidence_json=json.dumps({"taught": {"tool": "claude-code", "id": "s1"}}),
+    )
+    await engine._distill_taught_create(taught_cand, _draft_complete)
+
     assert learning_on_loop == [], f"blocking learning calls on event loop: {learning_on_loop}"
     assert "session_scope" in learning_off_loop
     assert "_set_candidate_status" in learning_off_loop
     assert "_candidate_trusted" in learning_off_loop
     assert "_candidate_local_only" in learning_off_loop
+    assert "_slug_taken" in learning_off_loop

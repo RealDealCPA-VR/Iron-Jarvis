@@ -1209,7 +1209,7 @@ def _extract_arg_hosts(args: dict[str, Any] | None) -> list[str]:
         elif isinstance(val, dict):
             for item in val.values():
                 _walk(item)
-        elif isinstance(val, list):
+        elif isinstance(val, (list, tuple)):
             for item in val:
                 _walk(item)
 

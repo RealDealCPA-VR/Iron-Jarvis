@@ -1678,6 +1678,7 @@ def start_turn_swarm(
             return
         sw = swarm_holder[0]
         try:
+            await sw._drain_pending_board_writes()
             snap = await asyncio.to_thread(sw.board.read_snapshot, after=0)
             snap["thread_id"] = thread_id or safe_tid
             snap["turn_id"] = sw.turn_id

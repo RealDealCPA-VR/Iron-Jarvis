@@ -559,7 +559,15 @@ _PR_RX = re.compile(
 _RFC_HOST_RX = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
-_SAFE_API_PATH_RX = re.compile(r"^repos/[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*/pulls/\d{1,9}(?:/[A-Za-z0-9._/?=&-]+)?$")
+_SAFE_API_PATH_RX = re.compile(
+    r"^repos/[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*/"
+    r"(?:pulls/\d{1,9}(?:/[A-Za-z0-9._/?=&-]+)?|collaborators/[A-Za-z0-9][A-Za-z0-9._-]*/permission)$"
+)
+
+
+def _valid_owner_repo(part: str) -> bool:
+    s = str(part or "")
+    return bool(s) and s not in (".", "..") and not s.startswith(("-", "."))
 
 
 def _configured_ghe_hosts() -> frozenset[str]:
@@ -674,6 +682,8 @@ def _api(ref: PrRef, path: str, wt: Path, *, paginate: bool = False) -> str:
     if (
         ref is None
         or not _valid_github_host(ref.host)
+        or not _valid_owner_repo(ref.owner)
+        or not _valid_owner_repo(ref.repo)
         or not str(path or "")
         or str(path).startswith("-")
         or ".." in str(path).split("/")

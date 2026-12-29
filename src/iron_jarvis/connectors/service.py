@@ -1203,7 +1203,7 @@ def _memory_record(platform, connector_id: str):
         return None
 
 
-_URL_USERINFO_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
+_URL_USERINFO_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@")
 _URL_QUERY_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+")
 
 

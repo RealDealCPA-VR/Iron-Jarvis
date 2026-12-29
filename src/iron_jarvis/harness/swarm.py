@@ -434,19 +434,44 @@ class SwarmSession:
         self._nudged_stalls: set[tuple[str, int]] = set()
         self._closed = False
         self._bg_callbacks: set[asyncio.Task[Any]] = set()
-        self._pending_board_tasks: list[asyncio.Task[Any]] = []
+        self._write_tail: asyncio.Task[Any] | None = None
 
-        # Register Lead ("coordinator") on the board immediately.
-        self.board.upsert_member(
-            "coordinator",
-            role="coordinator",
-            swarm_role="lead",
-            provider=self._lead_seat.provider,
-            model=self._lead_seat.model,
-            state="working",
-            stream_state="active",
-        )
-        self._refresh_streams()
+        # Register Lead ("coordinator") on the board and publish initial stream
+        # snapshot: offload via FIFO-serialized asyncio.to_thread when an event
+        # loop is running (C18-A15) so start_turn_swarm / SwarmSession.__init__
+        # never runs blocking disk I/O on the event-loop thread.
+        init_upsert = self.board.upsert_member
+        init_set_streams = self.board.set_streams
+        init_streams = self._collect_streams()
+        lead_provider = self._lead_seat.provider
+        lead_model = self._lead_seat.model
+
+        async def _init_board_async() -> None:
+            await asyncio.to_thread(
+                init_upsert,
+                "coordinator",
+                role="coordinator",
+                swarm_role="lead",
+                provider=lead_provider,
+                model=lead_model,
+                state="working",
+                stream_state="active",
+            )
+            if init_streams is not None:
+                await asyncio.to_thread(init_set_streams, init_streams)
+
+        if self._enqueue_ordered_write(_init_board_async) is None:
+            init_upsert(
+                "coordinator",
+                role="coordinator",
+                swarm_role="lead",
+                provider=lead_provider,
+                model=lead_model,
+                state="working",
+                stream_state="active",
+            )
+            if init_streams is not None:
+                init_set_streams(init_streams)
 
     @property
     def is_closed(self) -> bool:
@@ -571,27 +596,35 @@ class SwarmSession:
         except Exception:  # noqa: BLE001 — telemetry callback never crashes a swarm
             log.debug("swarm on_event callback failed", exc_info=True)
 
-    def _schedule_bg(self, coro: Any, *, ordered: bool = False) -> bool:
+    def _enqueue_ordered_write(
+        self, coro_factory: Callable[[], Awaitable[Any]]
+    ) -> "asyncio.Task[Any] | None":
+        """Schedule an ordered off-loop board write chained onto ``_write_tail``
+        so concurrent/callback writes (init, ``_mark_queued``, ``_mark_acquired``)
+        always commit strictly in FIFO submission order (C18-A15)."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            if inspect.iscoroutine(coro):
-                coro.close()
-            return False
-        task = loop.create_task(coro)
+            return None
+        prev = self._write_tail
+
+        async def _runner() -> Any:
+            if prev is not None and not prev.done():
+                with contextlib.suppress(BaseException):
+                    await prev
+            return await coro_factory()
+
+        task = loop.create_task(_runner())
+        self._write_tail = task
         self._bg_callbacks.add(task)
         task.add_done_callback(self._bg_callbacks.discard)
-        if ordered:
-            self._pending_board_tasks.append(task)
-            task.add_done_callback(
-                lambda t: self._pending_board_tasks.remove(t) if t in self._pending_board_tasks else None
-            )
-        return True
+        return task
 
     async def _drain_pending_board_writes(self) -> None:
-        pending = [t for t in list(self._pending_board_tasks) if not t.done()]
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        while self._write_tail is not None and not self._write_tail.done():
+            tail = self._write_tail
+            with contextlib.suppress(BaseException):
+                await tail
 
     def _collect_streams(self) -> list[dict[str, Any]] | None:
         sched = self.stream_scheduler
@@ -910,7 +943,7 @@ class SwarmSession:
             worker.state = "working"
             worker.stream_state = "queued"
             worker.stream_note = msg
-            if not self._schedule_bg(_bg_stream_update("queued", msg), ordered=True):
+            if self._enqueue_ordered_write(lambda m=msg: _bg_stream_update("queued", m)) is None:
                 self._update_member(worker.name, state="working", stream_state="queued", stream_note=msg)
                 self._refresh_streams()
 
@@ -918,7 +951,7 @@ class SwarmSession:
             worker.state = "working"
             worker.stream_state = "active"
             worker.stream_note = ""
-            if not self._schedule_bg(_bg_stream_update("active", ""), ordered=True):
+            if self._enqueue_ordered_write(lambda: _bg_stream_update("active", "")) is None:
                 self._update_member(worker.name, state="working", stream_state="active", stream_note="")
                 self._refresh_streams()
 

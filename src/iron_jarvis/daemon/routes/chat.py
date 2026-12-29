@@ -3371,7 +3371,7 @@ def register(app: FastAPI, d) -> None:
 
         def _mask_exc_text(err: BaseException) -> str:
             raw_err = str(err)
-            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@", r"\1***@", raw_err)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw_err)
             scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+", r"\1?***", scrubbed)
             return str(_redact_mask(scrubbed))
 
@@ -3495,7 +3495,7 @@ def register(app: FastAPI, d) -> None:
             from ...detections.redact import mask as _redact_mask
 
             raw_err = str(exc)
-            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@", r"\1***@", raw_err)
+            scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw_err)
             scrubbed = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+", r"\1?***", scrubbed)
             raise HTTPException(
                 status_code=502, detail=f"the model failed: {_redact_mask(scrubbed)}"

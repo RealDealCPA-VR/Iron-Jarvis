@@ -1151,7 +1151,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
         client = await asyncio.to_thread(self._client_of_repeat, evidence)
@@ -1220,7 +1220,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         body_md = _compose_skill_md(name, description, body)
         # 19-c: whose work it was, read AGAIN now (one confirmed client, or "").
@@ -1315,7 +1315,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         client = await asyncio.to_thread(self._client_of_repeat, evidence)
         return await self._checked_mint(
@@ -1410,7 +1410,7 @@ class SkillLearningEngine:
         name, description, body = self._parse_skill_md(reply)
         if not name:
             return None
-        if self._slug_taken(slugify(name)):
+        if await asyncio.to_thread(self._slug_taken, slugify(name)):
             return None
         return await self._checked_mint(
             raw,

@@ -451,7 +451,7 @@ def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
         elif isinstance(val, dict):
             for v in val.values():
                 _walk(v)
-        elif isinstance(val, list):
+        elif isinstance(val, (list, tuple)):
             for v in val:
                 _walk(v)
 
@@ -480,11 +480,11 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
                 if is_path_key:
                     if isinstance(v, str) and v.strip():
                         _add(v)
-                    elif isinstance(v, list):
+                    elif isinstance(v, (list, tuple)):
                         for item in v:
                             if isinstance(item, str) and item.strip():
                                 _add(item)
-                            elif isinstance(item, (dict, list)):
+                            elif isinstance(item, (dict, list, tuple)):
                                 _walk(item, key_hint=kl)
                     elif isinstance(v, dict):
                         _walk(v, key_hint=kl)
@@ -493,7 +493,7 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
                         s = v.strip()
                         if _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s) or _SPACED_DOT_EXT_FILE_RX.match(s):
                             _add(s)
-                    elif isinstance(v, list):
+                    elif isinstance(v, (list, tuple)):
                         for item in v:
                             if isinstance(item, str) and item.strip():
                                 s = item.strip()
@@ -504,16 +504,16 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
                                     or _SPACED_DOT_EXT_FILE_RX.match(s)
                                 ):
                                     _add(s)
-                            elif isinstance(item, (dict, list)):
+                            elif isinstance(item, (dict, list, tuple)):
                                 _walk(item, key_hint=kl)
                     elif isinstance(v, dict):
                         _walk(v, key_hint=kl)
                 elif isinstance(v, str):
                     if _looks_like_fs_path(v):
                         _add(v)
-                elif isinstance(v, (dict, list)):
+                elif isinstance(v, (dict, list, tuple)):
                     _walk(v, key_hint=kl)
-        elif isinstance(obj, list):
+        elif isinstance(obj, (list, tuple)):
             for item in obj:
                 if isinstance(item, str):
                     if _looks_like_fs_path(item):

@@ -317,10 +317,18 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
         return _FENCED[thread]
 
 
+_RESERVED_WIN_NAMES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
+
+
 def tmp_for(home: Any, thread_id: str) -> Path:
     """The session's own temporary folder (under ``<home>/fence/tmp/``).
-    C18-A8: dot-free sanitization plus containment check so ``"."``, ``".."``,
-    or traversal strings can never escape ``<home>/fence/tmp``."""
+    C18-A8: dot-free sanitization, Windows reserved device name guard,
+    symlink/junction rejection, and containment check so ``"."``, ``".."``,
+    device names, or junctioned roots can never escape ``<home>/fence/tmp``."""
     import hashlib
     import re as _re
 
@@ -328,11 +336,19 @@ def tmp_for(home: Any, thread_id: str) -> Path:
 
     raw = str(thread_id or "")
     cleaned = _re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:64]
-    if not cleaned or raw.strip() in (".", ".."):
+    if not cleaned or raw.strip() in (".", "..") or cleaned.lower() in _RESERVED_WIN_NAMES:
         digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
         cleaned = f"t_{digest}"
-    base = Path(str(home)) / FENCE_DIR / "tmp"
+    fence_root = Path(str(home)) / FENCE_DIR
+    base = fence_root / "tmp"
     out = base / cleaned
+    if (
+        _is_link_or_junction(fence_root)
+        or _is_link_or_junction(base)
+        or _has_link_or_junction_ancestor(base)
+        or _is_link_or_junction(out)
+    ):
+        raise FenceRefused("the session's temporary folder cannot be or traverse a link or junction")
     if not pathcase.within(out.resolve(), base.resolve()):
         raise FenceRefused("the session's temporary folder escaped its fence root")
     return out
@@ -392,7 +408,13 @@ def forget_tmp(spec: "dict[str, Any] | None") -> None:
     if not tmp:
         return
     p = Path(tmp)
-    if p.name in ("", ".", "..") or _is_link_or_junction(p):
+    if (
+        p.name in ("", ".", "..")
+        or _is_link_or_junction(p)
+        or _is_link_or_junction(p.parent)
+        or _is_link_or_junction(p.parent.parent)
+        or _has_link_or_junction_ancestor(p)
+    ):
         return
     if os.path.basename(os.path.dirname(tmp)) == "tmp":
         shutil.rmtree(tmp, ignore_errors=True)

@@ -517,8 +517,8 @@ def _tryout_path_allowed(
     ok_res, _why_res = fs_read_ok(str(resolved))
     if not ok_res:
         return None
-    if require_inside_base and base is not None:
-        if base_res is None or not pathcase.within(resolved, base_res):
+    if require_inside_base:
+        if base is None or base_res is None or not pathcase.within(resolved, base_res):
             return None
     if base_res is not None:
         try:
@@ -923,11 +923,26 @@ def remove(home: Any, proposal_id: str, n: "int | None" = None) -> None:
 def sweep(home: Any, keep: set[str]) -> None:
     """Remove the copies of every draft not in ``keep`` (one answered or
     gone while its tryout was cut off). Never raises."""
+    from ..core import pathcase
+
     base = root(home)
     try:
-        for child in base.iterdir() if base.is_dir() else []:
-            if child.name not in keep:
-                shutil.rmtree(child, ignore_errors=True)
+        if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
+            return
+        if not base.is_dir():
+            return
+        base_res = base.resolve()
+        for child in base.iterdir():
+            if child.name in keep:
+                continue
+            if _is_link_or_junction(child):
+                continue
+            try:
+                if not pathcase.within(child.resolve(), base_res):
+                    continue
+            except OSError:
+                continue
+            shutil.rmtree(child, ignore_errors=True)
     except OSError:
         pass
 
