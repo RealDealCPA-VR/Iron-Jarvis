@@ -1298,7 +1298,7 @@ class OpenAIAdapter(LLMAdapter):
         )
         if refused is not None:
             raise refused
-        if raw_finish == "error":
+        if raw_finish == "error" or choice.get("error"):
             err_obj = choice.get("error") or data.get("error")
             if isinstance(err_obj, dict):
                 msg = str(err_obj.get("message") or err_obj.get("type") or err_obj)[:500]

@@ -108,22 +108,32 @@ MAX_UPLOAD_NAMES = 1000
 def upload_name(raw: str) -> str:
     """The name an upload is stored under: the upload route's rule (letters,
     digits, ``.``, ``_`` and ``-``; anything else becomes ``_``), ``upload``
-    when nothing is left, rewritten when it matches a Windows reserved device
-    name (``NUL``, ``CON.pdf``, ``COM1.tar.gz``), and capped in length so
-    paths stay safely below MAX_PATH (C17-B9)."""
+    when nothing is left, capped in length so paths stay safely below MAX_PATH,
+    and rewritten (AFTER truncation) whenever the final stem or first dot
+    segment matches a Windows reserved device name (``NUL``, ``CON.pdf``,
+    ``COM1.tar.gz``, or padded ``NUL___...___x``; C17-B9)."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(raw or "")).strip("._") or "upload"
     p = Path(cleaned)
     stem, suffix = p.stem, p.suffix
-    first_seg = cleaned.split(".", 1)[0].lower()
-    if stem.lower() in _RESERVED or first_seg in _RESERVED:
-        stem = f"upload_{stem}" if stem else "upload"
-        cleaned = f"{stem}{suffix}"
     if len(cleaned) > _UPLOAD_NAME_MAX:
         if suffix and len(suffix) <= 16 and len(suffix) < _UPLOAD_NAME_MAX:
-            keep = stem[: _UPLOAD_NAME_MAX - len(suffix)].rstrip("._") or "upload"
-            cleaned = f"{keep}{suffix}"
+            stem = stem[: _UPLOAD_NAME_MAX - len(suffix)].rstrip("._") or "upload"
+            cleaned = f"{stem}{suffix}"
         else:
             cleaned = cleaned[:_UPLOAD_NAME_MAX].rstrip("._") or "upload"
+            p = Path(cleaned)
+            stem, suffix = p.stem, p.suffix
+    first_seg = cleaned.split(".", 1)[0].lower()
+    if stem.lower() in _RESERVED or first_seg in _RESERVED:
+        prefix = "upload_"
+        if suffix and len(suffix) <= 16 and len(prefix) + len(suffix) < _UPLOAD_NAME_MAX:
+            max_stem = _UPLOAD_NAME_MAX - len(prefix) - len(suffix)
+            safe_stem = stem[:max_stem].rstrip("._") or "file"
+            cleaned = f"{prefix}{safe_stem}{suffix}"
+        else:
+            max_body = _UPLOAD_NAME_MAX - len(prefix)
+            safe_body = cleaned[:max_body].rstrip("._") or "file"
+            cleaned = f"{prefix}{safe_body}"
     return cleaned
 
 

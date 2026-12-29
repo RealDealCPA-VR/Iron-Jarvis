@@ -232,13 +232,15 @@ class MarkdownDirConnector(LTMConnector):
     def _scan_files(self) -> list[tuple[str, Path, int, int]]:
         """Fast ``os.scandir`` pass returning sorted ``(path_str, Path, mtime_ns, size)``
         for every ``.md`` note inside ``self.dir``, pruning ``.trash`` and
-        skipping symlinks that escape ``self.dir`` (C17-B14)."""
+        skipping symlinks and Windows NTFS junctions that escape ``self.dir``
+        (C17-B14)."""
         if not self.dir.is_dir():
             return []
         try:
             base = self.dir.resolve()
         except OSError:
             return []
+        is_junction_path = getattr(os.path, "isjunction", None)
         found: list[tuple[str, Path, int, int]] = []
         stack: list[Path] = [self.dir]
         while stack:
@@ -251,16 +253,30 @@ class MarkdownDirConnector(LTMConnector):
                 for entry in it:
                     name = entry.name
                     try:
+                        entry_is_junc = getattr(entry, "is_junction", None)
+                        is_junc = (
+                            bool(entry_is_junc())
+                            if callable(entry_is_junc)
+                            else bool(is_junction_path is not None and is_junction_path(entry.path))
+                        )
                         if entry.is_dir(follow_symlinks=False):
+                            if is_junc:
+                                continue
                             if self.recursive and name != ".trash":
-                                stack.append(Path(entry.path))
-                        elif name.lower().endswith(".md") and entry.is_file():
-                            p = Path(entry.path)
-                            if entry.is_symlink():
+                                p = Path(entry.path)
                                 try:
                                     p.resolve().relative_to(base)
                                 except (OSError, ValueError):
                                     continue
+                                stack.append(p)
+                        elif name.lower().endswith(".md") and entry.is_file():
+                            if is_junc:
+                                continue
+                            p = Path(entry.path)
+                            try:
+                                p.resolve().relative_to(base)
+                            except (OSError, ValueError):
+                                continue
                             st = entry.stat()
                             found.append((entry.path, p, st.st_mtime_ns, st.st_size))
                     except OSError:

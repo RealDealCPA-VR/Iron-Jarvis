@@ -135,8 +135,11 @@ def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) 
     """C17-B4 (P0): Refuse IMDS, link-local, non-canonical IPv4, control-char,
     and DNS-rebound IMDS targets before sending model-discovery requests or
     credentials."""
-    raw = str(url or "").strip()
-    if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+    raw_in = str(url or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_in):
+        raise ValueError("model discovery URL contains control characters")
+    raw = raw_in.strip()
+    if not raw or "\\" in raw or any(ch.isspace() for ch in raw):
         raise ValueError("model discovery URL is invalid")
     parsed = urlsplit(raw)
     if (parsed.scheme or "").lower() not in ("http", "https"):

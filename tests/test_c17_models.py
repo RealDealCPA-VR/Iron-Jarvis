@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import zipfile
@@ -301,7 +302,7 @@ def test_c17_b4_discovery_fleet_probes_routes_and_alibaba_imds(monkeypatch):
 
     monkeypatch.setattr(core_http, "get", spy_http_get)
 
-    # 1. Model discovery refuses IMDS literals & Alibaba IMDS without dialing.
+    # 1. Model discovery refuses IMDS literals, Alibaba IMDS, and leading/trailing CR/LF without dialing.
     for bad_url in (
         "http://169.254.169.254",
         "http://100.100.100.200",
@@ -312,6 +313,13 @@ def test_c17_b4_discovery_fleet_probes_routes_and_alibaba_imds(monkeypatch):
         assert discovery.discover_models("custom", lambda: "fake-key-c17", base_url=bad_url) == []
         with pytest.raises(ValueError):
             discovery._get_json(f"{bad_url}/v1/models", {"Authorization": "Bearer fake-key-c17"})
+    for crlf_url in (
+        "http://127.0.0.1:9999/v1/models\r\n",
+        "\r\nhttp://127.0.0.1:9999/v1/models",
+        "http://127.0.0.1:9999/v1/models\nX-Injected: 1",
+    ):
+        with pytest.raises(ValueError):
+            discovery._get_json(crlf_url, {})
     assert dialed == []
 
     # 2. DNS-rebinding SSRF blocked in discovery, fleet probes, and fleet routes.
@@ -486,13 +494,36 @@ async def test_c17_b7_openai_mid_stream_and_http200_error_classification(monkeyp
     from iron_jarvis.providers.adapters.base import LLMMessage, ProviderError
     from iron_jarvis.providers.adapters.openai import OpenAIAdapter
 
-    # 1. Direct _parse with finish_reason="error" must raise ProviderError, never "stop".
+    # 1. Direct _parse with finish_reason="error" or choice-level error must raise ProviderError, never "stop".
     with pytest.raises(ProviderError) as exc_parse:
         OpenAIAdapter._parse(
             {"choices": [{"message": {"content": "half"}, "finish_reason": "error"}]},
             model="gpt-4o",
         )
     assert exc_parse.value.status_code == 502
+
+    with pytest.raises(ProviderError) as exc_choice_err:
+        OpenAIAdapter._parse(
+            {
+                "choices": [
+                    {
+                        "message": {"content": "partial"},
+                        "finish_reason": "stop",
+                        "error": {"code": 502, "message": "upstream err"},
+                    }
+                ]
+            },
+            model="gpt-4o",
+        )
+    assert exc_choice_err.value.status_code == 502
+    assert "upstream err" in str(exc_choice_err.value)
+
+    # Falsy choice["error"] (None / {}) does not trigger false positive.
+    ok_resp = OpenAIAdapter._parse(
+        {"choices": [{"message": {"content": "clean"}, "finish_reason": "stop", "error": None}]},
+        model="gpt-4o",
+    )
+    assert ok_resp.text == "clean" and ok_resp.finish_reason == "stop"
 
     def _adapter(handler) -> OpenAIAdapter:
         transport = httpx.MockTransport(handler)
@@ -593,8 +624,20 @@ def test_c17_b8_validate_channel_webhook_url_blocks_metadata_and_control_chars()
 def test_c17_b9_workfolder_reserved_names_length_cap_and_pre_resolve_unc(tmp_path: Path, monkeypatch):
     from iron_jarvis.documents import workfolder
 
-    for reserved in ("NUL", "CON.pdf", "PRN.txt", "AUX.doc", "COM0.log", "LPT1.tar.gz"):
+    for reserved in (
+        "NUL",
+        "CON.pdf",
+        "PRN.txt",
+        "AUX.doc",
+        "COM0.log",
+        "LPT1.tar.gz",
+        "NUL" + "_" * 120 + "x",
+        "NUL" + "_" * 120 + ".pdf",
+        "CON" + "_" * 120 + "x",
+        "AUX" + "_" * 116 + "z.pdf",
+    ):
         safe = workfolder.upload_name(reserved)
+        assert len(safe) <= 120, (reserved, safe)
         first = safe.split(".", 1)[0].lower()
         assert first not in workfolder._RESERVED, (reserved, safe)
 
@@ -606,6 +649,13 @@ def test_c17_b9_workfolder_reserved_names_length_cap_and_pre_resolve_unc(tmp_pat
     stored_nul = workfolder.store_upload(uploads, workfolder.upload_name("NUL"), b"hello-data")
     assert stored_nul.is_file()
     assert stored_nul.read_bytes() == b"hello-data"
+
+    # Padded reserved name that truncates to NUL must also store real bytes on disk.
+    stored_padded_nul = workfolder.store_upload(
+        uploads, "NUL" + "_" * 120 + "x", b"CLIENT_TAX_RETURN_SECRET_BYTES"
+    )
+    assert stored_padded_nul.is_file()
+    assert stored_padded_nul.read_bytes() == b"CLIENT_TAX_RETURN_SECRET_BYTES"
 
     # Direct store_upload("NUL", ...) is also safe.
     stored_direct = workfolder.store_upload(uploads, "NUL", b"direct-bytes")
@@ -647,6 +697,11 @@ def test_c17_b9_workfolder_reserved_names_length_cap_and_pre_resolve_unc(tmp_pat
 def test_c17_b10_codex_stable_workdir_resists_precreation_and_symlink(tmp_path: Path, monkeypatch):
     from iron_jarvis.providers.adapters.codex_native import session as codex_sess
 
+    # On Linux CI with umask 0o002, tmp_path can be 0o775 (group-writable without sticky bit),
+    # which _shared_candidate() intentionally refuses. Ensure private 0o700 tempdir for candidate test.
+    if hasattr(os, "getuid"):
+        tmp_path.chmod(0o700)
+
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(codex_sess, "_FALLBACK_WORKDIR", None)
 
@@ -659,7 +714,7 @@ def test_c17_b10_codex_stable_workdir_resists_precreation_and_symlink(tmp_path: 
     assert got.name != "ironjarvis-codex-cwd"
 
     # 2. If the user-scoped candidate is occupied by a non-directory file or
-    #    fails _private_dir (e.g. symlink / bad permissions), falls back to mkdtemp.
+    #    fails _private_dir (e.g. symlink / junction / bad permissions), falls back to mkdtemp.
     monkeypatch.setattr(codex_sess, "_FALLBACK_WORKDIR", None)
     cand = codex_sess._shared_candidate()
     assert cand is not None
@@ -671,16 +726,40 @@ def test_c17_b10_codex_stable_workdir_resists_precreation_and_symlink(tmp_path: 
     assert fb.resolve() != cand.resolve()
     assert fb.name.startswith("ironjarvis-codex-cwd-")
 
-    # 3. Also test _private_dir rejects symlink if OS permits symlink creation.
+    # 3. Real OS symlink / Windows non-admin NTFS junction is rejected by _private_dir
+    #    and causes stable_workdir() to fall back to mkdtemp.
     target = tmp_path / "outside_dir"
     target.mkdir()
-    link = tmp_path / "sym_cand"
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except OSError:
-        pass
+    cand.unlink()
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(cand), str(target)],
+            check=True,
+            capture_output=True,
+        )
+        assert codex_sess._private_dir(cand) is False
+        monkeypatch.setattr(codex_sess, "_FALLBACK_WORKDIR", None)
+        fb_junc = Path(codex_sess.stable_workdir())
+        assert fb_junc.is_dir()
+        assert fb_junc.resolve() != target.resolve()
     else:
-        assert codex_sess._private_dir(link) is False
+        cand.symlink_to(target, target_is_directory=True)
+        assert codex_sess._private_dir(cand) is False
+        monkeypatch.setattr(codex_sess, "_FALLBACK_WORKDIR", None)
+        fb_sym = Path(codex_sess.stable_workdir())
+        assert fb_sym.is_dir()
+        assert fb_sym.resolve() != target.resolve()
+
+        # On POSIX, a non-sticky group-writable tempdir (0o775) also falls back to mkdtemp.
+        gw_tmp = tmp_path / "group_writable_tmp"
+        gw_tmp.mkdir()
+        gw_tmp.chmod(0o775)
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(gw_tmp))
+        monkeypatch.setattr(codex_sess, "_FALLBACK_WORKDIR", None)
+        assert codex_sess._shared_candidate() is None
+        fb_gw = Path(codex_sess.stable_workdir())
+        assert fb_gw.is_dir()
+        assert fb_gw.parent.resolve() == gw_tmp.resolve()
 
 
 # =========================================================================== #
@@ -955,30 +1034,52 @@ def test_c17_b14_markdown_dir_connector_blocks_symlink_escape(tmp_path: Path):
 
     vault = tmp_path / "vault"
     vault.mkdir()
+    outside_dir = tmp_path / "outside_secrets"
+    outside_dir.mkdir()
+    (outside_dir / "tax_return.md").write_text(
+        "# Outside Junction Secret\nOUTSIDE_JUNCTION_EXFIL_ZZZ\n", encoding="utf-8"
+    )
     outside = tmp_path / "secret_outside.md"
     outside.write_text("# Outside Secret\nOUTSIDE_ALPHA_EXFIL_ZZZ\n", encoding="utf-8")
 
     (vault / "safe.md").write_text("# Safe Note\nINSIDE_BETA_VAULT_QQQ\n", encoding="utf-8")
+
+    # 1. Directory junction (non-admin on Windows) / directory symlink (POSIX) MUST NOT be traversed.
+    sub_escape = vault / "sub_escape"
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(sub_escape), str(outside_dir)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        sub_escape.symlink_to(outside_dir, target_is_directory=True)
+
+    # 2. File symlink escape (when OS permits creating file symlinks).
     link = vault / "leak.md"
+    has_file_symlink = False
     try:
         link.symlink_to(outside)
+        has_file_symlink = True
     except OSError:
-        pytest.skip("OS does not permit creating file symlinks in this environment")
+        pass
 
     conn = MarkdownDirConnector(vault)
-    # 1. _scan_files() and search() must NOT include or read the escaping symlink.
     scanned_names = [p.name for _ps, p, _m, _s in conn._scan_files()]
     assert scanned_names == ["safe.md"]
+    assert conn.search("OUTSIDE_JUNCTION_EXFIL_ZZZ") == []
     assert conn.search("OUTSIDE_ALPHA_EXFIL_ZZZ") == []
+
     # Safe in-vault note is still found.
     hits = conn.search("INSIDE_BETA_VAULT_QQQ")
     assert len(hits) == 1 and hits[0]["title"] == "safe"
 
-    # 2. append() must refuse escaping symlink with LTMWriteRefused and leave it intact.
-    with pytest.raises(LTMWriteRefused):
-        conn.append("leak", "appended line")
-    assert link.is_symlink() is True
-    assert "appended line" not in outside.read_text(encoding="utf-8")
+    # 3. append() must refuse escaping file symlink with LTMWriteRefused and leave it intact.
+    if has_file_symlink:
+        with pytest.raises(LTMWriteRefused):
+            conn.append("leak", "appended line")
+        assert link.is_symlink() is True
+        assert "appended line" not in outside.read_text(encoding="utf-8")
 
 
 # =========================================================================== #
