@@ -211,6 +211,139 @@ def test_c21_a1_kit_restore_validates_before_move_and_confines_sidecars(tmp_path
     assert (home / "custom-tools" / "helper.py").is_file()
     assert not good_entry.exists()
 
+    # 5c. custom_tool dir == <home>/custom-tools root is REFUSED (forbid_root_equal=True).
+    lifecycle.install_kit(
+        home,
+        _minimal_manifest("kit-ct-root"),
+        files={"skills/demo/SKILL.md": "---\nname: demo\ndescription: d\n---\n\nhi\n"},
+    )
+    rm_ct = lifecycle.remove_kit(home, "kit-ct-root")
+    ct_entry = home / "kits" / ".trash" / rm_ct["undo_id"]
+    staged_ct_dir = ct_entry / "side_effects" / "custom_tool_0"
+    staged_ct_dir.mkdir(parents=True)
+    (staged_ct_dir / "evil.py").write_text("print('evil')\n", encoding="utf-8")
+    ct_meta_p = ct_entry / ".undo.json"
+    ct_meta = json.loads(ct_meta_p.read_text(encoding="utf-8"))
+    ct_meta["side_effects"] = [
+        {
+            "kind": "custom_tool",
+            "dir": str(home / "custom-tools"),
+            "trashed_dir": str(staged_ct_dir),
+        }
+    ]
+    ct_meta_p.write_text(json.dumps(ct_meta), encoding="utf-8")
+    with pytest.raises(lifecycle.KitLifecycleError) as ei_ct:
+        kit_door.undo_remove(platform, rm_ct["undo_id"])
+    assert ei_ct.value.code == "path_traversal"
+    assert not (home / "custom-tools" / "evil.py").exists()
+    assert not (home / "kits" / "kit-ct-root").exists()
+
+    # 5d. Nested NTFS junction INSIDE a trashed skill dir is REFUSED before moving live.
+    lifecycle.install_kit(
+        home,
+        _minimal_manifest("kit-nested-junc"),
+        files={"skills/demo/SKILL.md": "---\nname: demo\ndescription: d\n---\n\nhi\n"},
+    )
+    rm_nj = lifecycle.remove_kit(home, "kit-nested-junc")
+    nj_entry = home / "kits" / ".trash" / rm_nj["undo_id"]
+    staged_sk_dir = nj_entry / "side_effects" / "skill_0"
+    staged_sk_dir.mkdir(parents=True)
+    (staged_sk_dir / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\nhi\n", encoding="utf-8")
+    _make_dir_link(staged_sk_dir / "examples", outside_dir)
+    nj_meta_p = nj_entry / ".undo.json"
+    nj_meta = json.loads(nj_meta_p.read_text(encoding="utf-8"))
+    nj_meta["side_effects"] = [
+        {
+            "kind": "skill",
+            "dir": str(home / "skills" / "demo-nested"),
+            "trashed_dir": str(staged_sk_dir),
+        }
+    ]
+    nj_meta_p.write_text(json.dumps(nj_meta), encoding="utf-8")
+    with pytest.raises(lifecycle.KitLifecycleError) as ei_nj:
+        kit_door.undo_remove(platform, rm_nj["undo_id"])
+    assert ei_nj.value.code == "symlink_refused"
+    assert not (home / "skills" / "demo-nested").exists()
+    assert not (home / "kits" / "kit-nested-junc").exists()
+
+    # 5e. restore_kit and door.undo_remove refuse a junctioned home ancestor.
+    junc_home = tmp_path / "junc_home"
+    _make_dir_link(junc_home, home)
+    lifecycle.install_kit(
+        home,
+        _minimal_manifest("kit-jhome"),
+        files={"skills/demo/SKILL.md": "---\nname: demo\ndescription: d\n---\n\nhi\n"},
+    )
+    rm_jh = lifecycle.remove_kit(home, "kit-jhome")
+    with pytest.raises(lifecycle.KitLifecycleError) as ei_jh:
+        lifecycle.restore_kit(junc_home, rm_jh["undo_id"])
+    assert ei_jh.value.code == "path_traversal"
+    junc_plat = SimpleNamespace(
+        config=SimpleNamespace(home=str(junc_home), mcp_servers=[]),
+        engine=None,
+        skills=None,
+    )
+    with pytest.raises(lifecycle.KitLifecycleError) as ei_jh2:
+        kit_door.undo_remove(junc_plat, rm_jh["undo_id"])
+    assert ei_jh2.value.code == "symlink_refused"
+    assert not (home / "kits" / "kit-jhome").exists()
+
+    # 5f. Failed sidecar move rolls back dest_dir WITHOUT leaving platform components toggled enabled.
+    ext_row = {"name": "demo-ext", "enabled": False}
+    toggle_plat = SimpleNamespace(
+        config=SimpleNamespace(home=str(home), mcp_servers=[ext_row]),
+        engine=None,
+        skills=None,
+    )
+    lifecycle.install_kit(
+        home,
+        _minimal_manifest(
+            "kit-rollback",
+            units=[
+                {"kind": "skill", "path": "skills/demo"},
+                {"kind": "extension", "name": "demo-ext", "path": "extensions/demo-ext.json"},
+            ],
+        ),
+        files={
+            "skills/demo/SKILL.md": "---\nname: demo\ndescription: d\n---\n\nhi\n",
+            "extensions/demo-ext.json": '{"name":"demo-ext"}\n',
+        },
+        enabled=True,
+    )
+    rm_rb = lifecycle.remove_kit(home, "kit-rollback")
+    rb_entry = home / "kits" / ".trash" / rm_rb["undo_id"]
+    rb_side = rb_entry / "side_effects" / "custom_tool_0" / "fail.py"
+    rb_side.parent.mkdir(parents=True)
+    rb_side.write_text("# x\n", encoding="utf-8")
+    rb_meta_p = rb_entry / ".undo.json"
+    rb_meta = json.loads(rb_meta_p.read_text(encoding="utf-8"))
+    rb_meta["side_effects"] = [
+        {
+            "kind": "custom_tool",
+            "trashed_files": [
+                {"trashed": str(rb_side), "src": str(home / "custom-tools" / "fail.py")}
+            ],
+        }
+    ]
+    rb_meta_p.write_text(json.dumps(rb_meta), encoding="utf-8")
+    real_move = shutil.move
+
+    def _fail_on_sidecar(src: str, dst: str):
+        if str(src).endswith("fail.py"):
+            raise OSError("disk full during sidecar move")
+        return real_move(src, dst)
+
+    orig_door_move = kit_door.shutil.move
+    kit_door.shutil.move = _fail_on_sidecar  # type: ignore[assignment]
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            kit_door.undo_remove(toggle_plat, rm_rb["undo_id"])
+    finally:
+        kit_door.shutil.move = orig_door_move  # type: ignore[assignment]
+    assert not (home / "kits" / "kit-rollback").exists(), "kit must be rolled back"
+    assert (rb_entry / "kit" / "plugin.json").is_file(), "staged kit must be restored to trash"
+    assert ext_row["enabled"] is False, "platform component must NOT be toggled enabled on sidecar failure"
+
 
 # --------------------------------------------------------------------------- #
 # C21-A2: MCP OAuth reserved loopback ports & IP-pinned DNS rebinding defense
@@ -333,6 +466,18 @@ def test_c21_a2_mcp_sign_in_blocks_reserved_local_ports_and_pins_resolved_ip(
     assert recorded[0]["kwargs"]["headers"]["Host"] == "auth.example.com"
     assert recorded[0]["kwargs"]["extensions"]["sni_hostname"] == "auth.example.com"
 
+    # 4. DNS lookup failure (gaierror) for a hostname fails CLOSED with ZERO unpinned requests.
+    recorded.clear()
+
+    def _failing_dns(_host: str, _port: Any, *_a: Any, **_kw: Any):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _failing_dns)
+    with pytest.raises(sign_in.SignInError) as ei_dns:
+        sign_in._fetch("GET", "https://rebind-flaky.example.com/meta", allow_http=False)
+    assert ei_dns.value.status == 502
+    assert recorded == [], f"must not fall back to unpinned request after gaierror: {recorded}"
+
 
 # --------------------------------------------------------------------------- #
 # C21-A3: Sandbox fence UNC clean_spec, arbitrary forget_tmp, junction tmp
@@ -344,9 +489,19 @@ def test_c21_a3_sandbox_fence_blocks_unc_arbitrary_forget_and_junction_tmp(
 ) -> None:
     from iron_jarvis.sandbox import fence
 
-    # 1. clean_spec rejects UNC, device paths, traversal, and non-fence/tmp folders.
+    # 1. clean_spec rejects UNC (including mixed-slash), NT/Win32 device paths, drive-less \..., traversal, and non-fence/tmp folders.
     assert fence.clean_spec({"tmp": r"\\example-smb\share\tmp", "copy": r"\\example-smb\share\copy"}) is None
     assert fence.clean_spec({"tmp": r"\\?\C:\fence\tmp\s1", "copy": str(tmp_path / "copy")}) is None
+    for sneaky_path in (
+        r"/\example-smb\share\tmp",
+        r"\/example-smb\share\tmp",
+        r"\??\C:\fence\tmp\s1",
+        r"/??/C:/fence/tmp/s1",
+        r"\fence\tmp\s1",
+    ):
+        assert fence._is_unc_or_device(sneaky_path) is True, sneaky_path
+        assert fence._is_fence_tmp_shape(sneaky_path) is False, sneaky_path
+        assert fence.clean_spec({"tmp": sneaky_path, "copy": str(tmp_path / "copy")}, require_tmp_layout=True) is None, sneaky_path
     user_tmp_work = tmp_path / "user_docs" / "tmp" / "important_client_work"
     user_tmp_work.mkdir(parents=True)
     (user_tmp_work / "return.txt").write_text("keep me", encoding="utf-8")
@@ -385,6 +540,9 @@ def test_c21_a3_sandbox_fence_blocks_unc_arbitrary_forget_and_junction_tmp(
     monkeypatch.setattr(os.path, "isdir", lambda p: (isdir_seen.append(str(p)), real_isdir(p))[1])
     with pytest.raises(fence.FenceRefused):
         fence.prepare_session(tmp_path, "s1", r"\\example-smb\share\copy")
+    for mixed_unc in (r"/\example-smb\share\copy", r"\/example-smb\share\copy"):
+        with pytest.raises(fence.FenceRefused):
+            fence.prepare_session(tmp_path, "s1", mixed_unc)
     assert not any("example-smb" in p for p in isdir_seen)
 
     junc_copy = tmp_path / "copy_junc"
@@ -466,14 +624,31 @@ def test_c21_a4_kits_bundle_fails_closed_on_collectors_and_scrubs_spaced_paths(
     )
     assert s_quoted == 'Check "<LOCAL_PATH>" and keep prose', s_quoted
 
-    # 3. Secondary audit catches partially-redacted or fragment paths.
+    # Trailing sentence punctuation, extension-less spaced folders, long spaced filenames, and quoted // UNC.
+    for raw_text, expected in (
+        (r"See C:\Users\Alice Smith\Clients\Acme Tax\2025 Return.xlsx.", "See <LOCAL_PATH>."),
+        (r"Open C:\Users\Alice Smith\Clients\Acme Tax", "Open <LOCAL_PATH>"),
+        ("Open /Users/Alice Smith/Clients/Acme Tax", "Open <LOCAL_PATH>"),
+        (r"Open \\fileserver\Client Share\Acme Tax", "Open <LOCAL_PATH>"),
+        (
+            r"Open C:\Users\Alice Smith\Clients\Acme Tax\2025 Individual Income Tax Return Final Copy.xlsx now",
+            "Open <LOCAL_PATH> now",
+        ),
+        ('Check "//fileserver/Client Share/Acme Tax" now', 'Check "<LOCAL_PATH>" now'),
+    ):
+        scrubbed, cnt = bundle.scrub_text(raw_text)
+        assert scrubbed == expected, (raw_text, scrubbed, expected)
+        assert cnt["paths"] >= 1
+
+    # 3. Secondary audit catches partially-redacted or fragment paths (including leftover extensions).
     audit_dir = tmp_path / "audit"
     audit_dir.mkdir()
     (audit_dir / "leak.md").write_text(
         r"Open <LOCAL_PATH> Smith\Clients\Acme Tax\2025.pdf now", encoding="utf-8"
     )
-    leaks = bundle._audit_exported_files(audit_dir, ["leak.md"])
-    assert leaks, "audit must detect leaked path fragments"
+    assert bundle._audit_exported_files(audit_dir, ["leak.md"]), "audit must detect leaked path fragments"
+    (audit_dir / "leak_ext.md").write_text("See <LOCAL_PATH> Return.xlsx.", encoding="utf-8")
+    assert bundle._audit_exported_files(audit_dir, ["leak_ext.md"]), "audit must detect leftover filename extension"
 
 
 # --------------------------------------------------------------------------- #
@@ -528,6 +703,18 @@ async def test_c21_a5_dynamic_tools_blocks_unc_which_mcp_prefix_local_only_and_w
                 {"name": "my_unread_tool", "description": "x", "command": ["echo", "hi"]}, ctx
             )
             assert not r_un.ok
+
+        # unread=True MUST still block even if allowed_once is set.
+        tok_uo = egress.LOCAL_ONLY.set(
+            egress.LocalOnlyScope(on=False, allowed_once="openai", unread=True)
+        )
+        try:
+            r_uo = await create_tool.execute(
+                {"name": "my_unread_once_tool", "description": "x", "command": ["echo", "hi"]}, ctx
+            )
+            assert not r_uo.ok
+        finally:
+            egress.LOCAL_ONLY.reset(tok_uo)
 
         # 4. Client Wall (client-scoped or unreadable) refuses global custom tool creation.
         with wall.turn_scope(TurnWall(ok=False)):
@@ -628,6 +815,18 @@ def test_c21_a6_skills_blocks_symlink_and_junction_read_archive_and_bundle_remov
     with pytest.raises(ValueError, match="symbolic link or junction"):
         cur._move_to_archive(fake_junc_skill, curator.utcnow())
     assert not (cur.archive_root / "junc-skill").exists(), "junction must NOT be moved to .archive"
+
+    # SkillCurator.restore refuses an archived skill containing a nested junction.
+    arch_nested = cur.archive_root / "nested-junc-skill"
+    arch_nested.mkdir(parents=True, exist_ok=True)
+    (arch_nested / "SKILL.md").write_text(
+        "---\nname: nested-junc-skill\ndescription: d\narchived_from: nested-junc-skill\n---\n\nhi\n",
+        encoding="utf-8",
+    )
+    _make_dir_link(arch_nested / "examples", outside)
+    with pytest.raises(ValueError, match="symbolic link or junction"):
+        cur.restore("nested-junc-skill")
+    assert not (skills_root / "nested-junc-skill").exists(), "nested junction skill must NOT be restored live"
 
     # 3. bundles.remove_bundle refuses junctioned skill and disambiguates same-second collisions.
     all_bundles = bundles.list_bundles(home)
@@ -767,6 +966,8 @@ async def test_c21_a8_selfcare_pack_restart_and_provider_rescan_enforce_local_on
             mcp_servers=[
                 {"name": "remote_ext", "transport": "http", "url": "https://api.example.com/mcp"},
                 {"name": "local_http", "transport": "http", "url": "http://127.0.0.1:9999/mcp"},
+                {"name": "local_daemon", "transport": "http", "url": "http://127.0.0.1:8787/mcp"},
+                {"name": "local_proxy", "transport": "http", "url": "http://localhost:8765/mcp"},
                 {"name": "local_stdio", "transport": "stdio", "command": "python"},
             ],
         ),
@@ -780,9 +981,13 @@ async def test_c21_a8_selfcare_pack_restart_and_provider_rescan_enforce_local_on
         # Remote pack refused.
         r_remote = await restart_tool.execute({"name": "remote_ext"}, ctx)
         assert not r_remote.ok and "local-only" in (r_remote.error or "").lower()
-        # Unknown/unverified pack refused.
+        # Unknown/unverified pack and reserved local control-plane ports refused.
         r_unk = await restart_tool.execute({"name": "unknown_pack"}, ctx)
         assert not r_unk.ok and "local-only" in (r_unk.error or "").lower()
+        r_daemon = await restart_tool.execute({"name": "local_daemon"}, ctx)
+        assert not r_daemon.ok and "local-only" in (r_daemon.error or "").lower()
+        r_proxy = await restart_tool.execute({"name": "local_proxy"}, ctx)
+        assert not r_proxy.ok and "local-only" in (r_proxy.error or "").lower()
         assert reload_calls == []
 
         # Local stdio & loopback HTTP packs allowed ONLY with offer_sign_in=False.
@@ -797,6 +1002,18 @@ async def test_c21_a8_selfcare_pack_restart_and_provider_rescan_enforce_local_on
         r_scan = await rescan_tool.execute({}, ctx)
         assert not r_scan.ok and "local-only" in (r_scan.error or "").lower()
         assert rescan_calls == []
+
+    # unread=True with allowed_once set MUST still block both PackRestartTool (remote) and ProviderRescanTool.
+    tok_uo = egress.LOCAL_ONLY.set(
+        egress.LocalOnlyScope(on=False, allowed_once="openai", unread=True)
+    )
+    try:
+        r_rem_uo = await restart_tool.execute({"name": "remote_ext"}, ctx)
+        assert not r_rem_uo.ok
+        r_scan_uo = await rescan_tool.execute({}, ctx)
+        assert not r_scan_uo.ok
+    finally:
+        egress.LOCAL_ONLY.reset(tok_uo)
 
     # Outside Local-only: provider_rescan and remote pack_restart work with offer_sign_in=True.
     reload_calls.clear()
@@ -896,6 +1113,45 @@ async def test_c21_a10_kept_results_enforces_wall_provenance_unread_local_only_a
             r_owner = await reader.execute({"handle": h_alpha}, ctx)
             assert r_owner.ok and "ALPHA_CLIENT_CONFIDENTIAL" in r_owner.output
 
+        # 1b. saved_folder (with saved_owner=None) MUST fail closed when engine=None AND under NO_CLIENT w/ real client.
+        alpha_dir = tmp_path / "clients" / "alpha"
+        alpha_dir.mkdir(parents=True)
+        h_folder = kr.put(
+            root,
+            owner,
+            "ALPHA_FOLDER_CONFIDENTIAL",
+            own_source=False,
+            local_only=False,
+            wall_owner=None,
+            wall_folder=str(alpha_dir),
+            wall_outside=False,
+            wall_ok=True,
+            wall_spans=False,
+        )
+        # Fail closed when engine is None (even if root_of is stubbed).
+        ctx_no_eng = _make_ctx(tmp_path, session_id=owner, engine=None)
+        monkeypatch.setattr(kr, "root_of", lambda _e: root)
+        with wall.turn_scope(TurnWall(ok=True, owner="client:beta", folder_key="c:/clients/beta")):
+            r_no_eng = await reader.execute({"handle": h_folder}, ctx_no_eng)
+            assert not r_no_eng.ok and "ALPHA_FOLDER_CONFIDENTIAL" not in (r_no_eng.output or "")
+        monkeypatch.undo()
+
+        # Fail closed under NO_CLIENT when real client Alpha owns alpha_dir in DB.
+        from iron_jarvis.workmap.clients import store as client_store
+
+        monkeypatch.setattr(
+            client_store,
+            "load_wall_map",
+            lambda _e: ClientMap(
+                folders={wall._key(str(alpha_dir)): ("client:alpha", "Alpha")},
+                names={"client:alpha": ("Alpha", set(), ())},
+            ),
+        )
+        with wall.turn_scope(TurnWall(ok=True, owner=None, outside=False, spans=False)):
+            r_no_client = await reader.execute({"handle": h_folder}, ctx)
+            assert not r_no_client.ok and "ALPHA_FOLDER_CONFIDENTIAL" not in (r_no_client.output or "")
+        monkeypatch.undo()
+
         # 2. settle() treats scope.unread=True as fail-closed local_only=True.
         old_cut = kr.hold(ctx, "X" * 20000, 5000, cut=lambda s, n: s[:n], tail=False)
         msg = SimpleNamespace(role="tool", content=old_cut)
@@ -951,7 +1207,11 @@ def test_c21_a11_undo_preimage_blocks_traversal_and_move_to_trash_blocks_junctio
     victim = home / "victim.txt"
     victim.write_bytes(b"KEEP_ME")
 
-    # 1. Traversal read/delete/write are refused.
+    # 1. Traversal read/delete/write and UNC home are refused before disk calls.
+    with pytest.raises(ValueError, match="network or device"):
+        undo.save_preimage(r"\\example-smb\share\home", "act_unc", b"BAD")
+    with pytest.raises(ValueError, match="network or device"):
+        undo.undo_dir(r"\\example-smb\share\home")
     with pytest.raises(ValueError):
         undo.load_preimage(home, "../secret.txt")
     assert undo.delete_preimage(home, "../victim.txt") is False
@@ -981,6 +1241,8 @@ def test_c21_a11_undo_preimage_blocks_traversal_and_move_to_trash_blocks_junctio
     with pytest.raises(OSError, match="symbolic link or junction"):
         undo.move_to_trash(home2, plain_file, "plain.txt")
     assert plain_file.is_file()
+    with pytest.raises(OSError, match="network or device"):
+        undo.move_to_trash(home, "//example-smb/share/file.txt", "file.txt")  # type: ignore[arg-type]
 
 
 # --------------------------------------------------------------------------- #
@@ -994,15 +1256,24 @@ def test_c21_a12_git_guard_blocks_tool_path_send_email_rebase_exec_and_flagged_s
     for cmd in (
         "git -c difftool.evil.path=/bin/sh difftool",
         "git -c mergetool.evil.path=/bin/sh mergetool",
+        "git -c sendemail.headercmd=/bin/sh send-email patch.mbox",
+        "git -c sendemail.work.sendmailcmd=/bin/sh send-email patch.mbox",
         "git send-email --sendmail-cmd=/bin/sh patch.mbox",
         "git send-email --to-cmd /bin/sh patch.mbox",
         "git send-email --cc-cmd=/bin/sh patch.mbox",
+        "git send-email --header-cmd=/bin/sh patch.mbox",
+        "git send-email --header-cmd /bin/sh patch.mbox",
         "git rebase -x /bin/sh HEAD~1",
         "git rebase -ix /bin/sh HEAD~1",
+        "git rebase -S -x /bin/sh HEAD~1",
         "git rebase --exec=/bin/sh HEAD~1",
     ):
         acts = G.classify(cmd)
         assert any(a.kind == "config_exec" and a.careful for a in acts), (cmd, acts)
+
+    # Positive controls: benign commands remain benign / non-config_exec (including -S<keyid>).
+    rebase_gpg = G.classify("git rebase -S0xDEADBEEF main")
+    assert rebase_gpg == [G.GitAct("rewrite", "", False)], rebase_gpg
 
     # Flag-prefixed destructive worktree and stash subcommands.
     wt_acts = G.classify("git worktree -v remove /tmp/x")
@@ -1138,125 +1409,125 @@ async def test_c21_a13_remote_and_task_door_bound_response_bytes_and_pin_resolve
 
 
 # --------------------------------------------------------------------------- #
-# C21-A14 & C21-A15: Chrome extension runtime probes (Node strip-types)
+# C21-A14 & C21-A15: Chrome extension runtime probes (Node 20+ compatible)
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_c21_a14_chrome_managed_ts_strips_url_secrets_caps_queue_and_uses_while_acting() -> None:
+    # Plain Node 20-compatible runtime probe (mirrors test_c20_ext.py: inline TS
+    # stripping + new Function, zero --experimental-strip-types or registerHooks).
     script = r"""
-import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+const fs = require("fs");
+let src = fs.readFileSync(process.argv[1], "utf8");
+src = src.replace(/import\s+[\s\S]*?from\s+"[^"]+";?/g, "");
+src = src.replace(/interface\s+SentStep\s*\{[\s\S]*?\n\}/g, "");
+src = src.replace(/^type\s+(?:Failure|Reply)\s*=.*$/gm, "");
+src = src.replace(/\s+as\s+unknown\s+as\s+Record<string,\s*unknown>/g, "");
+src = src.replace(/\s+as\s+Record<string,\s*unknown>\s*\|\s*(?:undefined|null)/g, "");
+src = src.replace(/\s+as\s+string\s*\|\s*undefined/g, "");
+src = src.replace(/\s+as\s+\(payload:\s*string\)\s*=>\s*void/g, "");
+src = src.replace(/:\s*Record<string,\s*unknown>\s*\|\s*null/g, "");
+src = src.replace(/:\s*Record<string,\s*unknown>/g, "");
+src = src.replace(/:\s*SentStep\[\]/g, "");
+src = src.replace(/:\s*SentStep\b/g, "");
+src = src.replace(/:\s*RecordedStep\b/g, "");
+src = src.replace(/:\s*(?:string|unknown|void|Failure|Reply)\b/g, "");
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith("./") || specifier.startsWith("../")) && !/\.[a-z]+$/i.test(specifier)) {
-      return nextResolve(specifier + ".ts", context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
+let acting = false;
+let recording = false;
+let onStepSink = null;
+const whileActingOps = [];
 
-const listeners = new Map();
-const fakeDoc = {
-  addEventListener(type, fn, _opts) {
-    if (!listeners.has(type)) listeners.set(type, []);
-    listeners.get(type).push(fn);
-  },
-  removeEventListener(type, fn) {
-    const arr = listeners.get(type) || [];
-    listeners.set(type, arr.filter((x) => x !== fn));
-  },
-  body: null,
-  documentElement: { tagName: "HTML", getAttribute: () => null },
-  querySelectorAll: () => [],
-};
-const fakeButton = {
-  nodeType: 1,
-  tagName: "BUTTON",
-  id: "",
-  parentElement: null,
-  childNodes: [],
-  children: [],
-  isConnected: true,
-  getAttribute(name) {
-    if (name === "aria-label") return "Continue";
-    return null;
-  },
-  hasAttribute: () => false,
-  getBoundingClientRect: () => ({ width: 80, height: 30, top: 10, left: 10, bottom: 40, right: 90 }),
-  scrollIntoView() {},
-  focus() {},
+class BridgeError extends Error {
+  constructor(code, fmt = {}) {
+    super(code);
+    this.code = code;
+    this.fmt = fmt;
+  }
+}
+
+const stubs = {
+  METHOD_CLICK: "click",
+  METHOD_GET_ELEMENTS: "get_elements",
+  METHOD_PRESS_KEY: "press_key",
+  METHOD_READ_PAGE: "read_page",
+  METHOD_SCROLL: "scroll",
+  METHOD_TYPE_TEXT: "type_text",
+  RECORDING_MAX_STEPS: 100,
+  BridgeError,
   click() {
-    for (const fn of listeners.get("click") || []) {
-      fn({ isTrusted: true, detail: 1, target: fakeButton });
-    }
+    whileActingOps.push(["click", acting]);
+    if (recording && !acting && onStepSink) onStepSink({ kind: "click", label: "Jarvis" });
+    return { clicked: true };
   },
-  dispatchEvent() { return true; },
-  matches: () => false,
-  closest: () => null,
-  querySelector: () => null,
-  querySelectorAll: () => [],
-};
-fakeDoc.body = { nodeType: 1, tagName: "BODY", children: [fakeButton], childNodes: [fakeButton] };
-fakeDoc.querySelectorAll = (sel) => (sel === "button" ? [fakeButton] : []);
-
-globalThis.document = fakeDoc;
-globalThis.window = {
-  location: {
-    href: "https://user:pass@app.example.com/reset?token=SECRET_RESET_TOK#access_token=SECRET_FRAG",
-    origin: "https://app.example.com",
-    protocol: "https:",
-    host: "app.example.com",
-    hostname: "app.example.com",
-    pathname: "/reset",
+  typeText() {
+    whileActingOps.push(["type_text", acting]);
+    return { typed: true };
   },
-  innerWidth: 1280,
-  innerHeight: 800,
-  scrollBy() {},
-  scrollTo() {},
-  getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  pressKey() {
+    whileActingOps.push(["press_key", acting]);
+    return { pressed: true };
+  },
+  scroll() {
+    whileActingOps.push(["scroll", acting]);
+    return { scrolled: true };
+  },
+  requireSameOrigin() {},
+  resolveTarget() { return { node: { sensitive: false } }; },
+  registry: { observe() {} },
+  isRecording: () => recording,
+  setRecordingSinks(onStep) { onStepSink = onStep; },
+  startRecording() { recording = true; return { started: true }; },
+  stopRecording() { recording = false; return { stopped: true }; },
+  whileActing(fn) {
+    acting = true;
+    try { return fn(); } finally { acting = false; }
+  },
+  isSensitiveField: (node) => Boolean(node && node.sensitive),
+  getElements: () => ({ elements: [] }),
+  readPage: () => ({ text: "" }),
 };
-globalThis.location = globalThis.window.location;
-globalThis.addEventListener = fakeDoc.addEventListener.bind(fakeDoc);
-globalThis.removeEventListener = fakeDoc.removeEventListener.bind(fakeDoc);
-globalThis.history = { pushState() {}, replaceState() {} };
-globalThis.getComputedStyle = globalThis.window.getComputedStyle;
-globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
-globalThis.Element = class {};
-globalThis.HTMLElement = class extends globalThis.Element {};
-globalThis.HTMLInputElement = class extends globalThis.HTMLElement {};
-globalThis.HTMLTextAreaElement = class extends globalThis.HTMLElement {};
-globalThis.HTMLSelectElement = class extends globalThis.HTMLElement {};
-Object.setPrototypeOf(fakeButton, globalThis.HTMLElement.prototype);
-globalThis.MutationObserver = class { observe() {} disconnect() {} };
-globalThis.MouseEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
-globalThis.PointerEvent = class extends globalThis.MouseEvent {};
 
-const managedUrl = pathToFileURL(process.argv[1]).href;
-await import(managedUrl);
+globalThis.location = {
+  href: "https://user:pass@app.example.com/reset?token=SECRET_RESET_TOK#access_token=SECRET_FRAG",
+};
+delete globalThis.__ironJarvisManaged;
+delete globalThis.__ironJarvisRecordStep;
+
+const argNames = Object.keys(stubs);
+const fn = new Function(...argNames, src + "\nreturn { cleanPageUrl, sendStep };");
+const api = fn(...argNames.map((k) => stubs[k]));
 
 const entry = globalThis.__ironJarvisManaged;
+if (typeof entry !== "function") throw new Error("managed entry not installed");
+
+// 1. cleanPageUrl strips credentials, query, fragment, and refuses non-http(s).
+if (api.cleanPageUrl("https://u:p@app.example.com/reset?tok=1#frag") !== "https://app.example.com/reset") {
+  throw new Error("cleanPageUrl did not strip secret parts");
+}
+for (const bad of ["chrome://settings", "file:///etc/passwd", "javascript:alert(1)", "not a url"]) {
+  if (api.cleanPageUrl(bad) !== "") {
+    throw new Error("cleanPageUrl allowed non-http(s): " + bad);
+  }
+}
+
 const startRes = entry("record_start", {});
 if (!startRes.ok) throw new Error("record_start failed");
 
-// 1. CDP binding payload must strip userinfo, query, and fragment.
+// 2. CDP binding payload strips userinfo, query, and fragment.
 const boundPayloads = [];
 globalThis.__ironJarvisRecordStep = (payload) => boundPayloads.push(JSON.parse(payload));
-for (const fn of listeners.get("click") || []) {
-  fn({ isTrusted: true, detail: 1, target: fakeButton });
-}
+onStepSink({ kind: "click", label: "Continue" });
 if (boundPayloads.length !== 1) throw new Error("expected 1 bound payload");
 if (boundPayloads[0].url !== "https://app.example.com/reset") {
   throw new Error("leaked URL in CDP binding: " + boundPayloads[0].url);
 }
 
-// 2. Without CDP binding, queued steps are capped at RECORDING_MAX_STEPS (100) and URLs stay clean.
+// 3. Without CDP binding, queued steps are capped at RECORDING_MAX_STEPS (100) and URLs stay clean.
 delete globalThis.__ironJarvisRecordStep;
 for (let i = 0; i < 150; i++) {
-  for (const fn of listeners.get("click") || []) {
-    fn({ isTrusted: true, detail: 1, target: fakeButton });
-  }
+  onStepSink({ kind: "click", label: "Btn " + i });
 }
 const taken = entry("record_take", {});
 if (taken.result.steps.length !== 100) {
@@ -1266,9 +1537,14 @@ if (taken.result.steps[0].url !== "https://app.example.com/reset") {
   throw new Error("leaked URL in queue: " + taken.result.steps[0].url);
 }
 
-// 3. Jarvis's own click runs inside whileActing and is NOT recorded.
-const clickRes = entry("click", { target: { css: "button" }, origin: "https://app.example.com" });
-if (!clickRes.ok) throw new Error("click failed: " + JSON.stringify(clickRes));
+// 4. All 4 Jarvis action ops run inside whileActing and are NOT recorded as user steps.
+for (const op of ["click", "type_text", "press_key", "scroll"]) {
+  const res = entry(op, { target: { css: "button" }, origin: "https://app.example.com" });
+  if (!res.ok) throw new Error(op + " failed: " + JSON.stringify(res));
+}
+if (whileActingOps.length !== 4 || !whileActingOps.every((pair) => pair[1] === true)) {
+  throw new Error("expected all 4 actions inside whileActing: " + JSON.stringify(whileActingOps));
+}
 const afterAct = entry("record_take", {});
 if (afterAct.result.steps.length !== 0) {
   throw new Error("Jarvis action was recorded as user step: " + afterAct.result.steps.length);
@@ -1277,8 +1553,11 @@ entry("record_stop", {});
 console.log("MANAGED_TS_OK");
 """
     managed_ts = REPO / "extensions" / "chrome" / "src" / "content" / "managed.ts"
+    # Source pin: verify managed.ts imports whileActing and RECORDING_MAX_STEPS.
+    managed_src = managed_ts.read_text(encoding="utf-8")
+    assert "whileActing" in managed_src and "RECORDING_MAX_STEPS" in managed_src
     proc = subprocess.run(
-        ["node", "--experimental-strip-types", "--input-type=module", "-e", script, str(managed_ts)],
+        ["node", "-e", script, str(managed_ts)],
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -1290,20 +1569,28 @@ console.log("MANAGED_TS_OK");
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_c21_a15_chrome_scrub_ts_and_tabs_ts_block_descendant_and_url_bypasses() -> None:
+    # Plain Node 20-compatible runtime probe (zero --experimental-strip-types or registerHooks).
     script = r"""
-import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+const fs = require("fs");
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith("./") || specifier.startsWith("../")) && !/\.[a-z]+$/i.test(specifier)) {
-      return nextResolve(specifier + ".ts", context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
-
-const scrub = await import(pathToFileURL(process.argv[1]).href);
+// --- 1. Load & test actual scrub.ts ---
+let scrubSrc = fs.readFileSync(process.argv[1], "utf8");
+scrubSrc = scrubSrc.replace(/import\s*\{[^}]*\}\s*from\s*"[^"]+";?/g,
+  'const PASSWORD_AUTOCOMPLETE = ["current-password","new-password"];' +
+  'const PAYMENT_AUTOCOMPLETE = ["cc-number"];' +
+  'const SENSITIVE_AUTOCOMPLETE = ["current-password","new-password","cc-number"];');
+scrubSrc = scrubSrc.replace(/export\s+interface\s+FieldFacts\s*\{[\s\S]*?\n\}/g, "");
+scrubSrc = scrubSrc.replace(/export\s+/g, "");
+scrubSrc = scrubSrc.replace(/new\s+Set<string>/g, "new Set");
+scrubSrc = scrubSrc.replace(/:\s*ReadonlySet<string>/g, "");
+scrubSrc = scrubSrc.replace(/:\s*FieldFacts\s*\|\s*null/g, "");
+scrubSrc = scrubSrc.replace(/:\s*Element\s*\|\s*null/g, "");
+scrubSrc = scrubSrc.replace(/:\s*Element\b/g, "");
+scrubSrc = scrubSrc.replace(/:\s*string\[\]/g, "");
+scrubSrc = scrubSrc.replace(/:\s*(?:string|boolean)\b/g, "");
+const scrub = new Function(
+  scrubSrc + "\nreturn { isEditableField, isSensitiveField, autocompleteTokens, fieldFacts };"
+)();
 
 function mkEl(tag, attrs = {}, parent = null) {
   return {
@@ -1315,7 +1602,7 @@ function mkEl(tag, attrs = {}, parent = null) {
   };
 }
 
-// 1. Descendant <span> inside sensitive contenteditable host MUST be sensitive.
+// Descendant <span> inside sensitive contenteditable host MUST be sensitive.
 const host = mkEl("div", { contenteditable: "true", autocomplete: "current-password" });
 const span = mkEl("span", {}, host);
 if (!scrub.isEditableField(span)) throw new Error("span should be editable");
@@ -1332,8 +1619,46 @@ if (scrub.isEditableField(inertSpan) || scrub.isSensitiveField(inertSpan)) {
   throw new Error("contenteditable=false barrier failed");
 }
 
-// 2. background/tabs.ts rejects userinfo, reserved loopback ports, and ASCII control chars,
-//    and passes canonical parsed.href to chrome.tabs.create / chrome.tabs.update.
+// --- 2. Load & test actual background/tabs.ts ---
+let tabsSrc = fs.readFileSync(process.argv[2], "utf8");
+tabsSrc = tabsSrc.replace(/import\s+[\s\S]*?from\s+"[^"]+";?/g, "");
+tabsSrc = tabsSrc.replace(/export\s+interface\s+TabRow\s*\{[\s\S]*?\n\}/g, "");
+tabsSrc = tabsSrc.replace(/interface\s+SettleOptions\s*\{[\s\S]*?\n\}/g, "");
+tabsSrc = tabsSrc.replace(/interface\s+SettledTab\s*\{[\s\S]*?\n\}/g, "");
+tabsSrc = tabsSrc.replace(/export\s+/g, "");
+tabsSrc = tabsSrc.replace(/\s+as\s+PageReply\s*\|\s*undefined/g, "");
+tabsSrc = tabsSrc.replace(/\s+as\s+number\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*Promise<Record<string,\s*unknown>>/g, "");
+tabsSrc = tabsSrc.replace(/:\s*Promise<\{[^}]+\}>/g, "");
+tabsSrc = tabsSrc.replace(/:\s*Promise<[^>]+>/g, "");
+tabsSrc = tabsSrc.replace(/new\s+Promise<SettledTab>/g, "new Promise");
+tabsSrc = tabsSrc.replace(/resolvePromise!:\s*\(tab:\s*SettledTab\)\s*=>\s*void/g, "resolvePromise");
+tabsSrc = tabsSrc.replace(/:\s*ReturnType<typeof setTimeout>\s*\|\s*null/g, "");
+tabsSrc = tabsSrc.replace(/:\s*chrome\.extensionTypes\.ImageDetails\[\]/g, "");
+tabsSrc = tabsSrc.replace(/:\s*chrome\.tabs\.OnUpdatedInfo/g, "");
+tabsSrc = tabsSrc.replace(/:\s*chrome\.tabs\.Tab\s*\|\s*undefined/g, "");
+tabsSrc = tabsSrc.replace(/:\s*chrome\.tabs\.Tab/g, "");
+tabsSrc = tabsSrc.replace(/:\s*ReadonlySet<string>/g, "");
+tabsSrc = tabsSrc.replace(/:\s*Record<string,\s*unknown>/g, "");
+tabsSrc = tabsSrc.replace(/:\s*PageReply\s*\|\s*undefined/g, "");
+tabsSrc = tabsSrc.replace(/:\s*PageRequest\b/g, "");
+tabsSrc = tabsSrc.replace(/(\w+)\?:/g, "$1:");
+tabsSrc = tabsSrc.replace(/:\s*SettleOptions\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*SettledTab\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*TabRow\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*BridgeError\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*URL\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*(?:string|boolean|number|unknown|void)\s*\|\s*undefined\b/g, "");
+tabsSrc = tabsSrc.replace(/:\s*(?:string|boolean|number|unknown|void)\b/g, "");
+
+class BridgeError extends Error {
+  constructor(code, fmt = {}) {
+    super(code);
+    this.code = code;
+    this.fmt = fmt;
+  }
+}
+
 const createdUrls = [];
 const updatedUrls = [];
 globalThis.chrome = {
@@ -1356,62 +1681,80 @@ globalThis.chrome = {
   },
 };
 
-const tabs = await import(pathToFileURL(process.argv[2]).href);
+const tabsStubs = {
+  MAX_FRAME_BYTES: 512 * 1024,
+  METHOD_CLICK: "click",
+  METHOD_GET_ELEMENTS: "get_elements",
+  METHOD_PRESS_KEY: "press_key",
+  METHOD_READ_PAGE: "read_page",
+  METHOD_SCROLL: "scroll",
+  METHOD_TYPE_TEXT: "type_text",
+  UNSUPPORTED_HOSTS: ["chromewebstore.google.com", "chrome.google.com"],
+  UNSUPPORTED_SCHEMES: ["chrome:", "chrome-extension:", "about:", "edge:", "file:", "javascript:", "data:", "vbscript:"],
+  BridgeError,
+  PAGE_CHANNEL: "iron-jarvis-page",
+};
+const tabKeys = Object.keys(tabsStubs);
+const tabs = new Function(
+  ...tabKeys,
+  tabsSrc + "\nreturn { createTab, navigate, isLoopbackHost, assertHttpOrHttpsUrl };"
+)(...tabKeys.map((k) => tabsStubs[k]));
 
-for (const bad of [
-  "https://bank.com:pass@evil.example/login",
-  "http://127.0.0.1:8787/api/sessions",
-  "http://127.0.0.1:8788/settings",
-  "http://localhost:8765/v1/messages",
-  "http://[::1]:8787/health",
-  "http://0.0.0.0:8787/health",
-  "https://exa\tmple.com/p",
-  "https://example.com/p\n",
-]) {
-  let threwCreate = false;
-  try {
-    await tabs.createTab({ url: bad }, true);
-  } catch {
-    threwCreate = true;
+(async () => {
+  for (const bad of [
+    "https://bank.com:pass@evil.example/login",
+    "http://127.0.0.1:8787/api/sessions",
+    "http://127.0.0.1:8788/settings",
+    "http://localhost:8765/v1/messages",
+    "http://[::1]:8787/health",
+    "http://0.0.0.0:8787/health",
+    "http://[::]:8787/health",
+    "http://[0:0:0:0:0:0:0:0]:8787/health",
+    "http://[::ffff:127.0.0.2]:8787/health",
+    "http://[::ffff:0.0.0.0]:8787/health",
+    "https://exa\tmple.com/p",
+    "https://example.com/p\n",
+  ]) {
+    let threwCreate = false;
+    try {
+      await tabs.createTab({ url: bad }, true);
+    } catch {
+      threwCreate = true;
+    }
+    if (!threwCreate) throw new Error("createTab allowed bad URL: " + JSON.stringify(bad));
+
+    let threwNav = false;
+    try {
+      await tabs.navigate({ tab_id: 7, url: bad }, true);
+    } catch {
+      threwNav = true;
+    }
+    if (!threwNav) throw new Error("navigate allowed bad URL: " + JSON.stringify(bad));
   }
-  if (!threwCreate) throw new Error("createTab allowed bad URL: " + JSON.stringify(bad));
 
-  let threwNav = false;
-  try {
-    await tabs.navigate({ tab_id: 7, url: bad }, true);
-  } catch {
-    threwNav = true;
+  if (createdUrls.length !== 0 || updatedUrls.length !== 0) {
+    throw new Error("bad URL reached chrome.tabs API");
   }
-  if (!threwNav) throw new Error("navigate allowed bad URL: " + JSON.stringify(bad));
-}
 
-if (createdUrls.length !== 0 || updatedUrls.length !== 0) {
-  throw new Error("bad URL reached chrome.tabs API");
-}
-
-// Positive control: normal HTTPS and non-reserved localhost port succeed with canonical href.
-const okCreate = await tabs.createTab({ url: "https://Example.COM" }, true);
-if (okCreate.tab_id !== 7 || createdUrls[0] !== "https://example.com/") {
-  throw new Error("unexpected canonical createTab URL: " + JSON.stringify(createdUrls));
-}
-const okNav = await tabs.navigate({ tab_id: 7, url: "http://127.0.0.1:9999/ok" }, true);
-if (okNav.page_version !== 0 || updatedUrls[0] !== "http://127.0.0.1:9999/ok") {
-  throw new Error("unexpected navigate result: " + JSON.stringify(okNav));
-}
-console.log("SCRUB_AND_TABS_OK");
+  // Positive control: normal HTTPS and non-reserved localhost port succeed with canonical href.
+  const okCreate = await tabs.createTab({ url: "https://Example.COM" }, true);
+  if (okCreate.tab_id !== 7 || createdUrls[0] !== "https://example.com/") {
+    throw new Error("unexpected canonical createTab URL: " + JSON.stringify(createdUrls));
+  }
+  const okNav = await tabs.navigate({ tab_id: 7, url: "http://127.0.0.1:9999/ok" }, true);
+  if (okNav.page_version !== 0 || updatedUrls[0] !== "http://127.0.0.1:9999/ok") {
+    throw new Error("unexpected navigate result: " + JSON.stringify(okNav));
+  }
+  console.log("SCRUB_AND_TABS_OK");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
     scrub_ts = REPO / "extensions" / "chrome" / "src" / "content" / "scrub.ts"
     tabs_ts = REPO / "extensions" / "chrome" / "src" / "background" / "tabs.ts"
     proc = subprocess.run(
-        [
-            "node",
-            "--experimental-strip-types",
-            "--input-type=module",
-            "-e",
-            script,
-            str(scrub_ts),
-            str(tabs_ts),
-        ],
+        ["node", "-e", script, str(scrub_ts), str(tabs_ts)],
         cwd=REPO,
         capture_output=True,
         text=True,

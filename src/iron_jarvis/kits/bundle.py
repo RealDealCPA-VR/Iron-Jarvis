@@ -43,11 +43,34 @@ from .script_tools import (
 _REDACT_SENTINEL = "***IJ_REDACTED_PLACEHOLDER***"
 
 _PATH_WORD = r"[^\s'\"`,;)}\]<>|\\/:]+"
-_PATH_SEG_SPACED = rf"{_PATH_WORD}(?: {_PATH_WORD}){{0,5}}"
-_PATH_EXT_TAIL = rf"{_PATH_SEG_SPACED}\.[A-Za-z0-9]{{1,8}}(?=$|[\s'\"`,;)}}\]]|[<>|])"
-_PATH_TAIL_BS = rf"(?:{_PATH_SEG_SPACED}(?:\\{{1,2}}))*(?:{_PATH_EXT_TAIL}|{_PATH_WORD}(?:\\{{1,2}})?)"
-_PATH_TAIL_ANY = rf"(?:{_PATH_SEG_SPACED}[\\/]{{1,2}})*(?:{_PATH_EXT_TAIL}|{_PATH_WORD}(?:[\\/]{{1,2}})?)"
-_PATH_TAIL_SLASH = rf"(?:{_PATH_SEG_SPACED}/)*(?:{_PATH_EXT_TAIL}|{_PATH_WORD}/?)"
+_PATH_END_DELIM = r"(?=$|[\s'\"`,;)}\].!?:<>|])"
+_PATH_PROSE_STOP = (
+    r"(?:and|or|to|for|in|on|at|by|of|with|from|into|using|now|then|when|if|"
+    r"is|are|was|were|be|as|the|a|an|that|this|before|after|under|over|so|"
+    r"but|not|please|here|there|has|have|had|will|would|can|could|should|"
+    r"may|might|must|check|open|see|keep|save|run|use)"
+)
+_PATH_SEG_SPACED = rf"{_PATH_WORD}(?: {_PATH_WORD}){{0,16}}"
+_PATH_EXT_TAIL = rf"{_PATH_SEG_SPACED}\.[A-Za-z0-9]{{1,8}}{_PATH_END_DELIM}"
+_PATH_DIR_WORD = (
+    rf"(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})"
+    rf"(?![A-Za-z]:[\\/]|\\\\|//|/Users/|/home/|https?://)"
+    r"[^\s'\"`,;)}\]<>|\\/:=]+"
+    r"(?<![.!?:])"
+)
+_PATH_DIR_TAIL = rf"{_PATH_WORD}(?<![.!?:])(?: {_PATH_DIR_WORD}){{0,8}}"
+_PATH_TAIL_BS = (
+    rf"(?:{_PATH_SEG_SPACED}(?:\\{{1,2}}))*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}(?:\\{{1,2}})?|{_PATH_WORD}(?:\\{{1,2}})?)"
+)
+_PATH_TAIL_ANY = (
+    rf"(?:{_PATH_SEG_SPACED}[\\/]{{1,2}})*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}(?:[\\/]{{1,2}})?|{_PATH_WORD}(?:[\\/]{{1,2}})?)"
+)
+_PATH_TAIL_SLASH = (
+    rf"(?:{_PATH_SEG_SPACED}/)*"
+    rf"(?:{_PATH_EXT_TAIL}|{_PATH_DIR_TAIL}/?|{_PATH_WORD}/?)"
+)
 
 _UNC_PATH_RX = re.compile(
     rf"(?:"
@@ -57,6 +80,9 @@ _UNC_PATH_RX = re.compile(
     rf"|(?<=\")\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^\"\r\n<>|]+(?=\")"
     rf"|(?<=')\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^'\r\n<>|]+(?=')"
     rf"|(?<=`)\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}[^`\r\n<>|]+(?=`)"
+    rf"|(?<=\")//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^\"\r\n<>|]+(?=\")"
+    rf"|(?<=')//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^'\r\n<>|]+(?=')"
+    rf"|(?<=`)//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^`\r\n<>|]+(?=`)"
     rf"|(?<!\\)\\{{2,4}}[?.]\\{{1,2}}UNC\\{{1,2}}[A-Za-z0-9._-]+\\{{1,2}}{_PATH_TAIL_BS}"
     rf"|(?<!\\)\\{{2,4}}[A-Za-z0-9._-]+\\{{1,2}}{_PATH_TAIL_BS}"
     rf"|(?<![:/\\])//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/{_PATH_TAIL_SLASH}"
@@ -80,7 +106,12 @@ _POSIX_HOME_RX = re.compile(
     rf")"
 )
 _LEAKED_PATH_FRAGMENT_RX = re.compile(
-    r"(?:<LOCAL_PATH>\s+[^\s'\"`,;)}\]<>|]+[\\/]|(?:\\{1,2}|/)(?:Clients|Users|Documents|Desktop|AppData)(?:\\{1,2}|/))",
+    rf"(?:"
+    r"<LOCAL_PATH>[ \t]+[^\s'\"`,;)}\]<>|]+[\\/]"
+    rf"|<LOCAL_PATH>[ \t]+(?:(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})[^\s'\"`,;)}}\].!?:<>|\\/:=]+[ \t]+){{0,8}}"
+    rf"(?!{_PATH_PROSE_STOP}{_PATH_END_DELIM})[^\s'\"`,;)}}\].!?:<>|\\/:=]+\.[A-Za-z0-9]{{1,8}}{_PATH_END_DELIM}"
+    r"|(?:\\{1,2}|/)(?:Clients|Users|Documents|Desktop|AppData|OneDrive|Dropbox)(?:\\{1,2}|/)"
+    r")",
     re.IGNORECASE,
 )
 _SECRET_TOKEN_RX = re.compile(

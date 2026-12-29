@@ -520,6 +520,8 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
   "localhost",
   "[::1]",
   "::1",
+  "[::]",
+  "::",
   "0.0.0.0",
 ]);
 
@@ -531,9 +533,15 @@ function isLoopbackHost(hostname: string): boolean {
   const bare = low.startsWith("[") && low.endsWith("]") ? low.slice(1, -1) : low;
   if (
     bare === "::1" ||
+    bare === "::" ||
     bare === "0:0:0:0:0:0:0:1" ||
+    bare === "0:0:0:0:0:0:0:0" ||
     bare === "::ffff:127.0.0.1" ||
     bare === "::ffff:7f00:1" ||
+    bare === "::ffff:0:0" ||
+    bare === "::ffff:0.0.0.0" ||
+    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare) ||
+    /^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) ||
     /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
   ) {
     return true;
@@ -548,21 +556,21 @@ function isLoopbackHost(hostname: string): boolean {
  * control-plane origins (`8787`, `8788`, `8765`) may be opened or navigated to.
  * Returns `parsed.href` so callers pass the validated canonical URL to Chrome.
  */
-function assertHttpOrHttpsUrl(raw: string): string {
-  if (CONTROL_CHAR_RE.test(raw)) {
-    throw new BridgeError("NAVIGATION_FAILED", { url: raw });
+function assertHttpOrHttpsUrl(url: string): string {
+  if (CONTROL_CHAR_RE.test(url)) {
+    throw new BridgeError("NAVIGATION_FAILED", { url });
   }
   let parsed: URL;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(url);
   } catch {
-    throw new BridgeError("NAVIGATION_FAILED", { url: raw });
+    throw new BridgeError("NAVIGATION_FAILED", { url });
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new BridgeError("UNSUPPORTED_PAGE", { scheme: parsed.protocol });
   }
   if (parsed.username || parsed.password) {
-    throw new BridgeError("NAVIGATION_FAILED", { url: raw });
+    throw new BridgeError("NAVIGATION_FAILED", { url });
   }
   const effPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
   if (isLoopbackHost(parsed.hostname) && RESERVED_LOCAL_PORTS.has(effPort)) {
@@ -580,14 +588,13 @@ export async function createTab(
     throw new BridgeError("PERMISSION_DENIED");
   }
   const rawUrl = String(params["url"] ?? "");
-  const trimmed = rawUrl.trim();
-  let url = "";
-  if (trimmed || CONTROL_CHAR_RE.test(rawUrl)) {
-    const scheme = unsupportedScheme(trimmed);
+  let url = CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : rawUrl.trim();
+  if (url) {
+    const scheme = unsupportedScheme(url.trim());
     if (scheme) {
       throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
     }
-    url = assertHttpOrHttpsUrl(CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : trimmed);
+    url = assertHttpOrHttpsUrl(url);
   }
   let created: chrome.tabs.Tab;
   try {
@@ -639,15 +646,15 @@ export async function navigate(
     throw new BridgeError("PERMISSION_DENIED");
   }
   const rawUrl = String(params["url"] ?? "");
-  const trimmed = rawUrl.trim();
-  if (!trimmed && !CONTROL_CHAR_RE.test(rawUrl)) {
+  let url = CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : rawUrl.trim();
+  if (!url) {
     throw new BridgeError("NAVIGATION_FAILED", { url: "(no address)" });
   }
-  const scheme = unsupportedScheme(trimmed);
+  const scheme = unsupportedScheme(url.trim());
   if (scheme) {
     throw new BridgeError("UNSUPPORTED_PAGE", { scheme });
   }
-  const url = assertHttpOrHttpsUrl(CONTROL_CHAR_RE.test(rawUrl) ? rawUrl : trimmed);
+  url = assertHttpOrHttpsUrl(url);
   const tab = await pageTab(params["tab_id"]);
   const tabId = tab.id as number;
   const prevUrl = tab.url ?? "";

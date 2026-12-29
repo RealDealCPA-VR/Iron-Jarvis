@@ -162,19 +162,22 @@ _FENCE_POSIX_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
 def _is_unc_or_device(raw: Any) -> bool:
-    """C21-A3: True if *raw* uses a UNC/network share, Windows device prefix,
-    drive-relative spelling, NUL byte, or ``..`` traversal segment."""
+    """C21-A3: True if *raw* uses a UNC/network share (including mixed-slash
+    ``/\\`` / ``\\/`` forms), Windows NT/Win32 device prefix (``\\??\\``,
+    ``\\\\?\\``, ``\\\\.\\``), Windows drive-less backslash-rooted path
+    (``\\fence\\tmp\\s1``), drive-relative spelling, NUL byte, or ``..``
+    traversal segment."""
     text = str(raw or "")
     if not text or "\x00" in text:
         return True
-    if text.startswith(("\\\\", "//")):
+    if text.startswith("\\"):
         return True
-    low = text.lower()
-    if low.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
+    norm = text.replace("\\", "/")
+    if norm.startswith("//") or norm.startswith(("/??/", "/?/", "/./")):
         return True
     if len(text) >= 2 and text[0].isalpha() and text[1] == ":" and (len(text) == 2 or text[2] not in ("\\", "/")):
         return True
-    if any(seg == ".." for seg in text.replace("\\", "/").split("/")):
+    if any(seg == ".." for seg in norm.split("/")):
         return True
     return False
 

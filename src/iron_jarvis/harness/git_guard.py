@@ -433,6 +433,7 @@ _EXEC_CONFIG_KEYS = frozenset({
     "sendemail.sendmailcmd",
     "sendemail.tocmd",
     "sendemail.cccmd",
+    "sendemail.headercmd",
     "protocol.allow",
     "protocol.ext.allow",
     "interactive.difffilter",
@@ -441,6 +442,7 @@ _EXEC_CONFIG_KEYS = frozenset({
 _EXEC_CONFIG_KEY_RX = re.compile(
     r"^(?:filter\..+\.(?:clean|smudge|process)|credential\..+\.helper|"
     r"diff\..+\.(?:command|textconv)|mergetool\..+\.(?:cmd|path)|difftool\..+\.(?:cmd|path)|"
+    r"sendemail\..+\.(?:sendmailcmd|tocmd|cccmd|headercmd)|"
     r"gpg\..+\.program|pager\..+|includeif\..+\.path|"
     r"remote\..+\.(?:uploadpack|receivepack)|protocol\..+\.allow|"
     r"merge\..+\.driver|submodule\..+\.update|browser\..+\.cmd|man\..+\.cmd)$",
@@ -1049,11 +1051,11 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
                 i += step
                 continue
         if sub == "send-email":
-            if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd") or low.startswith(
-                ("--sendmail-cmd=", "--to-cmd=", "--cc-cmd=")
+            if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd") or low.startswith(
+                ("--sendmail-cmd=", "--to-cmd=", "--cc-cmd=", "--header-cmd=")
             ):
                 acts.append(GitAct("config_exec", careful=True))
-                i += 2 if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd") else 1
+                i += 2 if low in ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd") else 1
                 continue
         if sub == "rebase":
             if low == "--exec" or low.startswith("--exec="):
@@ -1067,6 +1069,12 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
                     if ch == "x":
                         acts.append(GitAct("config_exec", careful=True))
                         step = 1 if j + 1 < len(tok) else 2
+                        break
+                    if ch == "S":
+                        # `-S[<keyid>]` takes an optional attached GPG key ID (e.g.
+                        # `-S0xDEADBEEF`); stop scanning this token without
+                        # consuming the next argv element (`-S -x ...` still catches `-x`).
+                        step = 1
                         break
                     if ch in _REBASE_SHORT_VALUED:
                         step = 1 if j + 1 < len(tok) else 2

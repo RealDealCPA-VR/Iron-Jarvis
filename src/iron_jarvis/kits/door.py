@@ -1456,7 +1456,13 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
 def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     """Restore a previously removed kit and all its registered side-effects byte-for-byte."""
     from ..core import pathcase
-    from .lifecycle import _safe_kit_dir, _validate_kit_id, _validate_undo_id
+    from .lifecycle import (
+        _read_installed,
+        _safe_kit_dir,
+        _toggle_platform_components,
+        _validate_kit_id,
+        _validate_undo_id,
+    )
     from .script_tools import (
         has_link_or_junction_ancestor,
         is_link_or_junction,
@@ -1469,14 +1475,16 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     raw_trash_root = kits_root / TRASH_DIR
     raw_trash_entry = raw_trash_root / clean_undo
     if (
-        is_link_or_junction(kits_root)
+        is_link_or_junction(home)
+        or has_link_or_junction_ancestor(home)
+        or is_link_or_junction(kits_root)
         or is_link_or_junction(raw_trash_root)
         or is_link_or_junction(raw_trash_entry)
-        or has_link_or_junction_ancestor(raw_trash_entry, stop_at=home)
+        or has_link_or_junction_ancestor(raw_trash_entry)
     ):
         raise KitLifecycleError(
             "symlink_refused",
-            "Kit restore trash directory cannot be a symbolic link or junction.",
+            "Kit restore trash directory cannot be or traverse a symbolic link or junction.",
         )
     trash_root = raw_trash_root.resolve()
     trash_entry = raw_trash_entry.resolve()
@@ -1518,25 +1526,25 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     custom_tools_root = home / "custom-tools"
     if (
         is_link_or_junction(skills_root)
-        or has_link_or_junction_ancestor(skills_root, stop_at=home)
+        or has_link_or_junction_ancestor(skills_root)
         or is_link_or_junction(custom_tools_root)
-        or has_link_or_junction_ancestor(custom_tools_root, stop_at=home)
+        or has_link_or_junction_ancestor(custom_tools_root)
     ):
         raise KitLifecycleError(
             "symlink_refused",
-            "Kit restore destination root cannot be a symbolic link or junction.",
+            "Kit restore destination root cannot be or traverse a symbolic link or junction.",
         )
     skills_root_res = skills_root.resolve()
     custom_tools_root_res = custom_tools_root.resolve()
     home_trash_root = home / "trash"
     home_trash_res = home_trash_root.resolve()
 
-    def _validate_sidecar_src(raw_src: str, label: str) -> Path:
+    def _validate_sidecar_src(raw_src: str, label: str, *, walk_tree: bool = False) -> Path:
         text = str(raw_src or "").strip()
         if not text or is_unsafe_path_spelling(text):
             raise KitLifecycleError("path_traversal", f"{label} source path is invalid.")
         p = Path(text)
-        if is_link_or_junction(p) or has_link_or_junction_ancestor(p, stop_at=raw_trash_entry):
+        if is_link_or_junction(p) or has_link_or_junction_ancestor(p):
             raise KitLifecycleError(
                 "symlink_refused",
                 f"{label} source cannot be or traverse a symbolic link or junction.",
@@ -1545,7 +1553,7 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
         in_entry = p_res != trash_entry and pathcase.within(p_res, trash_entry)
         in_home_trash = (
             not is_link_or_junction(home_trash_root)
-            and not has_link_or_junction_ancestor(p, stop_at=home_trash_root)
+            and not has_link_or_junction_ancestor(home_trash_root)
             and p_res != home_trash_res
             and pathcase.within(p_res, home_trash_res)
         )
@@ -1554,6 +1562,33 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 "path_traversal",
                 f"{label} source path escaped the kit trash directory.",
             )
+        if walk_tree and p.is_dir():
+            for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+                dp = Path(dirpath)
+                if is_link_or_junction(dp):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        f"{label} source contains a symbolic link or junction.",
+                    )
+                for entry_name in (*dirnames, *filenames):
+                    ep = dp / entry_name
+                    if is_link_or_junction(ep):
+                        raise KitLifecycleError(
+                            "symlink_refused",
+                            f"{label} source contains a symbolic link or junction ('{entry_name}').",
+                        )
+                    try:
+                        ep_res = ep.resolve()
+                    except OSError as exc:
+                        raise KitLifecycleError(
+                            "path_traversal",
+                            f"{label} source path could not be verified.",
+                        ) from exc
+                    if not pathcase.within(ep_res, p_res):
+                        raise KitLifecycleError(
+                            "path_traversal",
+                            f"{label} source contains a path escaping its staged folder.",
+                        )
         return p
 
     def _validate_sidecar_dest(
@@ -1561,7 +1596,7 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
         allowed_res: Path,
         label: str,
         *,
-        forbid_root_equal: bool = False,
+        forbid_root_equal: bool = True,
     ) -> Path:
         text = str(raw_dest or "").strip()
         if not text or is_unsafe_path_spelling(text):
@@ -1570,12 +1605,12 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
         if (
             is_link_or_junction(p)
             or is_link_or_junction(p.parent)
-            or has_link_or_junction_ancestor(p.parent, stop_at=home)
-            or has_link_or_junction_ancestor(p, stop_at=home)
+            or has_link_or_junction_ancestor(p.parent)
+            or has_link_or_junction_ancestor(p)
         ):
             raise KitLifecycleError(
                 "symlink_refused",
-                f"{label} destination cannot be a symbolic link or junction.",
+                f"{label} destination cannot be or traverse a symbolic link or junction.",
             )
         p_res = p.resolve()
         if (forbid_root_equal and p_res == allowed_res) or not pathcase.within(p_res, allowed_res):
@@ -1600,15 +1635,23 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 if not raw_dest and not raw_src:
                     continue
                 dest_f = _validate_sidecar_dest(
-                    raw_dest, custom_tools_root_res, "Custom script restore"
+                    raw_dest,
+                    custom_tools_root_res,
+                    "Custom script restore",
+                    forbid_root_equal=True,
                 )
                 src_f = _validate_sidecar_src(raw_src, "Custom script restore")
                 planned_file_moves.append((src_f, dest_f))
         elif eff.get("kind") == "custom_tool" and eff.get("trashed_dir") and eff.get("dir"):
             dest_ct = _validate_sidecar_dest(
-                str(eff["dir"]), custom_tools_root_res, "Custom script restore"
+                str(eff["dir"]),
+                custom_tools_root_res,
+                "Custom script restore",
+                forbid_root_equal=True,
             )
-            src_ct = _validate_sidecar_src(str(eff["trashed_dir"]), "Custom script restore")
+            src_ct = _validate_sidecar_src(
+                str(eff["trashed_dir"]), "Custom script restore", walk_tree=True
+            )
             planned_dir_moves.append((src_ct, dest_ct))
         elif eff.get("kind") == "skill" and eff.get("trashed_dir") and eff.get("dir"):
             dest_sk = _validate_sidecar_dest(
@@ -1617,12 +1660,21 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 "Skill restore",
                 forbid_root_equal=True,
             )
-            src_sk = _validate_sidecar_src(str(eff["trashed_dir"]), "Skill restore")
+            src_sk = _validate_sidecar_src(
+                str(eff["trashed_dir"]), "Skill restore", walk_tree=True
+            )
             planned_dir_moves.append((src_sk, dest_sk))
 
-    # C21-A1: Revalidate and restore the kit FIRST (preserving trash entry until
-    # sidecars are safely moved back, rolling back on any failure).
-    out = restore_kit(home, clean_undo, platform=platform, cleanup_entry=False)
+    # C21-A1: Revalidate and restore the kit FIRST (preserving trash entry and
+    # deferring platform component toggles until all sidecar moves succeed, so
+    # any failure rolls back cleanly without leaving platform state mutated).
+    out = restore_kit(
+        home,
+        clean_undo,
+        platform=None,
+        cleanup_entry=False,
+        toggle_components=False,
+    )
 
     moved_back: list[tuple[Path, Path]] = []
     try:
@@ -1739,6 +1791,16 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 prev_access = str(eff.get("prev_access") or "off")
                 if prev_access != "off":
                     platform.desktop_programs.set_access(str(eff["path"]), prev_access)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Deferred platform component toggling after all sidecar restores succeed (C21-A1).
+    if meta.get("was_enabled") and platform is not None:
+        try:
+            _, restored_manifest, _ = _read_installed(home, kit_id, revalidate=True)
+            out["toggled_units"] = _toggle_platform_components(
+                platform, restored_manifest, enabled=True
+            )
         except Exception:  # noqa: BLE001
             pass
 

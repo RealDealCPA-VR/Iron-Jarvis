@@ -141,7 +141,12 @@ def undo_dir(home: str | Path) -> Path:
 
     The platform registers this as a PROTECTED fs root so an agent file tool can
     never read a stored pre-image (a snapshot can contain prior file content)."""
-    d = Path(home) / "undo"
+    from .base import _network_spelling
+
+    raw_home = str(home or "").strip()
+    if not raw_home or _network_spelling(raw_home):
+        raise ValueError("undo home cannot be a network or device path")
+    d = Path(raw_home) / "undo"
     if _is_link_or_junction(d) or _has_link_or_junction_ancestor(d):
         raise ValueError("undo directory cannot be or traverse a symbolic link or junction")
     d.mkdir(parents=True, exist_ok=True)
@@ -720,9 +725,11 @@ def move_to_trash(home: str | Path, target: Path, rel: str) -> Path:
     from ..core import pathcase
     from .base import _network_spelling
 
-    target_p = Path(target)
-    if _network_spelling(str(target_p)) or _network_spelling(str(home)):
+    raw_target = str(target or "")
+    raw_home = str(home or "")
+    if not raw_target or not raw_home or _network_spelling(raw_target) or _network_spelling(raw_home):
         raise OSError("network or device path cannot be moved to trash")
+    target_p = Path(raw_target)
     if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
         raise OSError(f"cannot move symbolic link or junction to trash: {target_p.name}")
     trash_root = Path(home) / "trash"

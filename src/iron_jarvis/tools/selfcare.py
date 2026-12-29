@@ -556,20 +556,22 @@ class PackStatusTool(Tool):
 
 def _local_only_blocked() -> bool:
     """C21-A8: Fail-closed check for Local-only mode (True when active,
-    unreadable, or egress lookup raises, unless explicitly lifted once)."""
+    unreadable, or egress lookup raises, unless explicitly lifted once while
+    scope is readable)."""
     try:
         from ..providers import egress
 
         scope = egress.current_scope()
-        return bool((scope.on or scope.unread) and not scope.allowed_once)
+        return bool(scope.unread or (scope.on and not scope.allowed_once))
     except Exception:  # noqa: BLE001 — fail closed
         return True
 
 
 def _pack_allowed_in_local_only(platform: Any, name: str) -> tuple[bool, str]:
     """C21-A8: Under Local-only mode, allow restarting ONLY verified local
-    stdio packs or HTTP/SSE packs whose configured URL is strictly loopback."""
-    from ..mcp.sign_in import is_loopback_url
+    stdio packs or HTTP/SSE packs whose configured URL is strictly loopback
+    and passes ``sign_in._check_url`` (rejecting reserved control-plane ports)."""
+    from ..mcp.sign_in import SignInError, _check_url, is_loopback_url
 
     servers = getattr(getattr(platform, "config", None), "mcp_servers", None) or []
     cfg = next(
@@ -587,6 +589,13 @@ def _pack_allowed_in_local_only(platform: Any, name: str) -> tuple[bool, str]:
     ).strip().lower()
     if url or transport in ("http", "sse", "streamable_http", "streamable-http"):
         if url and is_loopback_url(url):
+            try:
+                _check_url(url, allow_http=True)
+            except SignInError:
+                return (
+                    False,
+                    f"Local-only mode is on: {name!r} points at a reserved or unsafe local address and cannot be restarted.",
+                )
             return True, ""
         return (
             False,

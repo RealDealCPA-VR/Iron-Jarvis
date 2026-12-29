@@ -580,7 +580,7 @@ class ToolCreateTool(Tool):
             from ..providers import egress as _egress
 
             scope = _egress.current_scope()
-            local_blocked = bool((scope.on or scope.unread) and not scope.allowed_once)
+            local_blocked = bool(scope.unread or (scope.on and not scope.allowed_once))
         except Exception:  # noqa: BLE001 — fail closed
             local_blocked = True
         if local_blocked:

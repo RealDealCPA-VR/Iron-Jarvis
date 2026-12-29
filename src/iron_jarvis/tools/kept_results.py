@@ -1480,18 +1480,17 @@ class KeptResultReadTool(Tool):
                             return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
                         if saved_folder and cur_folder != saved_folder:
                             return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
-                    if saved_folder and saved_owner is None and (
-                        cur_owner is not None or cur_outside or cur_spans
-                    ):
+                    if saved_folder and saved_owner is None:
                         engine = getattr(ctx, "engine", None) or getattr(self.platform, "engine", None)
-                        if engine is not None:
-                            from ..workmap.clients import store as _client_store
+                        if engine is None:
+                            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                        from ..workmap.clients import store as _client_store
 
-                            cmap = await asyncio.to_thread(_client_store.load_wall_map, engine)
-                            if not isinstance(cmap, _client_store.ClientMap) or not _wall.may_tell(
-                                turn, cmap, folder=saved_folder
-                            ):
-                                return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                        cmap = await asyncio.to_thread(_client_store.load_wall_map, engine)
+                        if not isinstance(cmap, _client_store.ClientMap) or not _wall.may_tell(
+                            turn, cmap, folder=saved_folder
+                        ):
+                            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
         except Exception:  # noqa: BLE001 — fail closed when Client Wall unreadable
             return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
         n = len(text)

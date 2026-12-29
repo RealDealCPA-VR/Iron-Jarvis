@@ -732,6 +732,20 @@ def _fetch(
     send_headers = {"Accept": "application/json", **dict(headers or {})}
     for _hop in range(REDIRECTS_MAX + 1):
         pinned_ips = _resolve_and_check_ips(current, allow_http=allow_http)
+        parsed_cur = httpx.URL(current)
+        cur_literal = parsed_cur.host.strip("[]")
+        try:
+            ipaddress.ip_address(cur_literal)
+            cur_is_literal_ip = True
+        except ValueError:
+            cur_is_literal_ip = False
+        if not pinned_ips and not cur_is_literal_ip:
+            # C21-A2: Fail closed when DNS resolution returns no validated IP for
+            # a hostname rather than falling back to an unpinned outbound request.
+            raise SignInError(
+                UNREACHABLE.format(host=_host_of(current), why="its address could not be found"),
+                status=502,
+            )
         left = _remaining(deadline)
         if left <= 0:
             raise SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
@@ -769,8 +783,6 @@ def _fetch(
         too_long = SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
         # C21-A2: Pin each validated IP on the outbound connection (Host header
         # + TLS sni_hostname) so DNS cannot rebind between validation and connect.
-        parsed_cur = httpx.URL(current)
-        cur_literal = parsed_cur.host.strip("[]")
         targets: list[tuple[Any, dict[str, str], dict[str, Any]]] = []
         if pinned_ips:
             for ip in pinned_ips:
@@ -784,6 +796,7 @@ def _fetch(
                 else:
                     targets.append((current, dict(send_headers), {}))
         else:
+            # Reachable only for an already-validated literal IP address.
             targets.append((current, dict(send_headers), {}))
         redirected = False
         try:

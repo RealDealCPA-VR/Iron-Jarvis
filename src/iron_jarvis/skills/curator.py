@@ -612,6 +612,33 @@ class SkillCurator:
                 raise ValueError(
                     f"archived skill '{match.name}' is a symbolic link or junction and cannot be restored"
                 )
+            # C21-A6: Reject nested symlinks/junctions inside the archived skill
+            # tree before moving it back into live <home>/skills/.
+            from ..core import pathcase
+
+            match_res = match.resolve()
+            for dirpath, dirnames, filenames in os.walk(match, followlinks=False):
+                dp = Path(dirpath)
+                if _is_link_or_junction(dp):
+                    raise ValueError(
+                        f"archived skill '{match.name}' contains a symbolic link or junction and cannot be restored"
+                    )
+                for entry_name in (*dirnames, *filenames):
+                    ep = dp / entry_name
+                    if _is_link_or_junction(ep):
+                        raise ValueError(
+                            f"archived skill '{match.name}' contains a symbolic link or junction ('{entry_name}') and cannot be restored"
+                        )
+                    try:
+                        ep_res = ep.resolve()
+                    except OSError as exc:
+                        raise ValueError(
+                            f"archived skill '{match.name}' contains an unreadable path ('{entry_name}')"
+                        ) from exc
+                    if not pathcase.within(ep_res, match_res):
+                        raise ValueError(
+                            f"archived skill '{match.name}' contains a path escaping the skill folder"
+                        )
             archived = load_skill(match, source="user")
             try:
                 meta, _ = read_skill_md(match)

@@ -107,12 +107,14 @@ def _is_link_or_junction(path: Path) -> bool:
 def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
     """Resolve ``<home>/kits/<kit_id>`` and prove it stays strictly inside
     ``<home>/kits`` (no path traversal, no symlink or Windows junction escape)."""
+    from .script_tools import has_link_or_junction_ancestor
+
     clean_id = _validate_kit_id(kit_id)
     root = _kits_root(home)
-    if _is_link_or_junction(root):
+    if _is_link_or_junction(root) or has_link_or_junction_ancestor(root):
         raise KitLifecycleError(
             "path_traversal",
-            "Refused: kits root directory is a symbolic link or junction.",
+            "Refused: kits root directory is or traverses a symbolic link or junction.",
         )
     root_resolved = root.resolve()
     target = root / clean_id
@@ -810,25 +812,30 @@ def restore_kit(
     *,
     platform: Any = None,
     cleanup_entry: bool = True,
+    toggle_components: bool = True,
 ) -> dict[str, Any]:
     """Undo a prior :func:`remove_kit`, moving every file back byte-for-byte
     and restoring enabled state.
 
     C21-A1: Strictly validates *undo_id*, rejects symlinks/junctions across
-    trash and destination paths, guards JSON parsing, and revalidates the
+    home, trash, and destination paths, guards JSON parsing, and revalidates the
     staged kit manifest BEFORE moving anything into ``<home>/kits/``."""
+    from .script_tools import has_link_or_junction_ancestor
+
     clean_undo = _validate_undo_id(undo_id)
     kits_root = _kits_root(home)
     raw_trash_root = kits_root / TRASH_DIR
     raw_entry = raw_trash_root / clean_undo
     if (
         _is_link_or_junction(kits_root)
+        or has_link_or_junction_ancestor(kits_root)
         or _is_link_or_junction(raw_trash_root)
         or _is_link_or_junction(raw_entry)
+        or has_link_or_junction_ancestor(raw_entry)
     ):
         raise KitLifecycleError(
             "path_traversal",
-            "Refused: kit restore trash path cannot be a symbolic link or junction.",
+            "Refused: kit restore trash path cannot be or traverse a symbolic link or junction.",
         )
     trash_root = raw_trash_root.resolve()
     entry_dir = raw_entry.resolve()
@@ -878,7 +885,7 @@ def restore_kit(
     if cleanup_entry:
         shutil.rmtree(entry_dir, ignore_errors=True)
     toggled: list[dict[str, Any]] = []
-    if meta.get("was_enabled"):
+    if toggle_components and meta.get("was_enabled"):
         toggled = _toggle_platform_components(platform, manifest, enabled=True)
     out = _record_from(manifest, state, dest_dir)
     out["restored"] = True
