@@ -1824,7 +1824,7 @@ function isProtectedStatePath(realPath, stateHome) {
       prefix = rest[0];
       rest = rest.slice(1);
     }
-    const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+    const sep = rest.includes("\\") ? "\\" : "/";
     const parts = rest.split(/[\\/]/).map((seg) => {
       if (!seg || seg === "." || seg === "..") return seg;
       const colonIdx = seg.indexOf(":");
@@ -8182,7 +8182,7 @@ async function quickReadFile(p, stateHomeOverride) {
         prefix = rest[0];
         rest = rest.slice(1);
       }
-      const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+      const sep = rest.includes("\\") ? "\\" : "/";
       const parts = rest.split(/[\\/]/).map((seg) => {
         if (!seg || seg === "." || seg === "..") return seg;
         const colonIdx = seg.indexOf(":");
