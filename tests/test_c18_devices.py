@@ -170,43 +170,66 @@ def test_c18_c4_mixed_slash_unc_blocked_without_network_probes(monkeypatch):
         r"\??\C:\Windows\System32",
         r"/??/C:/Windows/System32",
     ]
+    colon_free_unc = [
+        r"\\192.0.2.99\share",
+        r"\/192.0.2.99\share",
+        r"/\192.0.2.99/share",
+        r"//192.0.2.99/share",
+        r"\??\UNC\192.0.2.99\share",
+        r"/??/UNC/192.0.2.99/share",
+    ]
 
-    # 1. auto_approve._is_unc_or_device blocks all variants on both POSIX and Windows.
+    # 1. auto_approve._is_unc_or_device blocks all variants on both POSIX and Windows
+    #    (scoped in monkeypatch.context so global os.name is never left mutated on Linux).
     for fake_os in ("posix", "nt"):
-        monkeypatch.setattr(AA.os, "name", fake_os)
-        for raw in unc_variants:
-            assert AA._is_unc_or_device(raw) is True, (fake_os, raw)
-        assert AA._is_unc_or_device("/usr/local/bin") is False
+        with monkeypatch.context() as mp:
+            mp.setattr(AA.os, "name", fake_os)
+            for raw in unc_variants:
+                assert AA._is_unc_or_device(raw) is True, (fake_os, raw)
+            assert AA._is_unc_or_device("/usr/local/bin") is False
+
+    # 1b. Direct module-level UNC/NT checks in terminals/shells and terminals/ai_clis
+    #     work identically on Linux and Windows without mutating os.name.
+    for raw in unc_variants:
+        assert shells._is_unc_or_device(raw) is True, raw
+        assert ai_clis._is_unc_or_device(raw) is True, raw
+    assert shells._is_unc_or_device("/usr/local/bin") is False
+    assert ai_clis._is_unc_or_device("/usr/local/bin") is False
 
     # 2. terminals/manager._same_shell_executable refuses all UNC/device variants.
     for raw in unc_variants:
         exe = raw + r"\pwsh.exe"
         assert manager._same_shell_executable(exe, exe) is False, exe
 
-    # 3. terminals/shells._pwsh_candidates never calls os.path.lexists on UNC PATH or ProgramFiles.
+    # 3. terminals/shells._pwsh_candidates never calls os.path.lexists on UNC PATH
+    #    or ProgramFiles/ProgramW6432 (use colon-free UNC entries in PATH when
+    #    os.pathsep == ":" so Linux PATH splitting cannot split "C:" into "/Windows/...").
     probed: list[str] = []
     monkeypatch.setattr(shells.os.path, "lexists", lambda p: (probed.append(str(p)), False)[1])
-    monkeypatch.setenv("PATH", os.pathsep.join(unc_variants))
-    monkeypatch.setenv("ProgramFiles", r"\/192.0.2.99\pf")
-    monkeypatch.setenv("ProgramW6432", r"/\192.0.2.99/pf64")
+    path_entries = unc_variants if os.pathsep == ";" else colon_free_unc
+    monkeypatch.setenv("PATH", os.pathsep.join(path_entries))
+    monkeypatch.setenv("ProgramFiles", r"\??\C:\Windows\System32")
+    monkeypatch.setenv("ProgramW6432", r"/??/C:/Windows/System32")
     assert shells._pwsh_candidates() == []
     assert probed == [], f"Unexpected SMB/UNC probes: {probed}"
 
-    # 4. terminals/ai_clis._extra_bin_dirs never calls Path.is_dir on UNC CODEX_INSTALL_DIR/LOCALAPPDATA/APPDATA.
-    checked_dirs: list[str] = []
-    monkeypatch.setattr(ai_clis.os, "name", "nt")
-    monkeypatch.setenv("APPDATA", r"\/192.0.2.99\appdata")
-    monkeypatch.setenv("LOCALAPPDATA", r"/\192.0.2.99/localappdata")
-    monkeypatch.setenv("CODEX_INSTALL_DIR", r"\/192.0.2.99\codex")
-    real_is_dir = Path.is_dir
+    # 4. On Windows, verify terminals/ai_clis._extra_bin_dirs never calls Path.is_dir
+    #    on UNC APPDATA/LOCALAPPDATA/CODEX_INSTALL_DIR (never mutate global os.name
+    #    to "nt" on Linux, where Path.home() instantiates WindowsPath).
+    if os.name == "nt":
+        checked_dirs: list[str] = []
+        monkeypatch.setenv("APPDATA", r"\/192.0.2.99\appdata")
+        monkeypatch.setenv("LOCALAPPDATA", r"/\192.0.2.99/localappdata")
+        monkeypatch.setenv("CODEX_INSTALL_DIR", r"\/192.0.2.99\codex")
+        real_is_dir = Path.is_dir
 
-    def spy_is_dir(self: Path) -> bool:
-        checked_dirs.append(str(self))
-        return real_is_dir(self)
+        def spy_is_dir(self: Path) -> bool:
+            checked_dirs.append(str(self))
+            return real_is_dir(self)
 
-    monkeypatch.setattr(Path, "is_dir", spy_is_dir)
-    ai_clis._extra_bin_dirs()
-    assert not any("192.0.2.99" in d for d in checked_dirs), checked_dirs
+        monkeypatch.setattr(Path, "is_dir", spy_is_dir)
+        ai_clis._extra_bin_dirs()
+        assert not any("192.0.2.99" in d for d in checked_dirs), checked_dirs
 
 
 # --------------------------------------------------------------------------- #
@@ -219,6 +242,12 @@ def test_c18_c4_mixed_slash_unc_blocked_without_network_probes(monkeypatch):
     [
         "./pytest.bat",
         "sub/pytest -q",
+        "pytest.bat -q",
+        "pytest.cmd -q",
+        "pytest.sh -q",
+        "python.bat -m pytest",
+        "uv.bat run pytest",
+        "uv run pytest.bat",
         "source .venv/bin/activate && pytest",
         ". .venv/bin/activate && pytest",
         "activate && pytest",
@@ -236,11 +265,12 @@ def test_c18_c5_test_command_call_blocks_risky_commands_when_workspace_none(cmd:
     assert v.kind != AA.PASS, (cmd, v)
 
 
-def test_c18_c5_plain_bare_pytest_still_passes_when_workspace_none():
+@pytest.mark.parametrize("cmd", ["pytest -q", "npm test", "uv run pytest", "python -m pytest"])
+def test_c18_c5_plain_bare_runners_still_pass_when_workspace_none(cmd: str):
     from iron_jarvis.core import auto_approve as AA
 
-    v = AA.classify("shell", {"command": "pytest -q"}, mode=AA.AUTO, workspace=None)
-    assert (v.kind, v.rule) == (AA.PASS, "test_command")
+    v = AA.classify("shell", {"command": cmd}, mode=AA.AUTO, workspace=None)
+    assert (v.kind, v.rule) == (AA.PASS, "test_command"), (cmd, v)
 
 
 # --------------------------------------------------------------------------- #
@@ -384,7 +414,7 @@ def test_c18_c9_recording_blocks_sensitive_text_labels_and_junction_write_steps(
         with pytest.raises(REC.RecordingRefused):
             REC.clean_steps([{"kind": "navigate", "url": "https://bank.example/"}, _text_step(label, css, val)])
 
-    # write_steps refuses symlink/junction skill_dir without writing outside.
+    # write_steps refuses symlink/junction skill_dir AND nested skill under a symlink/junction ancestor.
     outside = tmp_path / "outside"
     outside.mkdir()
     junc = tmp_path / "junc-skill"
@@ -393,6 +423,10 @@ def test_c18_c9_recording_blocks_sensitive_text_labels_and_junction_write_steps(
             with pytest.raises(REC.RecordingRefused):
                 REC.write_steps(junc, "evil", [], [])
             assert not (outside / REC.STEPS_FILE).exists()
+
+            with pytest.raises(REC.RecordingRefused):
+                REC.write_steps(junc / "nested_skill", "nested", [], [])
+            assert not (outside / "nested_skill").exists()
         finally:
             _remove_dir_link(junc)
 

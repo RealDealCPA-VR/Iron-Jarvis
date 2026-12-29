@@ -336,6 +336,13 @@ def image_reference(cli: str, path: str | os.PathLike[str]) -> str:
     return '"' + text.replace('"', '\\"') + '"'
 
 
+def _is_unc_or_device(raw: str) -> bool:
+    """True when *raw* spells a UNC share or Windows device/NT path (including
+    mixed-slash variants ``\\/host\\share`` or ``/\\host/share``; C18-C4)."""
+    norm = str(raw or "").strip().strip('"').replace("/", "\\")
+    return norm.startswith(("\\\\", "\\??\\"))
+
+
 def _extra_bin_dirs() -> list[Path]:
     """Common per-user tool bin dirs that a GUI-launched daemon's PATH may miss
     (npm/pipx/cargo/bun/deno global installs)."""
@@ -352,10 +359,6 @@ def _extra_bin_dirs() -> list[Path]:
         home / ".grok" / "bin",
         home / ".xai" / "bin",
     ]
-    def _is_unc_or_device(raw: str) -> bool:
-        norm = str(raw or "").strip().strip('"').replace("/", "\\")
-        return norm.startswith(("\\\\", "\\??\\"))
-
     if os.name == "nt":
         appdata = (os.environ.get("APPDATA") or "").strip().strip('"')
         if appdata and not _is_unc_or_device(appdata):

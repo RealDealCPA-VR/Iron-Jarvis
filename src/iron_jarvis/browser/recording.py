@@ -741,11 +741,21 @@ STEPS_VERSION = 1
 
 
 def write_steps(skill_dir: Path, name: str, steps: list[dict[str, Any]], proof: list[dict[str, str]]) -> Path:
-    """Write ``steps.json`` atomically (BLOCKING), refusing symlinks/NTFS junctions (C18-C9)."""
+    """Write ``steps.json`` atomically (BLOCKING), refusing symlinks/NTFS junctions
+    on ``skill_dir``, its ancestors, and ``steps.json`` (C18-C9)."""
     doc = {"version": STEPS_VERSION, "name": name, "steps": steps, "proof": proof}
     folder = Path(skill_dir)
-    if _is_link_or_junction(folder):
-        raise RecordingRefused("That skill folder cannot be a symbolic link or junction.")
+    cur = folder
+    for _ in range(64):
+        if _is_link_or_junction(cur):
+            # On Windows check every ancestor; on POSIX skip top-level OS root
+            # entries (e.g. macOS /var -> /private/var, /tmp -> /private/tmp).
+            if os.name == "nt" or (cur.parent != cur and cur.parent != Path("/")):
+                raise RecordingRefused("That skill folder cannot traverse a symbolic link or junction.")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
     folder.mkdir(parents=True, exist_ok=True)
     if _is_link_or_junction(folder):
         raise RecordingRefused("That skill folder cannot be a symbolic link or junction.")

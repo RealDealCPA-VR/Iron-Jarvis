@@ -1206,7 +1206,15 @@ def test_command_call(
                         progs.add(pw)
                         if pexact:
                             exact_files.add(pexact)
-        if has_workspace and _has_planted_binaries(progs, check_dirs, check_node_modules=True, exact_files=exact_files):
+        if not has_workspace:
+            # C18-C5: without a workspace we cannot inspect CWD for planted
+            # scripts/binaries, so refuse explicit-extension runners (e.g.
+            # pytest.bat, python.bat, uv.bat, uv run pytest.bat) while keeping
+            # bare runners (pytest -q, npm test, uv run pytest, python -m pytest).
+            if exact_files:
+                return False
+            return True
+        if _has_planted_binaries(progs, check_dirs, check_node_modules=True, exact_files=exact_files):
             return False
         return True
     except Exception:  # noqa: BLE001 — fail closed
