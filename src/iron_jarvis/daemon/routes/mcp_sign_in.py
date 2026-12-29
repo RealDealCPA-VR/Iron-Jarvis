@@ -71,7 +71,10 @@ def _vault(d: Any) -> Any:
 
 def start(d: Any, name: str, port: int) -> dict[str, Any]:
     """The body of ``POST /mcp/servers/{name}/sign-in``."""
+    import contextlib
+
     from ...mcp import sign_in
+    from ...providers import egress as _egress
 
     row = _row(d, name)
     if row is None:
@@ -85,8 +88,15 @@ def start(d: Any, name: str, port: int) -> dict[str, Any]:
 
     if not pack_enabled(row):
         raise HTTPException(status_code=409, detail="This extension is switched off. Switch it on first.")
+    is_local_only = bool(
+        getattr(getattr(d.platform, "config", None), "local_only", False)
+    ) or _egress.local_only_now()
+    if is_local_only and not _egress.private_host(str(row.get("url") or "")):
+        raise HTTPException(status_code=409, detail=sign_in.LOCAL_ONLY)
+    scope_cm = _egress.local_only_scope(True) if is_local_only else contextlib.nullcontext()
     try:
-        out = sign_in.begin(_vault(d), row, port=port)
+        with scope_cm:
+            out = sign_in.begin(_vault(d), row, port=port)
     except sign_in.SignInError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.words)
     return {"name": name, "state": "waiting", "address": out["address"], "company": out["company"]}
@@ -146,13 +156,23 @@ def finish(d: Any, name: str, *, code: str, state: str, error: str = "") -> dict
     extension's tools. A reload that raised is a reload that did not start
     (:data:`NOT_RELOADED`): the sign-in is kept and the press is never left
     waiting."""
+    import contextlib
+
     from ...mcp import pack_door, sign_in
+    from ...providers import egress as _egress
 
     row = _row(d, name)
     if row is None:
         # The extension was removed while its page was open: nothing to keep.
         raise sign_in.StraySignIn()
-    result = sign_in.complete(_vault(d), name, state=state, code=code, error=error)
+    is_local_only = bool(
+        getattr(getattr(d.platform, "config", None), "local_only", False)
+    ) or _egress.local_only_now()
+    if is_local_only and not _egress.private_host(str(row.get("url") or "")):
+        raise sign_in.SignInError(sign_in.LOCAL_ONLY, status=409)
+    scope_cm = _egress.local_only_scope(True) if is_local_only else contextlib.nullcontext()
+    with scope_cm:
+        result = sign_in.complete(_vault(d), name, state=state, code=code, error=error)
     company = result["company"]
     if not sign_in.is_sign_in_row(row) or sign_in.row_company(row) != company:
         row = sign_in.mark_row(row, company)

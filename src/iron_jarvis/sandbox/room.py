@@ -624,19 +624,75 @@ def _mount_src(path: str) -> str:
     return text
 
 
+#: C20-A6: Bare Windows raw volume device paths (``\\?\C:``, ``\\.\C:``, ``\??\C:``)
+#: without a trailing separator refer to the raw volume device, not a folder.
+_BARE_DRIVE_DEVICE_RX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/][A-Za-z]:$")
+#: C20-A6: Windows drive-relative paths (``C:``, ``C:foo``) resolve against a
+#: hidden per-drive CWD instead of an explicit folder.
+_DRIVE_RELATIVE_RX = re.compile(r"^[A-Za-z]:(?:$|[^\\/])")
+
+
+def _plain_path(p: Any) -> str:
+    """Strip Windows device/long-path prefixes and local admin-share spellings
+    (``\\\\?\\C:\\…``, ``\\\\localhost\\C$\\…``) via :func:`room_signin._plain`
+    so every spelling of the same folder normalizes identically (C20-A6)."""
+    from .room_signin import _plain
+
+    return _plain(str(p))
+
+
+def _is_remote_or_device_path(raw: str) -> bool:
+    """True for remote UNC shares or non-drive / bare-volume device paths
+    (checked from TEXT before any ``realpath`` / ``is_absolute`` / stat call so
+    Windows never initiates an SMB/NTLM probe) (C20-A6). Local-PC admin shares
+    (``\\\\localhost\\C$\\…`` / ``\\\\?\\UNC\\localhost\\C$\\…``) return False on
+    Windows so ``_plain_path`` normalizes them to ``C:\\…`` for drive/home/
+    system/sign-in checks."""
+    from ..tools.base import _network_spelling
+    from .room_signin import _ADMIN_SHARE, _DEVICE_PREFIX, _this_pc
+
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    if _BARE_DRIVE_DEVICE_RX.match(s):
+        return True
+    if not _network_spelling(s):
+        return False
+    if os.name == "nt":
+        m = _DEVICE_PREFIX.match(s)
+        cand = ("\\\\" + s[m.end():]) if (m and m.group(1)) else s
+        share = _ADMIN_SHARE.match(cand)
+        if share and _this_pc(share.group(1)):
+            return False
+    return True
+
+
 def _norm(p: Any) -> str:
-    return os.path.normcase(os.path.normpath(os.path.realpath(str(p))))
+    return os.path.normcase(os.path.normpath(os.path.realpath(_plain_path(p))))
 
 
 def check_workspace(workspace: Any, user_home: Any = None) -> str:
     """The folder a room may hold: never the home folder or a folder above
-    it, never the root of a drive."""
-    ws = _norm(workspace)
+    it, never the root of a drive, never a remote share, raw volume,
+    drive-relative path, or Windows system folder."""
+    raw = str(workspace or "").strip()
+    if not raw:
+        raise RoomRefused("A whole drive cannot be put in a sealed room.")
+    if _is_remote_or_device_path(raw):
+        raise RoomRefused("A network share or device path cannot be put in a sealed room.")
+    plain = _plain_path(raw)
+    if _DRIVE_RELATIVE_RX.match(raw) or _DRIVE_RELATIVE_RX.match(plain):
+        raise RoomRefused("A drive-relative or raw volume path cannot be put in a sealed room.")
+    ws = _norm(plain)
     home = _norm(user_home if user_home is not None else Path.home())
     if not ws or os.path.dirname(ws) == ws:
         raise RoomRefused("A whole drive cannot be put in a sealed room.")
     if ws == home or home.startswith(ws.rstrip(os.sep) + os.sep):
         raise RoomRefused("The sealed room never holds your home folder.")
+    if os.name == "nt":
+        sys_root = _norm(os.environ.get("SystemRoot") or r"C:\Windows")
+        if ws == sys_root or ws.startswith(sys_root.rstrip(os.sep) + os.sep):
+            raise RoomRefused("A Windows system folder cannot be put in a sealed room.")
     # 29-e (D-29.4): never a folder that is or holds a sign-in (a coding
     # tool's, your accounts', Iron Jarvis's own keys) — the start of EVERY
     # room calls this (``sandbox/room_signin``). Review of 29-e: nor a copy
@@ -645,10 +701,10 @@ def check_workspace(workspace: Any, user_home: Any = None) -> str:
     # :func:`source_of`) is checked too; it holds the session's folder.
     from .room_signin import misfit as sign_in_misfit
 
-    why = sign_in_misfit(("its copy of the folder", workspace), ("its folder", source_of(workspace)))
+    why = sign_in_misfit(("its copy of the folder", plain), ("its folder", source_of(plain)))
     if why:
         raise RoomRefused(why[:1].upper() + why[1:] + ".")
-    return str(Path(str(workspace)))
+    return str(Path(plain))
 
 
 def source_of(worktree: Any) -> str:
@@ -990,15 +1046,19 @@ def fenced_copy(cwd: Any) -> bool:
     list first (a forged ``.git`` link cannot hide it), then by the records'
     mark. Never raises."""
     try:
-        here = _norm(cwd)
+        raw = str(cwd or "").strip()
+        if not raw or _is_remote_or_device_path(raw):
+            return False
+        plain = _plain_path(raw)
+        here = _norm(plain)
         with _FENCED_LOCK:
             paths = set(_fenced_paths())
         p = Path(here)
         if any(str(q) in paths for q in (p, *p.parents)):
             return True
-        if not (Path(str(cwd)) / ".git").is_file():
+        if not (Path(plain) / ".git").is_file():
             return False
-        records = _records_of(cwd)
+        records = _records_of(plain)
         return records is not None and (records / FENCED_MARK).is_file()
     except (OSError, ValueError):
         return False
@@ -1019,7 +1079,10 @@ def in_sealed_copy(path: Any) -> bool:
     inside one? Walks up from ``path`` (two small reads per folder that has
     a ``.git`` file); never raises."""
     try:
-        here = Path(os.path.realpath(str(path)))
+        raw = str(path or "").strip()
+        if not raw or _is_remote_or_device_path(raw):
+            return False
+        here = Path(os.path.realpath(_plain_path(raw)))
     except (OSError, ValueError):
         return False
     for folder in (here, *here.parents):
@@ -1310,7 +1373,7 @@ class Room:
         args = ["clone", "--bare", "--no-local", "--quiet"]
         if self.branch:
             args += ["--single-branch", "--branch", self.branch]
-        got = _run_git([*args, self.worktree, str(target)], target.parent)
+        got = _run_git([*args, "--", self.worktree, str(target)], target.parent)
         if not got.ok:
             raise RoomRefused(f"the copy of the folder's history could not be made ({_first_line(got.err)})")
         _run_git(["--git-dir", str(target), "config", "core.bare", "false"], target.parent, 30.0)

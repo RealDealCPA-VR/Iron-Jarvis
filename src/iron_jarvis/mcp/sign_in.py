@@ -175,6 +175,18 @@ STOPPED = "Iron Jarvis could not finish the sign-in. Press Sign in with {company
 UNREACHABLE = "{host} could not be reached to sign in ({why}). Check the connection and press Sign in again."
 TOOK_TOO_LONG = "it took too long"
 NOT_SIGNED_IN = "Not signed in yet."
+LOCAL_ONLY = "Local only is on, so Iron Jarvis cannot sign in to an extension outside this network."
+
+
+def _check_local_only(url: str, *, local_only: bool = False) -> None:
+    """C20-A11 (P1): Refuse non-local OAuth discovery, registration, code
+    exchange, or token refresh while Local only mode is active."""
+    from ..providers import egress as _egress
+
+    if not (local_only or _egress.local_only_now()):
+        return
+    if not _egress.private_host(str(url or "")):
+        raise SignInError(LOCAL_ONLY, status=409)
 
 #: A sign-in server's error codes (RFC 6749 §5.2, RFC 7591 §3.2.2, OpenID),
 #: said in plain words. A code not listed here is shown as no reason at all.
@@ -666,6 +678,7 @@ def _fetch(
     the public list of extensions passes "public list")."""
     import httpx  # lazy, as the transport does
 
+    _check_local_only(url)
     current = _check_url(url, allow_http=allow_http)
     send_headers = {"Accept": "application/json", **dict(headers or {})}
     for _hop in range(REDIRECTS_MAX + 1):
@@ -721,6 +734,7 @@ def _fetch(
                             raise SignInError(
                                 OTHER_HOST.format(host=_host_of(nxt) or "an unnamed address"), status=502
                             )
+                        _check_local_only(nxt)
                         current = _check_url(nxt, allow_http=allow_http)
                         continue
                     if challenge_out is not None:
@@ -811,6 +825,7 @@ def challenge_of(server_url: str, transport: str = "http", *, deadline: float | 
     401 or cannot be reached. The press asks it when the add's discovery is
     gone (:func:`begin`): that header may be the only place an extension
     names its sign-in description (the MCP sign-in allows it)."""
+    _check_local_only(server_url)
     allow_http = is_loopback_url(server_url)
     seen: list[str] = []
     try:
@@ -880,6 +895,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
     """Read the extension's sign-in description and its sign-in server's
     description (see the module doc). Raises :class:`SignInError` with the
     words to show when there is no browser sign-in, or it cannot be used."""
+    _check_local_only(server_url)
     deadline = deadline if deadline is not None else time.monotonic() + DISCOVERY_BUDGET_S
     allow_http = is_loopback_url(server_url)
     _check_url(server_url, allow_http=allow_http)
@@ -901,7 +917,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
         except SignInError as exc:
             if url == named:
                 raise  # the server NAMED it: a refusal there is the answer
-            if exc.status == 504:
+            if exc.status in (409, 504):
                 raise
             continue
         servers = data.get("authorization_servers")
@@ -925,6 +941,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
         scope = _scope_words(params.get("scope"))
     if not issuer:
         raise SignInError(NO_BROWSER_SIGN_IN)
+    _check_local_only(issuer)
     _check_url(issuer, allow_http=allow_http)
     meta: dict[str, Any] | None = None
     # RFC 8414 §3.1 and OpenID's: the path inserted, then OpenID's path
@@ -937,7 +954,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
         try:
             status, data = _fetch("GET", url, allow_http=allow_http, deadline=deadline)
         except SignInError as exc:
-            if exc.status == 504:
+            if exc.status in (409, 504):
                 raise
             continue
         if status == 200 and _str_field(data, "authorization_endpoint") and _str_field(data, "token_endpoint"):
@@ -1172,6 +1189,7 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
     url = str(cfg.get("url") or "")
     if not name or not url:
         raise SignInError(NO_BROWSER_SIGN_IN)
+    _check_local_only(url)
     with _LOCK:
         disc = _DISCOVERED.get(name)
     if disc is None or disc.server_url != url or _clock() - disc.at > DISCOVERY_TTL_S:
@@ -1189,6 +1207,10 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
     why = cannot_sign_in(disc)
     if why:
         raise SignInError(why)
+    _check_local_only(disc.authorization_endpoint)
+    _check_local_only(disc.token_endpoint)
+    if disc.registration_endpoint:
+        _check_local_only(disc.registration_endpoint)
     redirect = redirect_for(name, port)
     client = _get(vault, client_name(name))
     if disc.registration_endpoint:
@@ -1391,11 +1413,16 @@ def complete(vault: Any, name: str, *, state: str, code: str, error: str = "") -
         "resource": str(client.get("resource") or ""),
     }
     headers = _client_auth(client, form)
+    token_url = str(client.get("token_endpoint") or "")
+    server_url = str(client.get("server_url") or "")
     try:
+        if server_url:
+            _check_local_only(server_url)
+        _check_local_only(token_url)
         status, data = _fetch(
             "POST",
-            str(client.get("token_endpoint") or ""),
-            allow_http=is_loopback_url(str(client.get("server_url") or "")),
+            token_url,
+            allow_http=is_loopback_url(server_url),
             form=form,
             headers=headers,
             deadline=time.monotonic() + FETCH_TIMEOUT_S,
@@ -1582,12 +1609,17 @@ def _renew(
         raise SignInNeeded(label, again=True)
     form = {"grant_type": "refresh_token", "refresh_token": refresh, "resource": str(client.get("resource") or "")}
     headers = _client_auth(client, form)
+    token_url = str(client.get("token_endpoint") or "")
+    server_url = str(client.get("server_url") or "")
     definitive = False
     try:
+        if server_url:
+            _check_local_only(server_url)
+        _check_local_only(token_url)
         status, data = _fetch(
             "POST",
-            str(client.get("token_endpoint") or ""),
-            allow_http=is_loopback_url(str(client.get("server_url") or "")),
+            token_url,
+            allow_http=is_loopback_url(server_url),
             form=form,
             headers=headers,
             deadline=time.monotonic() + FETCH_TIMEOUT_S,

@@ -64,6 +64,9 @@ const SENSITIVE_TOKENS: ReadonlySet<string> = new Set<string>([
 /** The tags that are form CONTROLS, whose contents are never collected. */
 export const FIELD_TAGS: ReadonlySet<string> = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
+/** Sub-elements inside form controls that carry selectable values. */
+const FIELD_CHILD_TAGS: ReadonlySet<string> = new Set(["OPTION", "OPTGROUP"]);
+
 /**
  * The reported `type` of an editable region that is not a form control.
  *
@@ -130,7 +133,33 @@ export function isEditableHost(el: Element): boolean {
  * STOPS at the host (`stopsTheWalk`), so nothing below one is ever visited.
  */
 export function isEditableField(el: Element): boolean {
-  return isField(el) || isEditableHost(el);
+  if (isField(el) || isEditableHost(el)) {
+    return true;
+  }
+  const tag = el.tagName.toUpperCase();
+  if (FIELD_CHILD_TAGS.has(tag)) {
+    return true;
+  }
+  const selfAttr = el.getAttribute("contenteditable");
+  let stoppedByFalse = selfAttr !== null && selfAttr.trim().toLowerCase() === "false";
+  let cur: Element | null = el.parentElement;
+  while (cur !== null) {
+    if (isField(cur)) {
+      return true;
+    }
+    if (!stoppedByFalse) {
+      const attr = cur.getAttribute("contenteditable");
+      if (attr !== null) {
+        if (attr.trim().toLowerCase() === "false") {
+          stoppedByFalse = true;
+        } else {
+          return true;
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return false;
 }
 
 /**
@@ -157,10 +186,10 @@ export function fieldType(el: Element): string {
   if (tag === "TEXTAREA") {
     return "textarea";
   }
-  if (tag === "SELECT") {
+  if (tag === "SELECT" || FIELD_CHILD_TAGS.has(tag)) {
     return "select";
   }
-  if (tag !== "INPUT" && isEditableHost(el)) {
+  if (tag !== "INPUT" && (isEditableHost(el) || isEditableField(el))) {
     return EDITABLE_HOST_TYPE;
   }
   const raw = (el.getAttribute("type") ?? "").trim().toLowerCase();

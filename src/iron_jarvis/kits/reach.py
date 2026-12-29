@@ -443,6 +443,52 @@ def clear_reach(home: Path | str, kind: str, item_id: str) -> None:
             _write_store(home, store)
 
 
+#: C20-A3: Detects WHATWG URL tab/CR/LF smuggling inside a scheme, between
+#: ``:`` and ``//``, or immediately after ``://`` (e.g. ``ht\ttps://...``,
+#: ``https:\n//...``, ``https://\t169.254.169.254/``).
+_SCHEME_CRLF_SMUGGLE_RX = re.compile(
+    r"(?:^|[\s'\"<>])([a-zA-Z][a-zA-Z0-9+.\-\t\r\n]{0,24}):[\t\r\n]*/[\t\r\n]*/([\t\r\n]?)"
+)
+
+
+def _has_malformed_authority(raw_url: str) -> bool:
+    """C20-A3 (P0): Fail closed on backslash-authority / multi-``@`` / control-char
+    URL parser confusion (e.g. ``https://evil.example\\@allowed.example/``) where
+    RFC 3986 ``urlparse`` extracts ``allowed.example`` while WHATWG/HTTP clients
+    treat ``\\`` as a path delimiter and connect to ``evil.example``."""
+    after_scheme = raw_url.split("://", 1)[1] if "://" in raw_url else raw_url
+    raw_authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    if "\\" in raw_authority or raw_authority.count("@") > 1:
+        return True
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_authority):
+        return True
+    return False
+
+
+def _has_embedded_url_tab_or_newline(val: str) -> bool:
+    """C20-A3: True when *val* is a spaceless URL-like string with ``\\t``/``\\r``/``\\n``
+    smuggled inside a network/file scheme or authority (not a clean newline-
+    separated list of distinct ``scheme://`` URLs)."""
+    stripped = val.strip()
+    if not stripped or " " in stripped or not any(ch in stripped for ch in ("\t", "\r", "\n")):
+        return False
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    if (
+        "\t" not in stripped
+        and len(lines) > 1
+        and all(_URL_SCHEME_RX.match(ln) for ln in lines)
+    ):
+        return False
+    collapsed = stripped.replace("\t", "").replace("\r", "").replace("\n", "")
+    m = _URL_RX.match(collapsed)
+    if not m:
+        return False
+    scheme = m.group(0).split("://", 1)[0].lower()
+    if scheme not in _NETWORK_URL_SCHEMES and scheme != "file":
+        return False
+    return True
+
+
 def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
     if not isinstance(args, dict):
         return []
@@ -450,9 +496,45 @@ def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
 
     def _walk(val: Any) -> None:
         if isinstance(val, str):
-            for match in _URL_RX.findall(val):
+            # 1. Catch tab/CR/LF smuggled inside scheme or authority (WHATWG strips \t/\r/\n).
+            if any(ch in val for ch in ("\t", "\r", "\n")):
+                if _has_embedded_url_tab_or_newline(val):
+                    hosts.append(_INVALID_URL_HOST)
+                    return
+                for sm in _SCHEME_CRLF_SMUGGLE_RX.finditer(val):
+                    raw_span = sm.group(0)
+                    # Ignore leading delimiter char when checking for smuggled chars.
+                    inner = raw_span[1:] if raw_span and raw_span[0] in " \t\r\n'\"<>" else raw_span
+                    if any(ch in inner for ch in ("\t", "\r", "\n")):
+                        clean_scheme = (
+                            sm.group(1).replace("\t", "").replace("\r", "").replace("\n", "").lower()
+                        )
+                        if clean_scheme in _NETWORK_URL_SCHEMES or clean_scheme == "file":
+                            hosts.append(_INVALID_URL_HOST)
+
+            for m in _URL_RX.finditer(val):
+                match = m.group(0)
                 raw_scheme = match.split("://", 1)[0].lower()
                 if raw_scheme not in _NETWORK_URL_SCHEMES and raw_scheme != "file":
+                    continue
+                # 2. Catch tab/CR/LF splitting an authority from `@`/`.`/`:`/`\` or
+                #    tab-split host labels inside prose (WHATWG strips \t/\r/\n).
+                after_scheme = match.split("://", 1)[1]
+                tail = val[m.end():]
+                if (
+                    tail
+                    and tail[0] in ("\t", "\r", "\n")
+                    and re.search(r"[/?#]", after_scheme) is None
+                ):
+                    rest = tail.lstrip("\t\r\n")
+                    if rest and (
+                        (tail[0] == "\t" and not rest[0].isspace())
+                        or rest[0] in ("@", ".", ":", "\\", "[", "]")
+                    ):
+                        hosts.append(_INVALID_URL_HOST)
+                        continue
+                if _has_malformed_authority(match):
+                    hosts.append(_INVALID_URL_HOST)
                     continue
                 try:
                     parsed = urlparse(match)
@@ -741,6 +823,8 @@ def _service_hosts(tool: Any, item_id: str) -> list[str]:
         cfg = stored(item_id) if callable(stored) else None
         base_url = str((cfg or {}).get("base_url") or "").strip() if isinstance(cfg, dict) else ""
         if base_url:
+            if any(ch in base_url for ch in ("\t", "\r", "\n")) or _has_malformed_authority(base_url):
+                return [_INVALID_URL_HOST]
             parsed = urlparse(base_url)
             if parsed.hostname:
                 return [parsed.hostname.lower()]

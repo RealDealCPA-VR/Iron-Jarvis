@@ -1458,26 +1458,31 @@ class DelegateTool(Tool):
             # (gating the fence on ok let error text skip the scan).
             detail = str(res.get("detail") or "remote agent call failed")
             err_inj = detect_injection(detail)
+            err_data: dict[str, Any] = {"target": entry.name, "kind": record.kind}
+            if err_inj["flagged"]:
+                err_data["injection"] = err_inj
             return ToolResult(
                 ok=False,
                 output="",
                 error=wrap_untrusted(
-                    f"[content withheld — suspected {err_inj['category']}: "
-                    f"{err_inj['reason']}]"
+                    f"[content withheld: suspected {err_inj['category']}]"
                     if err_inj["flagged"]
                     else detail
                 ),
-                data={"target": entry.name, "kind": record.kind},
+                data=err_data,
             )
         raw = str(res.get("result") or "")
         inj = detect_injection(raw)
+        ok_data: dict[str, Any] = {"target": entry.name, "kind": record.kind}
+        if inj["flagged"]:
+            ok_data["injection"] = inj
         fenced = wrap_untrusted(
-            f"[content withheld — suspected {inj['category']}: {inj['reason']}]"
+            f"[content withheld: suspected {inj['category']}]"
             if inj["flagged"]
             else raw
         )
         return ToolResult(
             ok=True,
             output=fenced,
-            data={"target": entry.name, "kind": record.kind},
+            data=ok_data,
         )

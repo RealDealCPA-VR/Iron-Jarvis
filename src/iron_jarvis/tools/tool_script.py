@@ -682,6 +682,13 @@ class ToolScriptTool(Tool):
                 refused.setdefault(name or "(no name)", why)
                 return {"ok": False, "error": f"{why}."}
             made[name] = made.get(name, 0) + 1
+            # C20-A5 (P0): Record the call's origin BEFORE awaiting invoke so
+            # concurrent calls cannot slip past `_carry_refusal` while a local
+            # or app read is still in flight (even failed calls count: a tool's
+            # refusal often quotes what it found).
+            origin = self._origin(name, call_args)[0]
+            if origin != "web":
+                origins().add(origin)
             # A script that keeps calling tools is working, not stalled (a
             # coding session's stall watch hears this; a no-op elsewhere).
             progress.touch()
@@ -702,14 +709,6 @@ class ToolScriptTool(Tool):
                 # forwards this for such a tool only).
                 card_allow=frozenset(),
             )
-            # The script now holds what this call read (public web pages are
-            # not private, so they are not noted). A call that FAILED counts
-            # too (v1.473.0 review): a tool's refusal often quotes what it
-            # found ("no customer 'jane'. Did you mean: Jane Client (SSN …)",
-            # a workbook's sheet names), and the script holds those words.
-            origin = self._origin(name, call_args)[0]
-            if origin != "web":
-                origins().add(origin)
             if not result.ok:
                 return {"ok": False, "error": str(result.error or f"{name} failed")}
             output = str(result.output or "")
@@ -757,21 +756,35 @@ class ToolScriptTool(Tool):
                 async with gate:
                     results[at] = await safely(items[at]["tool"], items[at]["args"])
 
-            side_by_side = [
-                at for at, item in enumerate(items) if item["tool"] in MAP_TOGETHER
+            # C20-A5 (P0): Never parallelize a batch that mixes origins (e.g.
+            # local readers alongside outside/web tools), contains network share
+            # paths, or mixes non-MAP_TOGETHER tools — run such batches strictly
+            # in script order so `_carry_refusal` cannot be raced or reordered.
+            item_origins = [
+                self._origin(str(it.get("tool") or "").strip(), it.get("args"))
+                for it in items
             ]
-            while side_by_side and items[side_by_side[0]]["tool"] not in waits:
-                at = side_by_side.pop(0)
+            distinct_origins = {o for o, _out in item_origins}
+            has_net_path = any(_network_path_in(it.get("args"), workspace) for it in items)
+            all_together = all(str(it.get("tool") or "").strip() in MAP_TOGETHER for it in items)
+            if not (all_together and len(distinct_origins) <= 1 and not has_net_path):
+                for at, item in enumerate(items):
+                    results[at] = await safely(item["tool"], item["args"])
+                return [r if r is not None else {"ok": False, "error": "not run"} for r in results]
+
+            pending = list(range(len(items)))
+            while pending and not all(items[at]["tool"] in waits for at in pending):
+                at = pending.pop(0)
                 began, worked = _wall_s(), _cpu_s()
                 results[at] = await safely(items[at]["tool"], items[at]["args"])
                 took = _wall_s() - began
                 if took >= MAP_QUICK_S and _cpu_s() - worked < took * MAP_WAIT_SHARE:
                     waits.add(items[at]["tool"])
-            if len(side_by_side) > 1:
-                await asyncio.gather(*(together(at) for at in side_by_side))
-            for at, item in enumerate(items):
-                if results[at] is None:
-                    results[at] = await safely(item["tool"], item["args"])
+            if len(pending) > 1:
+                await asyncio.gather(*(together(at) for at in pending))
+            elif len(pending) == 1:
+                at = pending[0]
+                results[at] = await safely(items[at]["tool"], items[at]["args"])
             return [r if r is not None else {"ok": False, "error": "not run"} for r in results]
 
         # C13-A6: Capture the turn's Local-only scope and Client Wall on the

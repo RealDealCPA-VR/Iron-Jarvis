@@ -53,6 +53,9 @@ DEFAULT_SCREEN_ASK_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+#: C20-A7 (P1): Hard size limit for a saved HTML screen read from disk (2 MiB).
+MAX_SCREEN_BYTES = 2 * 1024 * 1024
+
 SAVED_PAGE_CSP = (
     "default-src 'none'; "
     "script-src 'unsafe-inline'; "
@@ -164,12 +167,55 @@ def read_saved_screen(home: Path | str, kit_id: str, screen_name: str | None = N
             raise FileNotFoundError(f"Screen '{screen_name}' not found in '{kit_id}'.")
         chosen = match
 
-    kit_root = (Path(home) / KITS_DIR / kit_id).resolve()
-    rel = str(chosen.get("path") or "")
-    target = (kit_root / Path(*rel.split("/"))).resolve()
+    from .script_tools import (
+        has_link_or_junction_ancestor,
+        is_link_or_junction,
+        is_unsafe_path_spelling,
+    )
+
+    rel = str(chosen.get("path") or "").strip()
+    if (
+        not rel
+        or "\\" in rel
+        or rel.startswith("/")
+        or ":" in rel
+        or is_unsafe_path_spelling(rel)
+    ):
+        raise ValueError("Screen path is invalid or unsafe.")
+    raw_segs = rel.split("/")
+    if any(s == ".." for s in raw_segs):
+        raise ValueError("Screen path is invalid or unsafe.")
+    segs = [s for s in raw_segs if s not in ("", ".")]
+    if not segs:
+        raise ValueError("Screen path is invalid or unsafe.")
+
+    kit_root_raw = Path(home) / KITS_DIR / kit_id
+    if is_link_or_junction(kit_root_raw):
+        raise FileNotFoundError("Screen file is missing or outside its folder.")
+    raw_target = kit_root_raw.joinpath(*segs)
+    if is_link_or_junction(raw_target) or has_link_or_junction_ancestor(
+        raw_target, stop_at=kit_root_raw
+    ):
+        raise FileNotFoundError("Screen file is missing or outside its folder.")
+    kit_root = kit_root_raw.resolve()
+    target = raw_target.resolve()
     if not pathcase.within(target, kit_root) or not target.is_file():
         raise FileNotFoundError("Screen file is missing or outside its folder.")
-    return target.read_text(encoding="utf-8", errors="replace"), SAVED_PAGE_CSP
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        raise FileNotFoundError("Screen file is missing or outside its folder.") from exc
+    if size > MAX_SCREEN_BYTES:
+        raise ValueError(
+            f"Screen file is too large ({size} bytes; limit is {MAX_SCREEN_BYTES} bytes)."
+        )
+    with target.open("rb") as fh:
+        raw_bytes = fh.read(MAX_SCREEN_BYTES + 1)
+    if len(raw_bytes) > MAX_SCREEN_BYTES:
+        raise ValueError(
+            f"Screen file is too large (limit is {MAX_SCREEN_BYTES} bytes)."
+        )
+    return raw_bytes.decode("utf-8", errors="replace"), SAVED_PAGE_CSP
 
 
 def _mask_screen_data(value: Any, *, _depth: int = 0) -> Any:
