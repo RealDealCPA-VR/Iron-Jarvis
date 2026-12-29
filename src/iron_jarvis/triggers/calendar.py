@@ -254,44 +254,52 @@ class CalendarPoller:
         window_end = now + timedelta(minutes=lead)
         return _due_occurrences(events, now, window_end)
 
-    def _fetch_and_parse_events(self, url: str) -> list[dict[str, Any]]:
-        """Fetch + parse ICS events, honouring ETag/If-Modified-Since 304 cache
-        on the production HTTP path while keeping 1-arg ``http_get`` doubles."""
-        if self.http_get is not None:
-            try:
-                text = self.http_get(url) or ""
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(_sanitize_error(exc, url)) from None
-            if not text:
-                return []
-            try:
-                return _parse_vevents(text)
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
+    def _fetch_stream(
+        self, url: str, *, conditional: bool
+    ) -> tuple[str | None, str, str]:
+        """Validated HTTPS redirect-hop + bounded streaming fetch shared by
+        :meth:`_fetch_and_parse_events` and :meth:`_fetch` (C18-C15).
 
+        Strips conditional cache headers (``If-None-Match`` /
+        ``If-Modified-Since``) whenever a redirect crosses origin
+        ``(scheme, hostname, port)``. Returns ``(None, "", "")`` on HTTP 304
+        when ``conditional=True`` and a cached event list exists."""
         from urllib.parse import urljoin, urlsplit
 
-        url = normalize_calendar_url(url)
+        def _origin_of(raw_u: str) -> tuple[str, str, int | None]:
+            parts = urlsplit(raw_u)
+            scheme = (parts.scheme or "").lower()
+            host = (parts.hostname or "").lower().rstrip(".")
+            try:
+                port = parts.port
+            except ValueError:
+                port = None
+            if port is None:
+                port = 443 if scheme == "https" else 80 if scheme == "http" else None
+            return (scheme, host, port)
+
+        normalized = normalize_calendar_url(url)
         try:
-            validate_calendar_url(url, resolve_dns=True)
+            validate_calendar_url(normalized, resolve_dns=True)
         except ValueError as exc:
             log.warning("calendar trigger: refusing unsafe ICS url (%s)", type(exc).__name__)
             raise ValueError("calendar feed URL targets a blocked or invalid address") from None
 
-        url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        if url_hash != self._cached_url_hash:
-            self._etag = ""
-            self._last_modified = ""
-            self._cached_events = None
-            self._cached_url_hash = url_hash
-
         headers: dict[str, str] = {"User-Agent": "IronJarvis"}
-        if self._etag and self._cached_events is not None:
-            headers["If-None-Match"] = self._etag
-        if self._last_modified and self._cached_events is not None:
-            headers["If-Modified-Since"] = self._last_modified
+        if conditional:
+            url_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+            if url_hash != self._cached_url_hash:
+                self._etag = ""
+                self._last_modified = ""
+                self._cached_events = None
+                self._cached_url_hash = url_hash
+            if self._etag and self._cached_events is not None:
+                headers["If-None-Match"] = self._etag
+            if self._last_modified and self._cached_events is not None:
+                headers["If-Modified-Since"] = self._last_modified
 
-        current = url
+        current = normalized
+        initial_origin = _origin_of(current)
         buf: bytearray | None = None
         etag = ""
         last_mod = ""
@@ -311,6 +319,9 @@ class CalendarPoller:
                         raise ValueError(
                             "calendar feed redirect targets a blocked or invalid address"
                         ) from None
+                    if _origin_of(current) != initial_origin:
+                        headers.pop("If-None-Match", None)
+                        headers.pop("If-Modified-Since", None)
                 with client.stream(
                     "GET",
                     current,
@@ -327,8 +338,8 @@ class CalendarPoller:
                             raise ValueError("calendar feed redirected too many times")
                         current = urljoin(current, loc)
                         continue
-                    if resp.status_code == 304 and self._cached_events is not None:
-                        return self._cached_events
+                    if conditional and resp.status_code == 304 and self._cached_events is not None:
+                        return None, "", ""
                     if resp.status_code >= 400:
                         raise RuntimeError(
                             f"calendar feed returned HTTP {resp.status_code}"
@@ -354,11 +365,29 @@ class CalendarPoller:
         except RuntimeError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(_sanitize_error(exc, url)) from None
+            raise RuntimeError(_sanitize_error(exc, normalized)) from None
         if buf is None:
-            return []
+            return "", etag, last_mod
+        return bytes(buf).decode("utf-8", "replace"), etag, last_mod
 
-        text = bytes(buf).decode("utf-8", "replace")
+    def _fetch_and_parse_events(self, url: str) -> list[dict[str, Any]]:
+        """Fetch + parse ICS events, honouring ETag/If-Modified-Since 304 cache
+        on the production HTTP path while keeping 1-arg ``http_get`` doubles."""
+        if self.http_get is not None:
+            try:
+                text = self.http_get(url) or ""
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(_sanitize_error(exc, url)) from None
+            if not text:
+                return []
+            try:
+                return _parse_vevents(text)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
+
+        text, etag, last_mod = self._fetch_stream(url, conditional=True)
+        if text is None and self._cached_events is not None:
+            return self._cached_events
         if not text:
             self._etag = etag
             self._last_modified = last_mod
@@ -435,33 +464,11 @@ class CalendarPoller:
     # -- fetch -------------------------------------------------------------
     def _fetch(self, url: str) -> str:
         """Return the ICS text: injected fetcher if present, else pooled httpx
-        on ``core.http.ssl_context()``."""
+        with validated HTTPS redirects and size bounds (C18-C15)."""
         if self.http_get is not None:
             return self.http_get(url) or ""
-        normalized = normalize_calendar_url(url)
-        try:
-            validate_calendar_url(normalized, resolve_dns=True)
-        except ValueError:
-            log.warning("calendar trigger: refusing unsafe ICS url")
-            return ""
-        with _calendar_http_client().stream(
-            "GET",
-            normalized,
-            headers={"User-Agent": "IronJarvis"},
-            timeout=_FETCH_TIMEOUT,
-        ) as resp:
-            if resp.status_code >= 400:
-                raise RuntimeError(f"calendar feed returned HTTP {resp.status_code}")
-            buf = bytearray()
-            for chunk in resp.iter_bytes():
-                buf.extend(chunk)
-                if len(buf) > _MAX_ICS_BYTES:
-                    log.warning(
-                        "calendar trigger: ICS feed exceeds %d bytes — ignoring",
-                        _MAX_ICS_BYTES,
-                    )
-                    return ""
-        return bytes(buf).decode("utf-8", "replace")
+        text, _etag, _last_mod = self._fetch_stream(url, conditional=False)
+        return text or ""
 
     # -- durable cursor ----------------------------------------------------
     def _claim(self, uid: str) -> bool:

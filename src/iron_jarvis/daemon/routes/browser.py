@@ -1392,8 +1392,19 @@ def register(app: FastAPI, d) -> None:
         on_phone = bool(from_phone())
         runtime = _runtime(d)
         if runtime is None:
-            return _disconnected_status()
+            answer = _disconnected_status()
+            if on_phone:
+                answer["addon_dir"] = ""
+                answer["expected_extension_id"] = ""
+                answer["installed_browsers"] = []
+                answer["last_error"] = None
+                answer["recent_errors"] = []
+            return answer
         answer = _disconnected_status()
+        if on_phone:
+            answer["addon_dir"] = ""
+            answer["expected_extension_id"] = ""
+            answer["installed_browsers"] = []
         try:
             view = dict(runtime.backend.status())
             answer.update(
@@ -1416,13 +1427,13 @@ def register(app: FastAPI, d) -> None:
                     # Edge 153" instead of leaving an Edge user to read Chrome steps.
                     "browser_name": str(view.get("browser_name") or ""),
                     "browser_version": str(view.get("browser_version") or ""),
-                    # C17-C13: never expose the PC user's live active tab title/URL
-                    # (which can carry sensitive query tokens) to paired phones.
+                    # C17-C13 / C18-C13: never expose the PC user's live active tab
+                    # or raw host error strings/paths to paired phones.
                     "active_tab": None if on_phone else (view.get("active_tab") or None),
-                    "last_error": view.get("last_error") or None,
+                    "last_error": None if on_phone else (view.get("last_error") or None),
                     # P2-4: forward the transport's bounded fault history ledger
                     # so diagnostics and the Browser card can explain repeated drops.
-                    "recent_errors": list(view.get("recent_errors") or []),
+                    "recent_errors": [] if on_phone else list(view.get("recent_errors") or []),
                     # v1.268.0: the heartbeat, so a wedged bridge can be told
                     # from a quiet one on the card and in the doctor.
                     "keepalive": view.get("keepalive")
@@ -1469,6 +1480,13 @@ def register(app: FastAPI, d) -> None:
         card can say the right thing: a stale Pair button (404) and a browser that
         is already paired (409) need different words.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="That door is for another computer or service, not for your phone.",
+            )
         runtime = _runtime(d)
         if runtime is None:
             raise _refuse(
@@ -1496,6 +1514,13 @@ def register(app: FastAPI, d) -> None:
         The pair with Forget below: Disconnect is "stop for now", Forget ends the
         relationship. Collapsing them would make one of the two buttons a lie.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="The PC browser is disconnected on your PC only. Open this on your PC: Browser.",
+            )
         runtime = _runtime(d)
         if runtime is None:
             return {"disconnected": False}
@@ -1520,6 +1545,13 @@ def register(app: FastAPI, d) -> None:
         waiting, is closed before this answers. One that could not be closed is
         a refusal in plain words (500), never a quiet "Forgotten".
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="That door is for another computer or service, not for your phone.",
+            )
         runtime = _runtime(d)
         if runtime is None:
             return {"forgotten": False}
@@ -1538,6 +1570,14 @@ def register(app: FastAPI, d) -> None:
         ``round_trip_ms`` is a REPORTED measurement, never a threshold: nothing
         asserts it here or in a test, and a slow browser is still a working one.
         """
+        from ...core.failures import plain_failure
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="The PC browser is tested and closed on your PC only. Open this on your PC: Browser.",
+            )
         loop_start = asyncio.get_running_loop().time()
 
         def _ms() -> int:
@@ -1567,7 +1607,9 @@ def register(app: FastAPI, d) -> None:
             return _error_body(exc.code, _ms(), exc.message)
         except Exception as exc:  # noqa: BLE001 — a diagnostic must never 500
             return _error_body(
-                BrowserErrorCode.EXTENSION_ERROR, _ms(), f"{type(exc).__name__}: {exc}"
+                BrowserErrorCode.EXTENSION_ERROR,
+                _ms(),
+                plain_failure("The browser test hit an unexpected error. Try again.", exc),
             )
         return {
             "ok": True,
@@ -1607,8 +1649,12 @@ def register(app: FastAPI, d) -> None:
         except BrowserError as exc:
             raise _refuse(exc.code, 409, exc.message) from exc
         except Exception as exc:  # noqa: BLE001 — name the browser's failure, not a traceback
+            from ...core.failures import plain_failure
+
             raise _refuse(
-                BrowserErrorCode.EXTENSION_ERROR, 409, f"{type(exc).__name__}: {exc}"
+                BrowserErrorCode.EXTENSION_ERROR,
+                409,
+                plain_failure("Could not ask your browser for site access. Try again.", exc),
             ) from exc
         return {"requested": True}
 
@@ -1648,6 +1694,13 @@ def register(app: FastAPI, d) -> None:
         browser hook. A 400 from it is the setting's own refusal and is passed
         through unchanged.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="That door is for another computer or service, not for your phone.",
+            )
         runtime = _runtime(d)
         if runtime is None:
             raise _refuse(
@@ -1683,6 +1736,13 @@ def register(app: FastAPI, d) -> None:
         which is the one state this feature must never be wrong about. A missing
         runtime answers ``false`` for the same reason — there is no window there.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="That door is for another computer or service, not for your phone.",
+            )
         runtime = _runtime(d)
         if runtime is not None:
             _setup_disarm(runtime)

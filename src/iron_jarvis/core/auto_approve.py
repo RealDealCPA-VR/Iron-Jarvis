@@ -608,11 +608,13 @@ _DRIVE_REL_RX = re.compile(r"^[A-Za-z]:(?![\\/])")
 
 def _is_unc_or_device(raw: str) -> bool:
     """True when *raw* is spelled as a UNC/network share or Windows device path
-    (checked lexically BEFORE any ``resolve()``/``stat()``; C15-C2)."""
+    (checked lexically BEFORE any ``resolve()``/``stat()``, including
+    mixed-slash variants ``\\/host\\share`` and ``/\\host/share``; C15-C2/C18-C4)."""
     s = str(raw or "").strip()
     if not s:
         return False
-    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+    norm = s.replace("/", "\\")
+    if norm.startswith(("\\\\", "\\??\\")):
         return True
     if os.name == "nt":
         try:
@@ -1064,17 +1066,16 @@ def test_command_call(
     if ctx is None:
         return False
     cmd_dirs, start_dir = ctx
-    if not cmd_dirs or start_dir is None:
-        return True
+    has_workspace = bool(cmd_dirs) and start_dir is not None and workspace is not None
+    if workspace is not None and not has_workspace:
+        return False
     try:
         from ..harness.finish import _RUNNER_PREFIXES, _RUNNER_VALUE_OPTS, _segments, _words
 
         progs: set[str] = set()
         exact_files: set[str] = set()
         check_dirs: list[Path] = list(cmd_dirs)
-        ws_res = Path(workspace).resolve() if workspace is not None else None
-        if ws_res is None:
-            return False
+        ws_res = Path(workspace).resolve() if has_workspace else None
         for px in (False, True):
             cur_dir = start_dir
             for seg in _segments(cmd, posix=px):
@@ -1097,6 +1098,10 @@ def test_command_call(
                         return False
                     sub_raw = _parse_setup_dir_target(first_stem, words[1:])
                     if sub_raw is None:
+                        return False
+                    # C18-C5: without a workspace, directory-setup confinement
+                    # cannot be verified, so fail closed.
+                    if not has_workspace or cur_dir is None or ws_res is None:
                         return False
                     cand_res = _walk_subdir_confined(cur_dir, sub_raw, ws_res, check_dirs)
                     if cand_res is None:
@@ -1127,6 +1132,8 @@ def test_command_call(
                         else:
                             idx += 1
                         if opt_name in _TEST_DIR_VALUE_OPTS and opt_val:
+                            if not has_workspace or cur_dir is None or ws_res is None:
+                                return False
                             if _walk_subdir_confined(cur_dir, opt_val, ws_res, check_dirs) is None:
                                 return False
                     if idx < len(words):
@@ -1148,7 +1155,9 @@ def test_command_call(
                         opt_name = low_tok.split("=", 1)[0]
                         if opt_name in _TEST_DIR_VALUE_OPTS:
                             val = tok.split("=", 1)[1] if "=" in tok else (words[idx + 1] if idx + 1 < len(words) else "")
-                            if not val or _walk_subdir_confined(cur_dir, val, ws_res, check_dirs) is None:
+                            if not val or not has_workspace or cur_dir is None or ws_res is None:
+                                return False
+                            if _walk_subdir_confined(cur_dir, val, ws_res, check_dirs) is None:
                                 return False
                             idx += 1 if "=" in tok else 2
                             continue
@@ -1197,6 +1206,14 @@ def test_command_call(
                         progs.add(pw)
                         if pexact:
                             exact_files.add(pexact)
+        if not has_workspace:
+            # C18-C5: without a workspace we cannot inspect CWD for planted
+            # scripts/binaries, so refuse explicit-extension runners (e.g.
+            # pytest.bat, python.bat, uv.bat, uv run pytest.bat) while keeping
+            # bare runners (pytest -q, npm test, uv run pytest, python -m pytest).
+            if exact_files:
+                return False
+            return True
         if _has_planted_binaries(progs, check_dirs, check_node_modules=True, exact_files=exact_files):
             return False
         return True

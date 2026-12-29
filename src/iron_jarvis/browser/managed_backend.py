@@ -260,8 +260,84 @@ def _sanitize_download_name(raw: str) -> str:
     return leaf
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point (C18-C10)."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(str(path)):
+                return True
+        except OSError:
+            return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    return False
+
+
+def _ensure_safe_download_folder(folder: Path, *, root: "Path | None" = None) -> Path:
+    """Verify *folder* (and every component inside *root*, plus any Windows
+    NTFS junction ancestor) is not a symlink or junction, create *folder*, and
+    return its resolved path. Raises ``ValueError`` on link/escape (C18-C10)."""
+    if _is_link_or_junction(folder):
+        raise ValueError("download folder cannot be a symbolic link or junction")
+    # Walk from folder up toward root (if provided and lexically enclosing) or
+    # check parent junctions so `<tmp>/junc/nested` is also caught.
+    if root is not None:
+        try:
+            rel = folder.relative_to(root)
+        except ValueError:
+            rel = None
+        if rel is not None:
+            cur = root
+            if _is_link_or_junction(cur):
+                raise ValueError("download root cannot be a symbolic link or junction")
+            for part in rel.parts:
+                cur = cur / part
+                if _is_link_or_junction(cur):
+                    raise ValueError("download folder traverses a symbolic link or junction")
+    else:
+        cur = folder
+        for _ in range(64):
+            if _is_link_or_junction(cur):
+                # On POSIX ignore OS-level root symlinks (e.g. macOS /var -> /private/var)
+                # above the immediate folder and its parent; on Windows junctions are never OS roots.
+                if os.name == "nt" or cur == folder or cur == folder.parent:
+                    raise ValueError("download folder traverses a symbolic link or junction")
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    folder.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(folder):
+        raise ValueError("download folder cannot be a symbolic link or junction")
+    resolved = folder.resolve(strict=True)
+    if root is not None:
+        try:
+            root_res = root.resolve(strict=False)
+            if not resolved.is_relative_to(root_res):
+                raise ValueError("download folder escaped root")
+        except OSError as exc:
+            raise ValueError("download folder could not be resolved") from exc
+    return resolved
+
+
 def free_name(folder: Path, name: str) -> Path:
     """``folder/name``, or ``folder/name (2)`` and so on when taken. BLOCKING."""
+    folder = Path(folder)
+    if _is_link_or_junction(folder):
+        raise ValueError("download folder cannot be a symbolic link or junction")
     safe = _sanitize_download_name(name)
     p = Path(safe)
     base = p.stem.strip(". ") or "download"
@@ -270,10 +346,10 @@ def free_name(folder: Path, name: str) -> Path:
         base = f"_{base}"
     target = folder / f"{base}{ext}"
     n = 2
-    while target.exists() and n <= 1000:
+    while os.path.lexists(target) and n <= 1000:
         target = folder / f"{base} ({n}){ext}"
         n += 1
-    while target.exists():
+    while os.path.lexists(target):
         target = folder / f"{base} ({secrets.token_hex(4)}){ext}"
     return target
 
@@ -545,9 +621,19 @@ class EdgePageHost:
         taken yet, and report it. Never raises (a failed save is logged)."""
         try:
             folder = Path(self._downloads or ".")
-            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+            folder_resolved = await asyncio.to_thread(_ensure_safe_download_folder, folder)
             name = _sanitize_download_name(str(download.suggested_filename or "download"))
             target = await asyncio.to_thread(free_name, folder, name)
+
+            def _verify_target() -> None:
+                if _is_link_or_junction(folder):
+                    raise ValueError("download folder is a symbolic link or junction")
+                if os.path.lexists(target) or _is_link_or_junction(target):
+                    raise ValueError("download target already exists or is a link")
+                if not target.resolve(strict=False).is_relative_to(folder_resolved):
+                    raise ValueError("download target escaped downloads folder")
+
+            await asyncio.to_thread(_verify_target)
             await download.save_as(str(target))
             size = await asyncio.to_thread(lambda: target.stat().st_size)
             if self._on_download is not None:
