@@ -2248,6 +2248,11 @@ class StdioTransport:
 # --------------------------------------------------------------------------- #
 # HttpTransport — real HTTP / streamable-http (JSON or SSE). Lazy httpx.
 # --------------------------------------------------------------------------- #
+#: C20-A15 (P1): Hard response byte cap for HTTP/SSE MCP exchanges (8 MiB) so
+#: an oversized JSON or SSE payload from a remote server cannot OOM the daemon.
+MAX_HTTP_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
 def _is_loopback_or_private_host(url: str) -> bool:
     """C8-A13 (P2): True when *url* targets loopback, RFC 1918 LAN, link-local,
     Tailscale (100.64.0.0/10 or ``.ts.net``), or a private LAN host name so
@@ -2530,6 +2535,91 @@ class HttpTransport:
             log.warning("could not answer %s's %r request: %s",
                         self.label, msg.get("method"), self._scrub(f"{type(exc).__name__}: {exc}"))
 
+    def _check_content_length(self, response: Any, limit: int) -> None:
+        try:
+            hdrs = getattr(response, "headers", None)
+            raw_cl = hdrs.get("content-length") if hdrs is not None and hasattr(hdrs, "get") else None
+        except Exception:  # noqa: BLE001
+            raw_cl = None
+        if raw_cl is not None:
+            try:
+                declared = int(str(raw_cl).strip())
+            except ValueError:
+                declared = 0
+            if declared > limit:
+                raise MCPError(f"{self.label} sent a response larger than {limit} bytes")
+
+    def _check_unstreamed_body_size(self, response: Any, limit: int) -> None:
+        content = getattr(response, "content", None)
+        if isinstance(content, (bytes, bytearray)) and len(content) > limit:
+            raise MCPError(f"{self.label} sent a response larger than {limit} bytes")
+        if content is None:
+            text = getattr(response, "text", None)
+            if isinstance(text, str) and len(text.encode("utf-8")) > limit:
+                raise MCPError(f"{self.label} sent a response larger than {limit} bytes")
+
+    def _bounded_sse_lines(self, response: Any, limit: int) -> Any:
+        iter_bytes = getattr(response, "iter_bytes", None)
+        if callable(iter_bytes):
+            total = 0
+            pending = bytearray()
+            for chunk in iter_bytes():
+                if not chunk:
+                    continue
+                raw = bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
+                total += len(raw)
+                if total > limit:
+                    raise MCPError(f"{self.label} sent an event stream larger than {limit} bytes")
+                pending.extend(raw)
+                while True:
+                    nl = pending.find(b"\n")
+                    if nl == -1:
+                        break
+                    line = bytes(pending[:nl]).rstrip(b"\r")
+                    del pending[: nl + 1]
+                    yield line.decode("utf-8", "replace")
+            if pending:
+                yield bytes(pending).rstrip(b"\r").decode("utf-8", "replace")
+            return
+        total = 0
+        for raw in response.iter_lines():
+            chunk_len = len(raw) if isinstance(raw, (bytes, bytearray)) else len(str(raw).encode("utf-8"))
+            total += chunk_len + 1
+            if total > limit:
+                raise MCPError(f"{self.label} sent an event stream larger than {limit} bytes")
+            yield raw
+
+    def _read_bounded_json_body(
+        self,
+        response: Any,
+        limit: int,
+        request_id: Any,
+        on_request: Callable[[dict[str, Any]], None] | None,
+        on_notification: Callable[[dict[str, Any]], None] | None,
+    ) -> dict[str, Any]:
+        iter_bytes = getattr(response, "iter_bytes", None)
+        if callable(iter_bytes):
+            buf = bytearray()
+            for chunk in iter_bytes():
+                if not chunk:
+                    continue
+                raw = bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
+                buf.extend(raw)
+                if len(buf) > limit:
+                    raise MCPError(f"{self.label} sent a response larger than {limit} bytes")
+            body = json.loads(bytes(buf).decode("utf-8"))
+            if isinstance(body, list):
+                msg = HttpTransport._pick(body, request_id, on_request, on_notification)
+                if msg is None:
+                    raise MCPError(
+                        f"{self.label} sent a batch without the answer to request {request_id}"
+                    )
+                return msg
+            return body
+        response.read()
+        self._check_unstreamed_body_size(response, limit)
+        return self._parse_body(response, request_id, on_request, self.label, on_notification)
+
     def _exchange(
         self,
         client: Any,
@@ -2546,6 +2636,7 @@ class HttpTransport:
         headers = self._base_headers(bearer, session_id=session_id)
         timeout = self._timeout(read)
         token = _progress_token(payload.get("params"))
+        limit = max(1, int(MAX_HTTP_RESPONSE_BYTES))
 
         def on_request(msg: dict[str, Any]) -> None:
             self._answer(client, msg, bearer)
@@ -2570,11 +2661,15 @@ class HttpTransport:
         if callable(stream):
             with stream("POST", self.url, json=payload, headers=headers, timeout=timeout) as response:
                 self._check_status(response)
+                self._check_content_length(response, limit)
                 if capture_session:
                     self._capture_session(response)
                 if self._is_sse(response):
                     msg = self._pick(
-                        _sse_messages(response.iter_lines()), rid, on_request, on_notification
+                        _sse_messages(self._bounded_sse_lines(response, limit)),
+                        rid,
+                        on_request,
+                        on_notification,
                     )
                     if msg is None:
                         raise MCPError(
@@ -2582,10 +2677,13 @@ class HttpTransport:
                             f"request {rid} ({payload.get('method')})"
                         )
                     return msg
-                response.read()
-                return self._parse_body(response, rid, on_request, self.label, on_notification)
+                return self._read_bounded_json_body(
+                    response, limit, rid, on_request, on_notification
+                )
         response = client.post(self.url, json=payload, headers=headers, timeout=timeout)
         self._check_status(response)
+        self._check_content_length(response, limit)
+        self._check_unstreamed_body_size(response, limit)
         if capture_session:
             self._capture_session(response)
         return self._parse_body(response, rid, on_request, self.label, on_notification)

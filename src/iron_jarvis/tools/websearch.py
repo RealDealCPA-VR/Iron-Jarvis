@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import re
 from html.parser import HTMLParser
+from types import SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -51,6 +52,10 @@ from .base import Tool, ToolContext, ToolResult
 HttpGet = Callable[[str, dict[str, Any]], Any]
 #: secret name -> value (or ``None`` when unknown / not configured).
 SecretResolver = Callable[[str], "str | None"]
+
+#: C20-A14 (P1): Hard cap on search HTTP response bodies (2 MiB) so a
+#: misbehaving or hostile search endpoint cannot exhaust daemon memory.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 _DDG_ENDPOINT = "https://html.duckduckgo.com/html/"
 _DDG_LITE_ENDPOINT = "https://lite.duckduckgo.com/lite/"
@@ -294,6 +299,7 @@ class WebSearchTool(Tool):
         secret_resolver: SecretResolver | None = None,
     ) -> None:
         # Injected fetch for offline tests; production default uses httpx lazily.
+        self._uses_default_http = http_get is None
         self._http_get: HttpGet = http_get or self._default_http_get
         self._secret_resolver = secret_resolver
 
@@ -310,12 +316,73 @@ class WebSearchTool(Tool):
                 return value
         return None
 
-    def _default_http_get(self, url: str, params: dict[str, Any]) -> Any:
+    @staticmethod
+    def _read_stream_bounded(resp: Any, limit: int) -> Any:
+        raw_cl = None
+        try:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                raw_cl = hdrs.get("content-length")
+        except Exception:  # noqa: BLE001
+            raw_cl = None
+        if raw_cl is not None:
+            try:
+                declared = int(str(raw_cl).strip())
+            except ValueError:
+                declared = 0
+            if declared > limit:
+                raise ValueError(f"search response exceeded {limit} bytes")
+        buf = bytearray()
+        for chunk in resp.iter_bytes():
+            if not chunk:
+                continue
+            raw = bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
+            buf.extend(raw)
+            if len(buf) > limit:
+                raise ValueError(f"search response exceeded {limit} bytes")
+        encoding = getattr(resp, "encoding", None) or "utf-8"
+        return SimpleNamespace(
+            status_code=getattr(resp, "status_code", 200),
+            text=bytes(buf).decode(encoding, errors="replace"),
+        )
+
+    @staticmethod
+    def _check_unstreamed_size(resp: Any, limit: int) -> Any:
+        raw_cl = None
+        try:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                raw_cl = hdrs.get("content-length")
+        except Exception:  # noqa: BLE001
+            raw_cl = None
+        if raw_cl is not None:
+            try:
+                declared = int(str(raw_cl).strip())
+            except ValueError:
+                declared = 0
+            if declared > limit:
+                raise ValueError(f"search response exceeded {limit} bytes")
+        content = getattr(resp, "content", None)
+        if isinstance(content, (bytes, bytearray)) and len(content) > limit:
+            raise ValueError(f"search response exceeded {limit} bytes")
+        text = getattr(resp, "text", None)
+        if isinstance(text, str) and len(text.encode("utf-8")) > limit:
+            raise ValueError(f"search response exceeded {limit} bytes")
+        return resp
+
+    def _default_http_get(
+        self,
+        url: str,
+        params: dict[str, Any],
+        *,
+        brave_key: str | None = None,
+    ) -> Any:
         """Production fetch — httpx imported lazily so import stays dependency-light."""
         import inspect
 
         import httpx
 
+        limit = max(1, int(MAX_RESPONSE_BYTES))
         headers = {"User-Agent": _UA}
         timeout = httpx.Timeout(15.0, connect=5.0)
         # C8-A13 & C10-A14 (P2): Explicitly disable redirects and ambient proxy
@@ -341,12 +408,24 @@ class WebSearchTool(Tool):
             except (TypeError, ValueError):
                 client_cm = cls(follow_redirects=False, timeout=timeout)
         with client_cm as client:
-            if "api.search.brave.com" in url:
+            is_brave = "api.search.brave.com" in url
+            if is_brave:
                 headers["Accept"] = "application/json"
-                headers["X-Subscription-Token"] = self._brave_key() or ""
-                return client.get(url, params=params, headers=headers)
-            # Both DuckDuckGo endpoints expect a POST with a form-encoded ``q``.
-            return client.post(url, data=params, headers=headers)
+                resolved_key = brave_key if brave_key is not None else (self._brave_key() or "")
+                headers["X-Subscription-Token"] = resolved_key
+            stream_fn = getattr(client, "stream", None)
+            if callable(stream_fn):
+                if is_brave:
+                    with stream_fn("GET", url, params=params, headers=headers) as resp:
+                        return self._read_stream_bounded(resp, limit)
+                with stream_fn("POST", url, data=params, headers=headers) as resp:
+                    return self._read_stream_bounded(resp, limit)
+            if is_brave:
+                resp = client.get(url, params=params, headers=headers)
+            else:
+                # Both DuckDuckGo endpoints expect a POST with a form-encoded ``q``.
+                resp = client.post(url, data=params, headers=headers)
+            return self._check_unstreamed_size(resp, limit)
 
     # -- execution ----------------------------------------------------------
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -373,9 +452,16 @@ class WebSearchTool(Tool):
         if freshness:
             ddg_params["df"] = _FRESHNESS_DDG[freshness]
 
+        import asyncio
+
+        # C20-A14 (P1): Resolve the vault key ONCE off the asyncio event loop
+        # and reuse it inside `_default_http_get` rather than hitting SQLite/
+        # Fernet synchronously on the loop and a second time inside the worker.
+        brave_key = await asyncio.to_thread(self._brave_key)
+
         # The fallback ladder: Brave (only when keyed) -> DDG HTML -> DDG lite.
         attempts: list[tuple[str, str, dict[str, Any]]] = []
-        if self._brave_key():
+        if brave_key:
             brave_params: dict[str, Any] = {"q": query, "count": limit}
             if freshness:
                 brave_params["freshness"] = _FRESHNESS_BRAVE[freshness]
@@ -386,11 +472,16 @@ class WebSearchTool(Tool):
         # Network + parse are wrapped so the runtime never crashes (§19). The fetch
         # is a SYNC httpx call, so run the ladder off the event loop (each rung is
         # up to a 15s round-trip that would otherwise freeze the whole daemon).
+        use_default = self._uses_default_http and self._http_get == self._default_http_get
+
         def _run_ladder() -> "tuple[str | None, list[dict[str, str]], list[str]]":
             failures: list[str] = []
             for name, url, params in attempts:
                 try:
-                    resp = self._http_get(url, params)
+                    if use_default:
+                        resp = self._default_http_get(url, params, brave_key=brave_key or "")
+                    else:
+                        resp = self._http_get(url, params)
                 except Exception as exc:  # noqa: BLE001
                     failures.append(f"{name}: {type(exc).__name__}: {exc}")
                     continue
@@ -419,8 +510,6 @@ class WebSearchTool(Tool):
             return None, [], failures
 
         try:
-            import asyncio
-
             provider, results, failures = await asyncio.to_thread(_run_ladder)
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")

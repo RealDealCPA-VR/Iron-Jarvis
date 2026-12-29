@@ -1157,6 +1157,24 @@ def _connect_mcp(platform, connector, values: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+_LOCAL_ONLY_CONNECTOR_MSG = (
+    "Local only is on, so Iron Jarvis cannot contact cloud services or remote extensions."
+)
+
+
+def _is_local_only(platform: Any) -> bool:
+    """C20-A12 (P1): True when platform config or current turn scope is Local only."""
+    from ..providers import egress as _egress
+
+    return bool(getattr(getattr(platform, "config", None), "local_only", False)) or _egress.local_only_now()
+
+
+def _url_is_local(url: str) -> bool:
+    from ..providers import egress as _egress
+
+    return _egress.private_host(str(url or ""))
+
+
 def _connect_api_key(platform, connector, values: dict[str, Any]) -> dict[str, Any]:
     """Save the key, then CHECK it the way the Connections page does on save
     (v1.358.0, lane 8D): the registry's own Test (``connections.test`` - the
@@ -1169,6 +1187,21 @@ def _connect_api_key(platform, connector, values: dict[str, Any]) -> dict[str, A
     if not key:
         raise ValueError("an API key is required")
     platform.connections.set_api_key(connector.provider, key)
+    if _is_local_only(platform):
+        local_result: dict[str, Any] = {
+            "ok": False,
+            "detail": _LOCAL_ONLY_CONNECTOR_MSG,
+            "kind": "local_only",
+        }
+        note_key_check(platform, connector.provider, local_result)
+        return {
+            "ok": True,
+            "connector": connector.id,
+            "test": {
+                "ok": False,
+                "detail": _LOCAL_ONLY_CONNECTOR_MSG,
+            },
+        }
     try:
         result = platform.connections.test(connector.provider)
     except Exception as exc:  # noqa: BLE001 - a check that broke is not a pass
@@ -1189,6 +1222,8 @@ def _connect_api_key(platform, connector, values: dict[str, Any]) -> dict[str, A
 
 
 def _connect_oauth(platform, connector) -> dict[str, Any]:
+    if _is_local_only(platform):
+        raise ValueError(_LOCAL_ONLY_CONNECTOR_MSG)
     info = platform.connections.start_oauth(connector.provider)
     return {"ok": True, "connector": connector.id, "oauth": info}
 
@@ -1228,6 +1263,25 @@ def _probe_mcp(platform, cfg: dict[str, Any]) -> dict[str, Any]:
     and the child's last output), so a pack that did not start is reported
     as itself — "advertised no tools" only when it connected and listed none.
     """
+    transport = str(cfg.get("transport") or "stdio").strip().lower()
+    url = str(cfg.get("url") or "").strip()
+    if (
+        _is_local_only(platform)
+        and (
+            transport in ("http", "sse", "streamable_http", "streamable-http")
+            or (url and transport != "stdio")
+        )
+        and not _url_is_local(url)
+    ):
+        return {
+            "ok": False,
+            "count": 0,
+            "tools": [],
+            "error": _LOCAL_ONLY_CONNECTOR_MSG,
+            "reason": _LOCAL_ONLY_CONNECTOR_MSG,
+            "fix": "Turn off Local only or use an extension on this PC or network.",
+            "stderr_tail": "",
+        }
     name = str(cfg.get("name") or "")
     errors: dict[str, dict[str, Any]] = {}
     home = getattr(getattr(platform, "config", None), "home", None)
@@ -1287,6 +1341,11 @@ def test(platform, connector_id: str) -> dict[str, Any]:
             conn = platform.ltm.get(connector_id)
             if conn is None:
                 return {"ok": False, "error": MEMORY_NOT_LIVE_NOTE}
+            if _is_local_only(platform):
+                from ..providers import egress as _egress
+
+                if not _egress.ltm_connector_is_local(conn):
+                    return {"ok": False, "error": _LOCAL_ONLY_CONNECTOR_MSG}
             try:
                 conn.search("memory", k=1)
             except Exception as exc:  # noqa: BLE001
@@ -1324,6 +1383,12 @@ def test(platform, connector_id: str) -> dict[str, Any]:
             if verdict.account:
                 result = {**result, "account": verdict.account}
         return result
+    if _is_local_only(platform):
+        return {
+            "ok": False,
+            "detail": _LOCAL_ONLY_CONNECTOR_MSG,
+            "error": _LOCAL_ONLY_CONNECTOR_MSG,
+        }
     result = platform.connections.test(connector.provider)
     if connector.connect_via == "api_key":
         # v1.358.0 (lane 8D): the card keeps saying what this check said.

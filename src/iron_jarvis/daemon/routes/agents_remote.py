@@ -242,6 +242,33 @@ def register(
                 ),
             )
 
+    def _validate_base_url(raw: str, *, empty_detail: str) -> str:
+        """C20-A10 (P1): Enforce ``http://`` or ``https://`` with a non-empty
+        hostname on remote agent ``base_url`` (matching ``inbound_url``)."""
+        from urllib.parse import urlsplit
+
+        url = (raw or "").strip()
+        if not url:
+            raise HTTPException(status_code=400, detail=empty_detail)
+        if "\\" in url or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+            raise HTTPException(
+                status_code=400,
+                detail="base_url must be a valid http:// or https:// address",
+            )
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="base_url must be a valid http:// or https:// address",
+            ) from None
+        if parts.scheme.lower() not in ("http", "https") or not (parts.hostname or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="base_url must start with http:// or https:// and include a host",
+            )
+        return url
+
     @app.post("/agents/remote")
     def add_remote_agent(body: RemoteAgentCreate, request: Request) -> dict[str, Any]:
         import re as _re
@@ -251,13 +278,12 @@ def register(
         name = (body.name or "").strip()
         if not _re.match(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$", name):
             raise HTTPException(status_code=400, detail="invalid remote agent name")
-        if not (body.base_url or "").strip():
-            raise HTTPException(status_code=400, detail="base_url is required")
+        clean_base_url = _validate_base_url(body.base_url, empty_detail="base_url is required")
         if body.kind not in KINDS:
             raise HTTPException(
                 status_code=400, detail=f"kind must be one of {', '.join(KINDS)}"
             )
-        _refuse_door_kind(body.base_url, body.kind)
+        _refuse_door_kind(clean_base_url, body.kind)
         # v1.497.0 (review): a name a PAIRING holds, in any case, is refused
         # BEFORE the token is stored: ``upsert`` below would replace the
         # paired remote's address and credential (the same name), or make a
@@ -272,7 +298,7 @@ def register(
             d.platform.secrets.set(secret_name, body.token.strip(), kind="token")
         rec = _remote_reg().upsert(
             name,
-            body.base_url.strip(),
+            clean_base_url,
             body.kind,
             secret_name=secret_name,
             model=(body.model or "").strip() or None,
@@ -306,10 +332,9 @@ def register(
 
         fields: dict[str, Any] = {}
         if body.base_url is not None:
-            base_url = body.base_url.strip()
-            if not base_url:
-                raise HTTPException(status_code=400, detail="base_url cannot be empty")
-            fields["base_url"] = base_url
+            fields["base_url"] = _validate_base_url(
+                body.base_url, empty_detail="base_url cannot be empty"
+            )
         if body.kind is not None:
             if body.kind not in KINDS:
                 raise HTTPException(
@@ -399,10 +424,20 @@ def register(
 
     @app.post("/agents/remote/{name}/test")
     async def test_remote_agent(name: str) -> dict[str, Any]:
+        from ...providers import egress as _egress
+
         reg = _remote_reg()
         rec = await asyncio.to_thread(reg.get, name)
         if rec is None:
             raise HTTPException(status_code=404, detail="no such remote agent")
+        is_local_only = bool(
+            getattr(getattr(d.platform, "config", None), "local_only", False)
+        ) or _egress.local_only_now()
+        if is_local_only and not _egress.private_host(str(rec.base_url or "")):
+            raise HTTPException(
+                status_code=409,
+                detail="Local only is on, so Iron Jarvis cannot contact a remote agent outside this network.",
+            )
         # C17-A15: Offload vault secret lookup off the event loop before reg.test().
         prefetched: dict[str, tuple[bool, Any]] = {}
         if rec.secret_name:

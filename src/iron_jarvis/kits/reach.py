@@ -443,6 +443,20 @@ def clear_reach(home: Path | str, kind: str, item_id: str) -> None:
             _write_store(home, store)
 
 
+def _has_malformed_authority(raw_url: str) -> bool:
+    """C20-A3 (P0): Fail closed on backslash-authority / multi-``@`` / control-char
+    URL parser confusion (e.g. ``https://evil.example\\@allowed.example/``) where
+    RFC 3986 ``urlparse`` extracts ``allowed.example`` while WHATWG/HTTP clients
+    treat ``\\`` as a path delimiter and connect to ``evil.example``."""
+    after_scheme = raw_url.split("://", 1)[1] if "://" in raw_url else raw_url
+    raw_authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    if "\\" in raw_authority or raw_authority.count("@") > 1:
+        return True
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_authority):
+        return True
+    return False
+
+
 def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
     if not isinstance(args, dict):
         return []
@@ -453,6 +467,9 @@ def _extract_hosts(args: dict[str, Any] | None) -> list[str]:
             for match in _URL_RX.findall(val):
                 raw_scheme = match.split("://", 1)[0].lower()
                 if raw_scheme not in _NETWORK_URL_SCHEMES and raw_scheme != "file":
+                    continue
+                if _has_malformed_authority(match):
+                    hosts.append(_INVALID_URL_HOST)
                     continue
                 try:
                     parsed = urlparse(match)
@@ -741,6 +758,8 @@ def _service_hosts(tool: Any, item_id: str) -> list[str]:
         cfg = stored(item_id) if callable(stored) else None
         base_url = str((cfg or {}).get("base_url") or "").strip() if isinstance(cfg, dict) else ""
         if base_url:
+            if _has_malformed_authority(base_url):
+                return [_INVALID_URL_HOST]
             parsed = urlparse(base_url)
             if parsed.hostname:
                 return [parsed.hostname.lower()]

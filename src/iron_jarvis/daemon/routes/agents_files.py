@@ -263,6 +263,30 @@ def avatar_path(d, name: str) -> Path:
     return d.platform.config.home / "avatars" / f"{_avatar_slug(name)}.png"
 
 
+def _checked_avatar_path(d, name: str, *, must_exist: bool) -> Path:
+    """C20-A8 (P1): Reject symlinks/junctions and verify containment inside
+    ``<home>/avatars`` before serving, writing, or unlinking an avatar file."""
+    from ...core import pathcase
+    from ...kits.script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+    avatars_dir = d.platform.config.home / "avatars"
+    p = avatar_path(d, name)
+    if is_link_or_junction(avatars_dir) or is_link_or_junction(p):
+        raise HTTPException(status_code=400, detail="portrait path cannot be a link")
+    if avatars_dir.exists() and has_link_or_junction_ancestor(p, stop_at=avatars_dir):
+        raise HTTPException(status_code=400, detail="portrait path cannot be a link")
+    if must_exist and not p.is_file():
+        raise HTTPException(status_code=404, detail="no stored portrait for this agent")
+    try:
+        resolved_dir = avatars_dir.resolve()
+        resolved_p = p.resolve()
+    except OSError:
+        raise HTTPException(status_code=400, detail="portrait path could not be verified") from None
+    if not pathcase.within(resolved_p, resolved_dir):
+        raise HTTPException(status_code=400, detail="portrait path is outside the avatars folder")
+    return p
+
+
 def face_slug(name: str) -> str:
     return _avatar_slug(name)
 
@@ -444,9 +468,9 @@ def register(app: FastAPI, d) -> None:
         from fastapi.responses import FileResponse
 
         name = (name or "").strip()
-        p = avatar_path(d, name)
-        if not name or not p.is_file():
+        if not name:
             raise HTTPException(status_code=404, detail="no stored portrait for this agent")
+        p = _checked_avatar_path(d, name, must_exist=True)
         return FileResponse(
             str(p),
             media_type="image/png",
@@ -501,6 +525,13 @@ def register(app: FastAPI, d) -> None:
                 )
             source = "upload"
         else:
+            from ...providers import egress as _egress
+
+            if bool(getattr(getattr(d.platform, "config", None), "local_only", False)) or _egress.local_only_now():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Local only is on, so cloud portrait generation is turned off. Upload an image instead.",
+                )
             key = image_key(d)
             if not key:
                 # The honest degradation the wave exists for: say what's
@@ -539,7 +570,7 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(
                 status_code=415, detail=plain_failure("That picture could not be read. Choose another file.", exc)
             )
-        p = avatar_path(d, name)
+        p = _checked_avatar_path(d, name, must_exist=False)
         p.parent.mkdir(parents=True, exist_ok=True)
         # Atomic publish (the creative-thumbs/backup convention): write a
         # unique temp file beside the target, then os.replace. A concurrent
@@ -568,9 +599,9 @@ def register(app: FastAPI, d) -> None:
     @app.delete("/agents/{name}/avatar")
     def delete_agent_avatar(name: str) -> dict[str, Any]:
         name = (name or "").strip()
-        p = avatar_path(d, name)
-        if not name or not p.is_file():
+        if not name:
             raise HTTPException(status_code=404, detail="no stored portrait for this agent")
+        p = _checked_avatar_path(d, name, must_exist=True)
         p.unlink()
         return {"removed": name}
 

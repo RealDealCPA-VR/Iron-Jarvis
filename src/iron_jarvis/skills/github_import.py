@@ -69,6 +69,17 @@ class ImportRefused(Exception):
     """A refusal in one plain sentence (the route answers 400 with it)."""
 
 
+_LOCAL_ONLY_MSG = "Local only is on, so Iron Jarvis cannot reach GitHub."
+
+
+def _check_local_only(*, local_only: bool = False) -> None:
+    """C20-A9 (P1): Refuse outbound GitHub fetches while Local only is active."""
+    from ..providers import egress
+
+    if local_only or egress.local_only_now():
+        raise ImportRefused(_LOCAL_ONLY_MSG)
+
+
 def _default_http_get(
     url: str, accept: str = "", *, max_bytes: int = MAX_TREE_BYTES
 ) -> tuple[int, bytes]:
@@ -77,6 +88,7 @@ def _default_http_get(
     Redirects are followed by hand, at most :data:`MAX_HOPS`, and only to one
     of the two hosts (with no userinfo and no non-443 port). The body is read
     up to ``max_bytes`` + 1."""
+    _check_local_only()
     import httpx
 
     headers = {"User-Agent": USER_AGENT}
@@ -221,6 +233,7 @@ def parse_repo_url(url: str) -> dict[str, str]:
 
 
 def _api(path: str, accept: str = "application/vnd.github+json") -> Any:
+    _check_local_only()
     status, body = HTTP_GET(f"https://{API_HOST}{path}", accept)
     if status == 404:
         raise ImportRefused(
@@ -266,6 +279,7 @@ def _safe_path(path: str) -> bool:
 
 
 def _raw(owner: str, repo: str, commit: str, path: str) -> str:
+    _check_local_only()
     url = f"https://{RAW_HOST}/{quote(owner)}/{quote(repo)}/{commit}/{quote(path)}"
     if HTTP_GET is _default_http_get:
         status, body = HTTP_GET(url, "", max_bytes=MAX_SKILL_BYTES)
@@ -326,10 +340,17 @@ def _state(home: Path, name: str, repo: str, path: str, taken: set[str]) -> str:
     return "taken" if name in taken else "new"
 
 
-def preview(url: str, home: Path, taken: "set[str] | None" = None) -> dict[str, Any]:
+def preview(
+    url: str,
+    home: Path,
+    taken: "set[str] | None" = None,
+    *,
+    local_only: bool = False,
+) -> dict[str, Any]:
     """Look at a repository: which skills it holds, at which commit.
 
     Nothing is written. ``taken`` = names the app already has (any source)."""
+    _check_local_only(local_only=local_only)
     where = parse_repo_url(url)
     owner, repo, sub = where["owner"], where["repo"], where["subpath"]
     commit = _resolve_commit(owner, repo, where["ref"])
@@ -383,9 +404,18 @@ def preview(url: str, home: Path, taken: "set[str] | None" = None) -> dict[str, 
     }
 
 
-def load(url: str, commit: str, paths: list[str], home: Path, *, confirm: bool,
-         taken: "set[str] | None" = None) -> dict[str, Any]:
+def load(
+    url: str,
+    commit: str,
+    paths: list[str],
+    home: Path,
+    *,
+    confirm: bool,
+    taken: "set[str] | None" = None,
+    local_only: bool = False,
+) -> dict[str, Any]:
     """Load the chosen skills, read again at the commit the preview named."""
+    _check_local_only(local_only=local_only)
     if confirm is not True:
         raise ImportRefused("Press Load again to confirm you have read these skills and trust where they come from.")
     where = parse_repo_url(url)

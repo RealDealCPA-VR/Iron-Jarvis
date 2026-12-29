@@ -158,18 +158,38 @@ def guarded_target(change: Any, workspace: Any) -> str:
     call off the event loop. Raises when a path cannot be read (the caller
     fails closed)."""
     from ..core import auto_approve as _auto
+    from .base import _network_spelling
 
     args = change.get("args") if isinstance(change, dict) else None
-    if not isinstance(args, dict) or not workspace:
+    if not isinstance(args, dict):
         return ""
-    folder = Path(workspace)
+    folder = Path(workspace) if workspace else None
     for key in _PATH_KEYS:
         value = args.get(key)
         if not isinstance(value, str) or not value.strip():
             continue
-        kind = _auto.sensitive_kind(value, folder)
+        raw = value.strip()
+        shown = _one_line(raw.replace("\\", "/"), 120)
+        if _network_spelling(raw):
+            return f"{shown}: {_auto.GUARD_WHY['unknown']}"
+        kind = ""
+        inside_workspace = False
+        if folder is not None:
+            inside_workspace = _auto._target_parts(raw, folder) is not None
+            kind = _auto.sensitive_kind(raw, folder)
+        if not kind and not inside_workspace:
+            p = Path(raw)
+            if p.is_absolute():
+                resolved = p.resolve()
+                anchor = Path(resolved.anchor) if resolved.anchor else Path(p.anchor)
+                kind = _auto.sensitive_kind(str(resolved), anchor)
+                if not kind and p.anchor:
+                    written_kind = _auto.sensitive_kind(raw, Path(p.anchor))
+                    if written_kind and written_kind != "unknown":
+                        kind = written_kind
+            elif folder is None:
+                return f"{shown}: {_auto.GUARD_WHY['unknown']}"
         if kind:
-            shown = _one_line(value.strip().replace("\\", "/"), 120)
             return f"{shown}: {_auto.GUARD_WHY.get(kind, _auto.GUARD_WHY['unknown'])}"
     return ""
 
@@ -394,6 +414,9 @@ class ApplyChangesTool(Tool):
                 deadline_s=scope.deadline_s,
                 grants=scope.grants,
                 scopes=scope.scopes,
+                # C20-A4 (P0) / PG3: per-call safety cards are never lifted by
+                # `session_allow` inside a batch step.
+                card_allow=frozenset(),
             )
             line = describe_change(change)
             if result.ok:

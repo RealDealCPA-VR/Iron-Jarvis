@@ -898,6 +898,118 @@ def _config_writes(args: list[str]) -> bool:
     return len(words) >= 2
 
 
+_CONFIG_UNSET = frozenset({"--unset", "--unset-all", "--rename-section", "--remove-section"})
+
+
+def _config_exec_write(args: list[str]) -> bool:
+    """True when ``git config`` writes a code-executing key (``core.sshCommand``,
+    ``core.fsmonitor``, ``core.hooksPath``, …) or a shell alias
+    (``alias.<x> "!…"``) (C20-A1)."""
+    if not _config_writes(args):
+        return False
+    low = [a.lower() for a in args]
+    if any(a in _CONFIG_UNSET for a in low):
+        return False
+    words: list[str] = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a == "--":
+            continue
+        if a.lower() in _CONFIG_VALUED:
+            skip = True
+            continue
+        if not a.startswith("-"):
+            words.append(a)
+    if words and words[0].lower() in ("unset", "rename-section", "remove-section", "edit"):
+        return False
+    if words and words[0].lower() == "set":
+        words = words[1:]
+    if not words:
+        return False
+    key = words[0].strip().lower()
+    if _is_exec_config_key(key):
+        return True
+    if key.startswith("alias.") and len(words) >= 2 and words[1].lstrip().startswith("!"):
+        return True
+    return False
+
+
+def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
+    """C20-A1 (P0): Detect code-executing subcommand flags and subcommands:
+    ``clone`` / ``submodule`` ``-c`` / ``--config`` overrides, ``--upload-pack``
+    / ``--receive-pack`` / ``archive --exec`` / ``difftool --extcmd`` /
+    ``bisect run`` / ``submodule foreach``."""
+    acts: list[GitAct] = []
+    if sub == "bisect":
+        first = next((a.lower() for a in args if a and not a.startswith("-")), "")
+        if first == "run":
+            acts.append(GitAct("config_exec", careful=True))
+    if sub == "submodule":
+        first = next((a.lower() for a in args if a and not a.startswith("-")), "")
+        if first == "foreach":
+            acts.append(GitAct("config_exec", careful=True))
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        low = tok.lower()
+        if tok == "--":
+            break
+        if sub in ("clone", "submodule"):
+            if tok == "-c" and i + 1 < len(args):
+                if _is_dangerous_c_spec(args[i + 1]):
+                    acts.append(GitAct("config_exec", careful=True))
+                i += 2
+                continue
+            if tok.startswith("-c") and len(tok) > 2:
+                if _is_dangerous_c_spec(tok[2:]):
+                    acts.append(GitAct("config_exec", careful=True))
+                i += 1
+                continue
+            if low == "--config" and i + 1 < len(args):
+                if _is_dangerous_c_spec(args[i + 1]):
+                    acts.append(GitAct("config_exec", careful=True))
+                i += 2
+                continue
+            if low.startswith("--config="):
+                if _is_dangerous_c_spec(tok[len("--config="):]):
+                    acts.append(GitAct("config_exec", careful=True))
+                i += 1
+                continue
+        if sub in ("clone", "fetch", "pull", "ls-remote", "fetch-pack", "archive", "submodule"):
+            if low == "--upload-pack" or low.startswith("--upload-pack="):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low == "--upload-pack" else 1
+                continue
+            if sub == "clone" and (tok == "-u" or (tok.startswith("-u") and len(tok) > 2)):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if tok == "-u" else 1
+                continue
+        if sub in ("push", "send-pack"):
+            if low in ("--receive-pack", "--exec") or low.startswith(("--receive-pack=", "--exec=")):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low in ("--receive-pack", "--exec") else 1
+                continue
+        if sub == "archive":
+            if low == "--exec" or low.startswith("--exec="):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low == "--exec" else 1
+                continue
+        if sub in ("difftool", "mergetool"):
+            if low == "--extcmd" or low.startswith("--extcmd="):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if low == "--extcmd" else 1
+                continue
+            if sub == "difftool" and (tok == "-x" or (tok.startswith("-x") and len(tok) > 2)):
+                acts.append(GitAct("config_exec", careful=True))
+                i += 2 if tok == "-x" else 1
+                continue
+        i += 1
+    return acts
+
+
 def _git_act(sub: str, args: list[str]) -> "GitAct | None":
     low = [a.lower() for a in args]
     short = _short_flags(args)
@@ -955,6 +1067,8 @@ def _git_act(sub: str, args: list[str]) -> "GitAct | None":
         # repository — an entry popped here may be the user's own work.
         return GitAct("stash")
     if sub == "config" and _config_writes(args):
+        if _config_exec_write(args):
+            return GitAct("config_exec", careful=True)
         return GitAct("config")
     if sub == "remote" and args:
         remote_sub = next((a for a in low if a and not a.startswith("-")), "")
@@ -1000,8 +1114,11 @@ _GH_READS: "dict[str, set[str] | None]" = {
     "auth": {"status"},
     "search": None,  # every search reads
 }
-#: ``gh api`` sends a request that can change something with these.
-_GH_API_WRITE_RX = re.compile(r"^(?:-X.*|-[fF]|--method(?:=.*)?|--(?:raw-)?field(?:=.*)?|--input(?:=.*)?)$")
+#: ``gh api`` sends a request that can change something with these (C20-A1:
+#: also match attached pflag forms such as ``-ftitle=hi`` and ``-Fbody=@file``).
+_GH_API_WRITE_RX = re.compile(
+    r"^(?:-i*[fFX].*|--method(?:=.*)?|--(?:raw-)?field(?:=.*)?|--input(?:=.*)?)$"
+)
 
 
 #: gh's groups whose changes are everyday work Auto may run (a workflow run,
@@ -1136,6 +1253,7 @@ def classify(command: Any, _depth: int = 0) -> list[GitAct]:
                             if _depth < _ALIAS_DEPTH else [])
                 else:
                     acts = [a for a in (_git_act(sub, args),) if a is not None]
+                    acts.extend(_subcommand_exec_acts(sub, args))
                 acts.extend(cfg_acts)
                 if not _typed_directly(toks):
                     acts = [replace(a, careful=True) for a in acts]
