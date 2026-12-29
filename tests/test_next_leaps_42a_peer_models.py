@@ -284,9 +284,9 @@ def _desk_server(b) -> None:
     """The desk's own model server "Desk GPU" on its network: qwen3-coder runs
     there; its proxy passes "frontier" on to a cloud service."""
     d = b.state.d
-    b.state.platform.secrets.set("gpu_key", SENTINEL, kind="token", description="the desk's server key")
+    b.state.platform.secrets.set("endpoint_gpu_key", SENTINEL, kind="token", description="the desk's server key")
     d.fleet.add(FleetNode(id="gpu", label="Desk GPU", base_url=f"http://{GPU_HOST}", kind="vllm",
-                          routable=True, api_key_name="gpu_key"))
+                          routable=True, api_key_name="endpoint_gpu_key"))
     d.fleet.register_providers(b.state.platform.providers)
     d.fleet.set_reachable("gpu", True)
     discovery._store(f"fleet-gpu|http://{GPU_HOST}", [LOCAL_MODEL, CLOUD_MODEL], at=time.monotonic())
@@ -642,7 +642,7 @@ async def test_a_short_server_key_is_taken_out_of_the_servers_error_words(tmp_pa
     short = "k3y-42a"
     assert MR.MIN_ERROR_SECRET <= len(short) < MR.MIN_SECRET
     gpu.key = short
-    b.state.platform.secrets.set("gpu_key", short, kind="token", description="the desk's server key")
+    b.state.platform.secrets.set("endpoint_gpu_key", short, kind="token", description="the desk's server key")
     seen: list[str] = []
     try:
         for mode in ("error_with_key", "plain_error_with_key"):

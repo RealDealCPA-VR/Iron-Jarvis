@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import ipaddress
 import json
+import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -59,6 +62,188 @@ def _plain_box_holds_a_key(value: str, key: str) -> bool:
 #: travelling (or the key's vault row, or the "on this network" allowance).
 #: A key named with ``null`` in the box is removed.
 KEPT_INTEGRATION_KEYS = ("auth_secret", "auth_kind", "auth_header", "auth_user", "allow_internal")
+
+#: C15-B3 (P0): Plain refusals for integration auth-secret scoping and SSRF guards.
+AUTH_SECRET_NOT_ALLOWED = (
+    "That secret name does not belong to this web service. Save its key through "
+    "the web service's own Key box instead."
+)
+ALLOW_INTERNAL_ESCALATION_REFUSED = (
+    "Allowing internal network addresses cannot be turned on through configure. "
+    "Add the local web service through its own setup card instead."
+)
+INTEGRATION_URL_INVALID = (
+    "That web service address is not valid. Use a full http:// or https:// address."
+)
+INTEGRATION_URL_BLOCKED = (
+    "That web service address points to a blocked internal or cloud metadata host."
+)
+
+_INTEGRATION_SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_METADATA_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
+})
+_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+_CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _ip_candidates(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Return *ip* plus any embedded IPv4 address carried in IPv6-transition
+    formats (mapped, 6to4, Teredo, IPv4-compatible ``::/96``, SIIT
+    ``::ffff:0:0/96``, NAT64 ``64:ff9b::/96``)."""
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return candidates
+
+
+def _is_noncanonical_ipv4(host: str) -> bool:
+    """True for hex, octal, integer, or shorthand IPv4 spellings like ``0x7f000001``
+    or ``2852039166`` that bypass dotted-quad IP parsing."""
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p):
+            continue
+        if p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _is_allowed_integration_secret(iid: str, name: Any, stored_secret: str = "") -> bool:
+    """True only when *name* is empty, matches the integration's existing stored
+    ``auth_secret``, or is scoped to *iid* (``integration_<iid>_*``)."""
+    if name is None:
+        return True
+    if not isinstance(name, str):
+        return False
+    s = name.strip()
+    if not s:
+        return True
+    if stored_secret and s == stored_secret:
+        return True
+    if not _INTEGRATION_SECRET_NAME_RE.match(s):
+        return False
+    prefix = f"integration_{iid}_"
+    return s.startswith(prefix) and len(s) > len(prefix)
+
+
+def _is_always_blocked_host(host: str) -> bool:
+    """True for cloud metadata, link-local, unspecified, multicast,
+    Windows ``.ipv6-literal.net``, or non-canonical IPv4 hosts blocked even
+    when ``allow_internal=True``."""
+    h = host.strip().rstrip(".").lower()
+    if not h:
+        return True
+    if (
+        h in _METADATA_HOSTNAMES
+        or h == "ipv6-literal.net"
+        or h.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
+        return True
+    if _is_noncanonical_ipv4(h):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    for cand in _ip_candidates(ip):
+        if (
+            cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+            or cand == _IMDS_V6
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4)
+        ):
+            return True
+    return False
+
+
+def _integration_base_url_problem(base_url: Any, *, allow_internal: bool) -> str:
+    """Validate an integration's ``base_url`` syntactically and against SSRF /
+    cloud metadata hosts without making live DNS queries at save time."""
+    if not isinstance(base_url, str):
+        return INTEGRATION_URL_INVALID
+    raw = base_url.strip()
+    if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        return INTEGRATION_URL_INVALID
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+        host = parts.hostname
+    except ValueError:
+        return INTEGRATION_URL_INVALID
+    if (parts.scheme or "").lower() not in ("http", "https") or not host:
+        return INTEGRATION_URL_INVALID
+    if parts.username is not None or parts.password is not None or "@" in (parts.netloc or ""):
+        return INTEGRATION_URL_INVALID
+    h = host.strip().rstrip(".").lower()
+    if _is_always_blocked_host(h):
+        return INTEGRATION_URL_BLOCKED
+    if allow_internal:
+        return ""
+    if h == "localhost" or h.endswith((".localhost", ".local", ".internal")):
+        return INTEGRATION_URL_BLOCKED
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return ""
+    for cand in _ip_candidates(ip):
+        if (
+            not cand.is_global
+            or cand.is_private
+            or cand.is_loopback
+            or cand.is_reserved
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in _CGNAT_NET_V4)
+        ):
+            return INTEGRATION_URL_BLOCKED
+    return ""
 
 
 def merged_integration_config(stored: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
@@ -146,6 +331,9 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=NAME_REQUIRED)
         if not (body.base_url or "").strip():
             raise HTTPException(status_code=400, detail=ADDRESS_REQUIRED)
+        url_problem = _integration_base_url_problem(body.base_url, allow_internal=True)
+        if url_problem:
+            raise HTTPException(status_code=400, detail=url_problem)
         problem = auth_problem(body.auth_kind, body.auth_header, body.auth_user)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
@@ -186,9 +374,47 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
     def configure_integration(iid: str, body: IntegrationConfigBody) -> dict[str, Any]:
         if d.platform.integrations.get_spec(iid) is None:
             raise HTTPException(status_code=404, detail="unknown integration")
-        merged = _comm_mod().merged_integration_config(
-            d.platform.integrations.stored_config(iid), body.config
-        )
+        stored = d.platform.integrations.stored_config(iid) or {}
+        sent = body.config if isinstance(body.config, dict) else {}
+        stored_secret = str(stored.get("auth_secret") or "").strip()
+        stored_allow_internal = bool(stored.get("allow_internal"))
+
+        # C15-B3 (P0): Restrict auth_secret to this integration's own vault key
+        # scope (or its existing stored secret) so /configure + /test cannot
+        # exfiltrate unrelated vault secrets (e.g. anthropic_api_key).
+        if "auth_secret" in sent and not _is_allowed_integration_secret(
+            iid, sent.get("auth_secret"), stored_secret=stored_secret
+        ):
+            raise HTTPException(status_code=400, detail=AUTH_SECRET_NOT_ALLOWED)
+
+        # C15-B3 (P0): Refuse allow_internal escalation via /configure when not
+        # already enabled on the stored config.
+        if "allow_internal" in sent:
+            raw_ai = sent.get("allow_internal")
+            wants_internal = (
+                raw_ai
+                if isinstance(raw_ai, bool)
+                else str(raw_ai or "").strip().lower() in ("1", "true", "yes", "on")
+                if raw_ai is not None
+                else False
+            )
+            if wants_internal and not stored_allow_internal:
+                raise HTTPException(status_code=400, detail=ALLOW_INTERNAL_ESCALATION_REFUSED)
+
+        merged = _comm_mod().merged_integration_config(stored, sent)
+        if "auth_secret" in merged and not _is_allowed_integration_secret(
+            iid, merged.get("auth_secret"), stored_secret=stored_secret
+        ):
+            raise HTTPException(status_code=400, detail=AUTH_SECRET_NOT_ALLOWED)
+        if bool(merged.get("allow_internal")) and not stored_allow_internal:
+            raise HTTPException(status_code=400, detail=ALLOW_INTERNAL_ESCALATION_REFUSED)
+        if "base_url" in sent or "base_url" in merged:
+            if not ("base_url" in sent and sent.get("base_url") is None and "base_url" not in merged):
+                url_problem = _integration_base_url_problem(
+                    merged.get("base_url"), allow_internal=bool(merged.get("allow_internal"))
+                )
+                if url_problem:
+                    raise HTTPException(status_code=400, detail=url_problem)
         from ...integrations.builtin import auth_problem
 
         problem = auth_problem(
@@ -231,6 +457,22 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
     def test_integration(iid: str) -> dict[str, Any]:
         if d.platform.integrations.get_spec(iid) is None:
             raise HTTPException(status_code=404, detail="unknown integration")
+        stored = d.platform.integrations.stored_config(iid) or {}
+        stored_auth_secret = stored.get("auth_secret")
+        if stored_auth_secret is not None and (
+            not isinstance(stored_auth_secret, str)
+            or (
+                stored_auth_secret.strip()
+                and not _is_allowed_integration_secret(iid, stored_auth_secret)
+            )
+        ):
+            return {"ok": False, "detail": AUTH_SECRET_NOT_ALLOWED}
+        if stored.get("base_url"):
+            url_problem = _integration_base_url_problem(
+                stored.get("base_url"), allow_internal=bool(stored.get("allow_internal"))
+            )
+            if url_problem:
+                return {"ok": False, "detail": url_problem}
         return d.platform.integrations.test(iid, d.platform.secrets.get)
 
 

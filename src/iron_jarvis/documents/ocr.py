@@ -46,6 +46,7 @@ import io
 import json
 import os
 import re
+import secrets
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -423,7 +424,7 @@ def store_cached(
     remember_cache_root(root)
     method = _method_of(note)
     record_path = root / _record_name(digest, max_pages, method)
-    tmp = record_path.with_name(f".{record_path.name}.tmp-{os.getpid()}")
+    tmp = record_path.with_name(f".{record_path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
     record = {
         "version": _CACHE_VERSION,
         "sha256": digest,

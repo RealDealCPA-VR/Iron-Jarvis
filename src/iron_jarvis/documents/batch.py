@@ -43,6 +43,7 @@ import json
 import math
 import os
 import re
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -427,7 +428,7 @@ def _load_cached(record_path: Path, sha256: str) -> "dict[str, Any] | None":
 def _persist_record(record_path: Path, record: dict[str, Any]) -> None:
     """Sibling-temp + ``os.replace`` (the writers' atomic convention) so a
     mid-write crash never leaves a corrupt cache record behind."""
-    tmp = record_path.with_name(f".{record_path.name}.tmp-{os.getpid()}")
+    tmp = record_path.with_name(f".{record_path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
     try:
         tmp.write_text(
             json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -642,7 +643,9 @@ async def refine_deliverable(
             )
     except Exception as exc:  # noqa: BLE001 — a failed refinement keeps the original
         return False, f"{type(exc).__name__}: {exc}", findings
-    cand = target.with_name(f".{target.stem}.refine-{os.getpid()}{target.suffix}")
+    cand = target.with_name(
+        f".{target.stem}.refine-{os.getpid()}-{secrets.token_hex(4)}{target.suffix}"
+    )
     try:
         await asyncio.to_thread(write_document, cand, content)
         new_lint = await asyncio.to_thread(_LINT_FOR_FMT[fmt], cand)

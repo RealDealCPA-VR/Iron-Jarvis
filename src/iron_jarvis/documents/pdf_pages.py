@@ -42,6 +42,7 @@ House guarantees (same rules as the rest of :mod:`iron_jarvis.documents`):
 from __future__ import annotations
 
 import os
+import secrets
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,18 +126,34 @@ class SplitReport:
 # --- page-spec parsing ---------------------------------------------------------
 
 
-def parse_page_spec(spec: str, page_count: int) -> list[tuple[int, int]]:
+def parse_page_spec(
+    spec: str, page_count: int, *, max_pages: int | None = MAX_TOTAL_PAGES
+) -> list[tuple[int, int]]:
     """Parse a page spec (module docstring grammar) against ``page_count``.
 
     Returns ordered ``[(page_index, rotation_delta)]`` — 0-based indexes,
     :data:`BLANK_PAGE` for blanks, rotation in {0, 90, 180, 270}.  Raises
     :class:`ValueError` with a specific, honest message for anything invalid
-    (out-of-range pages name the file's real page count).
+    (out-of-range pages name the file's real page count). Enforces ``max_pages``
+    incrementally before allocating output entries (C15-B11).
     """
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError(
             "empty page spec — use tokens like '1,3-5,end@90' or 'all'"
         )
+    if max_pages is not None and max_pages >= 0 and spec.count(",") > max_pages * 2:
+        raise ValueError(
+            f"page spec asks for more than {max_pages} pages per task; "
+            "split the work into batches"
+        )
+
+    def _ensure_room(add: int) -> None:
+        if max_pages is not None and (len(out) + add) > max_pages:
+            raise ValueError(
+                f"page spec asks for more than {max_pages} pages per task; "
+                "split the work into batches"
+            )
+
     out: list[tuple[int, int]] = []
     for raw in spec.split(","):
         token = raw.strip()
@@ -154,12 +171,15 @@ def parse_page_spec(spec: str, page_count: int) -> list[tuple[int, int]]:
             rotation = int(rot_s)
         low = token.lower()
         if low == "all":
+            _ensure_room(page_count)
             out.extend((i, rotation) for i in range(page_count))
         elif low == "blank":
+            _ensure_room(1)
             out.append((BLANK_PAGE, rotation))
         elif low == "end":
             if page_count < 1:
                 raise ValueError("cannot use 'end' — the file has 0 pages")
+            _ensure_room(1)
             out.append((page_count - 1, rotation))
         elif "-" in token:
             start_s, _, end_s = token.partition("-")
@@ -171,8 +191,11 @@ def parse_page_spec(spec: str, page_count: int) -> list[tuple[int, int]]:
             else:
                 end = _page_number(end_s, page_count, raw)
             step = 1 if end >= start else -1
+            span = abs(end - start) + 1
+            _ensure_room(span)
             out.extend((n - 1, rotation) for n in range(start, end + step, step))
         else:
+            _ensure_room(1)
             out.append((_page_number(token, page_count, raw) - 1, rotation))
     return out
 
@@ -209,7 +232,7 @@ def _atomic(p: Path):
     on every platform (incl. Windows) — house rule from the thumb-serve
     incident: never let a reader observe a half-written file.
     """
-    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}")
+    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
     try:
         yield tmp
         os.replace(tmp, p)
@@ -484,6 +507,7 @@ def arrange(
     inputs_report: list[dict[str, Any]] = []
     with ExitStack() as stack:
         opened: list[tuple[PdfReader, list[tuple[int, int]]]] = []
+        running_total = 0
         for item in coerced:
             p = _require_pdf_path(item.path)
             if p.resolve() == out_resolved:
@@ -493,7 +517,12 @@ def arrange(
                 )
             fh = stack.enter_context(open(p, "rb"))
             reader = _open_reader(fh, p, item.password)
-            selection = parse_page_spec(item.pages_spec or "all", len(reader.pages))
+            selection = parse_page_spec(
+                item.pages_spec or "all",
+                len(reader.pages),
+                max_pages=max(0, MAX_TOTAL_PAGES - running_total),
+            )
+            running_total += len(selection)
             opened.append((reader, selection))
             inputs_report.append(
                 {"path": str(p), "pages": len(reader.pages), "used": 0}
@@ -565,7 +594,14 @@ def split(
                 f"{MAX_TOTAL_PAGES}"
             )
         if ranges is not None:
-            selections = [parse_page_spec(r, n) for r in ranges]
+            selections = []
+            running_total = 0
+            for r in ranges:
+                sel = parse_page_spec(
+                    r, n, max_pages=max(0, MAX_TOTAL_PAGES - running_total)
+                )
+                running_total += len(sel)
+                selections.append(sel)
         elif "every" in mode:
             every = int(mode["every"])
             indices = [(i, 0) for i in range(n)]

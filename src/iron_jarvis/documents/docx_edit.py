@@ -25,6 +25,7 @@ paragraph runs), and a phrase that crosses a paragraph break cannot match.
 from __future__ import annotations
 
 import os
+import secrets
 import re
 from pathlib import Path
 from typing import Any, Iterator
@@ -389,7 +390,7 @@ def edit_docx(
             raise DocxEditError(str(exc)) from exc
         return lines
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
+    tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
     try:
         doc.save(str(tmp))
         os.replace(tmp, dst)

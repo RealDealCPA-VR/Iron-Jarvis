@@ -1654,6 +1654,15 @@ class InboundPoller:
         # Loop protection: never act on a bot's message (incl. our own echoes).
         if msg.is_bot:
             return {"channel": name, "status": "ignored_bot"}
+        # C15-B6: defense-in-depth — refuse dispatch when two-way is disabled.
+        inbound_fn = getattr(ch, "inbound_enabled", None)
+        if callable(inbound_fn) and not inbound_fn():
+            return {
+                "channel": name,
+                "ok": False,
+                "ignored": "inbound_disabled",
+                "status": "inbound_disabled",
+            }
         # Next leaps 11-a (fifth review): what this message starts came from a
         # destination, whichever door it arrived through (the poll, Slack's
         # socket, Slack's events): a tool held for the PC is refused in those

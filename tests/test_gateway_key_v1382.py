@@ -135,10 +135,10 @@ def test_the_custom_slot_reads_the_key_the_connections_page_saves(tmp_path):
 
 
 def test_the_registry_finds_the_key_for_an_address_and_only_for_that_server(tmp_path):
-    other = FleetNode(id="box", base_url="http://192.168.1.9:8000/v1", api_key_name="box_key", routable=True)
+    other = FleetNode(id="box", base_url="http://192.168.1.9:8000/v1", api_key_name="endpoint_box_key", routable=True)
     reg = _registry(
         tmp_path, nodes=[other], custom_url="http://gw:4000/v1",
-        vault={"custom_api_key": KEY, "box_key": "box-secret"},
+        vault={"custom_api_key": KEY, "endpoint_box_key": "box-secret"},
     )
     assert reg.headers_for_url("http://gw:4000/model/info".rsplit("/model/info", 1)[0]) == {
         "Authorization": f"Bearer {KEY}"

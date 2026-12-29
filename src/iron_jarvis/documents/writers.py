@@ -845,15 +845,18 @@ def _write_xlsx(
             from .excel_formula import for_file
 
             for n, line in enumerate(_as_lines(content), start=1):
-                ws.append([line])
-                # A line that starts with "=" is stored as a FORMULA. It takes
-                # the formula's way in (the refusal of one that would reach
-                # outside the workbook); text that only starts with "="
-                # ("=== see memo ===") stays the text it is.
-                if isinstance(line, str) and line.startswith("="):
-                    if _XLSX_FORMULA_RX.match(line):
-                        ws.cell(row=n, column=1).value = for_file(line)
-                    else:
+                # C15-B7: check every string whose first non-space character is
+                # =, +, -, or @ through for_file() before writing it to the sheet.
+                checked = (
+                    for_file(line)
+                    if isinstance(line, str) and line.lstrip()[:1] in ("=", "+", "-", "@")
+                    else line
+                )
+                ws.append([checked])
+                # A line that starts with "=" is stored as a FORMULA; text that
+                # only starts with "=" ("=== see memo ===") stays plain text.
+                if isinstance(checked, str) and checked.startswith("="):
+                    if not _XLSX_FORMULA_RX.match(checked):
                         ws.cell(row=n, column=1).data_type = "s"
     if opts:
         for ws in wb.worksheets:
@@ -964,30 +967,30 @@ def _xlsx_fill(ws: Any, rows: Any) -> None:
         and all(isinstance(c, str) and not c.startswith("=") for c in norm[0])
     )
 
+    from .excel_formula import for_file
+
     for ri, row in enumerate(norm, start=1):
         for ci, val in enumerate(row, start=1):
             cell = ws.cell(row=ri, column=ci)
             if header and ri == 1:
+                # C15-B7: header cells also pass through for_file() when they
+                # start (ignoring leading whitespace) with =, +, -, or @.
+                if isinstance(val, str) and val.lstrip()[:1] in ("=", "+", "-", "@"):
+                    val = for_file(val)
                 cell.value = val  # header labels stay verbatim text
                 continue
             coerced, fmt = _xlsx_coerce(val)
+            # C15-B7: check every string starting (after lstrip) with =, +, -, @
+            # through for_file() before writing, while keeping benign non-formula
+            # "=" strings ("=== see memo ===") as plain text (data_type = "s").
+            if isinstance(coerced, str) and coerced.lstrip()[:1] in ("=", "+", "-", "@"):
+                coerced = for_file(coerced)
             cell.value = coerced
             if fmt:
                 cell.number_format = fmt
-            # v1.464.0: text that only STARTS with "=" is not a formula
-            # ("=== see memo ===", "= total"). Stored as one, the cell shows
-            # an error in Excel. A real formula goes on to a name, a number, a
-            # bracket, a sign or a quote.
             if isinstance(coerced, str) and coerced.startswith("="):
                 if not _XLSX_FORMULA_RX.match(coerced):
                     cell.data_type = "s"
-                else:
-                    # v1.465.0: newer functions (XLOOKUP, IFNA, MAXIFS, CONCAT…)
-                    # carry the prefix Excel stores them with; written
-                    # plainly they open as #NAME?.
-                    from .excel_formula import for_file
-
-                    cell.value = for_file(coerced)
 
     if header:
         from openpyxl.styles import Font

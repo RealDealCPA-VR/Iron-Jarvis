@@ -159,7 +159,7 @@ def test_the_probe_form_refuses_the_same_addresses_before_sending_anything(clien
     )
     assert keyed.status_code == 400 and "unencrypted" in keyed.json()["detail"]
     assert client.asked == []
-    ok = client.post("/fleet/probe", json={"base_url": "http://192.168.1.20:11434", "api_key_name": "k"})
+    ok = client.post("/fleet/probe", json={"base_url": "http://192.168.1.20:11434", "api_key_name": "endpoint_k"})
     assert ok.status_code == 200 and client.asked, ok.text
 
 

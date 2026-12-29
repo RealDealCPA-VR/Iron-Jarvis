@@ -107,6 +107,8 @@ LOCAL_ONLY_SCHEDULE_EDIT = (
 #: H-1 review: what a fire's model and words are read from. An edit that
 #: changes none of them (a pause, a new time) lands nothing new to judge.
 _FIRE_KEYS = ("task", "provider", "model", "agent_type")
+#: C15-B15: what a workflow schedule's run reads from.
+_WORKFLOW_FIRE_KEYS = ("workflow", "name", "steps", "inputs")
 
 
 def local_only_problem(platform: Any, kind: str, payload: Any, *, nothing: str = "Nothing was made.") -> str:
@@ -278,19 +280,30 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         if problem:
             raise ScheduleRefused(status_code=422, detail=problem)
     wanted = payload.get("notify_channels")
-    if wanted:
-        known = set(platform.notifier.channels())
-        unknown = [c for c in wanted if c not in known]
-        if unknown:
+    if wanted is not None:
+        # C15-B15: reject non-list or non-string notify_channels before iteration
+        # so bare strings ("telegram") are not split into letters and ints do not 500.
+        if not isinstance(wanted, list) or not all(
+            isinstance(c, str) and c.strip() for c in wanted
+        ):
             raise ScheduleRefused(
                 status_code=400,
-                detail=f"unknown destination(s): {', '.join(unknown)} — "
-                f"add them on the Notifications page first",
+                detail="notify_channels must be a list of destination names",
             )
-    # Next leaps 19-b re-check: a Local only schedule (this payload says so,
-    # or the stored one does: no edit takes it off, ``update_task``) must
-    # name a model that stays on this network, or every fire is refused.
-    if kind == "task":
+        if wanted:
+            known = set(platform.notifier.channels())
+            unknown = [c for c in wanted if c not in known]
+            if unknown:
+                raise ScheduleRefused(
+                    status_code=400,
+                    detail=f"unknown destination(s): {', '.join(unknown)} — "
+                    f"add them on the Notifications page first",
+                )
+    # Next leaps 19-b re-check + C15-B15: a Local only schedule (task OR
+    # workflow; this payload says so, or the stored one does: no edit takes it
+    # off, ``update_task``) must run on a model that stays on this network (or
+    # use no model at all), or every fire is refused.
+    if kind in ("task", "workflow"):
         stored: dict = {}
         sched = getattr(platform, "scheduler", None)
         try:
@@ -300,30 +313,44 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             stored = {}
         was_home = isinstance(stored, dict) and stored.get("local_only") is True
         if payload.get("local_only") is True or was_home:
-            from .offers import LOCAL_ONLY_OFF_NETWORK, _model_stays_home
+            if kind == "task":
+                from .offers import LOCAL_ONLY_OFF_NETWORK, _model_stays_home
 
-            # H-1 review: an edit of a schedule that already runs Local only
-            # and changes neither its words nor its model (a pause, a new
-            # time, "report here") lands nothing new, so it is never refused
-            # here: a pause always works. Its fire still refuses by name.
-            same = was_home and all(payload.get(k) == stored.get(k) for k in _FIRE_KEYS)
-            pair = _fire_model(platform, payload)
-            from ..providers import egress
+                # H-1 review: an edit of a schedule that already runs Local only
+                # and changes neither its words nor its model (a pause, a new
+                # time, "report here") lands nothing new, so it is never refused
+                # here: a pause always works. Its fire still refuses by name.
+                same = was_home and all(payload.get(k) == stored.get(k) for k in _FIRE_KEYS)
+                pair = _fire_model(platform, payload)
+                from ..providers import egress
 
-            gone = "" if same else egress.peer_gone_name(pair[0], getattr(platform, "providers", None))
-            if gone:
-                # Next leaps 42-a review round 7: a model a paired computer no
-                # longer shares, asked FIRST: what really happened, by the
-                # computer's name, never "could never run" or "not on your
-                # network". Still refused: nothing is made or changed.
-                raise ScheduleRefused(status_code=409, detail=gone_schedule_words(
-                    gone, kind, "Nothing was changed." if was_home else "Nothing was made."))
-            if not same and not _model_stays_home(platform, *pair):
-                # H-1 review 2: an edit says its own sentence; Accept and
-                # Rehearse (no row yet) keep the offer's.
-                detail = (LOCAL_ONLY_SCHEDULE_EDIT.format(model=_shown_model(platform, *pair)) if was_home
-                          else LOCAL_ONLY_OFF_NETWORK)
-                raise ScheduleRefused(status_code=409, detail=detail)
+                gone = "" if same else egress.peer_gone_name(pair[0], getattr(platform, "providers", None))
+                if gone:
+                    # Next leaps 42-a review round 7: a model a paired computer no
+                    # longer shares, asked FIRST: what really happened, by the
+                    # computer's name, never "could never run" or "not on your
+                    # network". Still refused: nothing is made or changed.
+                    raise ScheduleRefused(status_code=409, detail=gone_schedule_words(
+                        gone, kind, "Nothing was changed." if was_home else "Nothing was made."))
+                if not same and not _model_stays_home(platform, *pair):
+                    # H-1 review 2: an edit says its own sentence; Accept and
+                    # Rehearse (no row yet) keep the offer's.
+                    detail = (LOCAL_ONLY_SCHEDULE_EDIT.format(model=_shown_model(platform, *pair)) if was_home
+                              else LOCAL_ONLY_OFF_NETWORK)
+                    raise ScheduleRefused(status_code=409, detail=detail)
+            else:
+                same = was_home and all(payload.get(k) == stored.get(k) for k in _WORKFLOW_FIRE_KEYS)
+                if not same:
+                    check_body = dict(payload)
+                    check_body["local_only"] = True
+                    problem = local_only_problem(
+                        platform,
+                        "workflow",
+                        check_body,
+                        nothing="Nothing was changed." if was_home else "Nothing was made.",
+                    )
+                    if problem:
+                        raise ScheduleRefused(status_code=409, detail=problem)
     # v1.299.0: the knobs, ONE rule set (scheduling/knobs.validate_knobs)
     # for POST, PATCH and the agent-made tool. A route is the user.
     try:

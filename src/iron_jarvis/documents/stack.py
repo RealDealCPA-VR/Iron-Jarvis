@@ -51,6 +51,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -767,9 +768,16 @@ def save_plan(home: "str | Path", plan: "dict[str, Any]") -> None:
     folder = plans_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{plan['id']}.json"
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, target)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     cutoff = time.time() - PLAN_DAYS * 86400
     try:
         for i, old in enumerate(folder.glob("stk_*.json")):

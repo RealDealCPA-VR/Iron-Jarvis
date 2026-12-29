@@ -262,28 +262,34 @@ def record(
     sha = _sha(data)
     suffix = copy_suffix(path)
     try:
-        existing = versions_of(engine, path)
-        if existing and existing[-1].sha256 == sha:
-            return existing[-1]
-        n = (existing[-1].n + 1) if existing else 1
-        folder = Path(home) / DIRNAME / key
-        folder.mkdir(parents=True, exist_ok=True)
-        copy = folder / f"{n}{suffix}"
-        from ..tools.base import atomic_write_bytes
+        # C15-B12: serialize version allocation, copy write, DB insert, and
+        # sweep under the document's re-entrant lock, and give each version a
+        # unique copy filename so concurrent saves can never collide on one file.
+        with file_lock(path):
+            existing = versions_of(engine, path)
+            if existing and existing[-1].sha256 == sha:
+                return existing[-1]
+            n = (existing[-1].n + 1) if existing else 1
+            row_id = new_id("ver")
+            folder = Path(home) / DIRNAME / key
+            folder.mkdir(parents=True, exist_ok=True)
+            copy = folder / f"{n}-{row_id}{suffix}"
+            from ..tools.base import atomic_write_bytes
 
-        atomic_write_bytes(copy, data)
-        row = DocVersion(
-            path_key=key, path=storable_text(str(path)), n=n, sha256=sha, size=len(data),
-            copy_path=str(copy), made_by=made_by, turn_id=str(turn_id or "")[:80],
-            words=str(words or "")[:300],
-        )
-        with session_scope(engine) as s:
-            s.add(row)
-            s.commit()
-            s.refresh(row)
-            s.expunge(row)
-        sweep(engine, home, path=path)
-        return row
+            atomic_write_bytes(copy, data)
+            row = DocVersion(
+                id=row_id,
+                path_key=key, path=storable_text(str(path)), n=n, sha256=sha, size=len(data),
+                copy_path=str(copy), made_by=made_by, turn_id=str(turn_id or "")[:80],
+                words=str(words or "")[:300],
+            )
+            with session_scope(engine) as s:
+                s.add(row)
+                s.commit()
+                s.refresh(row)
+                s.expunge(row)
+            sweep(engine, home, path=path)
+            return row
     except Exception:  # noqa: BLE001
         log.warning("a version of a document could not be kept", exc_info=True)
         return None
@@ -294,15 +300,16 @@ def keep_current(engine: Any, home: "str | Path", path: "str | Path") -> "DocVer
     holds it yet (the first change, or the file changed elsewhere since). 34-b:
     it says which of the two it is, so the Versions list never shows a
     nameless row."""
-    try:
-        data = Path(path).read_bytes()
-    except OSError:
-        return None
-    try:
-        had = bool(versions_of(engine, path))
-    except Exception:  # noqa: BLE001 — record() says so if the store is down
-        had = False
-    return record(engine, home, path, data, made_by="you", words=CHANGED_WORDS if had else FIRST_WORDS)
+    with file_lock(path):
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return None
+        try:
+            had = bool(versions_of(engine, path))
+        except Exception:  # noqa: BLE001 — record() says so if the store is down
+            had = False
+        return record(engine, home, path, data, made_by="you", words=CHANGED_WORDS if had else FIRST_WORDS)
 
 
 def listing(engine: Any, path: "str | Path") -> "dict[str, Any]":

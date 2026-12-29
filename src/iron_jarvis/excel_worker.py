@@ -167,7 +167,12 @@ def sheet_name_problem(name: Any) -> str:
     return ""
 
 
-_OUTSIDE_FUNCS = re.compile(r"(?i)(?<![A-Za-z0-9_.])(WEBSERVICE|RTD|IMAGE|CALL|REGISTER\.ID|SQL\.REQUEST)\s*\(")
+_OUTSIDE_FUNCS = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.])("
+    r"WEBSERVICE|RTD|IMAGE|CALL|REGISTER\.ID|SQL\.REQUEST|"
+    r"PY|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY"
+    r")\s*\("
+)
 
 
 def reaches_out(text: Any) -> str:
@@ -188,7 +193,7 @@ def reaches_out(text: Any) -> str:
     # it may itself be a link. A function may also carry the prefix a file
     # stores it under (_xlfn.WEBSERVICE), which Excel reads as the function.
     bare = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", lambda m: m.group(0) if m.group(0)[0] == "'" else '""', s)
-    bare = re.sub(r"(?i)_xlfn\.(?:_xlws\.)?", "", bare)
+    bare = re.sub(r"(?i)(?:_xlfn\.|_xlws\.|_xll\.|_xlpm\.|_xludf\.)+", "", bare)
     m = _OUTSIDE_FUNCS.search(bare)
     if m:
         return f"{m.group(1).upper()}() makes Excel call outside the workbook"

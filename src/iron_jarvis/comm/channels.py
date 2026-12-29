@@ -95,6 +95,25 @@ def _status_ok(resp: Any) -> bool:
     return ok
 
 
+def _cfg_bool(value: Any, *, default: bool = False) -> bool:
+    """Coerce channel config booleans defensively so legacy strings like
+    ``"false"`` or ``"0"`` do not evaluate truthy (C15-B6, C15-B10)."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("0", "false", "no", "off", "n"):
+            return False
+        if low in ("1", "true", "yes", "on", "y"):
+            return True
+        return default
+    return bool(value)
+
+
 def slack_blocks(message: str, buttons: list[tuple[str, str]]) -> list[dict[str, Any]]:
     """The message as plain text with its buttons under it (10-b). The first
     button is the main one (one main action per view); its ``value`` is the
@@ -181,6 +200,12 @@ class SlackChannel(Channel):
     display_name = "Slack"
     #: The most one file sent to Slack may be (the phone's own cap is lower).
     FILE_MAX_BYTES = 50 * _MB
+
+    def inbound_enabled(self) -> bool:
+        """True only when two-way inbound is explicitly enabled (C15-B6)."""
+        return self.supports_inbound and _cfg_bool(
+            self.config.get("inbound_enabled"), default=False
+        )
 
     @property
     def supports_buttons(self) -> bool:  # type: ignore[override]
@@ -383,6 +408,12 @@ class TelegramChannel(Channel):
     supports_inbound = True
     #: Telegram's hard sendMessage cap — chunked replies fill the full window.
     chunk_limit = 4096
+
+    def inbound_enabled(self) -> bool:
+        """True only when two-way inbound is explicitly enabled (C15-B6)."""
+        return self.supports_inbound and _cfg_bool(
+            self.config.get("inbound_enabled"), default=False
+        )
 
     #: Transport notice for content the bridge still cannot carry (v1.200.0,
     #: CONNECT-AUDIT-2026-08-22 §7; narrowed by 10-a: photos, files and voice
@@ -1384,6 +1415,10 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
             return False, "the message carries no Authentication-Results"
         results = _auth_results(str(headers[0]))
         has_dmarc_fail = any(m == "dmarc" and r == "fail" for m, r, _ in results)
+        # C15-B9: an explicit dmarc=fail verdict from the receiving provider is
+        # fail-closed and cannot be overridden by relaxed DKIM/SPF alignment.
+        if has_dmarc_fail:
+            return False, "dmarc=fail"
         for method, result, props in results:
             if result != "pass":
                 continue
@@ -1397,7 +1432,7 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
                     return True, "dkim"
             elif method == "dmarc":
                 said = _domain_of(props.get("header.from", ""))
-                if said and said == from_domain and not has_dmarc_fail:
+                if said and said == from_domain:
                     return True, "dmarc"
             elif method == "spf":
                 if _aligned(_domain_of(props.get("smtp.mailfrom", "")), from_domain):
@@ -1432,6 +1467,12 @@ class EmailChannel(Channel):
     supports_inbound = True
     #: An inbound email fires "email" reflex rules (distinct from generic "comm").
     reflex_source = "email"
+
+    def inbound_enabled(self) -> bool:
+        """True only when two-way inbound is explicitly enabled (C15-B6)."""
+        return self.supports_inbound and _cfg_bool(
+            self.config.get("inbound_enabled"), default=False
+        )
 
     def is_authorized(self, sender_id: Any) -> bool:
         """FAIL-CLOSED From-address allowlist, matched case-insensitively (email
@@ -1492,14 +1533,15 @@ class EmailChannel(Channel):
             )
         port = int(cfg.get("port") or 587)
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
-        use_ssl = port == 465 or ssl_mode == "ssl"
+        use_ssl = port == 465 or ssl_mode == "ssl" or _cfg_bool(cfg.get("use_ssl"), default=False)
+        use_tls = _cfg_bool(cfg.get("use_tls"), default=True)
         tls_context = ssl.create_default_context()
         smtp_cls = getattr(smtplib, "SMTP_SSL") if use_ssl else smtplib.SMTP
         smtp_kw: dict[str, Any] = {"timeout": 15}
         if use_ssl:
             smtp_kw["context"] = tls_context
         with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
-            if not use_ssl and cfg.get("use_tls", True):
+            if not use_ssl and use_tls:
                 if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
                 else:

@@ -487,10 +487,19 @@ def register(app: FastAPI, d) -> None:
                 if isinstance(old_ref, str) and old_ref and old_ref != secret_name:
                     drop_secrets.append(old_ref)
             elif key == "allowed_senders":
-                # Comma-separated ids -> the list the fail-closed allowlist reads.
-                config[key] = [s.strip() for s in str(value).split(",") if s.strip()]
-            elif key in ("inbound_enabled", "chat_enabled"):
-                config[key] = str(value).strip().lower() in ("1", "true", "yes", "on")
+                # C15-B10: accept either a JSON list/tuple or a comma-separated string.
+                if isinstance(value, (list, tuple)):
+                    config[key] = [
+                        str(s).strip()
+                        for s in value
+                        if isinstance(s, (str, int))
+                        and not isinstance(s, bool)
+                        and str(s).strip()
+                    ]
+                else:
+                    config[key] = [s.strip() for s in str(value).split(",") if s.strip()]
+            elif key in ("inbound_enabled", "chat_enabled", "use_tls", "use_ssl"):
+                config[key] = _is_true(value)
             else:
                 config[key] = value
 
@@ -519,6 +528,14 @@ def register(app: FastAPI, d) -> None:
                 in ("0", "false", "no", "off")
             ):
                 config["chat_enabled"] = False
+
+        # C15-B10: normalize carried-over or explicit use_tls/use_ssl strings to real bools
+        # (including when passed in body_cfg for email channels even if absent from _CHANNEL_TYPE_FIELDS).
+        for bkey in ("use_tls", "use_ssl"):
+            if ctype == "email" and bkey in body_cfg and body_cfg[bkey] not in (None, ""):
+                config[bkey] = _is_true(body_cfg[bkey])
+            elif bkey in config:
+                config[bkey] = _is_true(config[bkey])
 
         # A reading mail server is a server NAME, never a "user:password@"
         # (it is stored in plain settings). Refused without echoing it.
@@ -1027,6 +1044,16 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail="invalid JSON body")
         if body.get("type") == "url_verification":
             return {"challenge": body.get("challenge", "")}
+        # C15-B6: honor inbound_enabled before publishing events, dispatching DMs,
+        # or signaling reflex rules.
+        ch_live = d.platform.notifier.get(name)
+        inbound_on = (
+            bool(ch_live.inbound_enabled())
+            if ch_live is not None
+            else _is_true(cfg.get("inbound_enabled"))
+        )
+        if not inbound_on:
+            return {"ok": True, "ignored": "inbound_disabled"}
         raw_event = body.get("event")
         event = raw_event if isinstance(raw_event, dict) else {}
         # Observability: keep emitting the raw event for anything watching the

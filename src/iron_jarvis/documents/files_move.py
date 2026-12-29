@@ -41,7 +41,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, safe_path
+from ..tools.base import (
+    Reversibility,
+    RiskClass,
+    Tool,
+    ToolContext,
+    ToolResult,
+    _network_spelling,
+    safe_path,
+)
 # UNDO_KIND ("files_rename"): the journal kind of a ``files_move`` call, a
 # list of moves each undone by moving it back (``tools/undo.settle_unfinished``
 # keeps it after a failure unless every file is provably where it started).
@@ -90,8 +98,13 @@ def _shown(p: Path, ws: Path) -> str:
 
 
 def _sensitive(value: str, ws: Path) -> str:
-    """Words when ``value`` names a hidden file, or Git's or Iron Jarvis's own
-    files (``core/auto_approve.sensitive_kind``), else ""."""
+    """Words when ``value`` names a network/device path, a hidden file, or Git's
+    or Iron Jarvis's own files (``core/auto_approve.sensitive_kind``), else ""."""
+    # C15-B8: check _network_spelling BEFORE Path(value).is_absolute() or
+    # Path(value).resolve() so UNC/SMB paths never trigger outbound resolution
+    # on Windows and are rejected identically on Linux.
+    if _network_spelling(value):
+        return f"{value} is a network or device path, and those cannot be moved."
     parts = [x for x in str(value).replace("\\", "/").split("/") if x not in ("", ".")]
     try:
         rel_parts = Path(value).resolve().relative_to(ws.resolve()).parts if Path(value).is_absolute() else parts
@@ -104,6 +117,26 @@ def _sensitive(value: str, ws: Path) -> str:
 
         if sensitive_kind(value, ws):
             return f"{value} is one of Git's or Iron Jarvis's own files, and those are left alone."
+    except Exception:  # noqa: BLE001 — the hidden-name rule above still holds
+        pass
+    return ""
+
+
+def _sensitive_resolved(resolved: Path, ws_resolved: Path, raw_label: str) -> str:
+    """C15-B8: re-check hidden segments and sensitive_kind on the resolved path
+    after ``safe_path`` so workspace-internal symlinks/junctions pointing into
+    dot-directories (e.g. ``ws/docs -> ws/.secret_dir``) are refused."""
+    try:
+        rel_parts = resolved.relative_to(ws_resolved).parts
+    except ValueError:
+        return f"{raw_label} escapes this chat's folder and cannot be moved."
+    if any(str(x).startswith(".") and x != ".." for x in rel_parts):
+        return f"{raw_label} points to a hidden file or inside a hidden folder, and those are left alone."
+    try:
+        from ..core.auto_approve import sensitive_kind
+
+        if sensitive_kind(str(resolved), ws_resolved):
+            return f"{raw_label} points to one of Git's or Iron Jarvis's own files, and those are left alone."
     except Exception:  # noqa: BLE001 — the hidden-name rule above still holds
         pass
     return ""
@@ -241,6 +274,7 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
     if len(raw) > MAX_MOVES:
         raise MoveRefused(f"That is {len(raw)} files; at most {MAX_MOVES} are moved at once. Split the list.")
     ws = Path(ctx.workspace)
+    ws_resolved = ws.resolve()
     wall_active, wall_turn, wall_cmap, wall_err = _moves_wall_context(ctx)
     if wall_active and wall_err:
         raise MoveRefused(wall_err)
@@ -272,11 +306,17 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
             src = safe_path(ws, src_raw)
         except Exception as exc:  # noqa: BLE001 — words, never a crash
             raise MoveRefused(f"{src_raw} is outside this chat's folder ({ws}): {exc}") from exc
+        why_src = _sensitive_resolved(src, ws_resolved, src_raw)
+        if why_src:
+            raise MoveRefused(why_src)
         if trash:
             try:
                 twin = safe_path(ws, twin_raw)
             except Exception as exc:  # noqa: BLE001
                 raise MoveRefused(f"{twin_raw} is outside this chat's folder ({ws}): {exc}") from exc
+            why_twin = _sensitive_resolved(twin, ws_resolved, twin_raw)
+            if why_twin:
+                raise MoveRefused(why_twin)
             if os.path.normcase(str(twin)) == os.path.normcase(str(src)):
                 raise MoveRefused(f"{_shown(src, ws)} cannot be a copy of itself. Nothing was moved.")
             same_as[os.path.normcase(str(src))] = twin
@@ -288,6 +328,9 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
                     else safe_path(ws, dst_raw)
             except Exception as exc:  # noqa: BLE001
                 raise MoveRefused(f"{dst_raw} is outside this chat's folder ({ws}): {exc}") from exc
+            why_dst = _sensitive_resolved(dst, ws_resolved, dst_raw)
+            if why_dst:
+                raise MoveRefused(why_dst)
         key_src = os.path.normcase(str(src))
         key_dst = os.path.normcase(str(dst))
         if key_src in seen_src:
