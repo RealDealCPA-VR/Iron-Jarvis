@@ -258,12 +258,14 @@ def _hyperlink_reaches_out(formula: str) -> str:
         first_arg = formula[arg_start:j].strip()
         if not _STATIC_EXCEL_STR.match(first_arg):
             return "HYPERLINK() with a dynamic address makes Excel send cell values outside the workbook"
-        target = first_arg[1:-1].replace('""', '"').strip()
+        raw_target = first_arg[1:-1].replace('""', '"')
+        if any(ord(c) < 32 or ord(c) == 127 for c in raw_target):
+            return "HYPERLINK() links to a network share or disallowed address"
+        target = raw_target.strip()
         if (
             not target
             or "\\" in target
             or target.startswith("//")
-            or any(ord(c) < 32 or ord(c) == 127 for c in target)
             or not _SAFE_HYPERLINK_SCHEME.match(target)
         ):
             return "HYPERLINK() links to a network share or disallowed address"

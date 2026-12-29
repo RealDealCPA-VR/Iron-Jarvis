@@ -81,6 +81,7 @@ INTEGRATION_URL_BLOCKED = (
 
 _INTEGRATION_SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _METADATA_HOSTNAMES = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",
@@ -88,6 +89,7 @@ _METADATA_HOSTNAMES = frozenset({
     "instance-data.ec2.internal",
     "169.254.169.254",
     "169.254.170.2",
+    "169.254.169.253",
     "fd00:ec2::254",
 })
 _IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")

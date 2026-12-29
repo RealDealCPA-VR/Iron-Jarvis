@@ -591,6 +591,8 @@ def detect_kind(
     root = normalize_root(base_url)
     if not root:
         return "unknown", "no base_url"
+    if _is_metadata_or_link_local_host(_url_host(root)):
+        return "unknown", "blocked metadata or link-local address"
     last = ""  # last real transport failure
     last_status = ""  # last "host answered, just not this API"
     refused = False  # a 401/403 — a keyed server: stop asking
@@ -874,6 +876,7 @@ def _is_private_host(host: str) -> bool:
 #: fleet probing and LiteLLM proxy-reported child backends (mirrors
 #: ``daemon/routes/fleet.py:_is_metadata_or_link_local_host``).
 _PROBE_METADATA_HOSTS = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",

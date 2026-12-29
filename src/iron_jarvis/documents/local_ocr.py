@@ -38,6 +38,7 @@ import asyncio
 import atexit
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -335,12 +336,17 @@ def available() -> bool:
 # ------------------------------------------------------------ recognition ---
 
 
-def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) -> "list[str | None]":
+def recognize_many(
+    pngs: "list[bytes]",
+    *,
+    deadline_s: float = PAGE_DEADLINE_S,
+    batch_deadline_s: float = BATCH_DEADLINE_S,
+) -> "list[str | None]":
     """Text Windows OCR reads off each PNG — reuses the warm OCR worker across
     batches, passing temporary PNG file paths so multi-MB scans avoid base64
     JSON serialization bloat. ``None`` for a page that failed or ran past
-    ``deadline_s``. BLOCKING — call through ``asyncio.to_thread``; inside a
-    running loop it refuses."""
+    ``deadline_s`` or ``batch_deadline_s``. BLOCKING — call through
+    ``asyncio.to_thread``; inside a running loop it refuses."""
     if sys.platform != "win32" or not pngs:
         return [None] * len(pngs)
     try:
@@ -348,8 +354,23 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
         return [None] * len(pngs)  # never block a running event loop
     except RuntimeError:
         pass
-    per_page = max(0.1, float(deadline_s))
-    overall_budget = min(BATCH_DEADLINE_S, per_page * len(pngs))
+    try:
+        raw_per_page = float(deadline_s)
+    except (TypeError, ValueError):
+        raw_per_page = PAGE_DEADLINE_S
+    if not math.isfinite(raw_per_page) or raw_per_page <= 0:
+        raw_per_page = PAGE_DEADLINE_S
+    per_page = max(0.1, min(raw_per_page, WORKER_CHUNK_DEADLINE_S))
+    try:
+        raw_batch_cap = float(batch_deadline_s)
+    except (TypeError, ValueError):
+        raw_batch_cap = BATCH_DEADLINE_S
+    if not math.isfinite(raw_batch_cap):
+        raw_batch_cap = BATCH_DEADLINE_S
+    batch_cap = max(0.0, min(raw_batch_cap, BATCH_DEADLINE_S))
+    overall_budget = min(batch_cap, per_page * len(pngs))
+    if overall_budget <= 0:
+        return [None] * len(pngs)
     overall_end = time.monotonic() + overall_budget
     results: list[str | None] = []
     for start in range(0, len(pngs), MAX_WORKER_BATCH):
@@ -370,7 +391,7 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
                 request: dict[str, Any] = {
                     "op": "recognize",
                     "image_paths": paths,
-                    "deadline_s": deadline_s,
+                    "deadline_s": per_page,
                 }
                 out = _ask_worker(request, chunk_timeout)
         except OSError:
@@ -379,7 +400,7 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
             request = {
                 "op": "recognize",
                 "pngs": [base64.b64encode(p).decode("ascii") for p in chunk],
-                "deadline_s": deadline_s,
+                "deadline_s": per_page,
             }
             out = _ask_worker(request, chunk_timeout)
         texts = (out or {}).get("texts")
@@ -388,6 +409,9 @@ def recognize_many(pngs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S) 
             break
         results.extend(t if isinstance(t, str) else None for t in texts)
     return results
+
+
+_ORIG_RECOGNIZE_MANY = recognize_many
 
 
 def recognize_png(png: bytes, *, deadline_s: float = PAGE_DEADLINE_S) -> "str | None":
@@ -498,7 +522,14 @@ def local_ocr_many(
             return out
         t0 = time.perf_counter()
         batch_end = time.monotonic() + BATCH_DEADLINE_S
-        texts = recognize_many([pngs[i] for i in live], deadline_s=deadline_s)  # type: ignore[misc]
+        if recognize_many is _ORIG_RECOGNIZE_MANY:
+            texts = recognize_many(
+                [pngs[i] for i in live],  # type: ignore[misc]
+                deadline_s=deadline_s,
+                batch_deadline_s=BATCH_DEADLINE_S,
+            )
+        else:
+            texts = recognize_many([pngs[i] for i in live], deadline_s=deadline_s)  # type: ignore[misc]
         each = (time.perf_counter() - t0) / len(live)
         retry_indices: list[int] = []
         for i, text in zip(live, texts):
@@ -517,7 +548,8 @@ def local_ocr_many(
                 )
             if out[i] is None or not out[i].confident:
                 retry_indices.append(i)
-        if retry_indices and time.monotonic() < batch_end:
+        rem_batch = batch_end - time.monotonic()
+        if retry_indices and rem_batch > 0:
             bounded_retries = retry_indices[:MAX_ROTATION_RETRY_PAGES]
             rot_pngs: list[bytes] = []
             rot_owners: list[int] = []
@@ -527,7 +559,14 @@ def local_ocr_many(
                     rot_owners.append(i)
             if rot_pngs:
                 t1 = time.perf_counter()
-                rot_texts = recognize_many(rot_pngs, deadline_s=deadline_s)
+                if recognize_many is _ORIG_RECOGNIZE_MANY:
+                    rot_texts = recognize_many(
+                        rot_pngs,
+                        deadline_s=deadline_s,
+                        batch_deadline_s=max(0.0, batch_end - time.monotonic()),
+                    )
+                else:
+                    rot_texts = recognize_many(rot_pngs, deadline_s=deadline_s)
                 rot_each = (time.perf_counter() - t1) / max(1, len(bounded_retries))
                 for i, rtext in zip(rot_owners, rot_texts):
                     if not rtext or not rtext.strip():

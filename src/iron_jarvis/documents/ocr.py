@@ -1044,7 +1044,7 @@ def _assign_vision_pages(
     requested_set = set(requested_numbers)
     positional_ok = len(vision_pages) == len(requested_numbers)
     for idx, entry in enumerate(vision_pages):
-        text = str(entry or "")
+        text = str(entry or "").replace("\r\n", "\n").replace("\r", "\n")
         m = _LEADING_PAGE_RE.match(text)
         if m:
             num = int(m.group(1))

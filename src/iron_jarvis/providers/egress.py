@@ -182,6 +182,7 @@ _FRIENDLY: dict[str, str] = {
 #: of the user's own network (even though link-local / ULA / ``.internal`` /
 #: single-label LAN names otherwise are).
 _IMDS_HOSTS: frozenset[str] = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",

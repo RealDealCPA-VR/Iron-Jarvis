@@ -867,6 +867,7 @@ _MAIL_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*$"
 )
 _MAIL_METADATA_HOSTS = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",

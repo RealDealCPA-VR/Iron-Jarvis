@@ -39,14 +39,18 @@ def is_allowed_webhook_secret_name(name: object, *, existing: str = "") -> bool:
     persisted ``secret_name`` on update of the same slug, or uses a webhook-
     scoped prefix (``webhook_*``, ``webhook-*``, ``webhook.*``, ``wh_*``,
     ``wh-*``, ``wh.*``, optionally preceded by ``vault:``) with safe characters
-    (C16-B2)."""
+    and no control characters or surrounding whitespace (C16-B2)."""
     if name is None:
         return True
     if not isinstance(name, str):
         return False
-    s = name.strip()
-    if not s:
+    if name == "":
         return True
+    if any(ord(c) < 32 or ord(c) == 127 for c in name):
+        return False
+    s = name.strip()
+    if not s or name != s:
+        return False
     if existing and s == existing.strip():
         return True
     body = s[len("vault:"):] if s.startswith("vault:") else s
@@ -58,6 +62,7 @@ def is_allowed_webhook_secret_name(name: object, *, existing: str = "") -> bool:
 #: C16-B1 (P0): Cloud IMDS, metadata, and link-local addresses/hostnames that
 #: are ALWAYS blocked even when ``allow_internal=True``.
 _METADATA_HOSTNAMES = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",
@@ -65,6 +70,7 @@ _METADATA_HOSTNAMES = frozenset({
     "instance-data.ec2.internal",
     "169.254.169.254",
     "169.254.170.2",
+    "169.254.169.253",
     "fd00:ec2::254",
 })
 _ALWAYS_BLOCKED_SUFFIXES = (
@@ -223,8 +229,11 @@ def assert_safe_webhook_url(url: str, *, allow_internal: bool = False) -> None:
             "refusing to deliver"
         )
 
-    # Check IP literals immediately without consulting DNS.
-    bare = host.split("%", 1)[0] if ":" in host else host
+    # Check IP literals immediately without consulting DNS (strip trailing
+    # FQDN dot so trailing-dot IPv4/IPv6 literals like "169.254.1.1." or
+    # "0.0.0.0." cannot bypass literal parsing).
+    h_norm = host.strip().rstrip(".")
+    bare = h_norm.split("%", 1)[0] if ":" in h_norm else h_norm
     try:
         literal_ip = ipaddress.ip_address(bare)
     except ValueError:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -339,9 +340,11 @@ def _ollama_models(base_url: str) -> list[str]:
 def _positive_window(val: Any) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
     try:
         n = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return n if _MIN_WINDOW_TOKENS <= n <= _MAX_WINDOW_TOKENS else None
 

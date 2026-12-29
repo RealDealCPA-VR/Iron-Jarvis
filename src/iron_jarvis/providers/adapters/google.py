@@ -24,6 +24,7 @@ from .base import (
     TRANSIENT_STATUS,
     ToolCall,
     provider_error_from_response,
+    scrub_sent_credentials,
 )
 from ..reasoning import budget_tokens
 
@@ -731,14 +732,18 @@ class GoogleAdapter(LLMAdapter):
                 if err is not None:
                     # C16-B12 (P1): Honor structured in-stream Gemini errors
                     # over HTTP 200 SSE instead of dropping them and triggering
-                    # a duplicate non-streaming complete() retry.
+                    # a duplicate non-streaming complete() retry, and scrub any
+                    # echoed API key / OAuth Bearer token before surfacing.
                     if isinstance(err, dict):
                         raw_code = err.get("code")
+                        parsed_code: int | None = None
+                        if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+                            parsed_code = raw_code
+                        elif isinstance(raw_code, str) and raw_code.strip().isdigit():
+                            parsed_code = int(raw_code.strip())
                         code = (
-                            int(raw_code)
-                            if isinstance(raw_code, int)
-                            and not isinstance(raw_code, bool)
-                            and 400 <= raw_code <= 599
+                            parsed_code
+                            if (parsed_code is not None and 400 <= parsed_code <= 599)
                             else 500
                         )
                         raw_msg = str(
@@ -747,7 +752,10 @@ class GoogleAdapter(LLMAdapter):
                     else:
                         code = 500
                         raw_msg = str(err).strip() or "stream error"
-                    msg = raw_msg[:300]
+                    cleaned = scrub_sent_credentials(raw_msg, resp)
+                    if key and len(key) >= 4:
+                        cleaned = cleaned.replace(key, "[key hidden]")
+                    msg = cleaned[:300]
                     raise ProviderError(
                         f"google stream error {code}: {msg}",
                         status_code=code,
