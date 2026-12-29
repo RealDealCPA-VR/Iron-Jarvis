@@ -1089,7 +1089,7 @@ def register(app: FastAPI, d) -> None:
         @app.post("/agents/remote/{name}/run")
         async def run_remote_agent(name: str, body: RemoteAgentRun) -> dict[str, Any]:
             reg = _remote_reg()
-            rec = reg.get(name)
+            rec = await asyncio.to_thread(reg.get, name)
             if rec is None:
                 raise HTTPException(status_code=404, detail="no such remote agent")
             if not rec.enabled:

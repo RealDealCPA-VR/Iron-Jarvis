@@ -935,6 +935,72 @@ class GlobReport:
     walk_truncated: str = ""
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction (fail-closed on OSError)."""
+    try:
+        if os.path.islink(path):
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _safe_glob_start(
+    base: Path,
+    root: Path,
+    prefix: str,
+    *,
+    skip_dir: Any = None,
+) -> Path | None:
+    """Resolve a glob ``literal_prefix`` safely under ``base`` and ``root``.
+
+    C19-A2: Walks every segment of *prefix* starting from *base*, refusing any
+    symlink or Windows NTFS directory junction (fail-closed on OSError),
+    refusing UNC/device spellings before any path resolution, and verifying
+    ``pathcase.within`` containment inside both *base* and *root*. Returns
+    ``None`` when the prefix is missing, unsafe, or pruned.
+    """
+    from ..core import pathcase
+    from ..tools.base import _network_spelling
+
+    raw = str(prefix or "").strip()
+    if not raw or _network_spelling(raw):
+        return None
+    norm_raw = raw.replace("\\", "/")
+    parts = Path(norm_raw).parts
+    if not parts or Path(norm_raw).is_absolute() or any(p in ("", ".", "..") for p in parts):
+        return None
+    if len(norm_raw) >= 2 and norm_raw[0].isalpha() and norm_raw[1] == ":":
+        return None
+
+    cur = base
+    for seg in parts:
+        cur = cur / seg
+        if _is_link_or_junction(cur):
+            return None
+        if skip_dir is not None and skip_dir(cur):
+            return None
+
+    if _network_spelling(str(cur)) and not _network_spelling(str(root)):
+        return None
+    try:
+        if not cur.is_dir():
+            return None
+        cand_res = cur.resolve()
+        base_res = base.resolve()
+        root_res = root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if _network_spelling(str(cand_res)) and not _network_spelling(str(root_res)):
+        return None
+    if not pathcase.within(cand_res, base_res) or not pathcase.within(cand_res, root_res):
+        return None
+    return cur
+
+
 def glob_files(base: Path, root: Path, pattern: str) -> GlobReport:
     """Files under ``base`` whose path relative to ``base`` matches
     ``pattern``, newest first, as paths relative to ``root``. BLOCKING."""
@@ -947,8 +1013,8 @@ def glob_files(base: Path, root: Path, pattern: str) -> GlobReport:
     start = base
     prefix = literal_prefix(norm)
     if prefix:
-        candidate = base / prefix
-        if not candidate.is_dir():
+        candidate = _safe_glob_start(base, root, prefix)
+        if candidate is None:
             return GlobReport()
         start = candidate
     report = GlobReport()

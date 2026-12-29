@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException
 
+from ...core.db import session_scope
 from ...core.failures import plain_failure
 from ...core.logging import get_logger
 from ..schemas import SkillApplyBody, SkillCreate
@@ -528,7 +529,9 @@ def register_panel(
             # Conversation, not delegation: a mention of a coordinator
             # (planner/supervisor) joins the panel even though delegated WORK
             # to it is refused (v1.166.0 — planner carries `delegate` now).
-            entry = resolve_target(d.platform, token, require_delegable=False)
+            entry = await asyncio.to_thread(
+                resolve_target, d.platform, token, require_delegable=False
+            )
             if entry is None:
                 # Named somebody who isn't reachable. Reported, never silently
                 # dropped — a mention that quietly does nothing is how a user
@@ -577,11 +580,16 @@ def register_panel(
         # another chat is still in the chat it was asked in. No ``thread_id``
         # = byte-identical to v1.344.0 (pinned).
         saved_thread_id = str(body.get("thread_id") or "").strip()
-        rec = threads.for_chat(
-            saved_thread_id or chat_thread_id, title=message[:60], adopt=panel_thread_id
+        rec = await asyncio.to_thread(
+            threads.for_chat,
+            saved_thread_id or chat_thread_id,
+            title=message[:60],
+            adopt=panel_thread_id,
         )
         try:
-            threads.add_participants(rec.id, clean_participants(resolved))
+            await asyncio.to_thread(
+                threads.add_participants, rec.id, clean_participants(resolved)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That round-table could not start.", exc))
         # LOCAL ONLY (v1.332.0): the round runs under the chat's scope — the
@@ -642,8 +650,6 @@ def register_panel(
                         proj = db.get(Project, pid)
                         if proj is not None and str(getattr(proj, "root", "") or "").strip():
                             folder = str(proj.root).strip()
-            if not folder:
-                return None
             return _wall.turn_wall(d.platform.engine, folder, message)
 
         panel_wall = await asyncio.to_thread(_panel_wall)

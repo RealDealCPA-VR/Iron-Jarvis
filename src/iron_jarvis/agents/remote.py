@@ -68,6 +68,7 @@ door's refusal (off, wrong token, Emergency stop, too many) is said in words.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -371,6 +372,21 @@ def _without_token(text: str, token: str) -> str:
     if not text or not token or len(token) < 6:
         return text
     return text.replace(token, TOKEN_HIDDEN)
+
+
+_URL_USERINFO_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@")
+_URL_QUERY_RX = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+")
+
+
+def _scrub_transport_error(exc: BaseException, token: str) -> str:
+    """Scrub bearer token, URL credentials/query params, and secret-shaped
+    tokens from transport exception details before surfacing (C19-A12)."""
+    from ..detections.redact import mask as _redact_mask
+
+    text = _without_token(str(exc), token)
+    text = _URL_USERINFO_RX.sub(r"\1***@", text)
+    text = _URL_QUERY_RX.sub(r"\1?***", text)
+    return _redact_mask(text)
 
 
 def _door_refusal(record: Any, status: int, body: str) -> str:
@@ -712,9 +728,9 @@ class RemoteAgentRegistry:
         held_back = earlier + len(every_row) - len(rows)
         timeout = timeout_s or record.timeout_s or 120
         token = ""
-        if record.secret_name:
+        if record.secret_name and secret_resolver:
             try:
-                token = (secret_resolver(record.secret_name) or "") if secret_resolver else ""
+                token = (await asyncio.to_thread(secret_resolver, record.secret_name)) or ""
             except Exception:  # noqa: BLE001 — a vault miss just means no auth header
                 token = ""
         headers: dict[str, str] = {}
@@ -793,9 +809,19 @@ class RemoteAgentRegistry:
                     "detail": f"{record.name} did not answer within {timeout}s",
                     "kind": "timeout",
                 }
-            return {"ok": False, "result": "", "detail": f"request failed: {exc}", "kind": "unreachable"}
+            return {
+                "ok": False,
+                "result": "",
+                "detail": f"request failed: {_scrub_transport_error(exc, token)}",
+                "kind": "unreachable",
+            }
         except Exception as exc:  # noqa: BLE001 — timeout / connection / DNS
-            return {"ok": False, "result": "", "detail": f"request failed: {exc}", "kind": "unreachable"}
+            return {
+                "ok": False,
+                "result": "",
+                "detail": f"request failed: {_scrub_transport_error(exc, token)}",
+                "kind": "unreachable",
+            }
 
         status = getattr(resp, "status_code", 0)
         if status == 202:
@@ -931,9 +957,9 @@ class RemoteAgentRegistry:
         from .task_door import door_address
 
         token = ""
-        if record.secret_name:
+        if record.secret_name and secret_resolver:
             try:
-                token = (secret_resolver(record.secret_name) or "") if secret_resolver else ""
+                token = (await asyncio.to_thread(secret_resolver, record.secret_name)) or ""
             except Exception:  # noqa: BLE001
                 token = ""
         headers = {"Authorization": f"Bearer {token}"} if token else {}

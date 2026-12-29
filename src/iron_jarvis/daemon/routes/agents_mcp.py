@@ -1403,14 +1403,13 @@ def register(
         """Describe the tool you want in plain language — an LLM designs the
         command-line tool (name, typed parameters, argv template) and it is
         registered immediately, usable by every agent."""
-        import json as _json
-
+        from ...core.jsonish import loads_object
         from ...providers.adapters.base import LLMMessage
 
         provider = body.provider or d.platform.config.default_provider
         model = body.model or d.platform.config.default_model
         try:
-            adapter = d.platform.providers.get(provider, model)
+            adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=plain_failure("That model could not be used. Choose another model in Settings.", exc))
 
@@ -1435,30 +1434,25 @@ def register(
                 LLMMessage(role="user", content=f"Design a tool for: {body.description}")
             ],
         )
-        text = resp.text or ""
-        start, depth, obj = text.find("{"), 0, ""
-        if start >= 0:
-            for i in range(start, len(text)):
-                depth += (text[i] == "{") - (text[i] == "}")
-                if depth == 0:
-                    obj = text[start : i + 1]
-                    break
-        try:
-            spec = _json.loads(obj)
-        except Exception:  # noqa: BLE001
+        spec = loads_object(resp.text or "")
+        if not isinstance(spec, dict):
             raise HTTPException(
                 status_code=422,
                 detail="the model did not return a valid tool spec — try rephrasing",
             )
         # Register through the SAME validated path as a hand-made tool.
+        try:
+            timeout_s = int(spec.get("timeout_seconds") or 60)
+        except (TypeError, ValueError):
+            timeout_s = 60
         create = CustomToolCreate(
             name=str(spec.get("name") or ""),
             description=str(spec.get("description") or body.description)[:300],
             parameters=[p for p in (spec.get("parameters") or []) if isinstance(p, dict)],
             command=[str(c) for c in (spec.get("command") or [])],
-            timeout_seconds=int(spec.get("timeout_seconds") or 60),
+            timeout_seconds=timeout_s,
         )
-        result = create_custom_tool(create)
+        result = await asyncio.to_thread(create_custom_tool, create)
         return {
             **result,
             "spec": create.model_dump(),
@@ -1884,14 +1878,13 @@ def register(
     async def suggest_mcp_server(body: McpSuggestBody) -> dict[str, Any]:
         """Describe what you want to connect — an LLM proposes the MCP server
         config (returned for review; nothing is added until you confirm)."""
-        import json as _json
-
+        from ...core.jsonish import loads_object
         from ...providers.adapters.base import LLMMessage
 
         provider = body.provider or d.platform.config.default_provider
         model = body.model or d.platform.config.default_model
         try:
-            adapter = d.platform.providers.get(provider, model)
+            adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=plain_failure("That model could not be used. Choose another model in Settings.", exc))
         system = (
@@ -1909,17 +1902,8 @@ def register(
             system=system,
             messages=[LLMMessage(role="user", content=body.description)],
         )
-        text = resp.text or ""
-        start, depth, obj = text.find("{"), 0, ""
-        if start >= 0:
-            for i in range(start, len(text)):
-                depth += (text[i] == "{") - (text[i] == "}")
-                if depth == 0:
-                    obj = text[start : i + 1]
-                    break
-        try:
-            spec = _json.loads(obj)
-        except Exception:  # noqa: BLE001
+        spec = loads_object(resp.text or "")
+        if not isinstance(spec, dict):
             raise HTTPException(
                 status_code=422, detail="no valid suggestion — try rephrasing"
             )

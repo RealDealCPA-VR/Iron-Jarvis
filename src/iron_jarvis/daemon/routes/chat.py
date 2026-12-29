@@ -3205,7 +3205,7 @@ def register(app: FastAPI, d) -> None:
             if local_only:
                 provider, model = _local_pick_or_refuse(d.platform, provider, model, setup)
             try:
-                adapter = d.platform.providers.get(provider, model)
+                adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=400, detail=_model_unusable(d.platform, provider, exc))
             # A mock adapter would FABRICATE a digest of a real conversation —
@@ -3215,7 +3215,7 @@ def register(app: FastAPI, d) -> None:
             # the provider name — keeps a working adapter injected by tests on
             # the normal path.
             if isinstance(adapter, MockLLMAdapter):
-                adapter, provider = d._failover_adapter("mock")
+                adapter, provider = await asyncio.to_thread(d._failover_adapter, "mock")
                 if adapter is None:
                     raise HTTPException(
                         status_code=400,
@@ -3243,10 +3243,21 @@ def register(app: FastAPI, d) -> None:
                 " the transcript; if the transcript notes an omitted middle, say"
                 " the digest covers the shared parts. No preamble, no sign-off."
             )
-            resp, used_provider, _m = await d._one_shot_complete(
-                provider, adapter, system=system,
-                messages=[LLMMessage(role="user", content=clipped)],
-            )
+            try:
+                resp, used_provider, _m = await d._one_shot_complete(
+                    provider, adapter, system=system,
+                    messages=[LLMMessage(role="user", content=clipped)],
+                )
+            except (HTTPException, _egress.LocalOnlyRefused):
+                raise
+            except Exception as exc:  # noqa: BLE001 — honest failure, no fabrication
+                from ...core.failures import plain_failure
+                from ...detections.redact import mask as _redact_mask
+
+                detail = plain_failure("The model could not compact this chat. Try again.", exc)
+                detail = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", detail)
+                detail = _re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]+)\?[^\s#\"')>]+", r"\1?***", detail)
+                raise HTTPException(status_code=502, detail=_redact_mask(detail))
             digest = (resp.text or "").strip()
             if not digest:
                 raise HTTPException(
@@ -3445,11 +3456,11 @@ def register(app: FastAPI, d) -> None:
         if local_only:
             provider, model = _local_pick_or_refuse(d.platform, provider, model, setup)
         try:
-            adapter = d.platform.providers.get(provider, model)
+            adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=_model_unusable(d.platform, provider, exc))
         if isinstance(adapter, MockLLMAdapter):
-            adapter, provider = d._failover_adapter("mock")
+            adapter, provider = await asyncio.to_thread(d._failover_adapter, "mock")
             if adapter is None:
                 raise HTTPException(
                     status_code=400,

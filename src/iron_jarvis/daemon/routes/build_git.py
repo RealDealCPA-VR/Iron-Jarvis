@@ -247,8 +247,13 @@ def register(app: FastAPI, d: Any) -> None:
         A folder Iron Jarvis may not read answers "not in a repository"."""
         from ...core.fs_policy import fs_read_ok
 
-        folder = S.resolved_folder(path) if path.strip() else ""
+        raw = str(path or "").strip()
+        if raw and B._is_network_folder(raw):
+            return {**B.inspect_folder(""), "git": bool(B.git_path()), "note": B.NETWORK_FOLDER}
+        folder = S.resolved_folder(raw) if raw else ""
         if folder:
+            if B._is_network_folder(folder):
+                return {**B.inspect_folder(""), "git": bool(B.git_path()), "note": B.NETWORK_FOLDER}
             ok, _why = fs_read_ok(folder)
             if not ok:
                 return {**B.inspect_folder(""), "git": bool(B.git_path())}

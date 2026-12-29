@@ -2027,7 +2027,7 @@ class AgentThreads:
         else:
             base_prompt = self._builtin_prompt(p["name"])
         provider, model = self._provider_model_for(p, d, row=dyn_row)
-        adapter = d.platform.providers.get(provider, model)
+        adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
         from ..providers.adapters.base import LLMMessage
 
         # USER PROFILE (v1.144.0), "how" ONLY. A panel is worth reading because

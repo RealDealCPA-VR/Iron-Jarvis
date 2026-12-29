@@ -233,6 +233,7 @@ class PageScreenshotTool(Tool):
     )
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    returns_untrusted_content = True
     input_schema = {
         "type": "object",
         "properties": {
@@ -259,10 +260,12 @@ class PageScreenshotTool(Tool):
         (``preview.own_program_page``) and needs no card."""
         if _session_page(args, ctx):
             return SpendCheck(ask=False)
-        url = local_address(str((args or {}).get("url") or "").strip())
+        from . import page_browser as PB
+
+        raw = str((args or {}).get("url") or "").strip()
+        url = local_address(PB.normalize(raw)) if raw else ""
         if not url:
             return SpendCheck(ask=False)
-        from . import page_browser as PB
 
         if is_preview_page(url) or PB.BROWSERS.allowed(PB.browser_key(ctx), url):
             return SpendCheck(ask=False)
@@ -288,7 +291,9 @@ class PageScreenshotTool(Tool):
                 ok=False,
                 error="Give the page's address (url), or open it with page_open first.",
             )
-        url = local_address(raw)
+        from . import page_browser as PB
+
+        url = local_address(PB.normalize(raw))
         if not url:
             return ToolResult(ok=False, error=NOT_LOCAL)
         width = _clamp(args.get("width"), MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH)
@@ -297,7 +302,6 @@ class PageScreenshotTool(Tool):
         binary = await asyncio.to_thread(browser_executable)
         if not binary:
             return ToolResult(ok=False, error=NO_BROWSER)
-        from . import page_browser as PB
         from .preview import current_preview
 
         # Second review S1: through the agent browser's backend, for this

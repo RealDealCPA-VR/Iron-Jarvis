@@ -38,6 +38,30 @@ if TYPE_CHECKING:  # avoid importing the heavy SQLAlchemy symbol at runtime
 
 #: Maximum command runtime regardless of the record's request (a guardrail).
 MAX_TIMEOUT_SECONDS = 600
+#: Maximum output size returned by a custom CommandTool (matches kits/script_tools.py).
+MAX_OUTPUT_BYTES = 64 * 1024
+
+
+def _truncate_utf8(text: str, limit_bytes: int = MAX_OUTPUT_BYTES) -> str:
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= limit_bytes:
+        return text
+    marker = "\n... [output truncated at 64 KB]"
+    keep = max(0, limit_bytes - len(marker.encode("utf-8")))
+    clipped = encoded[:keep].decode("utf-8", errors="ignore")
+    return clipped + marker
+
+
+def _decode_and_sanitize_output(raw_stdout: Any, raw_stderr: Any) -> str:
+    """Decode, redact secrets, and bound CommandTool output off the event loop (C19-A11)."""
+    from ..detections.redact import mask as redact_mask
+
+    stdout = _as_text(raw_stdout)
+    stderr = _as_text(raw_stderr)
+    combined = stdout + (("\n[stderr]\n" + stderr) if stderr else "")
+    # Mask BEFORE truncating so a secret straddling 64 KB cannot leak a prefix.
+    masked = redact_mask(combined.strip())
+    return _truncate_utf8(masked, MAX_OUTPUT_BYTES)
 
 #: How long a CommandTool trusts its last argv[0] health probe (v1.205.0).
 #: ``specs()`` asks on every model-facing catalog build, so an uncached probe
@@ -232,7 +256,7 @@ class CommandTool(Tool):
         # DEAD PROGRAM FIRST (v1.205.0): a tool that can NEVER run must say so
         # before quibbling about arguments — "missing required: path" on a tool
         # whose program does not exist sends the caller fixing the wrong thing.
-        dead = self.missing_program()
+        dead = await asyncio.to_thread(self.missing_program)
         if dead:
             return ToolResult(ok=False, error=f"{dead}. Note: {_DEAD_TOOL_POINTER}.")
         missing = [
@@ -274,11 +298,10 @@ class CommandTool(Tool):
                     keep_windows=True,
                 )
             res.check_timeout()
-            # Decoded in a worker thread: scoring a large non-UTF-8 output is
-            # not work for the event loop.
-            returncode, stdout, stderr = await asyncio.to_thread(
-                lambda: (res.returncode, _as_text(res.stdout), _as_text(res.stderr))
-            )
+            # Decoded, secret-masked, and bounded in a worker thread (C19-A11):
+            # scoring/redacting large output is not work for the event loop.
+            returncode = res.returncode
+            out = await asyncio.to_thread(_decode_and_sanitize_output, res.stdout, res.stderr)
         except subprocess.TimeoutExpired:
             return ToolResult(ok=False, error="command timed out")
         except FileNotFoundError:
@@ -292,10 +315,9 @@ class CommandTool(Tool):
             )
         except OSError as exc:
             return ToolResult(ok=False, error=f"could not run command: {exc}")
-        out = stdout + (("\n[stderr]\n" + stderr) if stderr else "")
         return ToolResult(
             ok=returncode == 0,
-            output=out.strip(),
+            output=out,
             data={"returncode": returncode},
             error=None if returncode == 0 else f"exit {returncode}",
         )
