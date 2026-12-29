@@ -194,6 +194,8 @@ class FakeIronProxyError extends Error {
 test("C21-C1: iron-proxy.mjs stays pure LF with matching SOURCE.txt, rejects CR/LF/NUL in cmd.exe launches, and resolves safe npm .cmd shims directly", () => {
   const rawBytes = fs.readFileSync(PROXY_MJS);
   assert.equal(rawBytes.includes(0x0d), false, "iron-proxy.mjs must remain pure LF (0 CR bytes)");
+  const rawSourceBytes = fs.readFileSync(PROXY_SOURCE);
+  assert.equal(rawSourceBytes.includes(0x0d), false, "SOURCE.txt must remain pure LF (0 CR bytes)");
   const digest = crypto.createHash("sha256").update(rawBytes).digest("hex");
   const sourceTxt = fs.readFileSync(PROXY_SOURCE, "utf8").replace(/\r\n/g, "\n");
   const shaMatch = /^sha256:\s*([0-9a-f]{64})$/m.exec(sourceTxt);
@@ -313,6 +315,37 @@ test("C21-C1: iron-proxy.mjs stays pure LF with matching SOURCE.txt, rejects CR/
     assert.equal(execRes.status, 0, execRes.stderr);
     assert.deepEqual(JSON.parse(execRes.stdout.trim()), ["-p", "line1\nline2\r\n%USERNAME%"]);
 
+    // POSIX path-separator parity (Linux/macOS CI): buildLaunch with path.posix helpers
+    // MUST resolve Windows-style `%dp0%\node_modules\...\cli.js` without literal backslashes!
+    const posixFiles = new Map([
+      ["/tmp/ij/npm/gemini.cmd", { isFile: true, isDir: false, size: 128, text: '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@demo\\cli\\cli.js" %*\r\n' }],
+      ["/tmp/ij/npm", { isFile: false, isDir: true, size: 0 }],
+      ["/tmp/ij/npm/node_modules", { isFile: false, isDir: true, size: 0 }],
+      ["/tmp/ij/npm/node_modules/@demo", { isFile: false, isDir: true, size: 0 }],
+      ["/tmp/ij/npm/node_modules/@demo/cli", { isFile: false, isDir: true, size: 0 }],
+      ["/tmp/ij/npm/node_modules/@demo/cli/cli.js", { isFile: true, isDir: false, size: 32 }],
+    ]);
+    const posixCtx = evalInContext(launchCode, {
+      IronProxyError: FakeIronProxyError,
+      process: { ...process, execPath: "/usr/bin/node" },
+      lstatSyncC21: (p) => {
+        const entry = posixFiles.get(p);
+        if (!entry) {
+          const e = new Error(`ENOENT: ${p}`);
+          e.code = "ENOENT";
+          throw e;
+        }
+        return { isSymbolicLink: () => false, isFile: () => entry.isFile, isDirectory: () => entry.isDir, size: entry.size };
+      },
+      readFileSyncC21: (p) => posixFiles.get(p).text,
+      realpathSyncC21: (p) => p,
+      dirnameC21: path.posix.dirname,
+      resolveC21: path.posix.resolve,
+    });
+    const posixLaunch = posixCtx.buildLaunch("/tmp/ij/npm/gemini.cmd", ["-p", "line1\nline2"], "win32", "cmd.exe");
+    assert.equal(posixLaunch.command, "/usr/bin/node");
+    assert.deepEqual([...posixLaunch.args], ["/tmp/ij/npm/node_modules/@demo/cli/cli.js", "-p", "line1\nline2"]);
+
     // Traversal shim (`..\outside\evil.js`) must NOT resolve directly; newline arg then fails closed!
     fs.writeFileSync(path.join(outsideDir, "evil.js"), "console.log('outside');\n", "utf8");
     const travCmd = path.join(npmDir, "trav.cmd");
@@ -361,17 +394,29 @@ test("C21-C2: printTerminalLogin and quote use single-quoted shell escaping and 
     process: { ...process, platform: "linux" },
   });
 
-  // quote() single-quotes metacharacters instead of leaving them unquoted or double-quoted.
+  // quote() single-quotes metacharacters instead of leaving them unquoted or double-quoted
+  // (including PowerShell-active tokens --%, @foo, a,b, %, and POSIX env-prefix FOO=bar).
   assert.equal(winCtx.quote("claude;echo_injected"), "'claude;echo_injected'");
   assert.equal(winCtx.quote("$(id)"), "'$(id)'");
   assert.equal(winCtx.quote("a $(id)"), "'a $(id)'");
   assert.equal(winCtx.quote("a`b"), "'a`b'");
   assert.equal(winCtx.quote("a'b\u2019c"), "'a''b\u2019\u2019c'");
+  assert.equal(winCtx.quote("--%"), "'--%'");
+  assert.equal(winCtx.quote("@foo"), "'@foo'");
+  assert.equal(winCtx.quote("a,b"), "'a,b'");
+  assert.equal(winCtx.quote("%"), "'%'");
+  assert.equal(winCtx.quote("FOO=bar"), "'FOO=bar'");
   assert.equal(posixCtx.quote("claude;echo_injected"), "'claude;echo_injected'");
   assert.equal(posixCtx.quote("$(id)"), "'$(id)'");
   assert.equal(posixCtx.quote("a $(id)"), "'a $(id)'");
   assert.equal(posixCtx.quote("a'b"), "'a'\\''b'");
+  assert.equal(posixCtx.quote("--%"), "'--%'");
+  assert.equal(posixCtx.quote("@foo"), "'@foo'");
+  assert.equal(posixCtx.quote("a,b"), "'a,b'");
+  assert.equal(posixCtx.quote("%"), "'%'");
+  assert.equal(posixCtx.quote("FOO=bar"), "'FOO=bar'");
   assert.equal(posixCtx.quote("auth"), "auth");
+  assert.equal(posixCtx.quote("--device-auth"), "--device-auth");
 
   for (const bad of ["ok\necho PWN", "ok\recho PWN", "ok\0nul", "ok\x1besc", "ok\x7fdel"]) {
     assert.throws(
@@ -403,11 +448,20 @@ test("C21-C2: printTerminalLogin and quote use single-quoted shell escaping and 
   assert.ok(winOut.includes("& 'claude;echo_injected' auth '$(id)' 'a`b'"), winOut);
   assert.equal(winOut.includes('$env:CLAUDE_CONFIG_DIR="'), false, "must never emit double-quoted PS env");
 
-  // Live PowerShell verification on Windows: single-quoted env assignment never expands $(...) or backticks.
+  // Live PowerShell verification on Windows: single-quoted env assignment never expands $(...) or backticks,
+  // and quoted --%, @foo, a,b remain literal single arguments without stop-parsing/splatting/splitting.
   if (process.platform === "win32") {
     const mEnv = /(\$env:CLAUDE_CONFIG_DIR='[^']*';)/.exec(winOut);
     assert.ok(mEnv, `Expected PS env assignment in: ${winOut}`);
-    const psScript = `${mEnv[1]}\nWrite-Output ("VAL=" + $env:CLAUDE_CONFIG_DIR)\n`;
+    const quotedArgs = [winCtx.quote("--%"), winCtx.quote("@foo"), winCtx.quote("a,b"), winCtx.quote("%USERNAME%")].join(" ");
+    const psScript = [
+      mEnv[1],
+      'Write-Output ("VAL=" + $env:CLAUDE_CONFIG_DIR)',
+      '$foo = @("injected1", "injected2")',
+      'function show-args { foreach ($a in $args) { Write-Output ("ARG:" + $a) } }',
+      `show-args ${quotedArgs}`,
+      "",
+    ].join("\n");
     const enc = Buffer.from(psScript, "utf16le").toString("base64");
     const psRes = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", enc], {
       encoding: "utf8",
@@ -418,6 +472,11 @@ test("C21-C2: printTerminalLogin and quote use single-quoted shell escaping and 
       psRes.stdout.includes('VAL=C:\\tmp\\$(id)`id`";echo_injected\u2019'),
       `Unexpected PowerShell env expansion: ${psRes.stdout}`
     );
+    assert.ok(psRes.stdout.includes("ARG:--%"), psRes.stdout);
+    assert.ok(psRes.stdout.includes("ARG:@foo"), psRes.stdout);
+    assert.ok(psRes.stdout.includes("ARG:a,b"), psRes.stdout);
+    assert.ok(psRes.stdout.includes("ARG:%USERNAME%"), psRes.stdout);
+    assert.equal(psRes.stdout.includes("injected1"), false, `Splatting leaked: ${psRes.stdout}`);
   }
 
   // printTerminalLogin on POSIX uses single-quoted env + binary + args and rejects newlines.

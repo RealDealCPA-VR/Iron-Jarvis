@@ -6888,16 +6888,17 @@ function buildLaunch(resolved, args, platform = process.platform, comspec = proc
           const text = _readFile(resolved, "utf8");
           const m = /(?:"%_prog%"|"%(?:~)?dp0%\\?node(?:\.exe)?"|\bnode(?:\.exe)?)\s+"%(?:~)?dp0%\\?([^"\r\n]+\.(?:[cm]?js))"\s+%\*/i.exec(text);
           if (m && m[1]) {
-            const relScript = m[1].replace(/\//g, "\\");
-            const safeRel = !relScript.startsWith("\\") && !relScript.includes(":") && !relScript.includes("\0") && !relScript.includes("%") && !relScript.split("\\").includes("..");
+            const rawRel = m[1];
+            const parts = rawRel.split(/[\\/]+/).filter(Boolean);
+            const safeRel = !rawRel.startsWith("\\") && !rawRel.startsWith("/") && !rawRel.includes(":") && !rawRel.includes("\0") && !rawRel.includes("%") && parts.length > 0 && !parts.includes("..") && !parts.includes(".");
             if (safeRel) {
               const shimDir = _dirname(resolved);
               const shimDirStat = _lstat(shimDir);
               if (!shimDirStat.isSymbolicLink() && shimDirStat.isDirectory()) {
-                const scriptPath = _resolve(shimDir, relScript);
+                const scriptPath = _resolve(shimDir, ...parts);
                 let linksOk = true;
                 let cur = scriptPath;
-                const cmp = (p) => p.toLowerCase();
+                const cmp = (p) => p.includes("\\") ? p.toLowerCase() : p;
                 for (let depth = 0; depth < 32; depth++) {
                   const st = _lstat(cur);
                   if (st.isSymbolicLink()) {
@@ -6923,7 +6924,8 @@ function buildLaunch(resolved, args, platform = process.platform, comspec = proc
                 if (linksOk) {
                   const realShimDir = _realpath(shimDir);
                   const realScript = _realpath(scriptPath);
-                  const prefix = cmp(realShimDir).endsWith("\\") ? cmp(realShimDir) : `${cmp(realShimDir)}\\`;
+                  const sep = realShimDir.includes("\\") ? "\\" : "/";
+                  const prefix = cmp(realShimDir).endsWith(sep) ? cmp(realShimDir) : `${cmp(realShimDir)}${sep}`;
                   if (cmp(realScript).startsWith(prefix)) {
                     let nodeExe = "";
                     const localNode = _resolve(shimDir, "node.exe");
@@ -7229,7 +7231,7 @@ function quote(s, platform = process.platform) {
     if (typeof IronProxyError === "function") throw new IronProxyError("INVALID_REQUEST", msg);
     throw new Error(msg);
   }
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
+  if (/^[A-Za-z0-9_./:+-]+$/.test(s)) return s;
   if (platform === "win32") {
     return typeof psQuote === "function" ? psQuote(s) : `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`;
   }

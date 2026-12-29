@@ -509,8 +509,17 @@ class WebActionTool(_GatedTool):
                     ),
                     data={"injection": inj},
                 )
-            if pre_field is not None:
-                live_field = field_for(action, live_page)
+            live_field = field_for(action, live_page)
+            if pre_field is None:
+                if live_field is not None:
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            "The target element appeared or changed while waiting for approval, "
+                            "so nothing was done. Read the current page and try again."
+                        ),
+                    )
+            else:
                 if live_field is None:
                     return ToolResult(
                         ok=False,

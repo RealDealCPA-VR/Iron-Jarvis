@@ -341,7 +341,8 @@ def _secret_args(args: dict[str, Any], declared: frozenset[str]) -> list[str]:
 def _network_spelling(text: Any) -> bool:
     """A UNC share, mixed-slash UNC, a ``//host`` spelling without a scheme, a
     device/NT namespace path (``\\\\?\\``, ``\\\\.\\``, ``\\??\\``), or a NUL
-    byte — refused by its TEXT, never looked at (v1.379.0 + C21-C12)."""
+    byte (including flag-value suffixes after ``=``) - refused by its TEXT,
+    never looked at (v1.379.0 + C21-C12)."""
     raw = str(text or "")
     if "\x00" in raw:
         return True
@@ -356,7 +357,14 @@ def _network_spelling(text: Any) -> bool:
         return True
     if norm.startswith("\\??\\"):
         return True
-    return "\\\\?\\" in norm or "\\\\.\\" in norm or "\\??\\" in norm
+    if "\\\\?\\" in norm or "\\\\.\\" in norm or "\\??\\" in norm:
+        return True
+    if "=" in t and not low.startswith(("http://", "https://")):
+        _, rhs = t.split("=", 1)
+        rhs_clean = rhs.strip().strip("\"'")
+        if rhs_clean and _network_spelling(rhs_clean):
+            return True
+    return False
 
 
 # =========================================================================== #
@@ -573,7 +581,12 @@ class Plan:
         cwd = str((args or {}).get("cwd") or "").strip()
         if cwd:
             spec.cwd = cwd
-        if _network_spelling(spec.cwd) or any(_network_spelling(a) for a in spec.args):
+        if (
+            _network_spelling(spec.command)
+            or _network_spelling(spec.cwd)
+            or any(_network_spelling(a) for a in spec.args)
+            or any(_network_spelling(v) for v in spec.env.values())
+        ):
             self.problem = NETWORK_FOLDER
             return
         values = {str(k): str(v) for k, v in dict((args or {}).get("values") or {}).items() if v is not None}
@@ -669,8 +682,10 @@ class Plan:
         # C21-C12: re-check network/device/NUL spellings AFTER placeholder
         # substitution so values={folder: r"\\host\share"} cannot bypass NETWORK_FOLDER.
         if (
-            _network_spelling(filled.cwd)
+            _network_spelling(filled.command)
+            or _network_spelling(filled.cwd)
             or any(_network_spelling(a) for a in filled.args)
+            or any(_network_spelling(v) for v in filled.env.values())
             or any(_network_spelling(v) for v in self.values.values())
         ):
             self.problem = NETWORK_FOLDER
