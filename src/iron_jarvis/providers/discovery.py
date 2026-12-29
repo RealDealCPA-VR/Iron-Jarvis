@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -33,7 +34,14 @@ _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 #: ``(normalized_root, model_id) -> positive_window_tokens``. Bounded and
 #: cleared alongside ``_cache``.
 _window_hints: dict[tuple[str, str], int] = {}
+#: Provider-to-root ownership map so per-provider ``clear(provider)`` evicts
+#: stale ``_window_hints`` without clobbering unrelated providers (C16-B15).
+_window_hint_owners: dict[str, set[str]] = {}
 _WINDOW_HINTS_MAX = 512
+#: Sane bounds for server-reported context windows (C16-B15): prevents
+#: malformed metadata (e.g. ``max_model_len: 1``) from collapsing budgeting.
+_MIN_WINDOW_TOKENS = 512
+_MAX_WINDOW_TOKENS = 16_000_000
 _lock = threading.Lock()
 #: Keys with a background refresh in flight (one refresh per key at a time).
 _refreshing: set[str] = set()
@@ -208,7 +216,7 @@ def _openrouter_models(key: str) -> list[str]:
         "https://openrouter.ai/api/v1/models", {"Authorization": f"Bearer {key}"}
     )
     rows = data.get("data", []) if isinstance(data, dict) else []
-    _record_window_hints("https://openrouter.ai/api/v1", rows)
+    _record_window_hints("https://openrouter.ai/api/v1", rows, provider="openrouter")
     ids = [str(m.get("id")) for m in rows if isinstance(m, dict) and m.get("id")]
     unfiltered_set = set(ids)
 
@@ -311,11 +319,16 @@ def _google_models(key: str) -> list[str]:
 def _xai_models(key: str) -> list[str]:
     """Live xAI (Grok) model discovery via OpenAI-compatible ``/v1/models``,
     excluding non-chat image/video/audio/embedding endpoints."""
-    return [
+    ids = [
         mid
         for mid in _openai_compatible_models("https://api.x.ai/v1", key)
         if not _is_non_chat_model(mid)
     ]
+    root = _ollama_host("https://api.x.ai/v1").lower()
+    if root:
+        with _lock:
+            _window_hint_owners.setdefault("xai", set()).add(root)
+    return ids
 
 
 def _ollama_models(base_url: str) -> list[str]:
@@ -327,14 +340,16 @@ def _ollama_models(base_url: str) -> list[str]:
 def _positive_window(val: Any) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
     try:
         n = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return n if n > 0 else None
+    return n if _MIN_WINDOW_TOKENS <= n <= _MAX_WINDOW_TOKENS else None
 
 
-def _record_window_hints(base_url: str, rows: Any) -> None:
+def _record_window_hints(base_url: str, rows: Any, *, provider: str = "") -> None:
     """Harvest optional ``max_model_len`` / ``context_length`` /
     ``max_context_length`` / ``loaded_context_length`` from ``/v1/models``
     rows into :data:`_window_hints`. Never raises."""
@@ -369,8 +384,11 @@ def _record_window_hints(base_url: str, rows: Any) -> None:
     with _lock:
         if len(_window_hints) + len(parsed) > _WINDOW_HINTS_MAX:
             _window_hints.clear()
+            _window_hint_owners.clear()
         for mid, win in parsed:
             _window_hints[(root, mid)] = win
+        if provider:
+            _window_hint_owners.setdefault(provider, set()).add(root)
 
 
 def has_window_hints() -> bool:
@@ -540,11 +558,19 @@ def _fetch(
             ids = _ollama_models(base_url)
         elif provider == "custom" and base_url:
             ids = _openai_compatible_models(base_url, credential() or "")
+            root = _ollama_host(base_url).lower()
+            if root:
+                with _lock:
+                    _window_hint_owners.setdefault("custom", set()).add(root)
         elif provider.startswith("fleet-") and base_url:
             # v1.332.0: a fleet endpoint ("fleet-<id>") is asked for its real
             # list. Before this every one fell through to the key branch below,
             # matched no provider, and listed only its default model.
             ids = _fleet_endpoint_models(base_url, credential() or "", protocol, ollama_ok)
+            root = _ollama_host(base_url).lower()
+            if root:
+                with _lock:
+                    _window_hint_owners.setdefault(provider, set()).add(root)
         else:
             key = credential() or ""
             if not key:
@@ -658,21 +684,53 @@ def discover_models(
     return ids
 
 
-def clear(provider: str = "") -> None:
+def clear(provider: str = "", *, base_url: str = "") -> None:
     """Forget cached lists, so the next picker load asks again (Re-detect, a
     connection or an endpoint changed): every list, or only ``provider``'s
-    (any URL). The catalog sees the generation move."""
+    (any URL). Also clears matching ``_window_hints`` entries so re-pointed or
+    reloaded endpoints never keep stale context windows (C16-B15). The catalog
+    sees the generation move."""
     global _generation
     with _lock:
         if provider:
+            roots_to_clear: set[str] = set(_window_hint_owners.pop(provider, set()))
+            if base_url:
+                r = _ollama_host(base_url).lower()
+                if r:
+                    roots_to_clear.add(r)
             for key in [k for k in _cache if k.split("|", 1)[0] == provider]:
+                parts = key.split("|")
+                if len(parts) >= 2 and parts[1]:
+                    r = _ollama_host(parts[1]).lower()
+                    if r:
+                        roots_to_clear.add(r)
                 del _cache[key]
             for key in [k for k in _refreshing if k.split("|", 1)[0] == provider]:
                 _refreshing.discard(key)
+            if provider == "openrouter":
+                roots_to_clear.add(_ollama_host("https://openrouter.ai/api/v1").lower())
+            # For local/fleet/custom/ollama providers, also evict unowned
+            # window hints (not owned by another provider) so direct/re-pointed
+            # endpoints cannot leave stale hints behind.
+            owned_by_others: set[str] = set()
+            for owner, roots in _window_hint_owners.items():
+                if owner != provider:
+                    owned_by_others.update(roots)
+            evict_unowned = (
+                provider in ("custom", "ollama") or provider.startswith("fleet-")
+            )
+            for hk in [
+                hk
+                for hk in _window_hints
+                if hk[0] in roots_to_clear
+                or (evict_unowned and hk[0] not in owned_by_others)
+            ]:
+                del _window_hints[hk]
         else:
             _cache.clear()
             _refreshing.clear()
             _window_hints.clear()
+            _window_hint_owners.clear()
         _generation += 1
 
 

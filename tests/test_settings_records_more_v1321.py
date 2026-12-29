@@ -74,7 +74,7 @@ async def test_webhook_update_outbound_asks_applies_and_undo_restores_every_fiel
         [("webhook_update", {"slug": "deploys", "target_url": OTHER, "event_types": ["workflow.completed"], "enabled": False})],
     )
     p = app.state.platform
-    p.outbound_webhooks.register("deploys", PUBLIC, ["session.completed"], secret_name="hook_key")
+    p.outbound_webhooks.register("deploys", PUBLIC, ["session.completed"], secret_name="webhook_hook_key")
     before = _wh_row(p, "deploys")
     seen: list[str] = []
     frames = await _drive_stream(app, _body("send the deploys webhook somewhere else"), await _approve_all(app, seen))

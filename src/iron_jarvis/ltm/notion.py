@@ -83,10 +83,12 @@ class NotionConnector(LTMConnector):
 
     @staticmethod
     def _check_local_only() -> None:
-        """C12-A9 (P1): Refuse outbound Notion cloud requests under Local only."""
+        """C12-A9 / C16-B11 (P1): Refuse outbound Notion cloud requests under
+        Local only (including fail-closed ``unread=True``)."""
         from ..providers import egress as _egress
 
-        if _egress.current_scope().on:
+        sc = _egress.current_scope()
+        if sc.on or sc.unread:
             raise RuntimeError(
                 "This session is Local only, so Notion cannot be accessed."
             )

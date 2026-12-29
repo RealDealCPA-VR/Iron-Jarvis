@@ -57,12 +57,24 @@ _DAEMON_PORTS: frozenset[int] = frozenset({8787, 8788})
 _METADATA_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
     "metadata.goog",
+    "metadata.azure.internal",
     "metadata",
     "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
 })
-#: Special IPv4 ranges always/conditionally gated.
+#: Special IPv4/IPv6 ranges and cloud IMDS endpoints always/conditionally gated (C16-B5).
 _THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
 _CGNAT_NET_V4 = ipaddress.ip_network("100.64.0.0/10")
+_AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
+_ECS_IMDS_V4 = ipaddress.IPv4Address("169.254.170.2")
+_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
 #: Auth-bearing header names checked in extra_headers and resolved request headers.
 _AUTH_HEADER_NAMES: frozenset[str] = frozenset({
     "authorization",
@@ -119,8 +131,22 @@ def _check_rag_ip(
 ) -> str | None:
     """Return a refusal reason if *ip* is disallowed for HTTP RAG, else None."""
     if isinstance(ip, ipaddress.IPv6Address):
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
+        if ip == _AWS_IPV6_IMDS:
+            return "cloud metadata address is blocked"
+        embedded: list[ipaddress.IPv4Address] = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        for inner in embedded:
             why = _check_rag_ip(
                 inner,
                 port=port,
@@ -130,7 +156,7 @@ def _check_rag_ip(
             )
             if why:
                 return f"{why} (via {ip})"
-    if ip.is_link_local:
+    if ip == _ECS_IMDS_V4 or ip.is_link_local:
         return "link-local/cloud metadata address is blocked"
     if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
         return "unspecified/this-network address is blocked"
@@ -208,7 +234,18 @@ def validate_rag_url(
         raise ValueError(f"HTTP RAG URL has invalid port: {exc}") from exc
     eff_port = port if port is not None else (443 if scheme == "https" else 80)
 
-    if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+    if (
+        host in _METADATA_HOSTS
+        or host == "ipv6-literal.net"
+        or host.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
         raise ValueError(f"HTTP RAG URL host {host!r} is a blocked metadata host")
     if _is_noncanonical_ipv4_host(host):
         raise ValueError(f"HTTP RAG URL uses non-canonical IPv4 host {host!r}")

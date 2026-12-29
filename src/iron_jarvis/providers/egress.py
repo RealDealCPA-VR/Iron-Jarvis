@@ -178,21 +178,84 @@ _FRIENDLY: dict[str, str] = {
 }
 
 
+#: C16-B4 (P0): Cloud instance metadata hostnames and IPs that are NEVER part
+#: of the user's own network (even though link-local / ULA / ``.internal`` /
+#: single-label LAN names otherwise are).
+_IMDS_HOSTS: frozenset[str] = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "fd00:ec2::254",
+})
+_IMDS_SUFFIXES: tuple[str, ...] = (
+    ".metadata.google.internal",
+    ".metadata.goog",
+    ".metadata.azure.internal",
+    ".ipv6-literal.net",
+)
+_IMDS_IPS: frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address] = frozenset({
+    ipaddress.IPv4Address("169.254.169.254"),
+    ipaddress.IPv4Address("169.254.170.2"),
+    ipaddress.IPv4Address("169.254.169.253"),
+    ipaddress.IPv6Address("fd00:ec2::254"),
+})
+_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _is_imds_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True if *ip* (or any IPv6-transition embedded IPv4 inside it) is a cloud
+    metadata endpoint."""
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return any(cand in _IMDS_IPS for cand in candidates)
+
+
 # --------------------------------------------------------------------------- #
 # Where does this model run?
 # --------------------------------------------------------------------------- #
 def private_host(url: str) -> bool:
     """True when *url*'s host is on the user's own network (see the module
-    docstring for the list). A bare ``host:port`` is read as ``http://``.
-    Never raises; anything unreadable is False."""
+    docstring for the list). Cloud metadata hosts/IPs (``169.254.169.254``,
+    ``169.254.170.2``, ``fd00:ec2::254``, ``metadata.google.internal``,
+    ``instance-data``, ``*.ipv6-literal.net``, and transition/numeric encodings
+    of them) always return False (C16-B4). A bare ``host:port`` is read as
+    ``http://``. Never raises; anything unreadable is False."""
     try:
         raw = str(url or "").strip()
-        if not raw:
+        if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
             return False
         if "://" not in raw:
             raw = "http://" + raw
         host = (urlsplit(raw).hostname or "").strip().lower().rstrip(".")
         if not host:
+            return False
+        if (
+            host in _IMDS_HOSTS
+            or host == "ipv6-literal.net"
+            or host.endswith(_IMDS_SUFFIXES)
+        ):
             return False
         if ":" in host:
             # An IPv6 zone id (fe80::1%eth0). ONLY there: in a NAME a "%" is
@@ -206,6 +269,8 @@ def private_host(url: str) -> bool:
         except ValueError:
             ip = None
         if ip is not None:
+            if _is_imds_ip(ip):
+                return False
             mapped = getattr(ip, "ipv4_mapped", None)
             if mapped is not None:
                 ip = mapped
@@ -226,6 +291,8 @@ def private_host(url: str) -> bool:
                     )
                     v4 = ipaddress.IPv4Address(num)
                 except (ValueError, ipaddress.AddressValueError):
+                    return False
+                if _is_imds_ip(v4):
                     return False
                 return any(v4 in net for net in _PRIVATE_NETS if net.version == 4)
             return True  # a single-label name (``spark1``) lives on the LAN
@@ -731,12 +798,13 @@ def current_scope() -> LocalOnlyScope:
 
 def local_only_now() -> bool:
     """Is the work in flight in THIS context Local only (a Local only chat's
-    turn, a Local only run's tool call)? A turn sent with the one-message OK
-    still is: the OK covers that message's model call, never a record the
-    turn leaves behind. H-1: every door that makes a record which later runs
-    a model by itself reads this, and stamps the record Local only. Never
-    raises."""
-    return bool(current_scope().on)
+    turn, a Local only run's tool call, or a fail-closed ``unread`` scope)? A
+    turn sent with the one-message OK still is: the OK covers that message's
+    model call, never a record the turn leaves behind. H-1 / C16-B11: every
+    door that makes a record which later runs a model by itself reads this,
+    and stamps the record Local only. Never raises."""
+    sc = current_scope()
+    return bool(sc.on or sc.unread)
 
 
 async def scoped_frames(frames: AsyncIterator[Any], scope: LocalOnlyScope) -> AsyncIterator[Any]:
@@ -750,7 +818,7 @@ async def scoped_frames(frames: AsyncIterator[Any], scope: LocalOnlyScope) -> As
     Closing this generator closes *frames* (in both cases): a dropped
     connection must still reach the turn's own ``finally`` blocks at once,
     never at garbage collection."""
-    token = LOCAL_ONLY.set(scope) if scope.on else None
+    token = LOCAL_ONLY.set(scope) if (scope.on or scope.unread) else None
     try:
         async for frame in frames:
             yield frame

@@ -205,6 +205,33 @@ class WebhookAddTool(Tool):
         direction = args.get("direction", "inbound")
 
         secret_name = args.get("secret_name")
+        if secret_name:
+            from .validate import (
+                WEBHOOK_SECRET_NAME_REFUSED,
+                is_allowed_webhook_secret_name,
+            )
+
+            existing_secret = ""
+            engine = getattr(self.platform, "engine", None)
+            if engine is not None:
+                try:
+                    from sqlmodel import select
+
+                    from ..core.db import session_scope
+                    from .models import WebhookRecord
+
+                    with session_scope(engine) as db:
+                        row = db.exec(
+                            select(WebhookRecord).where(WebhookRecord.slug == slug)
+                        ).first()
+                        if row is not None:
+                            existing_secret = str(row.secret_name or "").strip()
+                except Exception:  # noqa: BLE001 — fail closed on lookup error
+                    existing_secret = ""
+            if not is_allowed_webhook_secret_name(
+                secret_name, existing=existing_secret
+            ):
+                return ToolResult(ok=False, error=WEBHOOK_SECRET_NAME_REFUSED)
         secret = self.platform.secrets.get(secret_name) if secret_name else None
 
         if direction == "outbound":

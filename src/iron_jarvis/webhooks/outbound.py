@@ -455,6 +455,27 @@ class OutboundWebhooks:
             raise ValueError(unknown_event_types_sentence(bad, known))
         assert_safe_webhook_url(url, allow_internal=self.allow_internal)
 
+        # C16-B2 (P0): Belt-and-suspenders scoping of vault secret_name on
+        # outbound registration (preserves already-persisted secret_name on
+        # update of the same slug).
+        if secret_name:
+            from .validate import (
+                WEBHOOK_SECRET_NAME_REFUSED,
+                is_allowed_webhook_secret_name,
+            )
+
+            existing_secret = ""
+            with session_scope(self.engine) as db:
+                existing_row = db.exec(
+                    select(WebhookRecord).where(WebhookRecord.slug == slug)
+                ).first()
+                if existing_row is not None:
+                    existing_secret = str(existing_row.secret_name or "").strip()
+            if not is_allowed_webhook_secret_name(
+                secret_name, existing=existing_secret
+            ):
+                raise ValueError(WEBHOOK_SECRET_NAME_REFUSED)
+
         persisted_secret_name = secret_name or (slug if secret else "")
 
         types_json = json.dumps(list(event_types))

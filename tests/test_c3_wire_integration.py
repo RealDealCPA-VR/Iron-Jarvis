@@ -76,7 +76,7 @@ def test_c3_d1_wire_inbound_webhook_test_missing_vault_secret_matches_webhooks_p
     platform = app.state.platform
     client = TestClient(app)
 
-    secret_name = "hook_signing_c3_d1"
+    secret_name = "webhook_signing_c3_d1"
     secret_val = "unit-inbound-hmac-secret-c3"
     platform.secrets.set(secret_name, secret_val, kind="token")
 
@@ -447,7 +447,7 @@ def test_c3_a3_d2_wire_outbound_webhook_signs_canonical_bytes_matching_webhooks_
     platform = app.state.platform
     client = TestClient(app)
 
-    secret_name = "c3_outbound_hmac_key"
+    secret_name = "webhook_c3_outbound_hmac_key"
     secret_val = "unit-outbound-signing-key-c3"
     platform.secrets.set(secret_name, secret_val, kind="token")
 

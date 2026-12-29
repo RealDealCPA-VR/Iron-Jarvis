@@ -591,6 +591,8 @@ def detect_kind(
     root = normalize_root(base_url)
     if not root:
         return "unknown", "no base_url"
+    if _is_metadata_or_link_local_host(_url_host(root)):
+        return "unknown", "blocked metadata or link-local address"
     last = ""  # last real transport failure
     last_status = ""  # last "host answered, just not this API"
     refused = False  # a 401/403 — a keyed server: stop asking
@@ -870,11 +872,126 @@ def _is_private_host(host: str) -> bool:
     return addr.is_private or addr.is_loopback or addr.is_link_local
 
 
-def _child_on_this_network(url: str) -> bool:
-    """May a proxy-reported address be called from here (second review F11)?
-    Only when it is on this network, by the one test Local only uses
-    (``egress.private_host``). Never raises; anything unreadable is not."""
+#: C16-B4 (P0): Cloud metadata and link-local addresses/hostnames refused for
+#: fleet probing and LiteLLM proxy-reported child backends (mirrors
+#: ``daemon/routes/fleet.py:_is_metadata_or_link_local_host``).
+_PROBE_METADATA_HOSTS = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "fd00:ec2::254",
+})
+_PROBE_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_PROBE_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_PROBE_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_PROBE_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
+_PROBE_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_PROBE_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
+_PROBE_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+
+
+def _is_noncanonical_ipv4(host: str) -> bool:
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _is_metadata_or_link_local_host(host: str) -> bool:
+    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
+    ``fe80::/10``), ``fd00:ec2::254``, ``*.ipv6-literal.net``, unspecified /
+    multicast / ``0.0.0.0/8``, IPv6-transition encodings of them, or
+    non-canonical IPv4 literals (C16-B4)."""
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return True
+    if (
+        h in _PROBE_METADATA_HOSTS
+        or h == "ipv6-literal.net"
+        or h.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
+        return True
+    if _is_noncanonical_ipv4(h):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
     try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
+            or ip in _PROBE_SIIT_NET
+            or ip in _PROBE_NAT64_WK
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for cand in candidates:
+        if (
+            cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+            or cand == _PROBE_IMDS_V6
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in _PROBE_THIS_NET_V4)
+        ):
+            return True
+    return False
+
+
+def _url_host(url: str) -> str:
+    try:
+        raw = str(url or "").strip()
+        if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            return ""
+        if "://" not in raw:
+            raw = "http://" + raw
+        return (urlsplit(raw).hostname or "").strip().lower().rstrip(".")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _child_on_this_network(url: str) -> bool:
+    """May a proxy-reported address be called from here (second review F11 /
+    C16-B4)? Only when it is on this network, by the one test Local only uses
+    (``egress.private_host``), AND never a cloud metadata, link-local,
+    unspecified, multicast, or non-canonical host. Never raises; anything
+    unreadable is not."""
+    try:
+        host = _url_host(url)
+        if not host or _is_metadata_or_link_local_host(host):
+            return False
         from ..providers.egress import private_host
 
         return private_host(url)
@@ -2018,14 +2135,13 @@ def probe_node(
         post_fn = _keyed_post(_within_post(_post, deadline), headers)
     started = time.perf_counter()
     root = normalize_root(node.base_url)
-    if not root or (node.parent_id and not _child_on_this_network(root)):
-        # Second review F11: a topology child's address is one a PROXY wrote
-        # (its ``api_base``), so it is called only when it is on this
-        # network. Any other child is served at a remote provider through the
-        # proxy, exactly like a child with no address, and is never called.
-        # A topology child with no upstream URL (an alias the proxy serves from
-        # a remote provider). Not a failure: no error text, just the honest
-        # explanation in the hint.
+    blocked_target = bool(root) and _is_metadata_or_link_local_host(_url_host(root))
+    if not root or blocked_target or (node.parent_id and not _child_on_this_network(root)):
+        # Second review F11 / C16-B4: a topology child's address is one a PROXY
+        # wrote (its ``api_base``), so it is called only when it is on this
+        # network and never cloud metadata/link-local. Any other child is
+        # served at a remote provider through the proxy, exactly like a child
+        # with no address, and is never called.
         if node.parent_id:
             return (
                 NodeSnapshot(
@@ -2046,6 +2162,8 @@ def probe_node(
                 ),
                 [],
             )
+        if blocked_target:
+            return _unreadable(node, "blocked metadata or link-local address", started), []
         return _unreadable(node, "no base_url configured", started), []
 
     children: list[FleetNode] = []
@@ -2104,7 +2222,7 @@ def litellm_child_health(
     """
     get = _keyed(_within(get, time.monotonic() + PROBE_TOTAL_S), headers)
     root = normalize_root(node.base_url)
-    if not root:
+    if not root or _is_metadata_or_link_local_host(_url_host(root)):
         return {}
     try:
         info = _payload(_fetch(get, f"{root}/model/info"))

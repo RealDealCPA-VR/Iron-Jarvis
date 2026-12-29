@@ -202,7 +202,41 @@ def _is_deepseek_model(model: str) -> bool:
 
 
 def _rejects_reasoning_content(detail: str) -> bool:
-    return "reasoning_content" in (detail or "").lower()
+    """True only when a 400 body explicitly rejects ``reasoning_content`` as an
+    unknown/unsupported/extra field — NEVER when the server (e.g. DeepSeek)
+    reports ``reasoning_content`` as *missing* or *required* (C16-B6)."""
+    low = (detail or "").lower()
+    if "reasoning_content" not in low:
+        return False
+    if any(
+        w in low
+        for w in (
+            "missing",
+            "required",
+            "must provide",
+            "must include",
+            "must contain",
+        )
+    ):
+        return False
+    return any(
+        w in low
+        for w in (
+            "unknown",
+            "unexpected",
+            "extra",
+            "unrecognized",
+            "unsupported",
+            "not allowed",
+            "not permitted",
+            "forbidden",
+            "additional properties",
+            "invalid field",
+            "invalid parameter",
+            "does not support",
+            "disallowed",
+        )
+    )
 
 
 def _strip_message_reasoning_content(body: dict[str, Any]) -> dict[str, Any]:

@@ -126,7 +126,8 @@ def _check_embedder_egress(
     from ..fleet.library import is_cloud_name
     from ..providers import egress as _egress
 
-    if not _egress.current_scope().on:
+    sc = _egress.current_scope()
+    if not (sc.on or sc.unread):
         return
     if not _egress.private_host(base_url):
         raise EmbedderError(

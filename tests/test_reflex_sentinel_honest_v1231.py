@@ -239,8 +239,8 @@ async def test_comm_keyword_rule_whose_workflow_was_deleted_tells_the_sender(tmp
 def test_webhook_with_a_bad_signature_is_refused_with_a_401_and_an_event(tmp_path):
     client = TestClient(create_app(str(tmp_path)))
     platform = client.app.state.platform
-    platform.secrets.set("gh_secret", "s3cr3t")
-    assert client.post("/webhooks", json={"slug": "signed", "secret_name": "gh_secret"}).status_code == 200
+    platform.secrets.set("webhook_gh_secret", "s3cr3t")
+    assert client.post("/webhooks", json={"slug": "signed", "secret_name": "webhook_gh_secret"}).status_code == 200
     r = client.post(
         "/webhooks/signed", json={"text": "x"}, headers={"X-IronJarvis-Signature": "deadbeef"}
     )
@@ -266,8 +266,8 @@ def test_a_good_signature_still_answers_200(tmp_path):
 
     client = TestClient(create_app(str(tmp_path)))
     platform = client.app.state.platform
-    platform.secrets.set("gh_secret", "s3cr3t")
-    assert client.post("/webhooks", json={"slug": "signed", "secret_name": "gh_secret"}).status_code == 200
+    platform.secrets.set("webhook_gh_secret", "s3cr3t")
+    assert client.post("/webhooks", json={"slug": "signed", "secret_name": "webhook_gh_secret"}).status_code == 200
     raw = b'{"text": "x"}'  # the route verifies the RAW bytes it received
     r = client.post(
         "/webhooks/signed",

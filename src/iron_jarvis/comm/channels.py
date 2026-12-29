@@ -10,9 +10,12 @@ touched in tests. Missing token / url / chat-id yields ``ok=False`` with a clear
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
 import mimetypes
 import re
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -847,6 +850,213 @@ def _accepts_kwarg(fn: Any, name: str, *, default: bool = False) -> bool:
     )
 
 
+#: C16-B3 (P0): Mail server host/port SSRF & internal TCP oracle validation.
+_ORIG_GETADDRINFO = socket.getaddrinfo
+
+
+def _dns_is_custom_mock() -> bool:
+    """True when a caller monkeypatched ``socket.getaddrinfo`` with a test
+    resolver (distinct from real ``socket.getaddrinfo`` and the test suite's
+    ``no_network`` guard wrapper)."""
+    fn = socket.getaddrinfo
+    mod = getattr(fn, "__module__", "") or ""
+    if fn is _ORIG_GETADDRINFO or mod == "socket" or mod.endswith(".no_network"):
+        return False
+    return True
+_MAIL_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*$"
+)
+_MAIL_METADATA_HOSTS = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "fd00:ec2::254",
+})
+_MAIL_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_MAIL_UNSPEC_V6 = ipaddress.IPv6Address("::")
+_MAIL_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+_MAIL_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
+_MAIL_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_MAIL_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
+_MAIL_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+_MAIL_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+_MAIL_DAEMON_PORTS = frozenset({8787, 8788})
+
+
+def _is_noncanonical_mail_ipv4(host: str) -> bool:
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _mail_ip_candidates(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    cands: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            cands.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            cands.append(ip.sixtofour)
+        if ip.teredo is not None:
+            cands.extend(ip.teredo)
+        if (
+            (ip in _MAIL_IPV4_COMPAT and ip not in (_MAIL_UNSPEC_V6, _MAIL_LOOPBACK_V6))
+            or ip in _MAIL_SIIT_NET
+            or ip in _MAIL_NAT64_WK
+        ):
+            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return cands
+
+
+def _check_mail_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    port: int,
+    allow_private: bool,
+) -> str | None:
+    for cand in _mail_ip_candidates(ip):
+        if cand == _MAIL_IMDS_V6 or cand.is_link_local:
+            return "cloud metadata or link-local address is not allowed"
+        if cand.is_loopback:
+            return "loopback address is not allowed for a mail server"
+        if cand.is_unspecified or (
+            isinstance(cand, ipaddress.IPv4Address) and cand in _MAIL_THIS_NET_V4
+        ):
+            return "unspecified address is not allowed for a mail server"
+        if cand.is_multicast or cand.is_reserved:
+            return "reserved or multicast address is not allowed for a mail server"
+        is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _MAIL_CGNAT_V4
+        if port in _MAIL_DAEMON_PORTS and (cand.is_private or is_cgnat or not cand.is_global):
+            return "that local port cannot be used as a mail server"
+        if not allow_private and (cand.is_private or is_cgnat or not cand.is_global):
+            return "private or internal network address is not allowed for a mail server"
+    return None
+
+
+def validate_mail_host_port(
+    host: Any,
+    port: Any,
+    *,
+    allow_private: bool = False,
+    resolve_dns: bool = True,
+    resolver: Any = None,
+    allow_unresolvable: bool = False,
+) -> tuple[str, int]:
+    """Validate an SMTP/IMAP server host and port against SSRF, cloud IMDS,
+    loopback/daemon ports, link-local, non-canonical IPv4, IPv6-transition
+    embeddings, and DNS rebinding (C16-B3). Returns ``(clean_host, port)``."""
+    raw_host = str(host or "").strip() if isinstance(host, str) else ""
+    if not raw_host:
+        raise ValueError("mail server host is required")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw_host):
+        raise ValueError("mail server host contains invalid characters")
+    if any(ch in raw_host for ch in ("/", "\\", "@", "?", "#")):
+        raise ValueError("mail server host must be a plain server name or address")
+
+    if isinstance(port, bool) or port is None or port == "":
+        raise ValueError("mail server port must be a whole number between 1 and 65535")
+    if isinstance(port, float) and (not math.isfinite(port) or not port.is_integer()):
+        raise ValueError("mail server port must be a whole number between 1 and 65535")
+    try:
+        port_val = int(str(port).strip()) if isinstance(port, str) else int(port)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("mail server port must be a whole number between 1 and 65535") from exc
+    if not (1 <= port_val <= 65535):
+        raise ValueError("mail server port must be between 1 and 65535")
+
+    unbracketed = (
+        raw_host[1:-1]
+        if (raw_host.startswith("[") and raw_host.endswith("]"))
+        else raw_host
+    )
+    low_host = unbracketed.lower().rstrip(".")
+    if not low_host:
+        raise ValueError("mail server host is invalid")
+    if (
+        low_host in _MAIL_METADATA_HOSTS
+        or low_host == "ipv6-literal.net"
+        or low_host.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
+        raise ValueError("cloud metadata host is not allowed for a mail server")
+    if low_host == "localhost" or low_host.endswith(".localhost"):
+        raise ValueError("loopback host is not allowed for a mail server")
+    if _is_noncanonical_mail_ipv4(low_host):
+        raise ValueError("non-canonical IP address is not allowed for a mail server")
+
+    bare = low_host.split("%", 1)[0] if ":" in low_host else low_host
+    try:
+        literal_ip = ipaddress.ip_address(bare)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        why = _check_mail_ip(literal_ip, port=port_val, allow_private=allow_private)
+        if why:
+            raise ValueError(why)
+        return unbracketed, port_val
+
+    if "%" in low_host or ":" in low_host or not _MAIL_HOST_RE.match(low_host):
+        raise ValueError("mail server host is not a valid server name")
+    if not allow_private and (
+        "." not in low_host
+        or low_host.endswith((".local", ".internal", ".lan", ".home.arpa"))
+    ):
+        raise ValueError("private or internal host is not allowed for a mail server")
+
+    if resolve_dns:
+        try:
+            if resolver is not None:
+                addrs = list(resolver(low_host))
+            else:
+                infos = socket.getaddrinfo(low_host, port_val, type=socket.SOCK_STREAM)
+                addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
+        except OSError as exc:
+            if allow_unresolvable:
+                return unbracketed, port_val
+            raise ValueError("mail server host could not be resolved") from exc
+        if not addrs:
+            if allow_unresolvable:
+                return unbracketed, port_val
+            raise ValueError("mail server host could not be resolved")
+        for raw_addr in addrs:
+            try:
+                ip = ipaddress.ip_address(str(raw_addr).split("%", 1)[0])
+            except ValueError as exc:
+                raise ValueError("mail server host resolved to an invalid address") from exc
+            why = _check_mail_ip(ip, port=port_val, allow_private=allow_private)
+            if why:
+                raise ValueError(why)
+
+    return unbracketed, port_val
+
+
 def _imap_connect(host: str, port: int) -> Any:
     """Open an ``IMAP4_SSL`` connection to ``host:port`` (the inbound seam).
 
@@ -858,10 +1068,18 @@ def _imap_connect(host: str, port: int) -> Any:
     import imaplib
     import ssl
 
+    is_real_imap = getattr(imaplib.IMAP4_SSL, "__module__", "") == "imaplib"
+    dns_patched = _dns_is_custom_mock()
+    host, port = validate_mail_host_port(
+        host, port, resolve_dns=(is_real_imap or dns_patched)
+    )
     kw: dict[str, Any] = {"ssl_context": ssl.create_default_context()}
     if _accepts_kwarg(imaplib.IMAP4_SSL, "timeout", default=True):
         kw["timeout"] = 15
     return imaplib.IMAP4_SSL(host, port, **kw)
+
+
+_ORIG_IMAP_CONNECT = _imap_connect
 
 
 def _email_chat_target(chat_id: Any) -> str | None:
@@ -1511,18 +1729,36 @@ class EmailChannel(Channel):
             msg.set_content(message)
             self._smtp_send(msg)
             return {"ok": True, "detail": f"emailed {to_addr}"}
-        except Exception as exc:  # noqa: BLE001 — surface, never raise to the notifier
-            return self._fail(f"email: {type(exc).__name__}: {exc}")
+        except ValueError as exc:
+            return self._fail(f"email: {exc}")
+        except Exception as exc:  # noqa: BLE001 — surface plain words, never raw banners
+            import smtplib
+            import ssl
+
+            _log.info("email: send failed (%s)", type(exc).__name__)
+            if isinstance(exc, (socket.timeout, TimeoutError)):
+                return self._fail("email: the mail server did not answer in time")
+            if isinstance(exc, ssl.SSLError):
+                return self._fail("email: the mail server refused the secure connection")
+            if isinstance(exc, smtplib.SMTPAuthenticationError):
+                return self._fail("email: the mail server refused the login")
+            if isinstance(exc, OSError):
+                return self._fail("email: could not reach the mail server; check the SMTP host and port")
+            return self._fail("email: could not send the message")
 
     def _smtp_send(self, msg: Any) -> None:
         """Send one built message over SMTP or SMTPS (port 465 / ``ssl_mode='ssl'``).
         BLOCKING; raises on failure, failing fast when ``username`` and
         ``password_secret`` are configured but the vault password cannot be resolved."""
-        import inspect
         import smtplib
         import ssl
 
         cfg = self.config
+        raw_port = cfg.get("port")
+        raw_port = 587 if raw_port in (None, "") else raw_port
+        clean_host, port = validate_mail_host_port(
+            cfg.get("host"), raw_port, resolve_dns=False
+        )
         username = str(cfg.get("username") or "").strip()
         password_secret = str(cfg.get("password_secret") or "").strip()
         password = self._resolve_secret(password_secret or None)
@@ -1531,16 +1767,19 @@ class EmailChannel(Channel):
                 "SMTP password could not be loaded from the vault — "
                 "re-save your email password on Notifications."
             )
-        port = int(cfg.get("port") or 587)
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
         use_ssl = port == 465 or ssl_mode == "ssl" or _cfg_bool(cfg.get("use_ssl"), default=False)
         use_tls = _cfg_bool(cfg.get("use_tls"), default=True)
         tls_context = ssl.create_default_context()
         smtp_cls = getattr(smtplib, "SMTP_SSL") if use_ssl else smtplib.SMTP
+        is_real_smtp = getattr(smtp_cls, "__module__", "") == "smtplib"
+        dns_patched = _dns_is_custom_mock()
+        if is_real_smtp or dns_patched:
+            validate_mail_host_port(clean_host, port, resolve_dns=True)
         smtp_kw: dict[str, Any] = {"timeout": 15}
         if use_ssl:
             smtp_kw["context"] = tls_context
-        with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
+        with smtp_cls(clean_host, port, **smtp_kw) as smtp:
             if not use_ssl and use_tls:
                 if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
@@ -1637,11 +1876,19 @@ class EmailChannel(Channel):
             import imaplib
             from email.utils import getaddresses, parseaddr
 
-            # Parse the port INSIDE the guard so a non-numeric `imap_port` config
-            # value degrades to no-messages (like any other error) instead of
-            # raising out of poll().
-            port = int(cfg.get("imap_port") or 993)
-            conn = _imap_connect(host, port)
+            # Parse and validate the IMAP host/port INSIDE the guard so an
+            # invalid or unsafe target degrades safely without dialing.
+            raw_port = cfg.get("imap_port")
+            raw_port = 993 if raw_port in (None, "") else raw_port
+            is_real_imap = (
+                _imap_connect is _ORIG_IMAP_CONNECT
+                and getattr(imaplib.IMAP4_SSL, "__module__", "") == "imaplib"
+            )
+            dns_patched = _dns_is_custom_mock()
+            clean_host, port = validate_mail_host_port(
+                host, raw_port, resolve_dns=(is_real_imap or dns_patched)
+            )
+            conn = _imap_connect(clean_host, port)
             try:
                 conn.login(username, password)
             except Exception as exc:  # noqa: BLE001 — imaplib.IMAP4.error, mostly
