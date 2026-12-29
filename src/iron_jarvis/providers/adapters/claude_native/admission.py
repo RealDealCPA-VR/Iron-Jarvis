@@ -291,6 +291,7 @@ class Capture:
             self.message
             and self.message.get("stop_reason")
             and not self.arguments
+            and not self.cut_blocks
             and self.error is None
         )
 

@@ -827,7 +827,7 @@ def excel_round(value: float, digits: int = 0, mode: str = ROUND_HALF_UP) -> flo
         # ROUND(...,2) is 54.38 there. (Measured against Excel.)
         d = Decimal(f"{float(value):.15g}")
         quantum = Decimal(1).scaleb(-int(digits))
-        return float(d.quantize(quantum, rounding=mode))
+        return _finite(d.quantize(quantum, rounding=mode), "cannot round that number")
     except (InvalidOperation, ValueError, OverflowError):
         raise ExcelError("#NUM!", "cannot round that number") from None
 
@@ -1160,9 +1160,19 @@ def _not_supported(name: str) -> FormulaError:
     )
 
 
-def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - one flat table
+def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:
     if name in _LAZY:
         return _call_lazy(name, thunks)
+    try:
+        result = _call_inner(name, thunks, grid)
+    except (OverflowError, ZeroDivisionError):
+        raise ExcelError("#NUM!", "the number is out of range") from None
+    if isinstance(result, complex) or (isinstance(result, float) and not math.isfinite(result)):
+        raise ExcelError("#NUM!", "the number is out of range")
+    return result
+
+
+def _call_inner(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - one flat table
     if name not in _KNOWN:
         # Refused BEFORE its arguments are worked out: a function this
         # engine does not know may never look at some of them (CHOOSE works
@@ -1198,7 +1208,7 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         if not items:
             raise ExcelError("#NUM!", "MEDIAN of no numeric values")
         mid = len(items) // 2
-        return items[mid] if len(items) % 2 else (items[mid - 1] + items[mid]) / 2
+        return items[mid] if len(items) % 2 else _finite((items[mid - 1] + items[mid]) / 2)
     if name == "MIN":
         items = _numeric_items(args)
         return min(items) if items else 0.0
@@ -1240,7 +1250,8 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         a, b = _as_num(args[0]), _as_num(args[1])
         if b == 0:
             raise ExcelError("#DIV/0!", "MOD by zero")
-        return a - b * math.floor(a / b)
+        q = _divide(a, b)
+        return _finite(a - b * math.floor(q))
     if name == "INT":
         need(1)
         return float(math.floor(_as_num(args[0])))
@@ -1261,9 +1272,12 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             if name == "FLOOR" and x != 0:
                 raise ExcelError("#DIV/0!", "FLOOR by zero")
             return 0.0
-        q = Decimal(repr(x)) / Decimal(repr(step))
-        whole = q.to_integral_value(rounding="ROUND_CEILING" if name == "CEILING" else "ROUND_FLOOR")
-        return float(whole * Decimal(repr(step)))
+        try:
+            q = Decimal(repr(x)) / Decimal(repr(step))
+            whole = q.to_integral_value(rounding="ROUND_CEILING" if name == "CEILING" else "ROUND_FLOOR")
+            return _finite(float(whole * Decimal(repr(step))))
+        except (InvalidOperation, ValueError, OverflowError, ZeroDivisionError):
+            raise ExcelError("#NUM!", f"{name}: the number is out of range") from None
     if name == "NOT":
         need(1)
         return not _as_bool(_scalar(args[0]))
@@ -1303,10 +1317,10 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         picked = [float(v) for c, v in zip(crit_range.values(), values)
                   if test(c) and isinstance(v, (int, float)) and not isinstance(v, bool)]
         if name == "SUMIF":
-            return math.fsum(picked)
+            return _fsum(picked)
         if not picked:
             raise ExcelError("#DIV/0!", "no cells matched")
-        return math.fsum(picked) / len(picked)
+        return _finite(_fsum(picked) / len(picked))
     if name == "COUNTIF":
         need(2)
         test = _criterion(args[1])
@@ -1323,11 +1337,11 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         picked = [float(v) for v, hit in zip(values, mask)
                   if hit and isinstance(v, (int, float)) and not isinstance(v, bool)]
         if name == "SUMIFS":
-            return math.fsum(picked)
+            return _fsum(picked)
         if name == "AVERAGEIFS":
             if not picked:
                 raise ExcelError("#DIV/0!", "no cells matched")
-            return math.fsum(picked) / len(picked)
+            return _finite(_fsum(picked) / len(picked))
         return (max(picked) if name == "MAXIFS" else min(picked)) if picked else 0.0
     if name in ("VLOOKUP", "HLOOKUP"):
         need(3, 4)
@@ -1519,7 +1533,7 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             # The same range DDB below checks. Excel documents no error for
             # SYD here: "cannot be worked out", never a clean number.
             raise FormulaError("SYD needs a period between 1 and the life")
-        return (cost - salvage) * (life - per + 1) * 2 / (life * (life + 1))
+        return _finite((cost - salvage) * (life - per + 1) * 2 / (life * (life + 1)))
     if name == "DDB":
         need(4, 5)
         cost, salvage, life, period = (_as_num(a) for a in args[:4])
@@ -1536,9 +1550,9 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         if steps <= 10_000:
             book, dep = cost, 0.0
             for _ in range(steps):
-                dep = min(book * factor / life, max(0.0, book - salvage))
-                book -= dep
-            return dep
+                dep = min(_finite(book * factor / life), max(0.0, _finite(book - salvage)))
+                book = _finite(book - dep)
+            return _finite(dep)
         # C14-B9: O(1) exact closed-form declining-balance depreciation for huge periods.
         rate = factor / life
         if cost <= salvage:
@@ -1547,10 +1561,10 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
             # Step 1 writes book down to salvage (or reduces by cost*rate if salvage < 0);
             # by step >= 3 (here steps > 10_000) remaining book is <= salvage so dep == 0.0.
             return 0.0
-        prev_book = cost * math.exp((steps - 1) * math.log1p(-rate))
+        prev_book = _finite(cost * math.exp((steps - 1) * math.log1p(-rate)))
         if prev_book <= salvage:
             return 0.0
-        return min(prev_book * rate, max(0.0, prev_book - salvage))
+        return _finite(min(_finite(prev_book * rate), max(0.0, _finite(prev_book - salvage))))
     raise _not_supported(name)
 
 
@@ -1566,7 +1580,14 @@ def _call_lazy(name: str, thunks: list[Thunk]) -> Any:
         if n != 2:
             raise FormulaError(f"{name} takes (value, value if it fails)")
         try:
-            return _scalar(thunks[0]())
+            val = _scalar(thunks[0]())
+            if isinstance(val, complex) or (isinstance(val, float) and not math.isfinite(val)):
+                raise ExcelError("#NUM!", "the number is out of range")
+            return val
+        except (OverflowError, ZeroDivisionError):
+            if name == "IFNA":
+                raise ExcelError("#NUM!", "the number is out of range") from None
+            return _scalar(thunks[1]())
         except ExcelError as exc:
             if name == "IFNA" and exc.code != "#N/A":
                 raise
@@ -1575,7 +1596,11 @@ def _call_lazy(name: str, thunks: list[Thunk]) -> Any:
         if n != 1:
             raise FormulaError(f"{name} takes one value")
         try:
-            _scalar(thunks[0]())
+            val = _scalar(thunks[0]())
+            if isinstance(val, complex) or (isinstance(val, float) and not math.isfinite(val)):
+                raise ExcelError("#NUM!", "the number is out of range")
+        except (OverflowError, ZeroDivisionError):
+            return name == "ISERROR"
         except ExcelError as exc:
             return name == "ISERROR" or exc.code == "#N/A"
         return False

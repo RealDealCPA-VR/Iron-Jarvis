@@ -55,6 +55,7 @@ import stat
 import threading
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -306,33 +307,52 @@ def check_zip(path: Path) -> list[zipfile.ZipInfo]:
     except (zipfile.BadZipFile, OSError) as exc:
         raise Mismatch("it is not a readable zip") from exc
     files: list[zipfile.ZipInfo] = []
-    seen: set[str] = set()
+    seen_files: set[str] = set()
+    seen_dirs: set[str] = set()
+    file_parents: set[str] = set()
     for info in infos:
         raw_name = info.filename
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_name):
             raise Mismatch("it holds a file outside the model's folder")
         name = raw_name.replace("\\", "/")
-        parts = name.split("/")
+        is_dir_entry = info.is_dir() or name.endswith("/")
+        trimmed = name.rstrip("/")
+        parts = trimmed.split("/") if trimmed else []
         if (
             not name.startswith(NAME + "/")
             or name.startswith("/")
+            or not parts
+            or "" in parts
             or ".." in parts
             or "." in parts
             or ":" in name
+            or any(seg.endswith((" ", ".")) for seg in parts)
         ):
             raise Mismatch("it holds a file outside the model's folder")
         unix_mode = info.external_attr >> 16
         ftype = stat.S_IFMT(unix_mode)
         if ftype and ftype not in (stat.S_IFREG, stat.S_IFDIR):
             raise Mismatch("it holds a link or special file")
-        if info.is_dir():
+        norm_key = trimmed.casefold()
+        if is_dir_entry:
             if ftype == stat.S_IFREG:
                 raise Mismatch("it holds a link or special file")
+            if norm_key in seen_files:
+                raise Mismatch("its contents differ from the publisher's")
+            seen_dirs.add(norm_key)
             continue
-        norm_key = name.rstrip("/").casefold()
-        if not norm_key or norm_key in seen:
+        if ftype == stat.S_IFDIR:
+            raise Mismatch("it holds a link or special file")
+        if norm_key in seen_files or norm_key in seen_dirs or norm_key in file_parents:
             raise Mismatch("its contents differ from the publisher's")
-        seen.add(norm_key)
+        prefix = ""
+        for seg in parts[:-1]:
+            prefix = f"{prefix}/{seg}" if prefix else seg
+            p_key = prefix.casefold()
+            if p_key in seen_files:
+                raise Mismatch("its contents differ from the publisher's")
+            file_parents.add(p_key)
+        seen_files.add(norm_key)
         files.append(info)
     if len(files) != FILE_COUNT or sum(i.file_size for i in files) != UNPACKED_BYTES:
         raise Mismatch("its contents differ from the publisher's")
@@ -639,7 +659,7 @@ class Download:
                             if actual_bytes > UNPACKED_BYTES:
                                 raise Mismatch("its contents differ from the publisher's")
                             dst.write(chunk)
-        except (zipfile.BadZipFile, RuntimeError) as exc:
+        except (zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as exc:
             raise Mismatch("a file in it is damaged") from exc
         if actual_bytes != UNPACKED_BYTES:
             raise Mismatch("its contents differ from the publisher's")

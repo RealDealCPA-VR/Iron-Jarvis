@@ -42,6 +42,7 @@ import shutil
 import tempfile
 import warnings
 import zipfile
+import zlib
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -318,7 +319,7 @@ def too_big(path: "str | Path") -> str:
                             actual_cells += n
                         if actual_cells > CANVAS_MAX_CELL_BYTES or actual_total > CANVAS_MAX_UNPACKED_BYTES:
                             return TOO_BIG
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError):
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, zlib.error, EOFError):
         return ""
     return ""
 

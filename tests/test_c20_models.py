@@ -309,19 +309,23 @@ def test_c20_b5_redact_xapp_ntn_non_http_userinfo_and_comm_base_username() -> No
     assert redact.mask("redis://:d3m0@p@ss@cache.internal:6379/0") == "redis://:***@cache.internal:6379/0"
     assert redact.mask("the xapp- prefix and ntn_ prefix") == "the xapp- prefix and ntn_ prefix"
 
-    # Linear O(N) scaling check on adversarial repeated non-HTTP scheme text.
+    # Linear O(N) scaling check on adversarial repeated non-HTTP scheme text (min over samples).
     unit = "redis://nopass"
     small = unit * (2000 // len(unit)) + "@h"
     big = unit * (8000 // len(unit)) + "@h"
     redact.mask(small)
-    t0 = time.perf_counter()
-    for _ in range(5):
-        redact.mask(small)
-    t_small = (time.perf_counter() - t0) / 5
-    t1 = time.perf_counter()
-    for _ in range(5):
-        redact.mask(big)
-    t_big = (time.perf_counter() - t1) / 5
+    redact.mask(big)
+
+    def _best_time(sample: str) -> float:
+        best = float("inf")
+        for _ in range(7):
+            t0 = time.perf_counter()
+            redact.mask(sample)
+            best = min(best, time.perf_counter() - t0)
+        return best
+
+    t_small = _best_time(small)
+    t_big = _best_time(big)
     assert (t_big / max(t_small, 1e-7)) < 9.0
 
     # comm/base._scrub_post_detail scrubs username-only URL credentials.
@@ -486,40 +490,61 @@ async def test_c20_b6_anthropic_and_google_adapter_fixes() -> None:
 
 def test_c20_b7_claude_admission_cut_tool_json_sse_error_and_bounded_non200() -> None:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from iron_jarvis.providers.adapters.base import ProviderError
+    from iron_jarvis.providers.adapters.claude_native import frames as claude_frames
+    from iron_jarvis.providers.adapters.claude_native import transport as claude_transport
     from iron_jarvis.providers.adapters.claude_native.admission import Admission, Capture, RequestRecord
 
     def _sse(events: list[dict[str, Any]]) -> bytes:
         return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
 
-    # 1. Truncated input_json_delta at content_block_stop must not raise JSONDecodeError.
+    cut_events = [
+        {
+            "type": "message_start",
+            "message": {"id": "m1", "role": "assistant", "content": [], "stop_reason": None, "usage": {}},
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "tool_use", "id": "tu1", "name": "write_file", "input": {}},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": '{"path": "a.txt", "content": "trunc'},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 9}},
+        {"type": "message_stop"},
+    ]
+
+    # 1. Truncated input_json_delta at content_block_stop must not raise JSONDecodeError,
+    #    must keep complete=False so transport.assemble() refuses rather than running {}.
     cap = Capture()
-    cap.feed(
-        _sse(
-            [
-                {
-                    "type": "message_start",
-                    "message": {"id": "m1", "role": "assistant", "content": [], "stop_reason": None, "usage": {}},
-                },
-                {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {"type": "tool_use", "id": "tu1", "name": "write_file", "input": {}},
-                },
-                {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "input_json_delta", "partial_json": '{"path": "a.txt", "content": "trunc'},
-                },
-                {"type": "content_block_stop", "index": 0},
-                {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 9}},
-                {"type": "message_stop"},
-            ]
-        )
-    )
-    assert cap.complete is True
+    cap.feed(_sse(cut_events))
+    assert cap.complete is False
     assert cap.cut_blocks == [0]
     assert cap.message is not None
     assert cap.message["content"][0]["input"] == {}
+
+    rec_cut = RequestRecord()
+    rec_cut._new_record()
+    rec_cut.used = True
+    rec_cut.status = 200
+    rec_cut.capture = cap
+    got_cut = claude_transport.Collected(
+        assistants=[cap.message],
+        results=[{"type": "result", "subtype": "success", "usage": {"input_tokens": 1, "output_tokens": 9}}],
+        stopped=True,
+    )
+    with pytest.raises(ProviderError):
+        claude_transport.assemble(
+            got_cut,
+            returncode=0,
+            admission=rec_cut,
+            names=claude_frames.ToolNames([]),
+            probe=False,
+        )
 
     # 2. SSE error event captured on Capture & surfaced via RequestRecord.error_type/error_text.
     rec = RequestRecord()
@@ -543,28 +568,54 @@ def test_c20_b7_claude_admission_cut_tool_json_sse_error_and_bounded_non200() ->
     assert rec.error_type() == "overloaded_error"
     assert rec.error_text() == "Overloaded"
 
-    # 3. Large non-200 upstream body is streamed cleanly while error_body stays capped at 65,536 bytes.
+    # 3. Live Admission relay with cut tool_use JSON finishes with failure=None & complete=False,
+    #    and large non-200 body streams cleanly while error_body stays capped at 65,536 bytes.
     big_payload = b"E" * (200 * 1024)
+    cut_sse_bytes = _sse(cut_events)
+    mode = {"kind": "cut"}
 
-    class _BigErrHandler(BaseHTTPRequestHandler):
+    class _RelayUpstreamHandler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
             pass
 
         def do_POST(self) -> None:
             n = int(self.headers.get("Content-Length", "0"))
             self.rfile.read(n)
+            if mode["kind"] == "cut":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(cut_sse_bytes)))
+                self.end_headers()
+                self.wfile.write(cut_sse_bytes)
+                return
             self.send_response(502)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(big_payload)))
             self.end_headers()
             self.wfile.write(big_payload)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _BigErrHandler)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _RelayUpstreamHandler)
     t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     t.start()
-    adm = Admission(f"http://127.0.0.1:{srv.server_port}", timeout=5.0)
+    adm_cut = Admission(f"http://127.0.0.1:{srv.server_port}", timeout=5.0)
+    adm_err = Admission(f"http://127.0.0.1:{srv.server_port}", timeout=5.0)
     try:
-        parts = urlsplit(adm.url)
+        # 3a. Cut tool_use SSE stream through live relay: no relay failure, complete=False, cut_blocks=[0].
+        parts_cut = urlsplit(adm_cut.url)
+        conn_cut = http.client.HTTPConnection(parts_cut.hostname, parts_cut.port, timeout=5.0)
+        conn_cut.request("POST", parts_cut.path + "/v1/messages", body=b"{}", headers={"Content-Type": "application/json"})
+        resp_cut = conn_cut.getresponse()
+        body_cut = resp_cut.read()
+        conn_cut.close()
+        assert resp_cut.status == 200
+        assert body_cut == cut_sse_bytes
+        assert adm_cut.failure is None
+        assert adm_cut.capture.complete is False
+        assert adm_cut.capture.cut_blocks == [0]
+
+        # 3b. Large non-200 body through live relay: streamed in full, error_body capped at 65,536 bytes.
+        mode["kind"] = "big_err"
+        parts = urlsplit(adm_err.url)
         conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5.0)
         conn.request("POST", parts.path + "/v1/messages", body=b"{}", headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
@@ -572,10 +623,11 @@ def test_c20_b7_claude_admission_cut_tool_json_sse_error_and_bounded_non200() ->
         conn.close()
         assert resp.status == 502
         assert len(body_got) == len(big_payload)
-        assert adm.answered is True
-        assert len(adm.error_body) == 65536
+        assert adm_err.answered is True
+        assert len(adm_err.error_body) == 65536
     finally:
-        adm.close()
+        adm_cut.close()
+        adm_err.close()
         srv.shutdown()
         t.join(5)
         srv.server_close()
@@ -600,6 +652,41 @@ async def test_c20_b8_excel_formula_calculate_tool_and_worker_finite_real_guards
     assert excel_formula.evaluate_formula("=IFERROR(PRODUCT(1e200, 1e200), 0)", g, "") == 0.0
     assert excel_formula.evaluate_formula("=IFERROR(SUM(1e308, 1e308), 0)", g, "") == 0.0
     assert excel_formula.evaluate_formula("=IFERROR(PMT(-2, 0.5, -1000), 0)", g, "") == 0.0
+
+    # Overflow/inf/nan across MEDIAN, MOD, CEILING, ROUND, SYD, DDB caught by IFERROR & ISERROR.
+    for overflow_expr in (
+        "MEDIAN(1e308, 1e308)",
+        "MOD(1e308, 1e-308)",
+        "CEILING(1.7e308, 1e308)",
+        "ROUND(1.7e308, -308)",
+        "SYD(1e308, -1e308, 1, 1)",
+        "SYD(1e308, 0, 1e200, 1)",
+        "DDB(1e308, -1e308, 2, 2, 2)",
+    ):
+        assert excel_formula.evaluate_formula(f"=IFERROR({overflow_expr}, 0)", g, "") == 0.0, overflow_expr
+        assert excel_formula.evaluate_formula(f"=ISERROR({overflow_expr})", g, "") is True, overflow_expr
+
+    # Range-based overflow in SUMIF/SUMIFS/AVERAGEIF/AVERAGEIFS caught by IFERROR & ISERROR.
+    import openpyxl
+
+    ov_wb_path = tmp_path / "overflow_ranges.xlsx"
+    ov_wb = openpyxl.Workbook()
+    ov_ws = ov_wb.active
+    ov_ws.title = "S"
+    ov_ws["A1"] = 1e308
+    ov_ws["A2"] = 1e308
+    ov_ws["B1"] = "k"
+    ov_ws["B2"] = "k"
+    ov_wb.save(ov_wb_path)
+    g_wb = excel_formula.Grid(ov_wb_path)
+    for range_expr in (
+        'SUMIF(A1:A2, ">0")',
+        'AVERAGEIF(A1:A2, ">0")',
+        'SUMIFS(A1:A2, B1:B2, "k")',
+        'AVERAGEIFS(A1:A2, B1:B2, "k")',
+    ):
+        assert excel_formula.evaluate_formula(f"=IFERROR({range_expr}, 0)", g_wb, "S") == 0.0, range_expr
+        assert excel_formula.evaluate_formula(f"=ISERROR({range_expr})", g_wb, "S") is True, range_expr
 
     for expr in ("=PMT(-2,0.5,-1000)", "=FV(-2,0.5,-100)", "=PV(-2,0.5,-100)"):
         with pytest.raises(excel_formula.ExcelError) as exc_info:
@@ -728,6 +815,19 @@ def test_c20_b9_sheet_canvas_case_insensitive_locks_and_spoofed_zip_size(
     monkeypatch.setattr(S.zipfile, "ZipFile", _SpoofedSizeZip)
     assert S.too_big(big_mixed) == S.TOO_BIG
 
+    # 5. Corrupt deflate bitstream (invalid block type 0x07) returns "" without raising zlib.error.
+    monkeypatch.setattr(S.zipfile, "ZipFile", real_zipfile)
+    corrupt_zip = tmp_path / "corrupt_deflate.xlsx"
+    with zipfile.ZipFile(corrupt_zip, "w", zipfile.ZIP_DEFLATED) as zc:
+        zc.writestr("xl/worksheets/sheet1.xml", b"<worksheet>" + b"Z" * 128 + b"</worksheet>")
+    raw_c = bytearray(corrupt_zip.read_bytes())
+    # Local file header ends at 30 + fname_len + extra_len; corrupt first compressed deflate byte to 0x07.
+    fname_len, extra_len = struct.unpack("<HH", raw_c[26:30])
+    data_off = 30 + fname_len + extra_len
+    raw_c[data_off] = 0x07
+    corrupt_zip.write_bytes(bytes(raw_c))
+    assert S.too_big(corrupt_zip) == ""
+
 
 # =========================================================================== #
 # C20-B10 [P1]: fleet/speech_model.py ZIP symlinks, duplicates, NUL, spoofed size
@@ -756,18 +856,20 @@ def test_c20_b10_speech_model_check_zip_and_unpack_hardenings(
     with pytest.raises(SM.Mismatch):
         SM.check_zip(z_sym)
 
-    # 2. Reject duplicate normalized member names.
-    z_dup = tmp_path / "dup.zip"
-    _write_zip(
-        z_dup,
-        [
-            (zipfile.ZipInfo(f"{SM.NAME}/am/final.mdl"), b"aaaa"),
-            (zipfile.ZipInfo(f"{SM.NAME}/AM/final.mdl"), b"bbbb"),
-        ],
-    )
+    # 2. Reject duplicate normalized member names, double-slash duplicates, dir/file collisions, trailing-space segments.
+    bad_dup_cases = [
+        ("case_dup", [(f"{SM.NAME}/am/final.mdl", b"aaaa"), (f"{SM.NAME}/AM/final.mdl", b"bbbb")]),
+        ("double_slash", [(f"{SM.NAME}/am/final.mdl", b"aaaa"), (f"{SM.NAME}/am//final.mdl", b"bbbb")]),
+        ("dir_file_collision", [(f"{SM.NAME}/am/", b""), (f"{SM.NAME}/am", b"aaaa"), (f"{SM.NAME}/conf/mfcc.conf", b"bbbb")]),
+        ("file_parent_collision", [(f"{SM.NAME}/am", b"aaaa"), (f"{SM.NAME}/am/final.mdl", b"bbbb")]),
+        ("trailing_space", [(f"{SM.NAME}/am/final.mdl ", b"aaaa"), (f"{SM.NAME}/conf/mfcc.conf", b"bbbb")]),
+    ]
     monkeypatch.setattr(SM, "UNPACKED_BYTES", 8)
-    with pytest.raises(SM.Mismatch):
-        SM.check_zip(z_dup)
+    for label, specs in bad_dup_cases:
+        z_bad = tmp_path / f"bad_{label}.zip"
+        _write_zip(z_bad, [(zipfile.ZipInfo(name), data) for name, data in specs])
+        with pytest.raises(SM.Mismatch), pytest.MonkeyPatch.context():
+            SM.check_zip(z_bad)
 
     # 3. Reject control characters (and NUL) in member name.
     z_ctrl = tmp_path / "ctrl.zip"
@@ -830,6 +932,23 @@ def test_c20_b10_speech_model_check_zip_and_unpack_hardenings(
     dl = SM.Download(tmp_path / "home")
     with pytest.raises(SM.Mismatch):
         dl._unpack(z_spoof, tmp_path / "home" / "unpack_spoof")
+
+    # 4b. Corrupt deflate bitstream raises Mismatch (never uncaught zlib.error).
+    z_corrupt = tmp_path / "corrupt_deflate.zip"
+    _write_zip(
+        z_corrupt,
+        [
+            (zipfile.ZipInfo(f"{SM.NAME}/am/final.mdl"), b"A" * 64),
+            (zipfile.ZipInfo(f"{SM.NAME}/conf/mfcc.conf"), b"B" * 64),
+        ],
+    )
+    raw_corrupt = bytearray(z_corrupt.read_bytes())
+    fn_len, ex_len = struct.unpack("<HH", raw_corrupt[26:30])
+    raw_corrupt[30 + fn_len + ex_len] = 0x07
+    z_corrupt.write_bytes(bytes(raw_corrupt))
+    monkeypatch.setattr(SM, "UNPACKED_BYTES", 128)
+    with pytest.raises(SM.Mismatch, match="damaged"):
+        dl._unpack(z_corrupt, tmp_path / "home" / "unpack_corrupt")
 
     # 5. Positive control: valid zip unpacks cleanly.
     z_good = tmp_path / "good.zip"
@@ -1075,11 +1194,18 @@ async def test_c20_b14_voice_transcribe_null_text_and_off_loop_speak_stop(
     assert out["text"] == ""
     assert out["text"] != "None"
 
-    # 2. POST /voice/speak/stop runs service.stop() off the asyncio event loop thread.
+    # 2. POST /voice/speak/stop runs BOTH service_for() and service.stop() off the event loop thread.
     monkeypatch.setenv("IRONJARVIS_TOKEN", "c20-voice-tok")
     app = create_app(str(tmp_path / "voice_home"))
     calls: list[tuple[str, int]] = []
-    loop_threads: list[int] = []
+    service_for_threads: list[int] = []
+    asgi_loop_threads: list[int] = []
+
+    @app.middleware("http")
+    async def _capture_loop_thread(request: Any, call_next: Any) -> Any:
+        if request.url.path == "/voice/speak/stop":
+            asgi_loop_threads.append(threading.get_ident())
+        return await call_next(request)
 
     class _SpySpeakService:
         def stop(self, reply: str = "") -> dict[str, Any]:
@@ -1089,7 +1215,7 @@ async def test_c20_b14_voice_transcribe_null_text_and_off_loop_speak_stop(
     orig_service_for = voice_speak.service_for
 
     def _spy_service_for(_home: Any) -> _SpySpeakService:
-        loop_threads.append(threading.get_ident())
+        service_for_threads.append(threading.get_ident())
         return _SpySpeakService()
 
     monkeypatch.setattr(voice_speak, "service_for", _spy_service_for)
@@ -1104,9 +1230,10 @@ async def test_c20_b14_voice_transcribe_null_text_and_off_loop_speak_stop(
             assert r.json() == {"stopped": True, "reply": "r1"}
     finally:
         monkeypatch.setattr(voice_speak, "service_for", orig_service_for)
-    assert len(calls) == 1 and len(loop_threads) == 1
+    assert len(calls) == 1 and len(service_for_threads) == 1 and len(asgi_loop_threads) == 1
     assert calls[0][0] == "r1"
-    assert calls[0][1] != loop_threads[0], "service.stop() ran on the asyncio event loop thread"
+    assert service_for_threads[0] != asgi_loop_threads[0], "service_for() ran on the asyncio event loop thread"
+    assert calls[0][1] != asgi_loop_threads[0], "service.stop() ran on the asyncio event loop thread"
 
 
 # =========================================================================== #
