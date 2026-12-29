@@ -15,7 +15,7 @@
  * the card.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Undo2 } from "lucide-react";
 
 import { ApiError } from "@/lib/api";
@@ -41,9 +41,40 @@ export function GoalWakeLine({
   reports: boolean;
   onChanged?: () => void;
 }) {
+  const [forGoal, setForGoal] = useState(goalId);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ said: string; actionId: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevGoalIdRef = useRef(goalId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevGoalIdRef.current === goalId) return;
+    prevGoalIdRef.current = goalId;
+    genRef.current += 1;
+    busyRef.current = false;
+    setForGoal(goalId);
+    setBusy(false);
+    setDone(null);
+    setError(null);
+  }, [goalId]);
+
+  const sameGoal = forGoal === goalId;
+  const shownBusy = sameGoal ? busy : false;
+  const shownDone = sameGoal ? done : null;
+  const shownError = sameGoal ? error : null;
+
   const w = wake ?? {};
   const words = (w.words ?? "").trim();
   // How often it woke shows only while something wakes it; the quiet line
@@ -53,33 +84,50 @@ export function GoalWakeLine({
     .filter(Boolean);
 
   async function press() {
-    if (busy) return;
+    if (busyRef.current || shownBusy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForGoal(goalId);
     setBusy(true);
     setError(null);
     const next = otherTell(w.tell);
     try {
       const out = await setGoalTell(goalId, next);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setDone({ said: next === "less" ? TOLD_LESS : TOLD_CHANGES, actionId: out.actionId });
       onChanged?.();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function undo() {
-    if (busy || !done?.actionId) return;
+    const actionId = shownDone?.actionId;
+    if (busyRef.current || shownBusy || !actionId) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForGoal(goalId);
     setBusy(true);
     setError(null);
     try {
-      await undoGoalTell(done.actionId);
+      await undoGoalTell(actionId);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setDone(null);
       onChanged?.();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -97,18 +145,18 @@ export function GoalWakeLine({
       ))}
       {reports ? (
         <div data-testid={`goal-tell-${goalId}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          {done ? (
+          {shownDone ? (
             <>
-              <span>{done.said}</span>
-              {done.actionId ? (
+              <span>{shownDone.said}</span>
+              {shownDone.actionId ? (
                 <button
                   type="button"
                   data-testid={`goal-tell-undo-${goalId}`}
                   onClick={() => void undo()}
-                  disabled={busy}
+                  disabled={shownBusy}
                   className="inline-flex items-center gap-1 text-accent-soft transition-colors hover:text-accent disabled:opacity-50"
                 >
-                  {busy ? <Loader2 size={11} className="animate-spin" /> : <Undo2 size={11} />}
+                  {shownBusy ? <Loader2 size={11} className="animate-spin" /> : <Undo2 size={11} />}
                   Undo
                 </button>
               ) : null}
@@ -120,16 +168,16 @@ export function GoalWakeLine({
                 type="button"
                 data-testid={`goal-tell-press-${goalId}`}
                 onClick={() => void press()}
-                disabled={busy}
+                disabled={shownBusy}
                 className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-200 hover:underline disabled:opacity-50"
               >
-                {busy ? <Loader2 size={11} className="inline animate-spin" /> : null} {tellPressLabel(w.tell)}
+                {shownBusy ? <Loader2 size={11} className="inline animate-spin" /> : null} {tellPressLabel(w.tell)}
               </button>
             </>
           )}
-          {error ? (
+          {shownError ? (
             <span role="alert" className="basis-full text-tone-danger">
-              {error}
+              {shownError}
             </span>
           ) : null}
         </div>

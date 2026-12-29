@@ -26,10 +26,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { FaceOverride } from "@/components/agents/AgentFace";
 
 type FaceMap = Record<string, FaceOverride>;
@@ -59,41 +61,38 @@ export function useFaceStyle(name: string): FaceOverride | null {
 
 export function FaceStylesProvider({ children }: { children: ReactNode }) {
   const [faces, setFaces] = useState<FaceMap>({});
+  const seqRef = useRef(0);
+  const epoch = useDaemonEpoch();
 
   useEffect(() => {
     let live = true;
-    // Best-effort and silent: this decorates faces, it never gates them. An
-    // older daemon has no such route, and a failure here must leave every face
-    // deriving from its name rather than surface an error about cosmetics.
-    void (async () => {
+    const loadFaces = async () => {
+      const seq = ++seqRef.current;
       try {
         const res = await api<{ faces?: FaceMap }>("/agents/faces");
-        if (live && res?.faces && typeof res.faces === "object") {
+        if (live && seq === seqRef.current && res?.faces && typeof res.faces === "object") {
           setFaces(res.faces);
         }
       } catch {
-        /* no overrides — derived faces, as before */
+        /* keep what we have — no overrides or failed refresh must not blank real overrides */
       }
-    })();
+    };
+    // Best-effort and silent: this decorates faces, it never gates them. An
+    // older daemon has no such route, and a failure here must leave every face
+    // deriving from its name rather than surface an error about cosmetics.
+    void loadFaces();
     // Refetch when the picker saves, so a chosen face reaches the rail and the
     // transcript without a reload. The picker dispatches this after a
     // successful PUT/DELETE (same idiom as "ij:workflow-changed").
     const onChanged = () => {
-      void (async () => {
-        try {
-          const res = await api<{ faces?: FaceMap }>("/agents/faces");
-          if (live && res?.faces) setFaces(res.faces);
-        } catch {
-          /* keep what we have — a failed refresh must not blank real overrides */
-        }
-      })();
+      void loadFaces();
     };
     window.addEventListener("ij:agent-face-changed", onChanged);
     return () => {
       live = false;
       window.removeEventListener("ij:agent-face-changed", onChanged);
     };
-  }, []);
+  }, [epoch]);
 
   const value = useMemo(() => faces, [faces]);
   return <FacesContext.Provider value={value}>{children}</FacesContext.Provider>;

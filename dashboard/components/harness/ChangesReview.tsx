@@ -75,7 +75,7 @@ import {
   type RefObject,
 } from "react";
 import { ChevronDown, ChevronRight, Columns2, Loader2, Maximize2, Rows2, Undo2, WrapText, X } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { Modal, hasOpenModal } from "@/components/Modal";
 import {
   Counts,
   MAX_DIFF_ROWS,
@@ -1017,21 +1017,48 @@ export function ChangesReview({
   onUndoHunkRef.current = onUndoHunk;
   onUndoneRef.current = onUndone;
   const undoingRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const undoGenRef = useRef(0);
+  const prevSessionIdRef = useRef(sessionId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      undoGenRef.current += 1;
+      undoingRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    undoGenRef.current += 1;
+    undoingRef.current = null;
+    setUndoing(null);
+    setUndoErr(null);
+  }, [sessionId]);
+
   const runUndo = useCallback((actionId: string, path: string) => {
     const handler = onUndoRef.current;
     if (!handler || undoingRef.current) return;
     undoingRef.current = path;
+    const gen = undoGenRef.current;
     setUndoing(path);
     setUndoErr(null);
     void (async () => {
       try {
         await handler(actionId, path);
+        if (!mountedRef.current || undoGenRef.current !== gen) return;
         onUndoneRef.current?.();
       } catch (e) {
+        if (!mountedRef.current || undoGenRef.current !== gen) return;
         setUndoErr(e instanceof Error ? e.message : String(e));
       } finally {
-        undoingRef.current = null;
-        setUndoing(null);
+        if (undoGenRef.current === gen) {
+          undoingRef.current = null;
+          if (mountedRef.current) setUndoing(null);
+        }
       }
     })();
   }, []);
@@ -1039,17 +1066,22 @@ export function ChangesReview({
     const handler = onUndoHunkRef.current;
     if (!handler || undoingRef.current) return;
     undoingRef.current = payload.path;
+    const gen = undoGenRef.current;
     setUndoing(payload.path);
     setUndoErr(null);
     void (async () => {
       try {
         await handler(payload);
+        if (!mountedRef.current || undoGenRef.current !== gen) return;
         onUndoneRef.current?.();
       } catch (e) {
+        if (!mountedRef.current || undoGenRef.current !== gen) return;
         setUndoErr(e instanceof Error ? e.message : String(e));
       } finally {
-        undoingRef.current = null;
-        setUndoing(null);
+        if (undoGenRef.current === gen) {
+          undoingRef.current = null;
+          if (mountedRef.current) setUndoing(null);
+        }
       }
     })();
   }, []);
@@ -1132,7 +1164,8 @@ export function ChangesReview({
   useEffect(() => {
     if (!changes.length || draft) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) return;
+      if (!wide && hasOpenModal()) return;
       if (e.key !== "j" && e.key !== "k") return;
       const t = e.target as HTMLElement | null;
       if (

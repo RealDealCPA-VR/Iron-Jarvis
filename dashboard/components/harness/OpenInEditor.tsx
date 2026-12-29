@@ -18,8 +18,9 @@
  *  - `LinkedRefs`: a report's text with every `path:line` a press.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, SquareArrowOutUpRight } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   EditorContext,
   findEditorRefs,
@@ -65,6 +66,30 @@ export function OpenInEditorButton({
   const editor = useEditor();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevTargetRef = useRef({ path, line, column });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevTargetRef.current;
+    if (prev.path === path && prev.line === line && prev.column === column) return;
+    prevTargetRef.current = { path, line, column };
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError(null);
+  }, [path, line, column]);
+
   if (!editor || !path) return null;
   const where = line && line > 1 ? ` at line ${line}` : "";
   const tip = title ?? `Open ${pathBase(path)}${where} in ${editor.label}`;
@@ -73,15 +98,21 @@ export function OpenInEditorButton({
   const visible = typeof words === "string" ? words : words == null ? `Open in ${editor.label}` : "";
   const name = visible ? `${visible}, ${tip.charAt(0).toLowerCase()}${tip.slice(1)}` : tip;
   async function press() {
-    if (!editor || busy) return;
+    if (!editor || busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError(null);
     try {
       await editor.open(path, line, column);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(openFailedWords(e, editor.label));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
   return (
@@ -196,16 +227,19 @@ export function LinkedRefs({ text }: { text: string }) {
 export function SessionEditorProvider({ folder, children }: { folder: string; children: ReactNode }) {
   const [opts, setOpts] = useState<EditorOptions | null>(null);
   const onShare = folderOnShare(folder);
+  const epoch = useDaemonEpoch();
+  const seqRef = useRef(0);
   useEffect(() => {
     if (onShare) return;
     let live = true;
+    const seq = ++seqRef.current;
     void readEditorOptions().then((o) => {
-      if (live) setOpts(o);
+      if (live && seq === seqRef.current) setOpts(o);
     });
     return () => {
       live = false;
     };
-  }, [onShare]);
+  }, [onShare, epoch]);
   const value = useMemo<EditorOpener | null>(() => {
     if (!opts?.preferred || onShare) return null;
     const pick = opts.preferred;

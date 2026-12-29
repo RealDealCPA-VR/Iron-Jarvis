@@ -207,13 +207,18 @@ export function HandoffRow({
   const [open, setOpen] = useState(false);
   const [said, setSaid] = useState<"" | "copied" | "failed">("");
   const timer = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const panelId = useId();
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, []);
   const copy = async () => {
     let outcome: "copied" | "unavailable" = "unavailable";
     try {
@@ -222,9 +227,13 @@ export function HandoffRow({
     } catch {
       outcome = "unavailable";
     }
+    if (!mountedRef.current) return;
     setSaid(outcome === "copied" ? "copied" : "failed");
     if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setSaid(""), HANDOFF_COPIED_MS);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (mountedRef.current) setSaid("");
+    }, HANDOFF_COPIED_MS);
   };
   return (
     <div data-testid="code-handoff" data-open={open ? "true" : "false"} className="min-w-0 text-[12px] text-zinc-500">

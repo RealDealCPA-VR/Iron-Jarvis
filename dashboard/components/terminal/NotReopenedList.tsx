@@ -20,7 +20,7 @@
  * the user's usual shell instead of a program that will fail again.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 
 import { ConfirmButton } from "@/components/ui";
@@ -80,22 +80,40 @@ export function NotReopenedList({
   /** Resolves to null once it is forgotten, else the plain sentence to show. */
   onClose: (id: string) => Promise<string | null>;
 }) {
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const busyIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const [said, setSaid] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   if (panes.length === 0) return null;
 
   const run = async (id: string, act: (id: string) => Promise<string | null>) => {
-    setBusy(id);
+    if (busyIdsRef.current.has(id)) return;
+    busyIdsRef.current.add(id);
+    setBusyIds(new Set(busyIdsRef.current));
     try {
       const sentence = await act(id);
+      if (!mountedRef.current) return;
       setSaid((prev) => {
         const next = { ...prev };
         if (sentence) next[id] = sentence;
         else delete next[id];
         return next;
       });
+    } catch (e) {
+      if (!mountedRef.current) return;
+      const msg = e instanceof Error && e.message ? e.message : "That could not be done.";
+      setSaid((prev) => ({ ...prev, [id]: msg }));
     } finally {
-      setBusy(null);
+      busyIdsRef.current.delete(id);
+      if (mountedRef.current) setBusyIds(new Set(busyIdsRef.current));
     }
   };
 
@@ -122,7 +140,7 @@ export function NotReopenedList({
             <button
               type="button"
               data-testid={`not-reopened-retry-${p.id}`}
-              disabled={busy !== null}
+              disabled={busyIds.has(p.id)}
               onClick={() => void run(p.id, onRetry)}
               className="btn-ghost inline-flex items-center gap-1 py-1 text-xs"
             >
@@ -133,7 +151,7 @@ export function NotReopenedList({
               <button
                 type="button"
                 data-testid={`not-reopened-usual-${p.id}`}
-                disabled={busy !== null}
+                disabled={busyIds.has(p.id)}
                 onClick={() => void run(p.id, (id) => onRetry(id, "default"))}
                 title="Reopen this terminal in the same folder, with its history, on your usual shell"
                 className="btn-ghost inline-flex items-center gap-1 py-1 text-xs"
@@ -143,7 +161,7 @@ export function NotReopenedList({
             ) : null}
             <ConfirmButton
               testId={`not-reopened-close-${p.id}`}
-              disabled={busy !== null}
+              disabled={busyIds.has(p.id)}
               onConfirm={() => run(p.id, onClose)}
               label="Close"
               confirmLabel="Confirm close"

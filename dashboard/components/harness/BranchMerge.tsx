@@ -54,6 +54,7 @@ export function BranchMergeRecord({
   onRecord?: (merge: MergeRecord) => void;
 }) {
   const [merge, setMerge] = useState<MergeRecord | null>(null);
+  const epoch = useDaemonEpoch();
   const seq = useRef(0);
   const mountedRef = useRef(true);
   const pollInFlightRef = useRef(false);
@@ -80,7 +81,7 @@ export function BranchMergeRecord({
         // keep what was shown
       },
     );
-  }, [card, readKey]);
+  }, [card, readKey, epoch]);
 
   const running = mergeRunning(merge);
   const poll = useCallback(async () => {

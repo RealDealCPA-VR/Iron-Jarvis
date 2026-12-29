@@ -56,6 +56,7 @@ export default function Graph3DCanvas({
     const measure = () =>
       setSize({ w: Math.max(280, el.clientWidth), h: Math.max(360, el.clientHeight) });
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
@@ -67,6 +68,8 @@ export default function Graph3DCanvas({
   // postprocessing path should cost the glow, never the graph.
   useEffect(() => {
     let cancelled = false;
+    let addedPass: { dispose?: () => void } | null = null;
+    let composerRef: { removePass?: (p: unknown) => void; passes?: unknown[] } | null = null;
     (async () => {
       try {
         const { UnrealBloomPass } = await import(
@@ -79,12 +82,32 @@ export default function Graph3DCanvas({
         // tuned low so amber/emerald nodes glow without washing to white.
         const pass = new UnrealBloomPass(undefined as never, 0.9, 0.7, 0.1);
         composer.addPass(pass);
+        addedPass = pass as unknown as { dispose?: () => void };
+        composerRef = composer as unknown as { removePass?: (p: unknown) => void; passes?: unknown[] };
       } catch {
         /* no bloom — the graph itself still renders */
       }
     })();
     return () => {
       cancelled = true;
+      if (addedPass) {
+        try {
+          if (typeof composerRef?.removePass === "function") {
+            composerRef.removePass(addedPass);
+          } else if (Array.isArray(composerRef?.passes)) {
+            const idx = composerRef.passes.indexOf(addedPass);
+            if (idx >= 0) composerRef.passes.splice(idx, 1);
+          }
+        } catch {
+          /* composer already torn down */
+        }
+        try {
+          addedPass.dispose?.();
+        } catch {
+          /* pass already disposed */
+        }
+        addedPass = null;
+      }
     };
   }, []);
 
@@ -104,6 +127,7 @@ export default function Graph3DCanvas({
         /* renderer mid-teardown — nothing to pause */
       }
     };
+    if (document.hidden) onVisibility();
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);

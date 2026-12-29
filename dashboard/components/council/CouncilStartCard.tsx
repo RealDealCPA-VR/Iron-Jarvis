@@ -31,7 +31,7 @@
  * `onRepoMade` (inside chat's approval card) the offer is words only.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { CouncilPlan } from "@/lib/council";
 import { initRepo, repoMadeWords } from "@/lib/buildGit";
@@ -55,18 +55,48 @@ export function CouncilStartCard({
 }) {
   const [making, setMaking] = useState(false);
   const [made, setMade] = useState<{ ok: boolean; words: string } | null>(null);
+  const makingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevPlanIdRef = useRef(plan.planId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      makingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevPlanIdRef.current === plan.planId) return;
+    prevPlanIdRef.current = plan.planId;
+    genRef.current += 1;
+    makingRef.current = false;
+    setMaking(false);
+    setMade(null);
+  }, [plan.planId]);
+
   async function makeRepo() {
-    if (making || !plan.plain || !onRepoMade) return;
+    if (makingRef.current || making || !plan.plain || !onRepoMade) return;
+    makingRef.current = true;
+    const gen = genRef.current;
     setMaking(true);
     setMade(null);
     try {
       const out = await initRepo(plan.plain.folder);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setMade({ ok: true, words: repoMadeWords(out) });
       onRepoMade();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setMade({ ok: false, words: e instanceof Error && e.message ? e.message : "The folder could not be made a repository." });
     } finally {
-      setMaking(false);
+      if (genRef.current === gen) {
+        makingRef.current = false;
+        if (mountedRef.current) setMaking(false);
+      }
     }
   }
   return (

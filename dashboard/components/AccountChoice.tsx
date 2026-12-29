@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { AccountsView } from "@/lib/buildAccounts";
 import { readChatAccounts, vendorOfCli } from "@/lib/chatAccount";
 import type { ModelOption } from "@/lib/types";
@@ -52,6 +53,7 @@ export function AccountChoice({
   ariaLabel: string;
 }) {
   const [view, setView] = useState<AccountsView | null>(null);
+  const epoch = useDaemonEpoch();
   useEffect(() => {
     let live = true;
     void readChatAccounts().then((v) => {
@@ -60,7 +62,7 @@ export function AccountChoice({
     return () => {
       live = false;
     };
-  }, []);
+  }, [epoch]);
   const vendor = vendorOfCli(servedCli(provider, models));
   const rows = useMemo(() => (vendor && view ? view.groups[vendor] : []), [vendor, view]);
   if (!vendor || (rows.length === 0 && !value)) return null;

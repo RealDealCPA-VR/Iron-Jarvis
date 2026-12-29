@@ -3384,6 +3384,7 @@ export function NotificationBell() {
       if (ref.current && !ref.current.contains(ev.target as Node)) setOpen(false);
     }
     function onKey(ev: KeyboardEvent) {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === "Escape") {
         if (hasOpenModal()) return;
         setOpen(false);

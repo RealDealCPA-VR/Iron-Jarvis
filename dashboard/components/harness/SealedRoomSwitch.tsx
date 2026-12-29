@@ -70,40 +70,97 @@ export function SealedRoomSwitch({
   onChangeRef.current = onChange;
   const held = !!sealed?.held;
   const getting = sealed?.state === "getting_ready";
+  const [pollActive, setPollActive] = useState(getting);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const prevThreadIdRef = useRef(threadId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevThreadIdRef.current === threadId) return;
+    prevThreadIdRef.current = threadId;
+    genRef.current += 1;
+    busyRef.current = false;
+    inFlightRef.current = false;
+    setBusy(false);
+    setError("");
+    setAsking(false);
+    setAsk(null);
+  }, [threadId]);
 
   // "Getting ready": the session's view is read again, paced, bounded, and
   // paused while the tab is hidden.
   const readyLeftRef = useRef(READY_POLLS);
-  const readyAliveRef = useRef(true);
+  const readyAliveRef = useRef(false);
+  const pollSeqRef = useRef(0);
   useEffect(() => {
+    pollSeqRef.current += 1;
     readyLeftRef.current = READY_POLLS;
-    readyAliveRef.current = true;
+    readyAliveRef.current = getting;
+    inFlightRef.current = false;
+    setPollActive(getting);
     return () => {
+      pollSeqRef.current += 1;
       readyAliveRef.current = false;
+      inFlightRef.current = false;
     };
   }, [getting, threadId]);
   useVisibleInterval(() => {
-    if (!readyAliveRef.current) return;
+    if (!readyAliveRef.current || inFlightRef.current) return;
     readyLeftRef.current -= 1;
-    if (readyLeftRef.current <= 0) return;
+    if (readyLeftRef.current <= 0) {
+      setPollActive(false);
+      return;
+    }
+    inFlightRef.current = true;
+    const gen = genRef.current;
+    const pollSeq = pollSeqRef.current;
     void get<Record<string, unknown>>(`/build/sessions/${encodeURIComponent(threadId)}`)
       .then((raw) => {
-        if (!readyAliveRef.current) return;
+        if (
+          !readyAliveRef.current ||
+          !mountedRef.current ||
+          genRef.current !== gen ||
+          pollSeqRef.current !== pollSeq
+        ) {
+          return;
+        }
         const now = decodeSessionSealed(raw?.sealed);
         if (now?.state !== "getting_ready") onChangeRef.current(now);
       })
-      .catch(() => undefined);
-  }, READY_POLL_MS, getting);
+      .catch(() => undefined)
+      .finally(() => {
+        if (genRef.current === gen && pollSeqRef.current === pollSeq) {
+          inFlightRef.current = false;
+        }
+      });
+  }, READY_POLL_MS, getting && pollActive);
 
   async function turn(on: boolean, confirm = false) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError("");
     try {
       const now = await switchSealed(threadId, on, confirm);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setAsk(null);
       setAsking(false);
-      onChange(now);
+      onChangeRef.current(now);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       const r = sealedRefusal(e);
       if (r?.code === "room_setup" && r.ask) {
         setAsk(r.ask);
@@ -113,12 +170,15 @@ export function SealedRoomSwitch({
         setError(r?.words ?? (e instanceof Error ? e.message : String(e)));
       }
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   function press() {
-    if (busy || held) return;
+    if (busyRef.current || busy || held) return;
     if (!sealed) {
       if (!hasCopy) {
         setError(SEALED_NEEDS_COPY);

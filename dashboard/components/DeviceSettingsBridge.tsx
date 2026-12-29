@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import {
   DEVICE_EVENT_TYPES,
@@ -24,6 +25,8 @@ const DEVICE_EVENTS_OPTS = { types: DEVICE_EVENT_TYPES };
  */
 export function DeviceSettingsBridge() {
   const { events, connected } = useEvents(10, DEVICE_EVENTS_OPTS);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   const lastSeenRef = useRef<string | null>(null);
   const socketRef = useRef<"never" | "up" | "down">("never");
 
@@ -66,15 +69,22 @@ export function DeviceSettingsBridge() {
     };
   }, []);
 
-  // A RECONNECT (never the first connect: the read above covers that).
+  // A RECONNECT or cold-start first connect after starting disconnected
+  // (never duplicates when already connected on mount: the mount read covers that).
   useEffect(() => {
     if (connected) {
       if (socketRef.current === "down") void refreshDeviceSettings();
       socketRef.current = "up";
-    } else if (socketRef.current === "up") {
+    } else {
       socketRef.current = "down";
     }
   }, [connected]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (epoch > 0) void refreshDeviceSettings();
+  }, [epoch]);
 
   useEffect(() => {
     if (events.length === 0) return;

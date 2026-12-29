@@ -13,8 +13,9 @@
  * again (a change made in Settings or in chat).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RadioTower } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   REMOTE_FAILED,
   REMOTE_LABEL,
@@ -36,10 +37,27 @@ export function RemoteChip({ testId = "remote-chip" }: { testId?: string }) {
   const [state, setState] = useState<RemoteState | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const seqRef = useRef(0);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setState(await readRemote());
+      const next = await readRemote();
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      setState(next);
     } catch {
       // Unreadable: the chip keeps what it last knew (null = "reading").
     }
@@ -56,23 +74,39 @@ export function RemoteChip({ testId = "remote-chip" }: { testId?: string }) {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (epoch > 0) void refresh();
+  }, [epoch, refresh]);
+
   async function press() {
+    if (busyRef.current || busy) return;
     const what = remotePress(state);
     if (what === "wait" || !state) return;
     if (what === "setup") {
       remoteNav.go(REMOTE_SETUP_HREF);
       return;
     }
+    busyRef.current = true;
+    const seq = ++seqRef.current;
+    const nextOn = !state.on;
+    const snapshot = state;
     setBusy(true);
     setProblem("");
     try {
-      await saveRemote(!state.on);
-      setState({ ...state, on: !state.on });
+      await saveRemote(nextOn);
+      if (!mountedRef.current) return;
+      if (seq === seqRef.current) {
+        setState({ ...snapshot, on: nextOn });
+      }
       window.dispatchEvent(new Event(REMOTE_CHANGED_EVENT));
     } catch {
+      if (!mountedRef.current) return;
       setProblem(REMOTE_FAILED);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

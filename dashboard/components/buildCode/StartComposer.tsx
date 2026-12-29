@@ -76,7 +76,7 @@ import {
   useToolCommands,
 } from "@/components/buildCode/useToolCommands";
 import { SLASH_ROWS, nextMode, pickCommand, slashAt } from "@/lib/buildAppHistory";
-import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
+import { useFolderDefaultsState } from "@/components/folders/FolderDefaultsPanel";
 import { toolStartWants } from "@/lib/buildAppSwitch";
 import {
   SAVE_DEFAULTS_LABEL,
@@ -456,7 +456,7 @@ export function StartComposer({
   useMenuClose(accountOpen, accountBoxRef, closeAccount, accountBtnRef);
   // v1.426.0 (E5): the folder's defaults for new sessions — a chip the user
   // touched wins; an untouched one shows the folder's value.
-  const folderDefaults = useFolderDefaults(folder);
+  const { defaults: folderDefaults, failed: folderDefaultsFailed } = useFolderDefaultsState(folder);
   const [defaultsNote, setDefaultsNote] = useState<string | null>(null);
   // v1.426.0 review: the hook's value only — it hears every save in this
   // window (the folder heading's panel too).
@@ -793,7 +793,7 @@ export function StartComposer({
       // D-22.1: the new branch is OFFERED ONCE per folder. A session started
       // without an answer is the folder's "No, in the folder" (it worked
       // there); chat can change it, with Undo.
-      if (canBranch && folderDefaults !== null && !branchAnswer && folder) {
+      if (canBranch && folderDefaults !== null && !folderDefaultsFailed && !branchAnswer && folder) {
         void saveFolderDefaults(folder, "branch", { work: "folder" }).catch(() => {});
       }
       onStarted(made, words, files);
@@ -1117,9 +1117,11 @@ export function StartComposer({
                     style={accountShift ? { transform: `translateX(${accountShift}px)` } : undefined}
                     className={MENU}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Escape") {
                         e.preventDefault();
                         setAccountOpen(false);
+                        accountBtnRef.current?.focus();
                       }
                     }}
                   >
@@ -1267,7 +1269,7 @@ export function StartComposer({
           />
         </div>
 
-        {canBranch && folderDefaults !== null && !branchAnswer ? (
+        {canBranch && folderDefaults !== null && !folderDefaultsFailed && !branchAnswer ? (
           <div
             data-testid="code-start-branch-offer"
             role="group"

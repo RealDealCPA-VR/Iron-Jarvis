@@ -16,7 +16,7 @@
  * model menu ("Other…"), because cloud versus local is the user's call.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { useDaemon } from "@/lib/daemon";
 import { chooseForAnswers, isDemoDefault } from "@/lib/onboarding";
@@ -31,6 +31,41 @@ export function ModelSuggestChip({ onOther }: { onOther?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const demo = isDemoDefault(health);
+  const candidates = demo ? pressableCandidates(health) : [];
+  const topProvider = candidates[0]?.provider ?? "";
+  const lastProviderRef = useRef(topProvider);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!topProvider) {
+      // Leaving demo mode (topProvider -> "") happens during a successful
+      // chooseForAnswers(..., refresh) call; never cancel the in-flight press
+      // or drop its confirmation note when the candidate list empties.
+      if (!busyRef.current) setError("");
+      return;
+    }
+    if (lastProviderRef.current === topProvider) return;
+    const hadPrev = lastProviderRef.current !== "";
+    lastProviderRef.current = topProvider;
+    if (!hadPrev) return;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+  }, [topProvider]);
+
   if (note) {
     return (
       <span role="status" data-testid="model-suggest-done" className="text-[12px] text-tone-success">
@@ -38,21 +73,28 @@ export function ModelSuggestChip({ onOther }: { onOther?: () => void }) {
       </span>
     );
   }
-  if (!isDemoDefault(health)) return null;
-  const candidates = pressableCandidates(health);
+  if (!demo) return null;
   if (candidates.length === 0) return null;
   const top = candidates[0];
 
   async function press() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError("");
     try {
       const res = await chooseForAnswers(top.provider, refresh);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setNote(res.promoted ? `Done — ${top.label} now answers.` : res.reason || "Nothing changed.");
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError((err as { message?: string })?.message || "Couldn't switch — try the model menu.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

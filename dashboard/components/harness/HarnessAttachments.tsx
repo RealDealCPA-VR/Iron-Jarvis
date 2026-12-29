@@ -158,11 +158,16 @@ export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly
    *  post to the session the user LEFT, without the picture (the chat page's
    *  leaveConversation drops its queued send the same way). */
   const live = useRef(true);
+  const settledTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     live.current = true;
     return () => {
       live.current = false;
       settled.current = [];
+      if (settledTimerRef.current !== null) {
+        clearTimeout(settledTimerRef.current);
+        settledTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -214,6 +219,7 @@ export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly
     };
     try {
       await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, accepted.length) }, worker));
+      if (!live.current) return;
       const ok = got.filter((g): g is HarnessFile => !!g);
       if (ok.length) {
         // The ref at once too: the read limit counts it before the next
@@ -233,12 +239,14 @@ export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly
       pendingRef.current -= accepted.length;
       if (inFlight.current === 0) {
         busyRef.current = false;
-        setUploading(false);
+        if (live.current) setUploading(false);
         const waiting = settled.current.splice(0);
         // Run AFTER the render that commits the new files (a send reads
         // them), and only while this composer is still on screen.
         if (live.current && waiting.length) {
-          setTimeout(() => {
+          if (settledTimerRef.current !== null) clearTimeout(settledTimerRef.current);
+          settledTimerRef.current = setTimeout(() => {
+            settledTimerRef.current = null;
             if (live.current) waiting.forEach((fn) => fn());
           }, 0);
         }
@@ -247,10 +255,12 @@ export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly
   }, []);
 
   const remove = useCallback((i: number) => {
+    filesRef.current = filesRef.current.filter((_, j) => j !== i);
     setFiles((prev) => prev.filter((_, j) => j !== i));
   }, []);
 
   const clear = useCallback(() => {
+    filesRef.current = [];
     setFiles([]);
     setProblem(null);
   }, []);

@@ -627,6 +627,7 @@ export const ModelPicker = memo(function ModelPicker({
     <div
       className="relative"
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape" && open) {
           e.preventDefault();
           e.stopPropagation();
@@ -676,6 +677,7 @@ export const ModelPicker = memo(function ModelPicker({
           data-side={place?.side}
           style={panelStyle(place)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();

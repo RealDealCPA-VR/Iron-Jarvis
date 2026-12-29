@@ -19,6 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2, SlidersHorizontal } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   NO_FOLDER_DEFAULTS_LINE,
   SAVE_DEFAULTS_LABEL,
@@ -26,7 +27,7 @@ import {
   folderBaseName,
   folderDefaultsKey,
   onFolderDefaultsSaved,
-  readFolderDefaults,
+  readFolderDefaultsOrNull,
   saveFolderDefaults,
   usingDefaultsLine,
   type CodeDefaults,
@@ -34,31 +35,69 @@ import {
   type ToolDefaults,
 } from "@/lib/folderDefaults";
 
-/** The folder's defaults (null while there is no folder or the read is out).
- *  A save of THIS folder's defaults anywhere in the window is heard at once
- *  (`onFolderDefaultsSaved`). */
-export function useFolderDefaults(folder: string | null): FolderDefaults | null {
-  const [got, setGot] = useState<FolderDefaults | null>(() => (folder ? cachedFolderDefaults(folder) ?? null : null));
+export interface FolderDefaultsState {
+  defaults: FolderDefaults | null;
+  loading: boolean;
+  failed: boolean;
+}
+
+/** Read a folder's defaults with loading/failure distinction and daemon-reconnect
+ *  recovery (`useDaemonEpoch()`). Transient read errors stay `defaults: null` +
+ *  `failed: true` so callers never mistake a cold-start failure for "no defaults". */
+export function useFolderDefaultsState(folder: string | null): FolderDefaultsState {
+  const epoch = useDaemonEpoch();
+  const [state, setState] = useState<{
+    forFolder: string | null;
+    defaults: FolderDefaults | null;
+    loading: boolean;
+    failed: boolean;
+  }>(() => {
+    if (!folder) return { forFolder: null, defaults: null, loading: false, failed: false };
+    const cached = cachedFolderDefaults(folder) ?? null;
+    return { forFolder: folder, defaults: cached, loading: !cached, failed: false };
+  });
+
   useEffect(() => {
     let live = true;
     if (!folder) {
-      setGot(null);
+      setState({ forFolder: null, defaults: null, loading: false, failed: false });
       return;
     }
-    setGot(cachedFolderDefaults(folder) ?? null);
-    void readFolderDefaults(folder).then((d) => {
-      if (live) setGot(d);
+    const cached = cachedFolderDefaults(folder) ?? null;
+    setState({ forFolder: folder, defaults: cached, loading: !cached, failed: false });
+    void readFolderDefaultsOrNull(folder).then((d) => {
+      if (!live) return;
+      if (d === null) {
+        setState({ forFolder: folder, defaults: null, loading: false, failed: true });
+      } else {
+        setState({ forFolder: folder, defaults: d, loading: false, failed: false });
+      }
     });
     const key = folderDefaultsKey(folder);
     const off = onFolderDefaultsSaved((saved, d) => {
-      if (live && saved === key) setGot(d);
+      if (live && saved === key) {
+        setState({ forFolder: folder, defaults: d, loading: false, failed: false });
+      }
     });
     return () => {
       live = false;
       off();
     };
-  }, [folder]);
-  return got;
+  }, [folder, epoch]);
+
+  if (state.forFolder !== folder) {
+    if (!folder) return { defaults: null, loading: false, failed: false };
+    const cached = cachedFolderDefaults(folder) ?? null;
+    return { defaults: cached, loading: !cached, failed: false };
+  }
+  return { defaults: state.defaults, loading: state.loading, failed: state.failed };
+}
+
+/** The folder's defaults (null while there is no folder, the read is out, or a
+ *  transient read failed). A save of THIS folder's defaults anywhere in the
+ *  window is heard at once (`onFolderDefaultsSaved`). */
+export function useFolderDefaults(folder: string | null): FolderDefaults | null {
+  return useFolderDefaultsState(folder).defaults;
 }
 
 const PRESS =
@@ -112,35 +151,66 @@ export function FolderDefaultsPanel<V extends "code" | "tool">({
   // v1.426.0 review: what the hook says (it hears every save in the window —
   // a copy of this panel's own last save would hide a later one made in a
   // start composer).
-  const shown = useFolderDefaults(folder);
+  const { defaults: shown, failed: readFailed } = useFolderDefaultsState(folder);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevFolderRef = useRef(folder);
   const [problem, setProblem] = useState<string | null>(null);
   const mine = shown ? (view === "code" ? shown.code : shown.tool) : null;
   const words = mine ? describe(mine as never) : "";
   const currentWords = current ? describe(current as never) : "";
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevFolderRef.current === folder) return;
+    prevFolderRef.current = folder;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setProblem(null);
+  }, [folder]);
+
   async function save(value: CodeDefaults | ToolDefaults | null) {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setProblem(null);
     try {
       await saveFolderDefaults(folder, view, value);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setProblem(e instanceof Error && e.message ? e.message : "The defaults were not saved.");
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   return (
     <div data-testid={testId} className="mx-1 mb-1 space-y-1 rounded-lg bg-white/[0.03] px-2 py-1.5 text-[12px] text-zinc-400">
       {!shown ? (
-        <p className="flex items-center gap-1.5 text-zinc-500">
-          <Loader2 size={11} className="animate-spin" aria-hidden /> Reading…
-        </p>
+        readFailed ? (
+          <p role="alert" data-testid={`${testId}-read-error`} className="text-tone-danger">
+            The folder defaults could not be read.
+          </p>
+        ) : (
+          <p className="flex items-center gap-1.5 text-zinc-500">
+            <Loader2 size={11} className="animate-spin" aria-hidden /> Reading…
+          </p>
+        )
       ) : (
         <p data-testid={`${testId}-words`}>{words ? usingDefaultsLine(folderBaseName(folder), words) : NO_FOLDER_DEFAULTS_LINE}</p>
       )}

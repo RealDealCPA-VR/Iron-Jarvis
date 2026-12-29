@@ -437,6 +437,10 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   const projectGenRef = useRef(0);
   const undoBusyRef = useRef(false);
   const undoGenRef = useRef(0);
+  const undoSeqRef = useRef(0);
+  const paneGenRef = useRef(0);
+  const prevPaneIdRef = useRef(paneId);
+  const uploadCountRef = useRef(0);
 
   // ------------------------------------------------------------- thread load
   useEffect(() => {
@@ -450,6 +454,13 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     }
     undoGenRef.current += 1;
     undoBusyRef.current = false;
+    undoSeqRef.current += 1;
+    if (prevPaneIdRef.current !== paneId) {
+      prevPaneIdRef.current = paneId;
+      paneGenRef.current += 1;
+      uploadCountRef.current = 0;
+      setUploading(false);
+    }
     // Fresh room per pane identity — the old pane's saves keep writing to the
     // old target box; this pane gets its own box and chain.
     setMessages([]);
@@ -607,10 +618,13 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
 
   // ------------------------------------------------ file cards: open + undo
   const refreshUndoRows = useCallback(async () => {
+    const seq = ++undoSeqRef.current;
+    const mine = paneGenRef.current;
     try {
       const res = await get<{ actions: UndoRowLike[] }>(
         "/undo?session_id=chat",
       );
+      if (!mountedRef.current || seq !== undoSeqRef.current || paneGenRef.current !== mine) return;
       setUndoRows(res.actions ?? []);
     } catch {
       /* offline / older daemon — no undo affordances, nothing broken */
@@ -621,7 +635,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   // turn completing) — exactly "a new journal row may exist".
   useEffect(() => {
     if (messages.some((m) => m.documents?.length)) void refreshUndoRows();
-  }, [messages, refreshUndoRows]);
+  }, [messages, refreshUndoRows, epoch]);
 
   // Newest journal row per absolute path (GET /undo is newest-first and
   // joinUndoByPath keeps the first) — the shared join, not a reimplementation.
@@ -712,9 +726,29 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     (msgs: PaneMessage[]) => {
       if (msgs.length === 0) return;
       const target = saveTargetRef.current;
+      // Snapshot this pane's inputs at queue time so switching panes mid-save
+      // never leaks Pane B's refs onto Pane A's PUT or clobbers Pane B's UI.
+      const snapCwd = cwd;
+      const snapPaneId = paneId;
+      const snapProject = project;
+      const snapBaseSetup = baseSetupRef.current;
+      const snapProvider = providerRef.current;
+      const snapProviderTouched = providerTouchedRef.current;
+      const snapApproval = approvalRef.current;
+      const snapApprovalTouched = approvalTouchedRef.current;
+      const snapGrants = [...paneGrantsRef.current];
+      const snapExtensions = [...paneExtensionsRef.current];
       saveChainRef.current = saveChainRef.current.then(async () => {
         try {
+          const isCurrentPane = () => saveTargetRef.current === target && mountedRef.current;
           const creating = target.id === null;
+          let localBaseSetup = isCurrentPane() ? baseSetupRef.current : snapBaseSetup;
+          let localProvider = isCurrentPane() ? providerRef.current : snapProvider;
+          const localProviderTouched = isCurrentPane() ? providerTouchedRef.current : snapProviderTouched;
+          let localApproval = isCurrentPane() ? approvalRef.current : snapApproval;
+          const localApprovalTouched = isCurrentPane() ? approvalTouchedRef.current : snapApprovalTouched;
+          const localGrants = isCurrentPane() ? [...paneGrantsRef.current] : snapGrants;
+          const localExtensions = isCurrentPane() ? [...paneExtensionsRef.current] : snapExtensions;
           // BC1 D3 — refresh the base BEFORE merging: the mount-time setup
           // goes stale the moment the user touches this thread in /chat (a
           // grant, a skill, a posture change), and merging onto the stale
@@ -728,44 +762,59 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
               const t = await get<PaneThreadDetail>(
                 `/chat/threads/${encodeURIComponent(target.id)}`,
               );
-              baseSetupRef.current = t.setup ?? null;
-              baseStampRef.current += 1;
-              if (!providerTouchedRef.current) {
-                // Nobody picked an engine HERE — adopt the thread's current
-                // pick rather than resurrecting the mount-time one.
-                providerRef.current = t.setup?.provider ?? "";
-                modelRef.current = t.setup?.model ?? "";
-                setProvider(providerRef.current);
+              localBaseSetup = t.setup ?? null;
+              if (!localProviderTouched) {
+                localProvider = t.setup?.provider ?? "";
               }
-              if (!approvalTouchedRef.current) {
-                // Same rule for the permission level (v1.329.0).
-                approvalRef.current = asPermissionMode(t.setup?.approval_mode);
-                setApprovalMode(approvalRef.current);
+              if (!localApprovalTouched) {
+                localApproval = asPermissionMode(t.setup?.approval_mode);
+              }
+              if (isCurrentPane()) {
+                baseSetupRef.current = t.setup ?? null;
+                baseStampRef.current += 1;
+                if (!providerTouchedRef.current) {
+                  // Nobody picked an engine HERE — adopt the thread's current
+                  // pick rather than resurrecting the mount-time one.
+                  providerRef.current = t.setup?.provider ?? "";
+                  modelRef.current = t.setup?.model ?? "";
+                  setProvider(providerRef.current);
+                }
+                if (!approvalTouchedRef.current) {
+                  // Same rule for the permission level (v1.329.0).
+                  approvalRef.current = asPermissionMode(t.setup?.approval_mode);
+                  setApprovalMode(approvalRef.current);
+                }
               }
             } catch {
               /* refresh is best-effort — the save still runs */
             }
           }
+          const useProvider = isCurrentPane() ? providerRef.current : localProvider;
+          const useGrants = isCurrentPane() ? paneGrantsRef.current : localGrants;
+          const useExtensions = isCurrentPane() ? paneExtensionsRef.current : localExtensions;
+          const useApprovalTouched = isCurrentPane() ? approvalTouchedRef.current : localApprovalTouched;
+          const useApproval = isCurrentPane() ? approvalRef.current : localApproval;
+          const useBaseSetup = isCurrentPane() ? baseSetupRef.current : localBaseSetup;
           const setup = mergeSetup(
-            baseSetupRef.current,
-            cwd,
-            providerRef.current,
+            useBaseSetup,
+            snapCwd,
+            useProvider,
           );
           // This pane's own approval-card grants join the armed set — the
           // persistence half of "Allow for this conversation".
-          if (paneGrantsRef.current.length) {
-            setup.tools = unionTools(setup.tools, paneGrantsRef.current);
+          if (useGrants.length) {
+            setup.tools = unionTools(setup.tools, useGrants);
           }
           // 20-b: and an extension turned on from this pane's card is on in
           // the chat's switches (the chat page shows it on).
-          if (paneExtensionsRef.current.length) {
-            setup.connectors = unionConnectors(setup.connectors, paneExtensionsRef.current);
+          if (useExtensions.length) {
+            setup.connectors = unionConnectors(setup.connectors, useExtensions);
           }
-          const carried = paneExtensionsRef.current.filter(
+          const carried = useExtensions.filter(
             (id) => setup.connectors?.includes(id) ?? false,
           );
           // A level picked HERE is this conversation's posture from now on.
-          if (approvalTouchedRef.current) setup.approval_mode = approvalRef.current;
+          if (useApprovalTouched) setup.approval_mode = useApproval;
           const body: {
             messages: PaneMessage[];
             setup: PaneThreadSetup;
@@ -775,22 +824,22 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
             messages: msgs, // verbatim — the wire stores bubbles as-is
             setup,
             // Title only on CREATE: a later user rename must survive saves.
-            ...(creating ? { title: paneTitle(cwd) } : {}),
+            ...(creating ? { title: paneTitle(snapCwd) } : {}),
             // Tag into the project when detected; OMITTED otherwise (an
             // explicit null would deliberately untag — not this pane's call).
-            ...(project ? { project_id: project.id } : {}),
+            ...(snapProject ? { project_id: snapProject.id } : {}),
           };
           const res = await put<{ id: string }>(
-            `/chat/threads/${target.id ?? "new"}`,
+            `/chat/threads/${target.id ? encodeURIComponent(target.id) : "new"}`,
             body,
           );
           target.id = res.id;
           try {
-            window.localStorage.setItem(paneThreadKey(paneId), res.id);
+            window.localStorage.setItem(paneThreadKey(snapPaneId), res.id);
           } catch {
             /* ignore */
           }
-          if (saveTargetRef.current === target) {
+          if (isCurrentPane()) {
             setThreadId(res.id);
             setSaveFailure(null); // on disk again — retire the chip
             if (carried.length) {
@@ -816,14 +865,15 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
             // reset the load path makes: the next save re-creates it.
             target.id = null;
             try {
-              window.localStorage.removeItem(paneThreadKey(paneId));
+              window.localStorage.removeItem(paneThreadKey(snapPaneId));
             } catch {
               /* ignore */
             }
-            if (saveTargetRef.current === target) setThreadId(null);
+            if (saveTargetRef.current === target && mountedRef.current) setThreadId(null);
           } else if (
             !(e instanceof ApiError && e.status === 0) && // offline: the hint covers it
-            saveTargetRef.current === target // never a Retry into another box
+            saveTargetRef.current === target &&
+            mountedRef.current // never a Retry into another box or unmounted pane
           ) {
             setSaveFailure({
               detail: e instanceof Error ? e.message : String(e),
@@ -862,14 +912,18 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       accepted.push(f);
     }
     if (accepted.length === 0) return;
+    const mine = paneGenRef.current;
+    uploadCountRef.current += 1;
     setUploading(true);
     try {
       for (const f of accepted) {
         const content_b64 = await readAsBase64(f);
+        if (!mountedRef.current || paneGenRef.current !== mine) return;
         const res = await post<{ path: string; name: string }>(
           "/documents/upload",
           { filename: f.name, content_b64 },
         );
+        if (!mountedRef.current || paneGenRef.current !== mine) return;
         setAttachments((prev) =>
           prev.length >= PANE_MAX_ATTACHMENTS
             ? prev
@@ -877,9 +931,13 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         );
       }
     } catch (e) {
+      if (!mountedRef.current || paneGenRef.current !== mine) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setUploading(false);
+      if (paneGenRef.current === mine) {
+        uploadCountRef.current = Math.max(0, uploadCountRef.current - 1);
+        if (mountedRef.current) setUploading(uploadCountRef.current > 0);
+      }
     }
   }, []);
 

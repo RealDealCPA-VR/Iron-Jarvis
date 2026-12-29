@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Mic } from "lucide-react";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { isDemoDefault } from "@/lib/onboarding";
 import {
   markTalkKeyOffered,
@@ -42,7 +43,12 @@ export const TALK_KEY_OFFER_YES = "Turn on the talk key";
 export const TALK_KEY_OFFER_NO = "No thanks";
 export const TALK_KEY_OFFER_OTHER = "Another key…";
 
-type View = { kind: "hidden" } | { kind: "offer" } | { kind: "saving" } | { kind: "done"; words: string };
+type View =
+  | { kind: "hidden" }
+  | { kind: "offer" }
+  | { kind: "saving" }
+  | { kind: "done"; words: string }
+  | { kind: "error"; words: string };
 
 export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold?: boolean }) {
   const [view, setView] = useState<View>({ kind: "hidden" });
@@ -50,26 +56,41 @@ export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold
   // Inside the app's daemon provider, the demo is not known until /health
   // first answers: it waits for that too. (Outside it, nothing to wait for.)
   const { health, provided } = useDaemon();
+  const epoch = useDaemonEpoch();
   const held = hold || (provided && (!health || isDemoDefault(health)));
   // A ref, not state: a re-render must not cancel the read it started.
   const askedRef = useRef(false);
+  const readingRef = useRef(false);
+  const savingRef = useRef(false);
+  const dismissedRef = useRef(false);
   const liveRef = useRef(true);
   useEffect(() => {
     liveRef.current = true;
     return () => {
       liveRef.current = false;
+      savingRef.current = false;
     };
   }, []);
 
-  // Asked once per window, the first time it is triggered.
+  // Asked once per window once the read actually resolves (retrying on daemon
+  // reconnect if an earlier cold-start read failed or returned null).
   useEffect(() => {
-    if (!trigger || askedRef.current) return;
-    askedRef.current = true;
-    void readTalkKey().then((state) => {
-      if (!liveRef.current || !talkKeyOfferDue(state)) return;
-      setView({ kind: "offer" });
-    });
-  }, [trigger]);
+    if (!trigger || askedRef.current || readingRef.current || dismissedRef.current) return;
+    readingRef.current = true;
+    void Promise.resolve()
+      .then(() => readTalkKey())
+      .then((state) => {
+        readingRef.current = false;
+        if (!liveRef.current || dismissedRef.current) return;
+        if (state !== null) {
+          askedRef.current = true;
+          if (talkKeyOfferDue(state)) setView({ kind: "offer" });
+        }
+      })
+      .catch(() => {
+        readingRef.current = false;
+      });
+  }, [trigger, epoch]);
 
   // Remembered the moment it really shows, never while it waits unshown.
   const shown = view.kind === "offer" && !held;
@@ -79,18 +100,21 @@ export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold
 
   if (view.kind === "hidden") return null;
   if (view.kind === "offer" && held) return null;
-  if (view.kind === "done") {
+  if (view.kind === "done" || view.kind === "error") {
     return (
       <div
         data-testid="talk-key-offer"
-        role="status"
+        role={view.kind === "error" ? "alert" : "status"}
         className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-2 text-[12px] text-zinc-400"
       >
         <Mic size={12} className="shrink-0" aria-hidden />
         <span className="min-w-0 flex-1">{view.words}</span>
         <button
           type="button"
-          onClick={() => setView({ kind: "hidden" })}
+          onClick={() => {
+            dismissedRef.current = true;
+            setView({ kind: "hidden" });
+          }}
           className="rounded-full px-2 py-0.5 text-[12px] text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300"
         >
           Close
@@ -107,20 +131,33 @@ export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold
         data-testid="talk-key-offer-yes"
         disabled={view.kind === "saving"}
         onClick={async () => {
+          if (savingRef.current || view.kind === "saving") return;
+          savingRef.current = true;
           setView({ kind: "saving" });
           try {
-            await saveTalkKey(TALK_KEY_SUGGESTED);
-          } catch {
-            setView({ kind: "done", words: "The talk key could not be turned on. Try it in Settings." });
-            return;
+            try {
+              await saveTalkKey(TALK_KEY_SUGGESTED);
+            } catch {
+              if (!liveRef.current || dismissedRef.current) return;
+              setView({ kind: "error", words: "The talk key could not be turned on. Try it in Settings." });
+              return;
+            }
+            let state = null;
+            try {
+              state = await refreshTalkKey();
+            } catch {
+              state = null;
+            }
+            if (!liveRef.current || dismissedRef.current) return;
+            setView({
+              kind: "done",
+              words: state
+                ? talkKeyWords(state)
+                : "Turned on: the desktop app picks it up within about 15 seconds.",
+            });
+          } finally {
+            savingRef.current = false;
           }
-          const state = await refreshTalkKey();
-          setView({
-            kind: "done",
-            words: state
-              ? talkKeyWords(state)
-              : "Turned on: the desktop app picks it up within about 15 seconds.",
-          });
         }}
         className="rounded-full px-1.5 text-[12px] font-medium leading-4 text-accent-soft hover:bg-white/[0.05] disabled:opacity-60"
       >
@@ -129,8 +166,12 @@ export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold
       <button
         type="button"
         data-testid="talk-key-offer-no"
-        onClick={() => setView({ kind: "hidden" })}
-        className="rounded-full px-1.5 text-[12px] leading-4 text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300"
+        disabled={view.kind === "saving"}
+        onClick={() => {
+          dismissedRef.current = true;
+          setView({ kind: "hidden" });
+        }}
+        className="rounded-full px-1.5 text-[12px] leading-4 text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-300 disabled:opacity-60"
       >
         {TALK_KEY_OFFER_NO}
       </button>{" "}

@@ -24,6 +24,7 @@
 import { useEffect, useState } from "react";
 
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { decodeBuildSkills, decodeCommands, type ToolCommand } from "@/lib/buildApp";
 import { commandHints } from "@/lib/buildAppHistory";
 
@@ -154,6 +155,7 @@ export function useToolCommands(
 ): ToolCommandsState {
   const skillsPath = buildSkillsPath(opts?.harness, opts?.folder);
   const key = path === null && skillsPath === null ? null : `${scope}|${path ?? ""}|${skillsPath ?? ""}`;
+  const epoch = useDaemonEpoch();
   const [state, setState] = useState<{ key: string | null } & ToolCommandsState>({ key: null, ...NOTHING });
 
   useEffect(() => {
@@ -250,7 +252,7 @@ export function useToolCommands(
       gone = true;
       if (timer) clearTimeout(timer);
     };
-  }, [wanted, path, skillsPath, key]);
+  }, [wanted, path, skillsPath, key, epoch]);
 
   if (key === null) return NOTHING;
   if (state.key === key) return state;

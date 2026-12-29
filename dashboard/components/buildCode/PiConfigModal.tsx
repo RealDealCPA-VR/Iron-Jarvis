@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { Modal } from "@/components/Modal";
 import { ToolMark } from "@/components/buildCode/ToolMark";
@@ -156,6 +157,20 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
   const loadSeqRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
+  const prevOpenRef = useRef(open);
+  const openGenRef = useRef(0);
+  const actionBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+      actionBusyRef.current = false;
+    };
+  }, []);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   const tabIds = useMemo(() => TABS.map((t) => t.id), []);
 
   const applyConfig = useCallback((next: PiConfig) => {
@@ -171,17 +186,24 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
     setError(null);
     try {
       const got = await fetchPiConfig();
-      if (seq !== loadSeqRef.current || !openRef.current) return;
+      if (seq !== loadSeqRef.current || !openRef.current || !mountedRef.current) return;
       applyConfig(got);
     } catch (e) {
-      if (seq !== loadSeqRef.current || !openRef.current) return;
+      if (seq !== loadSeqRef.current || !openRef.current || !mountedRef.current) return;
       setLoadError(errorWords(e, "Pi configuration could not be loaded."));
     } finally {
-      if (seq === loadSeqRef.current && openRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && openRef.current && mountedRef.current) setLoading(false);
     }
   }, [applyConfig]);
 
   useEffect(() => {
+    if (prevOpenRef.current !== open) {
+      prevOpenRef.current = open;
+      openGenRef.current += 1;
+      actionBusyRef.current = false;
+      setSaving(false);
+      setSyncingId(null);
+    }
     if (!open) {
       loadSeqRef.current += 1;
       setLoading(false);
@@ -193,6 +215,14 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
     setNewPackage("");
     void load();
   }, [open, load]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (open && epoch > 0 && !config && !actionBusyRef.current) {
+      void load();
+    }
+  }, [epoch, open, config, load]);
 
   const busy = saving || syncingId !== null;
 
@@ -304,12 +334,15 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
   }
 
   async function handleSyncLocal(engineId?: string) {
-    if (busy) return;
+    if (actionBusyRef.current || busy) return;
+    actionBusyRef.current = true;
+    const gen = openGenRef.current;
     setSyncingId(engineId ?? "__all__");
     setStatus(null);
     setError(null);
     try {
       const res = await syncPiLocalEngines(engineId ? [engineId] : undefined);
+      if (!mountedRef.current || !openRef.current || openGenRef.current !== gen) return;
       if (res.config) applyConfig(res.config);
       const count = res.syncedCount;
       const names = res.synced.length > 0 ? res.synced.join(", ") : `${count} local ${count === 1 ? "engine" : "engines"}`;
@@ -322,14 +355,18 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
       );
       onSaved?.();
     } catch (e) {
+      if (!mountedRef.current || !openRef.current || openGenRef.current !== gen) return;
       setError(errorWords(e, "Local engines could not be synced."));
     } finally {
-      setSyncingId(null);
+      if (openGenRef.current === gen) {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setSyncingId(null);
+      }
     }
   }
 
   async function handleSave() {
-    if (busy) return;
+    if (actionBusyRef.current || busy) return;
     setStatus(null);
     setError(null);
 
@@ -391,6 +428,8 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
       serialized.push(item);
     }
 
+    actionBusyRef.current = true;
+    const gen = openGenRef.current;
     setSaving(true);
     try {
       const res = await savePiConfig({
@@ -404,6 +443,7 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
         },
         reload: true,
       });
+      if (!mountedRef.current || !openRef.current || openGenRef.current !== gen) return;
       if (res.config) {
         applyConfig(res.config);
       } else {
@@ -427,9 +467,13 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
       setStatus(res.reloaded ? "Saved and reloaded Pi." : "Saved Pi configuration.");
       onSaved?.();
     } catch (e) {
+      if (!mountedRef.current || !openRef.current || openGenRef.current !== gen) return;
       setError(errorWords(e, "Pi configuration could not be saved."));
     } finally {
-      setSaving(false);
+      if (openGenRef.current === gen) {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   }
 

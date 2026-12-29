@@ -26,7 +26,7 @@
  */
 
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, LogIn } from "lucide-react";
 import { launchAppSignIn, paneHref } from "@/lib/cliSignIn";
 import { CALM_ACTION } from "@/components/connections/endpointChip";
@@ -142,21 +142,53 @@ export function AppSignIn({
   signedIn?: boolean;
   account?: string;
 }) {
+  const entityKey = `${id}\0${signin.cli}`;
   const [busy, setBusy] = useState(false);
   // undefined = not pressed yet; null = opened, pane id unknown.
   const [paneId, setPaneId] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setPaneId(undefined);
+    setError(null);
+  }, [entityKey]);
 
   async function start() {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError(null);
     try {
-      setPaneId(await launchAppSignIn(signin.cli));
+      const opened = await launchAppSignIn(signin.cli);
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setPaneId(opened);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

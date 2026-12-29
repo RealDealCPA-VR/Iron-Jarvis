@@ -22,7 +22,7 @@
  * is ONE picker, never a second copy.
  */
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FolderOpen, FolderX, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import dynamic from "next/dynamic";
@@ -98,6 +98,13 @@ export function useFolderPicker({
   // made since (41-c, last review: the chat page closes its picker when you
   // leave a chat, and the next chat may ask again at once).
   const askSeqRef = useRef(0);
+  useEffect(
+    () => () => {
+      askSeqRef.current += 1;
+      askingRef.current = false;
+    },
+    [],
+  );
 
   async function choose() {
     if (disabled || askingRef.current) return;

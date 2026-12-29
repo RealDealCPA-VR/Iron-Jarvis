@@ -9,7 +9,7 @@
  * press once it ended.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, X } from "lucide-react";
 import { cancelDownload, progressWords, type Download } from "@/lib/modelLibrary";
 
@@ -25,18 +25,48 @@ export function DownloadProgress({
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevIdRef = useRef(download.id);
   const running = download.state === "downloading";
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === download.id) return;
+    prevIdRef.current = download.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setErr("");
+  }, [download.id]);
+
   async function cancel() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setErr("");
     try {
       const next = await cancelDownload(download.id);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (next) onChange?.(next);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

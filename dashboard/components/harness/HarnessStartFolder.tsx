@@ -22,7 +22,7 @@
  * left for the daemon to decide, which would make a branch).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitBranch, Loader2 } from "lucide-react";
 import { FolderChip } from "@/components/folders/FolderChip";
 import { BRANCH_SWITCH_LABEL, branchSwitchWords, fetchFolderGit, folderGitLine, type FolderGit } from "@/lib/buildGit";
@@ -50,22 +50,72 @@ export function HarnessStartFolder({
   const [asking, setAsking] = useState<{ folder: string; info: FolderGit } | null>(null);
   const [onBranch, setOnBranch] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevFolderRef = useRef(folder);
 
-  async function move(path: string, branch?: boolean) {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevFolderRef.current === folder) return;
+    prevFolderRef.current = folder;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setAsking(null);
+    setOnBranch(false);
+    setNote(null);
+    setProblem(null);
+  }, [folder]);
+
+  async function move(path: string, branch?: boolean, lockOwned = false) {
+    if (!lockOwned) {
+      if (busyRef.current) return;
+      busyRef.current = true;
+    }
+    const gen = genRef.current;
     setBusy(true);
     setProblem(null);
-    const err = await onMove(path, branch);
-    setBusy(false);
-    if (err) setProblem(err);
+    try {
+      const err = await onMove(path, branch);
+      if (!mountedRef.current || genRef.current !== gen) return;
+      if (err) setProblem(err);
+    } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setProblem(e instanceof Error && e.message ? e.message : "The folder could not be changed.");
+    } finally {
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   }
 
   async function picked(path: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setProblem(null);
     setNote(null);
     setBusy(true);
-    const info = await fetchFolderGit(path);
-    setBusy(false);
+    let info: FolderGit | null = null;
+    try {
+      info = await fetchFolderGit(path);
+    } catch {
+      info = null;
+    }
+    if (!mountedRef.current || genRef.current !== gen) return;
     if (info && info.repo && info.canBranch) {
+      busyRef.current = false;
+      setBusy(false);
       setOnBranch(false);
       setAsking({ folder: path, info });
       return;
@@ -74,7 +124,7 @@ export function HarnessStartFolder({
     if (line) setNote(line);
     // Unread git facts: say "off" out loud (the daemon would branch by
     // itself when the folder turned out to be able to).
-    await move(path, info ? undefined : false);
+    await move(path, info ? undefined : false, true);
   }
 
   return (
@@ -131,7 +181,9 @@ export function HarnessStartFolder({
           <button
             type="button"
             data-testid="harness-start-branch-use"
+            disabled={busy}
             onClick={() => {
+              if (busyRef.current) return;
               const f = asking.folder;
               setAsking(null);
               void move(f, onBranch);

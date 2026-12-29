@@ -178,6 +178,7 @@ export function HarnessFailureLine({
     <div data-testid="harness-reply-failure" className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5">
       {failed ? (
         <p
+          role="alert"
           data-testid="harness-reply-error"
           className="flex min-w-0 basis-full items-start gap-1.5 text-[12px] text-tone-danger"
         >

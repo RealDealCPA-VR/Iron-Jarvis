@@ -50,7 +50,7 @@
  * expanded detail.
  */
 
-import { memo, useId, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -806,20 +806,33 @@ function TurnReceiptImpl({
   const [open, setOpen] = useState(false);
   const [undoingPath, setUndoingPath] = useState<string | null>(null);
   const [undoErr, setUndoErr] = useState<string | null>(null);
+  const undoingRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
   const panelId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      undoingRef.current = null;
+    };
+  }, []);
 
   /** Run the caller's undo; surface a rejection inline instead of swallowing
    *  it — a failed undo must never look like it happened. */
   async function runUndo(actionId: string, path: string) {
-    if (!onUndo || undoingPath) return;
+    if (!onUndo || undoingRef.current || undoingPath) return;
+    undoingRef.current = path;
     setUndoingPath(path);
     setUndoErr(null);
     try {
       await onUndo(actionId, path);
     } catch (e) {
+      if (!mountedRef.current) return;
       setUndoErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setUndoingPath(null);
+      undoingRef.current = null;
+      if (mountedRef.current) setUndoingPath(null);
     }
   }
 
@@ -1517,7 +1530,7 @@ function TurnReceiptImpl({
                   })}
                 </div>
                 {undoErr && (
-                  <p className="mt-1 text-[11px] text-tone-danger">
+                  <p role="alert" className="mt-1 text-[11px] text-tone-danger">
                     {undoErr}
                   </p>
                 )}

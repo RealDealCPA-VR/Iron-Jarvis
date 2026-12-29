@@ -360,6 +360,7 @@ export function startPointing(opts: {
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       swallow(e);
       // Held, its repeats would close the panel.

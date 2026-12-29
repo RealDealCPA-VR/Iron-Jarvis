@@ -14,7 +14,7 @@
  */
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   type ReportFrom,
@@ -30,6 +30,8 @@ import { TELL_ME_LESS, TOLD_LESS, setGoalTell, undoGoalTell } from "@/lib/goalWa
  *  record only while it still reports HERE (review: it may report to another
  *  chat since), and says so in words otherwise. */
 export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: number; chatId?: string }) {
+  const entityKey = `${from.kind}:${from.id ?? ""}:${chatId ?? ""}`;
+  const [forEntity, setForEntity] = useState(entityKey);
   const [stopped, setStopped] = useState<{ previous: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -38,60 +40,125 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
   // Leap 08-c: a goal's report can be made rarer without stopping it.
   const [less, setLess] = useState<{ actionId: string | null } | null>(null);
   const canTellLess = kind === "goal" && !!from.id;
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setForEntity(entityKey);
+    setBusy(false);
+    setStopped(null);
+    setLess(null);
+    setError("");
+  }, [entityKey]);
+
+  const sameEntity = forEntity === entityKey;
+  const shownStopped = sameEntity ? stopped : null;
+  const shownLess = sameEntity ? less : null;
+  const shownBusy = sameEntity ? busy : false;
+  const shownError = sameEntity ? error : "";
 
   async function tellLess() {
-    if (!from.id) return;
+    if (!from.id || busyRef.current || shownBusy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForEntity(entityKey);
     setBusy(true);
     setError("");
     try {
       const out = await setGoalTell(from.id, "less");
+      if (!mountedRef.current || genRef.current !== gen) return;
       setLess({ actionId: out.actionId });
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function undoLess() {
-    if (!less?.actionId) return;
+    const actionId = shownLess?.actionId;
+    if (!actionId || busyRef.current || shownBusy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForEntity(entityKey);
     setBusy(true);
     setError("");
     try {
-      await undoGoalTell(less.actionId);
+      await undoGoalTell(actionId);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setLess(null);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function stop() {
-    if (!from.id) return;
+    if (!from.id || busyRef.current || shownBusy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForEntity(entityKey);
     setBusy(true);
     setError("");
     try {
       const out = await setReportTarget(kind, from.id, "", chatId || undefined);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setStopped({ previous: out.previous });
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function undo() {
-    if (!from.id || !stopped?.previous) return;
+    const previous = shownStopped?.previous;
+    if (!from.id || !previous || busyRef.current || shownBusy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    setForEntity(entityKey);
     setBusy(true);
     setError("");
     try {
-      await setReportTarget(kind, from.id, stopped.previous);
+      await setReportTarget(kind, from.id, previous);
+      if (!mountedRef.current || genRef.current !== gen) return;
       setStopped(null);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -116,36 +183,36 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
           Open
         </Link>
       ) : null}
-      {canStop && !stopped ? (
+      {canStop && !shownStopped ? (
         <button
           type="button"
           data-testid="report-stop"
-          disabled={busy}
+          disabled={shownBusy}
           onClick={stop}
           className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-200 hover:underline disabled:opacity-50"
         >
           {STOP_REPORTING}
         </button>
       ) : null}
-      {canTellLess && !stopped && !less ? (
+      {canTellLess && !shownStopped && !shownLess ? (
         <button
           type="button"
           data-testid="report-tell-less"
-          disabled={busy}
+          disabled={shownBusy}
           onClick={tellLess}
           className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-200 hover:underline disabled:opacity-50"
         >
           {TELL_ME_LESS}
         </button>
       ) : null}
-      {less ? (
+      {shownLess ? (
         <span data-testid="report-told-less" className="inline-flex items-center gap-1.5">
           {TOLD_LESS}
-          {less.actionId ? (
+          {shownLess.actionId ? (
             <button
               type="button"
               data-testid="report-tell-less-undo"
-              disabled={busy}
+              disabled={shownBusy}
               onClick={undoLess}
               className="text-accent-soft transition-colors hover:text-accent disabled:opacity-50"
             >
@@ -154,14 +221,14 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
           ) : null}
         </span>
       ) : null}
-      {stopped ? (
+      {shownStopped ? (
         <span data-testid="report-stopped" className="inline-flex items-center gap-1.5">
           {REPORTS_STOPPED}
-          {stopped.previous ? (
+          {shownStopped.previous ? (
             <button
               type="button"
               data-testid="report-undo"
-              disabled={busy}
+              disabled={shownBusy}
               onClick={undo}
               className="text-accent-soft transition-colors hover:text-accent disabled:opacity-50"
             >
@@ -170,9 +237,9 @@ export function ReportLine({ from, count, chatId }: { from: ReportFrom; count?: 
           ) : null}
         </span>
       ) : null}
-      {error ? (
+      {shownError ? (
         <span role="alert" className="text-tone-danger">
-          {error}
+          {shownError}
         </span>
       ) : null}
     </div>

@@ -77,9 +77,11 @@ export function RowMenu({ label, items, testId }: { label: string; items: RowMen
       close();
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         if (hasOpenModal()) return;
         close();
+        button.current?.focus();
       }
     };
     document.addEventListener("mousedown", onDown);
