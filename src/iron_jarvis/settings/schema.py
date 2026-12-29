@@ -551,7 +551,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       destination="your chats when Ollama answers them"),
     S("ollama_model", "Ollama model", "models", "string",
       "Default model on that Ollama server.", tier="allow",
-      section="Local and custom models", advanced=True, placeholder="llama3.1"),
+      section="Local and custom models", advanced=True, placeholder="llama3.1", pc_only=True),
     S("custom_base_url", "Your model server's address", "models", "string",
       "Any OpenAI-compatible model server, such as LM Studio, vLLM or a private gateway. Add its key under Connections.",
       tier="ask", section="Local and custom models", advanced=True, placeholder="https://…/v1",
@@ -562,7 +562,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       destination="your chats when your model server answers them"),
     S("custom_model", "Your model server's model", "models", "string",
       "The model that server uses by default.", tier="allow",
-      section="Local and custom models", advanced=True, aliases=("custom endpoint model",)),
+      section="Local and custom models", advanced=True, aliases=("custom endpoint model",), pc_only=True),
     S("prefer_local_when_capable", "Prefer my own hardware", "models", "bool",
       "Route work to your own machines first, and use a cloud model only when a local one can't do it.",
       tier="allow", section="Local and custom models", advanced=True, aliases=("prefer local", "local model", "local models")),
@@ -579,7 +579,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Like the above, for cloud models too.", tier="ask", section="Local and custom models", advanced=True),
     S("opencode_local_models", "OpenCode local models", "models", "string",
       "Comma-separated OpenCode models to offer as local.", tier="ask",
-      section="Local and custom models", advanced=True),
+      section="Local and custom models", advanced=True, pc_only=True),
     S("fleet_code_route_enabled", "Send coding work to a model server", "models", "bool",
       "Send coding tasks to one of your model servers.", tier="ask", section="Model servers", advanced=True,
       aliases=("send coding work to the fleet",), pc_only=True),
@@ -703,7 +703,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       destination="what you dictate"),
     S("voice_transcribe_model", "Voice: speech-to-text model", "models", "string",
       "The transcription model that server serves. Empty = auto-discover.",
-      tier="allow", section="Voice", advanced=True),
+      tier="allow", section="Voice", advanced=True, pc_only=True),
     # v1.358.0 (lane 8E, G76 scan): a SPEECH model that works offline, said
     # so — "offline model" is the demo model's retired name.
     S("voice_vosk_model_path", "Voice: offline speech model folder", "models", "string",
@@ -1409,7 +1409,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "kept Local only never moves to a model off your network.",
       tier="ask", section="Night review", check=_taught_model_check,
       aliases=("move taught work to", "taught skills model", "where taught skills run"),
-      placeholder="ollama:qwen3:8b"),
+      placeholder="ollama:qwen3:8b", pc_only=True),
     # Next leaps 19-c: the repeat line under a chat reply, once per kind of
     # task; "Stop noticing repeats" under the line turns this off (the one
     # writer, with Undo). Free, local, suggest-only: on by default (G10).
@@ -1537,7 +1537,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "none (memory is still used as before).",
       tier="ask", check=_brain_profile_shape,
       aliases=("brain profile", "brain", "durable brain", "primary brain", "notion brain",
-               "second brain", "operating guide")),
+               "second brain", "operating guide"), pc_only=True),
     S("chat_folder_rules", "Follow a project folder's own instructions in chat", "memory", "bool",
       "When a chat is in a project that has a folder, it reads the instruction files kept in "
       "that folder (AGENTS.md, CLAUDE.md and their .local versions) and follows them.",
@@ -1565,7 +1565,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "A Notion database used as long-term memory, read when Iron Jarvis starts (with the notion_token "
       "secret). Applies after a restart; the Memory page's \"Add a memory base\" adds Notion at once, "
       "with no restart.",
-      tier="ask", restart=True, advanced=True, section="Memory bases"),
+      tier="ask", restart=True, advanced=True, section="Memory bases", pc_only=True),
     S("active_project_id", "Focused project", "memory", "string",
       "The project new chats are grounded in. Empty = none.", tier="allow",
       aliases=("focus project", "active project")),
@@ -1655,7 +1655,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("sandbox host access", "command host access")),
     # ---------------------------------------------------------------- system
     S("git_native", "Git-native workspaces", "system", "bool",
-      "Run each session on its own git worktree.", tier="ask", advanced=True),
+      "Run each session on its own git worktree.", tier="ask", advanced=True, pc_only=True),
     S("sandbox_runtime", "Sandbox runtime", "system", "enum",
       "How tool execution is isolated.",
       options=(("native", "On this PC (no container)"), ("docker", "Inside Docker")),

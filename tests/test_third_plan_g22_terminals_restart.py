@@ -213,9 +213,14 @@ def _boot(
 
     monkeypatch.setattr(sess_mod, "default_backend", lambda: _Maybe())
     monkeypatch.setattr(mgr_mod, "RESTORE_WAIT_S", wait_s)
+    fake_shells = [
+        {"name": s, "argv": [s], "label": s}
+        for s in dict.fromkeys(["sh", GONE, HANGS, *shells])
+    ]
+    monkeypatch.setattr("iron_jarvis.terminals.shells.available_shells", lambda: list(fake_shells))
     sp = tmp_path / "terminals.json"
     entries = [
-        {"id": f"term_b{i}", "shell": "sh", "argv": [sh], "cwd": str(tmp_path), "cols": 80, "rows": 24,
+        {"id": f"term_b{i}", "shell": sh, "argv": [sh], "cwd": str(tmp_path), "cols": 80, "rows": 24,
          "name": f"pane {i}"}
         for i, sh in enumerate(shells)
     ]
@@ -274,6 +279,7 @@ def test_tm3_try_again_reopens_it_with_its_history(tmp_path, monkeypatch):
         assert [p["id"] for p in m.restore_failed_panes()] == [rid]
         # The program is back: it reopens under its id, with its history.
         e = json.loads(m.state_path.read_text(encoding="utf-8"))["terminals"][0]
+        e["shell"] = "sh"
         e["argv"] = ["sh"]
         m._restore_failed[rid] = e
         s = m.retry_restore(rid)

@@ -903,6 +903,7 @@ async def precheck(platform: Any, skill: str) -> dict[str, Any]:
     it is signed in and whether the first page's recorded elements are there.
     Reads only: no click, no typing, no key; the tab it opened is closed."""
     from .recording import RecordingRefused, load_recording
+    from .risk import browser_risk_decision, own_app_refusal, request_text_of
 
     runtime = getattr(platform, "jarvis_browser", None)
     if runtime is None:
@@ -914,12 +915,42 @@ async def precheck(platform: Any, skill: str) -> dict[str, Any]:
     if runtime.access() == "off":
         return {"ok": False, "words": "The Jarvis browser is off. Turn it on in Settings › Browser first."}
     first = rec.steps[0] if rec.steps else {}
-    url = str(first.get("url") or "")
+    url = str(first.get("url") or "").strip()
+    from urllib.parse import urlparse
+
+    parsed_url = urlparse(url)
     host = host_of(url)
+    if (parsed_url.scheme or "").lower() not in ("http", "https") or not host:
+        return {
+            "ok": False,
+            "words": "This recording's first page is not a valid web address, so nothing was opened.",
+        }
+    if own_app_refusal(url) is not None:
+        return {
+            "ok": False,
+            "site": host,
+            "words": "This recording opens Iron Jarvis's own page, which is never opened.",
+        }
     sites = runtime.sites
     row = await asyncio.to_thread(sites.get, host) if host else None
     if not row or row.get("access") not in ("read", ACCESS_ACT):
         return {"ok": False, "site": host, "words": f"The Jarvis browser has no yes for {host} yet. Allow it first."}
+    decision = browser_risk_decision(
+        "browser_navigate",
+        url=url,
+        page_url="",
+        request_text=request_text_of(runtime),
+        policy=getattr(runtime, "policy", None),
+    )
+    if decision.requires_approval:
+        return {
+            "ok": False,
+            "site": host,
+            "words": (
+                f"Needs you: opening this page needs your OK: "
+                f"{_flat(decision.reason, 160)}. Nothing was opened."
+            ),
+        }
     wanted: list[dict[str, str]] = []
     for step in rec.steps[1:]:
         if step.get("kind") in ("navigate", "arrive"):
@@ -933,6 +964,13 @@ async def precheck(platform: Any, skill: str) -> dict[str, Any]:
         tab_id = opened.get("tab_id")
         snap = await runtime.read_page_snapshot(tab_id)
         seen = str(snap.url or "")
+        if own_app_refusal(seen) is not None:
+            return {
+                "ok": False,
+                "site": host,
+                "signed_in": False,
+                "words": "The page went to Iron Jarvis's own page, which is never opened.",
+            }
         if host_of(seen) != host or sign_in_page(seen, snap.elements):
             return {"ok": False, "site": host, "signed_in": False, "words": f"Needs you: sign in to {host}"}
         missing = [w for w in wanted if not _find(snap.elements, w["role"], w["name"])]

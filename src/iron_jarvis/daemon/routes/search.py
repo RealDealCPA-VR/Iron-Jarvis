@@ -120,11 +120,17 @@ def register(app: FastAPI, d) -> None:
         ``/search/history``: every ``q`` answers 200, a too-short query answers
         empty lanes, and nothing here raises. See ``search/unified.py``.
         """
+        from ...phone.context import from_phone
         from ...search.unified import search_all as _search_all
 
         # The palette is the owner's own screen: its lanes run in threads
         # that copy this context, so memory recall inside is not walled.
+        # C16-C6: host file search stays disabled on a paired phone door.
         with wall.owner_screen():
             return await _search_all(
-                d.platform, getattr(d, "search_index", None), q, project_id
+                d.platform,
+                getattr(d, "search_index", None),
+                q,
+                project_id,
+                include_files=not from_phone(),
             )

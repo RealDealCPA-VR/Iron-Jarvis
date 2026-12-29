@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -174,8 +175,28 @@ def file_roots(platform: Any, project_id: str = "") -> list[tuple[Path, str | No
     return roots
 
 
+def _from_phone() -> bool:
+    """True when the current context came from a paired phone (C16-C6).
+
+    Reads ``iron_jarvis.phone.context.from_phone`` from ``sys.modules`` (if the
+    phone context module has not been imported yet, no request can be inside an
+    ``as_phone`` scope) so ``search`` introduces no new package edge to ``phone``.
+    Fails closed if the phone-context predicate raises.
+    """
+    mod = sys.modules.get("iron_jarvis.phone.context")
+    fn = getattr(mod, "from_phone", None) if mod is not None else None
+    if not callable(fn):
+        return False
+    try:
+        return bool(fn())
+    except Exception:  # noqa: BLE001 — fail closed when phone context errors
+        return True
+
+
 def find_files(platform: Any, words: list[str], project_id: str = "") -> tuple[list[dict], bool]:
     """The file lane. BLOCKING."""
+    if _from_phone():
+        return [], False
     roots = file_roots(platform, project_id)
     fs = getattr(platform, "filesearch", None)
     if not roots or not words or fs is None:
@@ -298,7 +319,14 @@ def find_history(index: Any, q: str, project_id: str = "", platform: Any = None,
     return rows
 
 
-async def search_all(platform: Any, index: Any, q: str, project_id: str = "") -> dict[str, Any]:
+async def search_all(
+    platform: Any,
+    index: Any,
+    q: str,
+    project_id: str = "",
+    *,
+    include_files: bool = True,
+) -> dict[str, Any]:
     """Run the three lanes side by side; never raises."""
     q = " ".join((q or "").split())[:200]
     pid = (project_id or "").strip()
@@ -317,11 +345,15 @@ async def search_all(platform: Any, index: Any, q: str, project_id: str = "") ->
             return name, None, False
 
     down: list[str] = []
-    results = await asyncio.gather(
-        lane("files", find_files, platform, query_words(q), pid),
+    # C16-C6: never enumerate host files/folders over a paired phone door.
+    skip_files = (not include_files) or _from_phone()
+    lanes = [
         lane("memory", find_memory, platform, q, pid),
         lane("history", find_history, index, q, pid, platform, down),
-    )
+    ]
+    if not skip_files:
+        lanes.insert(0, lane("files", find_files, platform, query_words(q), pid))
+    results = await asyncio.gather(*lanes)
     # H-21: the conversation lane's search model did not answer: named, and
     # the lane said to be by words.
     if down:

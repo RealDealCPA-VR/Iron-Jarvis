@@ -83,7 +83,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/brain/profiles/{profile_id}/check'),
     ('POST', '/brain/profiles/{profile_id}/test-save'),
     ('POST', '/browser/disconnect'),
-    ('GET', '/browser/downloads'),
     ('GET', '/browser/jarvis'),
     ('POST', '/browser/jarvis/close'),
     ('GET', '/browser/jarvis/replays/{schedule}'),
@@ -656,7 +655,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/starts'),
     ('GET', '/starts/kinds'),
     ('GET', '/system/activity'),
-    ('POST', '/system/incident'),
     ('GET', '/team'),
     ('GET', '/team/fix-request'),
     ('POST', '/team/members/from-model'),
@@ -725,5 +723,4 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/workflows/{name}/versions'),
     ('POST', '/workflows/{name}/versions/{version_id}/restore'),
     ('GET', '/worklist/{session_id}'),
-    ('POST', '/worktrees/prune'),
 })

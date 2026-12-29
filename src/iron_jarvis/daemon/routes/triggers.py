@@ -102,48 +102,97 @@ def register(app: FastAPI, d) -> None:
         calendar poll loop through ``_live_rearm["calendar"]`` if the coordinator
         wired it. The ICS URL, when provided, is stored in the ENCRYPTED vault and
         is never echoed back."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Your calendar's private link is set on your PC only. Open this on your PC: Rules.",
+            )
         lead = body.lead_minutes
         if lead is not None and lead < 0:
             raise HTTPException(status_code=400, detail="lead_minutes must be >= 0")
         if lead is not None and lead > 1440:
             raise HTTPException(status_code=400, detail="invalid calendar trigger settings")
-        ics_url = (body.ics_url or "").strip()
-        if len(ics_url) > 8192:
+        raw_ics_url = (body.ics_url or "").strip()
+        if len(raw_ics_url) > 8192:
             raise HTTPException(status_code=400, detail="That is too long to be a key or token.")
-        if ics_url:
-            from ...triggers.calendar import validate_calendar_url
+        ics_url = ""
+        if raw_ics_url:
+            from ...triggers.calendar import normalize_calendar_url, validate_calendar_url
 
+            ics_url = normalize_calendar_url(raw_ics_url)
             try:
                 validate_calendar_url(ics_url, resolve_dns=False)
             except ValueError:
                 raise HTTPException(
                     status_code=400,
-                    detail="Calendar feed URL must be a valid public http:// or https:// address.",
+                    detail="Calendar feed URL must be a valid public https:// or webcal:// address.",
                 ) from None
-        # C10-B7: store the ICS URL BEFORE applying config_writer so the live
-        # calendar re-arm sees both calendar_trigger_enabled=True AND the stored
-        # ICS URL on fresh setup. Only when a non-empty value was supplied, so
-        # toggling enabled on/off never clobbers a stored URL.
-        if ics_url:
-            from ...settings.credentials import CredentialError
-            from .settings import credential_store
 
-            try:
-                credential_store(d).store(_CALENDAR_ICS_SECRET, ics_url, actor="calendar")
-            except CredentialError as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
-        # Redesign S2: the one writer (validated, persisted, ledger + Undo,
-        # and the calendar loop re-armed live — that re-arm is the writer's).
-        from ...settings.writer import SettingError
+        from ...settings import schema as _schema
+        from ...settings.writer import SettingError, phone_setting_refusal
         from .settings import config_writer
 
         values: dict[str, Any] = {"calendar_trigger_enabled": bool(body.enabled)}
         if lead is not None:
             values["calendar_lead_minutes"] = int(lead)
+        # C16-C7: validate setting values BEFORE writing to the secrets vault so
+        # invalid settings never commit an orphan secret or ledger row.
+        for key, val in values.items():
+            try:
+                defn = _schema.get(key)
+            except KeyError:
+                raise HTTPException(status_code=400, detail="invalid calendar trigger settings") from None
+            if defn.check is not None:
+                try:
+                    problem = defn.check(val)
+                except Exception:  # noqa: BLE001
+                    problem = "invalid"
+                if problem:
+                    raise HTTPException(status_code=400, detail="invalid calendar trigger settings")
+            refused = phone_setting_refusal(key, defn, val, d.platform.config)
+            if refused:
+                raise HTTPException(status_code=403, detail=refused)
+
+        # C10-B7 + C16-C7: store the ICS URL before applying config_writer so
+        # the live calendar re-arm sees both calendar_trigger_enabled=True AND
+        # the stored ICS URL on fresh setup, and roll back the vault if apply()
+        # raises so no unrolled-back secret is left behind.
+        had_prior = False
+        prior_url: str | None = None
+        stored_new_url = False
+        if ics_url:
+            from ...settings.credentials import CredentialError
+            from .settings import credential_store
+
+            prior_url = d.platform.secrets.get(_CALENDAR_ICS_SECRET)
+            had_prior = prior_url is not None
+            try:
+                credential_store(d).store(_CALENDAR_ICS_SECRET, ics_url, actor="calendar")
+            except CredentialError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            stored_new_url = True
+
+        def _rollback_ics() -> None:
+            if not stored_new_url:
+                return
+            try:
+                if had_prior and prior_url is not None:
+                    d.platform.secrets.set(_CALENDAR_ICS_SECRET, prior_url, kind="password")
+                else:
+                    d.platform.secrets.delete(_CALENDAR_ICS_SECRET)
+            except Exception:  # noqa: BLE001
+                pass
+
         try:
             config_writer(d).apply(values, actor="calendar")
         except SettingError:
-            raise HTTPException(status_code=400, detail="invalid calendar trigger settings")
+            _rollback_ics()
+            raise HTTPException(status_code=400, detail="invalid calendar trigger settings") from None
+        except Exception:
+            _rollback_ics()
+            raise
         return _status()
 
     @app.delete("/triggers/calendar/url")
@@ -151,6 +200,13 @@ def register(app: FastAPI, d) -> None:
         """Clear the stored (secret) ICS URL through CredentialStore (keeps an
         encrypted Undo backup). Idempotent — reports whether a secret was
         actually removed, then returns fresh status."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Your calendar's private link is removed on your PC. Open this on your PC: Rules.",
+            )
         from .settings import credential_store
 
         removed = False

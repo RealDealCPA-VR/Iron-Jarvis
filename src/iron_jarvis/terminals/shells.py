@@ -223,16 +223,30 @@ def default_shell() -> dict:
 
 
 def resolve_shell(shell: str | None) -> tuple[str, list[str]]:
-    """Resolve a shell name (or ``None``) to a ``(name, argv)`` pair.
+    """Resolve a shell name (or ``None``/``""``) to a ``(name, argv)`` pair.
 
-    A known shell name maps to its canonical ``argv``; an unknown / explicit
-    value is treated as a raw command; ``None`` selects :func:`default_shell`.
+    C16-C14: strictly allowlists names returned by :func:`available_shells`.
+    Rejects UNC/network paths, path separators, NUL/control bytes, whitespace,
+    and arbitrary unallowlisted executables with :class:`ValueError`.
+    ``None`` or ``""`` selects :func:`default_shell`.
     """
     shells = available_shells()
-    if shell:
-        for sh in shells:
-            if sh["name"] == shell:
-                return sh["name"], list(sh["argv"])
-        return shell, [shell]
-    chosen = default_shell()
-    return chosen["name"], list(chosen["argv"])
+    if shell is None or shell == "":
+        chosen = default_shell()
+        return chosen["name"], list(chosen["argv"])
+    if not isinstance(shell, str):
+        raise ValueError("Invalid shell name.")
+    if (
+        "\x00" in shell
+        or any(ord(ch) < 32 or ch.isspace() for ch in shell)
+        or shell.startswith(("\\\\", "//"))
+        or "\\" in shell
+        or "/" in shell
+        or ":" in shell
+    ):
+        raise ValueError("Shell name must be one of the available shells on this PC.")
+    for sh in shells:
+        if sh["name"] == shell:
+            return sh["name"], list(sh["argv"])
+    allowed = ", ".join(sh["name"] for sh in shells)
+    raise ValueError(f"Unknown shell {shell!r}. Available shells: {allowed}.")

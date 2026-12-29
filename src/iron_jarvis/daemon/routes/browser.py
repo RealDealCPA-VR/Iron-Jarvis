@@ -1358,6 +1358,13 @@ def register(app: FastAPI, d) -> None:
         kept list, ``browser/downloads.py``), newest first, for the Your
         browser card. Names, places, sites, sizes, times; never a file's
         contents. Sync on purpose (a small JSON file; FastAPI's threadpool)."""
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Browser downloads and local file paths are viewed on your PC only. Open this on your PC: Browser.",
+            )
         runtime = _runtime(d)
         ledger = getattr(runtime, "downloads", None) if runtime is not None else None
         if ledger is None:

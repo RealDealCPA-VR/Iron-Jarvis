@@ -294,9 +294,13 @@ def test_posix_a_program_that_ran_and_returned_127_is_not_a_start_failure(tmp_pa
 
 
 @_POSIX_ONLY
-def test_posix_a_restore_keeps_and_lists_a_terminal_whose_shell_is_gone(tmp_path):
+def test_posix_a_restore_keeps_and_lists_a_terminal_whose_shell_is_gone(tmp_path, monkeypatch):
     """The real restore with the real default backend: the terminal is kept,
     listed with its plain reason, and its history survives a save."""
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [{"name": "fish", "argv": ["/nonexistent/fish"], "label": "fish"}],
+    )
     sp = tmp_path / "terminals.json"
     entry = {
         "id": "term_gone", "shell": "fish", "argv": ["/nonexistent/fish"], "cwd": str(tmp_path),

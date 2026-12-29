@@ -37,16 +37,18 @@ def register(app: FastAPI, d) -> None:
     @app.post("/computeruse/enable")
     def computeruse_enable(body: ComputerUseEnable) -> dict[str, Any]:
         from ...computeruse import ComputerUsePolicy, PlaywrightBrowser
+        from ...phone.context import from_phone
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Computer use settings are changed on your PC only. Open this on your PC: Browser.",
+            )
 
         cu = d.platform.computeruse
-        # UPDATED IN PLACE, NEVER REBOUND (v1.235.0). This used to assign a NEW
-        # ComputerUsePolicy onto cu.policy, which was invisible while computer use
-        # was the only holder — and became a real defect the moment a second
-        # feature shared the object: the Browser capability (D01) is built with
-        # THIS instance so the two cannot grow competing policies, and a rebind
-        # here left it holding the boot-time configuration forever. So the browser
-        # would have kept enforcing the domain allowlist the user replaced, with
-        # nothing on any screen to say so. One object, every holder current.
+        # Build the proposed policy without mutating live state yet (C16-C11).
         fresh = ComputerUsePolicy.from_config(
             {
                 "enabled": body.enabled,
@@ -61,30 +63,46 @@ def register(app: FastAPI, d) -> None:
                 "max_retries": cu.policy.max_retries,
             }
         )
-        for field in (
-            "enabled",
-            "domain_allowlist",
-            "action_allowlist",
-            "isolation",
-            "max_steps",
-            "max_retries",
-        ):
-            setattr(cu.policy, field, getattr(fresh, field))
-        # Redesign S2 / AUDIT Q15: DURABLE now. The switch and the allowlists
-        # used to live in memory only and were lost on restart; the allowlists
-        # ride the config dict and the switch goes through the one writer
-        # (persisted, ledger + Undo).
-        from .settings import config_writer
+        writer = config_writer(d)
+        try:
+            writer._validate({"agent_browser_enabled": bool(body.enabled)})
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
         cfg = d.platform.config
-        cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
-        cu_cfg["domain_allowlist"] = list(cu.policy.domain_allowlist)
-        cu_cfg["action_allowlist"] = list(cu.policy.action_allowlist)
-        cfg.computer_use = cu_cfg
-        config_writer(d).apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
-        # Switch to a real isolated browser when enabling (needs `playwright install`).
-        if body.enabled and type(cu.browser).__name__ == "FakeBrowser":
-            cu.browser = PlaywrightBrowser()
+        # C16-C11: stage allowlists under the writer lock and persist enabled +
+        # allowlists atomically in ONE persist_config_values call via
+        # writer.apply(), rolling back cfg.computer_use on any error so neither
+        # memory nor config.toml diverges.
+        with writer._lock:
+            old_cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
+            staged_cu_cfg = dict(old_cu_cfg)
+            staged_cu_cfg["domain_allowlist"] = list(fresh.domain_allowlist)
+            staged_cu_cfg["action_allowlist"] = list(fresh.action_allowlist)
+            cfg.computer_use = staged_cu_cfg
+            try:
+                writer.apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
+            except SettingError as exc:
+                cfg.computer_use = old_cu_cfg
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            except BaseException:
+                cfg.computer_use = old_cu_cfg
+                raise
+
+            # UPDATED IN PLACE, NEVER REBOUND (v1.235.0): Browser capability holds
+            # the same ComputerUsePolicy instance as computeruse.
+            for field in (
+                "enabled",
+                "domain_allowlist",
+                "action_allowlist",
+                "isolation",
+                "max_steps",
+                "max_retries",
+            ):
+                setattr(cu.policy, field, getattr(fresh, field))
+            # Switch to a real isolated browser when enabling (needs `playwright install`).
+            if body.enabled and type(cu.browser).__name__ == "FakeBrowser":
+                cu.browser = PlaywrightBrowser()
         return d._cu_status()
 
     @app.get("/computeruse/approvals")

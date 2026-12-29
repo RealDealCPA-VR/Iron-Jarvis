@@ -137,6 +137,31 @@ def _add_terminal_list(tar: "tarfile.TarFile", path: Path, arcname: str) -> bool
     return True
 
 
+def _sanitize_restored_terminal_list(path: Path) -> bool:
+    """C16-C14: strip persisted ``argv`` (and any ``scrollback_b64``) from a
+    backup-restored ``terminals.json`` in staging so restored panes always
+    resolve their shell executable strictly through :func:`resolve_shell`."""
+    import json
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    entries = data.get("terminals") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return False
+    kept = [
+        {k: v for k, v in e.items() if k not in ("argv", "scrollback_b64")}
+        for e in entries
+        if isinstance(e, dict)
+    ]
+    try:
+        path.write_text(json.dumps({"terminals": kept}), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def _is_link_or_junction(path: str) -> bool:
     """True when *path* is a symlink or a Windows NTFS directory junction
     (reparse mount point) that ``create_backup`` must never descend into."""
@@ -448,16 +473,12 @@ def create_backup(
                         and p.name.lower() in ("iron-proxy.log", "iron-proxy.log.1")
                     ):
                         continue  # C12-C4: Iron-Proxy admin-token log
-                    # C14-C8: never archive install-local daemon bearer token.txt
-                    # (regenerated per machine) into any backup.
+                    # C14-C8 / C16-C8: never archive install-local daemon bearer
+                    # token.txt, machine-local phone_secure_address.json*, or live
+                    # unsnapshotted filesearch_cache.db* (and sidecars) into any backup.
                     pname_low = p.name.lower()
                     rp_low = rp.name.lower() if rp is not None else ""
-                    if (
-                        pname_low == "token.txt"
-                        or pname_low.startswith("token.txt.")
-                        or rp_low == "token.txt"
-                        or rp_low.startswith("token.txt.")
-                    ):
+                    if _is_machine_local_file(pname_low) or _is_machine_local_file(rp_low):
                         continue
                     # C13-C5: never archive quarantined corrupt SQLite copies
                     # (e.g. ironjarvis.db.corrupt-YYYYMMDD-HHMMSS) into backups.
@@ -991,6 +1012,23 @@ def extract_backup(archive: Path, dest: Path) -> None:
         tar.extractall(path=dest, filter="data")
 
 
+def _is_machine_local_file(name_low: str) -> bool:
+    """C14-C8 / C16-C8: install-local credentials/addresses and live cache DBs
+    that must never be packed into backups or overwritten during restore."""
+    if not name_low:
+        return False
+    if name_low in ("token.txt", "phone_secure_address.json", "filesearch_cache.db"):
+        return True
+    return name_low.startswith(
+        (
+            "token.txt.",
+            "phone_secure_address.json.",
+            "filesearch_cache.db-",
+            "filesearch_cache.db.",
+        )
+    )
+
+
 def restore_backup_live(home: Path, archive: Path) -> int:
     """Restore ``archive`` over a home the daemon has OPEN, safely enough to be
     followed by a restart: extract into a private staging dir first, then move
@@ -1052,6 +1090,15 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                         )
                 raise
             moved += 1
+        from .core.home_lock import LOCK_NAME, OWNER_NAME
+
+        _skip_restore_names = {
+            LOCK_NAME.lower(),
+            OWNER_NAME.lower(),
+            "daemon.lock",
+            "daemon.owner",
+            "daemon-owner.json",
+        }
         for p in sorted(src_home.rglob("*")):
             if p.is_symlink() or _is_link_or_junction(str(p)):
                 raise ValueError(f"backup contains disallowed symlink: {p.name}")
@@ -1060,6 +1107,12 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             rel = p.relative_to(src_home)
             if ".." in rel.parts:
                 raise ValueError(f"backup contains unsafe relative path: {rel}")
+            pname_low = p.name.lower()
+            # C16-C8: never overwrite live machine-local bearer tokens, process
+            # locks, phone secure address state, or live filesearch cache DBs
+            # from an archive (while keeping .secrets.key/.vault.key intact).
+            if pname_low in _skip_restore_names or _is_machine_local_file(pname_low):
+                continue
             cur = home
             for part in rel.parts:
                 cur = cur / part
@@ -1078,6 +1131,9 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 target.parent.resolve().relative_to(home_resolved)
             except ValueError as exc:
                 raise ValueError(f"restore destination escapes home: {rel}") from exc
+            if len(rel.parts) == 1 and pname_low == "terminals.json":
+                if not _sanitize_restored_terminal_list(p):
+                    continue
             os.replace(p, target)
             moved += 1
         return moved

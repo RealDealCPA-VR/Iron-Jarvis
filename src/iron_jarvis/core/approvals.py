@@ -477,11 +477,12 @@ class ChatApprovals:
             # of a kind that is the PC's only): the card keeps waiting. The
             # one decision is ``phone/allowed.card_waits``.
             return False
-        if decision != "deny" and self._site_yes_away(approval_id, actor):
-            # Next leaps 07-c (review 5): a site's yes for the Jarvis browser
-            # is given on this PC only; a destination's Allow (Slack,
-            # Telegram, email: ``actor="phone"``) is refused like a paired
-            # phone's (``card_waits`` above). Deny is answered anywhere.
+        if decision != "deny" and self._pc_only_card_away(approval_id, actor):
+            # C16-C2 / Next leaps 07-c (review 5): PC-only card kinds
+            # (local_only, privacy, program, jarvis_site) are allowed on this PC
+            # only; a remote destination's Allow (Slack, Telegram, email:
+            # ``actor="phone"``) is refused just like a paired phone's. Deny is
+            # answered anywhere.
             return False
         if decision != "deny" and self._held_away(approval_id, actor):
             # Next leaps 11-a (fourth, sixth and seventh review): a card for a
@@ -512,17 +513,64 @@ class ChatApprovals:
         meta = self._meta.get(str(approval_id or ""))
         return bool((meta or {}).get("answered_away"))
 
+    _FALLBACK_PC_ONLY_CARD_KINDS: frozenset[str] = frozenset(
+        {"local_only", "privacy", "program", "jarvis_site"}
+    )
+
+    def _pc_only_card_away(self, approval_id: str, actor: Any) -> bool:
+        """C16-C2: Is this a PC-only card kind (``phone/allowed.PC_ONLY_CARD_KINDS``:
+        ``local_only``, ``privacy``, ``program``, ``jarvis_site``) answered away
+        from this PC? Fails CLOSED on import/lookup errors."""
+        try:
+            kind = str(self.once_kind(approval_id) or "").strip().lower()
+        except Exception:  # noqa: BLE001 — fail closed when kind cannot be read
+            try:
+                return _answer_is_away(actor)
+            except Exception:  # noqa: BLE001
+                return True
+        if not kind:
+            return False
+        try:
+            from ..phone.allowed import JARVIS_SITE_CARD, PC_ONLY_CARD_KINDS
+
+            pc_only_kinds = PC_ONLY_CARD_KINDS
+            site_kind = JARVIS_SITE_CARD
+        except Exception:  # noqa: BLE001 — fail closed with local fallback set
+            pc_only_kinds = self._FALLBACK_PC_ONLY_CARD_KINDS
+            site_kind = "jarvis_site"
+        if kind == str(site_kind or "").strip().lower():
+            return self._site_yes_away(approval_id, actor)
+        if kind not in pc_only_kinds:
+            return False
+        try:
+            return _answer_is_away(actor)
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+
     def _site_yes_away(self, approval_id: str, actor: Any) -> bool:
         """Is this a site's yes for the Jarvis browser (``phone/allowed
         .JARVIS_SITE_CARD``) answered away from this PC? Fails closed."""
         try:
+            kind = str(self.once_kind(approval_id) or "").strip().lower()
+        except Exception:  # noqa: BLE001 — fail closed when kind cannot be read
+            try:
+                return _answer_is_away(actor)
+            except Exception:  # noqa: BLE001
+                return True
+        if not kind:
+            return False
+        try:
             from ..phone.allowed import JARVIS_SITE_CARD
 
-            if self.once_kind(approval_id) != JARVIS_SITE_CARD:
-                return False
-        except Exception:  # noqa: BLE001 — cannot tell the kind: not this card
+            site_kind = JARVIS_SITE_CARD
+        except Exception:  # noqa: BLE001 — fail closed with fallback kind name
+            site_kind = "jarvis_site"
+        if kind != str(site_kind or "").strip().lower():
             return False
-        return _answer_is_away(actor)
+        try:
+            return _answer_is_away(actor)
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
 
     def _waits_for_pc(self, approval_id: str, decision: str) -> bool:
         """Next leaps 11-b: does an answer to this card pressed on a paired

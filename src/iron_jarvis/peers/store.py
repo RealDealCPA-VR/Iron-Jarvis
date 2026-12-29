@@ -171,7 +171,7 @@ def normalize_address(typed: object) -> str:
         raise AddressProblem("That address has a port that is not a number.") from None
     if parsed.scheme not in ("http", "https"):
         raise AddressProblem("The address must start with http:// or https://, or with the computer's number.")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise AddressProblem("Type the address alone, with no name or password in it.")
     if (parsed.path or "/") != "/" or parsed.query or parsed.fragment:
         raise AddressProblem("Type the address alone, for example 192.168.1.20:8787, with nothing after it.")
@@ -254,16 +254,29 @@ _OBFUSCATED_IP_RX = re.compile(
 
 
 def validate_peer_address_target(address: str) -> None:
-    """P0-11 security guard: verify that a normalized peer address targets ONLY
-    this local network or Tailscale (never public IPs, loopback, link-local /
-    cloud metadata, obfuscated numeric/octal/hex IPs, or public domains) BEFORE
-    sending a peer ``out_token`` in ``PATCH /peers/{name}/address``.
+    """P0-11 / C16-C1 security guard: verify that a normalized peer address
+    targets ONLY this local network or Tailscale (never public IPs, loopback,
+    link-local / cloud metadata, obfuscated numeric/octal/hex IPs, embedded
+    userinfo, or public domains) BEFORE sending peer credentials in
+    ``POST /peers/join`` or ``PATCH /peers/{name}/address``.
 
     Raises :class:`AddressProblem` in plain words on any disallowed target."""
+    raw = str(address or "").strip()
+    if not raw:
+        raise AddressProblem("Type the other computer's address, shown on its pairing screen.")
+    if "\\" in raw or any(ord(ch) < 32 for ch in raw):
+        raise AddressProblem("That is not a valid computer address.")
     try:
-        parsed = urlparse(str(address or "").strip())
+        parsed = urlparse(raw)
+        _ = parsed.port
     except ValueError:
         raise AddressProblem("That is not a valid computer address.") from None
+    if parsed.scheme not in ("http", "https"):
+        raise AddressProblem("The address must start with http:// or https://.")
+    if parsed.username is not None or parsed.password is not None:
+        raise AddressProblem("Type the address alone, with no name or password in it.")
+    if (parsed.path or "/") != "/" or parsed.query or parsed.fragment:
+        raise AddressProblem("Type the address alone, for example 192.168.1.20:8787, with nothing after it.")
     host = (parsed.hostname or "").strip().lower()
     if not host:
         raise AddressProblem("Type the other computer's address, shown on its pairing screen.")

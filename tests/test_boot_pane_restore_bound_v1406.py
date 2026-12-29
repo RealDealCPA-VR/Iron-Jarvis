@@ -69,7 +69,7 @@ def _entries(tmp_path: Path, shells: list[str]) -> list[dict]:
     return [
         {
             "id": f"term_b6_{i}",
-            "shell": "sh",
+            "shell": shell,
             "argv": [shell],
             "cwd": str(tmp_path),
             "cols": 80,
@@ -92,6 +92,11 @@ def _manager(
         "iron_jarvis.terminals.session.default_backend", _backend_factory(gate, start_lag_s)
     )
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", wait_s)
+    fake_shells = [
+        {"name": s, "argv": [s], "label": s}
+        for s in dict.fromkeys(["sh", STUCK, *shells])
+    ]
+    monkeypatch.setattr("iron_jarvis.terminals.shells.available_shells", lambda: list(fake_shells))
     sp = tmp_path / "terminals.json"
     entries = _entries(tmp_path, shells)
     sp.write_text(json.dumps({"terminals": entries}), encoding="utf-8")
@@ -338,6 +343,13 @@ def test_the_daemon_finishes_starting_while_a_pane_shell_is_stuck(tmp_path, monk
     gate = _Gate()
     monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _backend_factory(gate))
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 2.0)
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [
+            {"name": "sh", "argv": ["sh"], "label": "sh"},
+            {"name": STUCK, "argv": [STUCK], "label": STUCK},
+        ],
+    )
     home = tmp_path / ".ironjarvis"
     home.mkdir()
     entries = _entries(tmp_path, ["sh", STUCK])

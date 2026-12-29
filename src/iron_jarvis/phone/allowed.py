@@ -185,6 +185,20 @@ REFUSED: tuple[Refusal, ...] = (
     ),
     _r(
         "programs",
+        {"GET"},
+        r"^/browser/downloads$",
+        "Browser downloads and local file paths are viewed on your PC only. Open this on your PC: Browser.",
+        "/settings?section=connections-browser",
+    ),
+    _r(
+        "programs",
+        {"POST"},
+        r"^/worktrees/prune$",
+        "Local git worktrees are cleaned up on your PC only. Open this on your PC: Build.",
+        "/terminals",
+    ),
+    _r(
+        "programs",
         WRITES,
         r"^/editor/open$",
         "Files are opened in your editor on your PC only. Open this on your PC: Build.",
@@ -318,7 +332,7 @@ REFUSED: tuple[Refusal, ...] = (
        "Schedules.", "/schedules"),
     _r("cards", WRITES, r"^/desktop/replays/\{schedule\}/allow$",
        "This is answered on your PC: open Iron Jarvis there.", "/schedules"),
-    _r("other_doors", {"POST"}, r"^/system/idle$",
+    _r("other_doors", {"POST"}, r"^/system/(idle|incident)$",
        "That door is for this PC's own app, not for your phone.", "/settings"),
     # H-15: the desktop app's word that its Stop button and key are up.
     _r("other_doors", {"POST"}, r"^/desktop/acting/shown$",
@@ -456,7 +470,7 @@ def card_waits(kind: str, decision: str = "once") -> str:
     try:
         if not from_phone():
             return ""
-        k = str(kind or "").strip()
+        k = str(kind or "").strip().lower()
         if not k or str(decision or "").strip().lower() in DENY_DECISIONS:
             return ""
         if k in PC_ONLY_CARD_KINDS:
@@ -665,9 +679,10 @@ PHONE_HELD_TOOLS: dict[str, str] = {
     "model_server_remove": _MODEL_SERVERS_WORDS,
     "account_add": _ACCOUNTS_WORDS,
     "memory_base_add": _ACCOUNTS_WORDS,
-    # 29-b: off lets a coding session's commands reach your files and the
-    # network (its card waits for the PC; on is pressed there too)
+    # 29-b / C16-C5: off lets a coding session's or night shift's commands reach
+    # your files and the network (its card waits for the PC; on is pressed there too)
     "coding_session_sealed": _SEALED_ROOM_WORDS,
+    "night_room_set": _SEALED_ROOM_WORDS,
     # a key is typed on the PC's secure card only
     "config_secret": _SECRETS,
     "secret_set": _SECRETS,
@@ -703,7 +718,7 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "grant_revoke",
     "lesson_add",
     "memory_fix",
-    "night_issues_set", "night_room_set", "night_task_add", "night_task_answer", "night_task_cancel",
+    "night_issues_set", "night_task_add", "night_task_answer", "night_task_cancel",
     "night_task_list", "night_task_move",
     # 25-c: what would be merged (reads; the merge itself is held, D-25.2).
     "night_land_preview",
@@ -1042,7 +1057,7 @@ UNDO_KEY_ON_PC = (
 #: nothing in and sends nothing to a new place.
 PHONE_UNDO_KINDS: frozenset[str] = frozenset({
     "agent", "build_checks", "build_defaults", "build_team", "client", "destination_alerts", "goal",
-    "goal_contract", "memory_fix", "night_answer", "night_issues", "night_order", "night_room",
+    "goal_contract", "memory_fix", "night_answer", "night_issues", "night_order",
     "night_task", "persona", "pr_comments_quiet", "preference", "project", "reflex", "schedule",
     "sentinel", "workflow",
     # Intent-first release 6: a way you asked for something, put back on
@@ -1060,8 +1075,10 @@ PC_UNDO_KINDS: frozenset[str] = frozenset({
     "webhook",
     # v1.672.0: a program Jarvis may read again (it reads more of this PC).
     "desktop_program",
-    # 29-b: putting back a coding session's sealed room as it was can turn it
-    # off (its commands reach your files and the network again).
+    # 29-b / C16-C5: putting back a coding session's or night shift's sealed
+    # room as it was can turn it off (its commands reach your files and the
+    # network again).
+    "night_room",
     "session_sealed",
 })
 
