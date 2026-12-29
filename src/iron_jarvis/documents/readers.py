@@ -419,32 +419,51 @@ def _nonempty_or_sentinel(text: str, *, kind: str) -> str:
     )
 
 
+#: C15-B11: maximum comma-separated tokens accepted by :func:`_page_indices`.
+_MAX_PAGE_SPEC_TOKENS = 512
+
+
 def _page_indices(spec: str | None, total: int) -> Iterable[int]:
     """Parse a 1-based inclusive page/slide spec into sorted 0-based indices.
 
-    Accepts single pages, ``a-b`` ranges (open-ended ``a-`` / ``-b`` allowed),
-    and comma-separated lists, e.g. ``"1,3-5,8-"``. Out-of-range numbers are
-    clamped away. ``None`` means "everything".
+    Accepts single pages, ``a-b`` ranges (open-ended ``a-`` allowed), and
+    comma-separated lists, e.g. ``"1,3-5,8-"``. Negative page numbers are
+    refused, ranges are clamped to ``[1, total]`` BEFORE iterating, and token
+    count is bounded (C15-B11). ``None`` means "everything".
     """
     if spec is None or str(spec).strip() == "":
-        return range(total)
+        return range(max(0, total))
+    raw_parts = str(spec).split(",")
+    if len(raw_parts) > _MAX_PAGE_SPEC_TOKENS:
+        raise ValueError(f"invalid page_range {spec!r}: too many range segments")
     keep: set[int] = set()
-    for raw in str(spec).split(","):
+    for raw in raw_parts:
         part = raw.strip()
         if not part:
             continue
         try:
             if "-" in part:
                 a, _, b = part.partition("-")
-                start = int(a) if a.strip() else 1
-                end = int(b) if b.strip() else total
+                a_s, b_s = a.strip(), b.strip()
+                if not a_s:
+                    # Reject negative page numbers like "-5" (not a 1-based range).
+                    raise ValueError("negative or missing start page")
+                start = int(a_s)
+                end = int(b_s) if b_s else total
+                if start < 1 or (b_s and end < 1):
+                    raise ValueError("page numbers must be >= 1")
             else:
                 start = end = int(part)
+                if start < 1:
+                    raise ValueError("page numbers must be >= 1")
         except ValueError:
             raise ValueError(f"invalid page_range {spec!r}") from None
-        for n in range(start, end + 1):
-            if 1 <= n <= total:
-                keep.add(n - 1)
+        if total <= 0:
+            continue
+        lo = max(1, start)
+        hi = min(total, end)
+        if lo <= hi:
+            keep.update(range(lo - 1, hi))
     return sorted(keep)
 
 

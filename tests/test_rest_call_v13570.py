@@ -126,15 +126,16 @@ def crm():
 
 
 async def _add_hookup(app, base: str, *, allow_internal: bool = True) -> None:
-    """Exactly the Connections card's Add (POST /integrations), then the
-    configure route a user saves ``allow_internal`` through."""
+    """Exactly the Connections card's Add (POST /integrations), and when
+    ``allow_internal`` is requested (for the loopback test CRM), persist it
+    through the registry as ``add_hookup(..., allow_internal=True)`` does
+    (C15-B3 refuses escalating ``allow_internal`` via ``/configure``)."""
     st, raw = await _asgi_post(app, "/integrations", {"name": NAME, "base_url": base, "auth_token": KEY})
     assert st == 200, raw
     if allow_internal:
         cfg = app.state.platform.integrations.stored_config(IID)
         cfg["allow_internal"] = True
-        st, raw = await _asgi_post(app, f"/integrations/{IID}/configure", {"config": cfg})
-        assert st == 200, raw
+        app.state.platform.integrations.configure(IID, cfg)
 
 
 def _scripted(platform, monkeypatch, calls: list[list[tuple[str, dict]]], final: str = "Done."):

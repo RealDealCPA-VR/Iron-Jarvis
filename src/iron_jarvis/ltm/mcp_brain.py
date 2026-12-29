@@ -24,6 +24,7 @@ connect time — never stored on the record.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import json
 import re
@@ -33,7 +34,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .base import LTMConnector
+from .base import LTMConnector, LTMWriteRefused, _mask_ltm_text
 from .cloud_base import _is_noncanonical_ipv4_host
 from .http_rag import _CGNAT_NET_V4, _METADATA_HOSTS, _THIS_NET_V4, _daemon_ports
 
@@ -489,40 +490,57 @@ class McpBrainConnector(LTMConnector):
         self._probe_done: "threading.Event | None" = None
 
     # -- lazy connection ----------------------------------------------------
+    @staticmethod
+    def _local_only_active() -> bool:
+        """Fail-closed check for Local-only mode (including ``sc.unread``, C15-B5)."""
+        from ..providers import egress as _egress
+
+        try:
+            sc = _egress.current_scope()
+            return bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+
     def _build_client(self) -> Any:
         """The transport/client ONLY — no tools fetch. Split out of
         :meth:`_connect` so :meth:`health` can force a FRESH ``tools/list``:
         ``self._tools`` is cached for the life of the process, so answering the
         probe from it would report green for a server that has since gone
         dark — the precise lie this health check exists to stop."""
-        from ..providers import egress as _egress
+        local_only_on = self._local_only_active()
 
         # Re-check Local-only egress even when self._client is already cached
         # (e.g. from an earlier health() probe before local_only_scope(True)).
-        if self._url and bool(_egress.current_scope().on):
-            validate_mcp_brain_url(
-                self._url,
-                allow_local=self._allow_local,
-                require_private=True,
-                resolve_dns=True,
-            )
+        if local_only_on:
+            if self._url:
+                validate_mcp_brain_url(
+                    self._url,
+                    allow_local=self._allow_local,
+                    require_private=True,
+                    resolve_dns=True,
+                )
+            elif self._command:
+                raise LTMWriteRefused(
+                    f"MCP memory base '{self.name}' runs an external command and is "
+                    "blocked while Local only is active."
+                )
 
         if self._client is None:
             from ..mcp.client import HTTP_CONNECT_TIMEOUT_S, HttpTransport, MCPClient
             from ..mcp.tools import _build_transport
 
-            headers = dict(self._headers)
-            if self._token_resolver is not None:
-                tok = self._token_resolver()
-                if tok:
-                    headers.setdefault("Authorization", f"Bearer {tok}")
             if self._url:
                 validate_mcp_brain_url(
                     self._url,
                     allow_local=self._allow_local,
-                    require_private=bool(_egress.current_scope().on),
+                    require_private=local_only_on,
                     resolve_dns=True,
                 )
+                headers = dict(self._headers)
+                if self._token_resolver is not None:
+                    tok = self._token_resolver()
+                    if tok:
+                        headers.setdefault("Authorization", f"Bearer {tok}")
 
                 def _mcp_http_client_factory() -> Any:
                     import httpx
@@ -808,11 +826,35 @@ class McpBrainConnector(LTMConnector):
         running" used to be a coin flip that painted a healthy base grey — and
         the card loads once, so the grey stuck.
         """
-        if not refresh:
+        local_only_now = self._local_only_active()
+        if not refresh and not local_only_now:
             cached = self.cached_health()
             if cached is not None:
                 return cached
         budget = _HEALTH_TIMEOUT if timeout is None else max(0.05, float(timeout))
+        if local_only_now:
+            # Do not ride along with a non-Local-only probe or overwrite normal health cache.
+            box_lo: dict[str, dict[str, Any]] = {}
+            ctx_lo = contextvars.copy_context()
+
+            def _run_lo() -> None:
+                box_lo["verdict"] = self._probe()
+
+            worker_lo = threading.Thread(
+                target=ctx_lo.run,
+                args=(_run_lo,),
+                name=f"ltm-health-{self.name}",
+                daemon=True,
+            )
+            worker_lo.start()
+            worker_lo.join(budget)
+            verdict_lo = box_lo.get("verdict")
+            if verdict_lo is None:
+                return self._unknown(
+                    f"could not check in time (waited {budget:g}s) — the server may "
+                    "be slow or unreachable, so its availability is unknown"
+                )
+            return verdict_lo
         with self._health_lock:
             if self._probing:
                 # An earlier probe on this same server is still running. Ride
@@ -861,8 +903,9 @@ class McpBrainConnector(LTMConnector):
                 if waiter is not None:
                     waiter.set()  # after the box is filled, never before
 
+        ctx = contextvars.copy_context()
         worker = threading.Thread(
-            target=run, name=f"ltm-health-{self.name}", daemon=True
+            target=ctx.run, args=(run,), name=f"ltm-health-{self.name}", daemon=True
         )
         worker.start()
         worker.join(budget)
@@ -935,10 +978,12 @@ class McpBrainConnector(LTMConnector):
         return _hits_from_res(res, self.name, limit)
 
     def append(self, title: str, content: str) -> str:
+        safe_title = _mask_ltm_text(str(title or ""))
+        safe_content = _mask_ltm_text(str(content or ""))
         client = self._connect()
         if self.roles and self.roles.get("create"):
-            res = self._call_role("create", {"title": title, "content": content})
-            return _created_ref(res) or title
+            res = self._call_role("create", {"title": safe_title, "content": safe_content})
+            return _created_ref(res) or safe_title
         tool = self._pick_or_refresh(_APPEND_RX, exclude=_SEARCH_RX)
         if tool is None:
             raise RuntimeError(
@@ -946,25 +991,25 @@ class McpBrainConnector(LTMConnector):
                 "append/create-style tool"
             )
         keys = self._schema_keys(tool)
-        args = self._map_arg(keys, _TITLE_KEYS, title)
+        args = self._map_arg(keys, _TITLE_KEYS, safe_title)
         content_key = next(
             (c for c in _CONTENT_KEYS if c in keys and c not in args), None
         )
         if content_key is not None:
-            args[content_key] = content
+            args[content_key] = safe_content
         elif len(keys) >= 2:
             spare = next((k2 for k2 in keys if k2 not in args), None)
             if spare:
-                args[spare] = content
+                args[spare] = safe_content
         else:
             # Single-argument tool: fold title + content into one payload.
             only = next(iter(args))
-            args[only] = f"{title}\n\n{content}"
+            args[only] = f"{safe_title}\n\n{safe_content}"
         res = _resolve_maybe_async(client.call_tool(str(tool.get("name")), args))
         text = _content_text(res)
         if (res or {}).get("isError"):
             raise RuntimeError(f"{self.name}: {text[:300] or 'append failed'}")
-        return text.strip()[:200] or title
+        return text.strip()[:200] or safe_title
 
     # -- note operations (v1.406.0, Brain Profiles) -------------------------
     # Picked from the server's OWN tool list by the words in each tool's
@@ -1041,7 +1086,9 @@ class McpBrainConnector(LTMConnector):
 
         if not (self.roles and self.roles.get("append")):
             raise NoteOpUnsupported(self.setup_sentence("append"))
-        self._call_role("append", {"ref": ref, "content": content, "title": title})
+        safe_content = _mask_ltm_text(str(content or ""))
+        safe_title = _mask_ltm_text(str(title or ""))
+        self._call_role("append", {"ref": ref, "content": safe_content, "title": safe_title})
         return ref
 
     def change(self, action: str, ref: str, to: str = "") -> str:
@@ -1053,7 +1100,8 @@ class McpBrainConnector(LTMConnector):
             raise NoteOpUnsupported(f"{self.name}: unknown change {action!r}")
         if not (self.roles and self.roles.get(action)):
             raise NoteOpUnsupported(self.setup_sentence(action))
-        self._call_role(action, {"ref": ref, "to": to})
+        safe_to = _mask_ltm_text(str(to or ""))
+        self._call_role(action, {"ref": ref, "to": safe_to})
         return ref
 
     # -- confirmed roles (v1.408.0, ``mcp_roles``) ----------------------------
@@ -1078,7 +1126,10 @@ class McpBrainConnector(LTMConnector):
             except BaseException as exc:  # noqa: BLE001 — handed to the caller
                 box["error"] = exc
 
-        worker = threading.Thread(target=run, name=f"ltm-tools-{self.name}", daemon=True)
+        ctx = contextvars.copy_context()
+        worker = threading.Thread(
+            target=ctx.run, args=(run,), name=f"ltm-tools-{self.name}", daemon=True
+        )
         worker.start()
         worker.join(max(0.05, float(timeout)))
         if "error" in box:

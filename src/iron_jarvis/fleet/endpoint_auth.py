@@ -29,6 +29,7 @@ The key is never logged, never put in an error, never returned by a route.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -40,6 +41,25 @@ ANTHROPIC_VERSION = "2023-06-01"
 
 #: ``name -> value | None``: the vault read (``secrets.get``).
 SecretResolver = Callable[[str], Any]
+
+#: C15-B4 (P0): Allowed vault secret names for model-server / fleet / peer endpoints.
+_FLEET_KEY_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_FLEET_KEY_PREFIXES = ("endpoint_", "fleet_", "peer_", "peer.")
+
+
+def is_fleet_key_name(name: Any) -> bool:
+    """True only for vault secret names scoped to model-server / fleet / peer
+    endpoints (``custom_api_key``, ``endpoint_*``, ``fleet_*``, ``peer_*``,
+    ``peer.*``). Refuses arbitrary vault names such as cloud provider keys or
+    channel tokens so model-server probes/nodes cannot exfiltrate them (C15-B4)."""
+    if not isinstance(name, str):
+        return False
+    s = name.strip()
+    if not s or not _FLEET_KEY_NAME_RE.match(s):
+        return False
+    if s == "custom_api_key":
+        return True
+    return any(s.startswith(prefix) and len(s) > len(prefix) for prefix in _FLEET_KEY_PREFIXES)
 
 
 def auth_headers(key: str, protocol: str = "openai") -> dict[str, str]:
@@ -65,7 +85,7 @@ def node_key(node: Any, resolver: SecretResolver | None) -> str:
     if node is None or getattr(node, "parent_id", ""):
         return ""
     name = str(getattr(node, "api_key_name", "") or "").strip()
-    if not name or resolver is None:
+    if not name or resolver is None or not is_fleet_key_name(name):
         return ""
     try:
         return str(resolver(name) or "").strip()
@@ -104,6 +124,7 @@ __all__ = [
     "ANTHROPIC_VERSION",
     "SecretResolver",
     "auth_headers",
+    "is_fleet_key_name",
     "node_headers",
     "node_key",
     "root_key",

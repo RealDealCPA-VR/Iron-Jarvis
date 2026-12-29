@@ -69,8 +69,16 @@ def is_chart_file(path: "str | Path") -> bool:
     return Path(str(path)).name.lower().endswith(CHART_SUFFIX)
 
 
+#: C15-B14: safe plotting magnitude bound so ``hi - lo`` and stacked sums never overflow.
+MAX_ABS_VALUE = 1e150
+
+
 def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _in_plot_range(v: Any) -> bool:
+    return _number(v) and abs(float(v)) <= MAX_ABS_VALUE
 
 
 def _text(data: dict, key: str, cap: int) -> str:
@@ -119,11 +127,15 @@ def clean_chart(data: Any) -> "dict[str, Any]":
         values = s.get("values")
         if not isinstance(values, list) or len(values) != len(labels) or not all(_number(v) for v in values):
             raise ChartRefused("each series has one plain number per label")
+        if not all(_in_plot_range(v) for v in values):
+            raise ChartRefused("chart numbers must be between -1e150 and 1e150")
         out_series.append({"name": name.strip(), "values": list(values)})
     x = data.get("x")
     if kind == "scatter":
         if not isinstance(x, list) or len(x) != len(labels) or not all(_number(v) for v in x):
             raise ChartRefused("a scatter chart needs x: one plain number per label")
+        if not all(_in_plot_range(v) for v in x):
+            raise ChartRefused("chart numbers must be between -1e150 and 1e150")
     elif x is not None:
         raise ChartRefused("only a scatter chart takes x")
     if kind == "pie":
@@ -238,20 +250,52 @@ def nice_ticks(lo: float, hi: float, target: int = 5) -> "list[float]":
         if lo == 0:
             return [0.0, 1.0]
         pad = abs(lo) * 0.5
-        lo, hi = lo - pad, hi + pad
-    rough = (hi - lo) / max(1, target)
-    mag = 10 ** math.floor(math.log10(rough))
+        if not math.isfinite(pad) or pad <= 0:
+            return [0.0, 1.0]
+        new_lo, new_hi = lo - pad, hi + pad
+        if not (math.isfinite(new_lo) and math.isfinite(new_hi)) or new_lo == new_hi:
+            return [lo, hi]
+        lo, hi = new_lo, new_hi
+    span = hi - lo
+    if not math.isfinite(span) or span <= 0:
+        return [lo, hi]
+    rough = span / max(1, target)
+    if not math.isfinite(rough) or rough <= 0:
+        return [lo, hi]
+    try:
+        mag = 10.0 ** math.floor(math.log10(rough))
+    except (ValueError, OverflowError):
+        return [lo, hi]
+    if not math.isfinite(mag) or mag <= 0:
+        return [lo, hi]
     norm = rough / mag
+    if not math.isfinite(norm) or norm <= 0:
+        return [lo, hi]
     step = (1 if norm <= 1 else 2 if norm <= 2 else 2.5 if norm <= 2.5 else 5 if norm <= 5 else 10) * mag
-    start = math.floor(lo / step + 1e-9) * step
-    end = math.ceil(hi / step - 1e-9) * step
+    if not math.isfinite(step) or step <= 0:
+        return [lo, hi]
+    try:
+        start = math.floor(lo / step + 1e-9) * step
+        end = math.ceil(hi / step - 1e-9) * step
+    except (ValueError, OverflowError):
+        return [lo, hi]
+    if not (math.isfinite(start) and math.isfinite(end)):
+        return [lo, hi]
+    use_round = abs(step) >= 1e-9
     ticks: list[float] = []
     v = start
     while v <= end + step / 2 and len(ticks) < 100:
-        ticks.append(round(v, 10))
-        v += step
+        ticks.append(round(v, 10) if use_round else v)
+        nxt = v + step
+        if not math.isfinite(nxt) or nxt <= v:
+            break
+        v = nxt
     if len(ticks) < 2:
-        ticks.append(round(start + step, 10))
+        extra = start + step
+        if math.isfinite(extra) and (not ticks or extra > ticks[-1]):
+            ticks.append(round(extra, 10) if use_round else extra)
+        else:
+            return [lo, hi]
     return ticks
 
 

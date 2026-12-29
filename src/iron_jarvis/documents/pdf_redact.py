@@ -57,6 +57,9 @@ _DECODABLE_ENCODINGS = {
 
 #: Text-showing operators. ``'`` and ``"`` also move to the next line first.
 _TEXT_OPS = {"Tj", "TJ", "'", '"'}
+#: Marked-content operators whose second operand may be an inline property
+#: dictionary carrying accessibility text (``/Alt``, ``/ActualText``, ``/E``, ``/T``).
+_MARKED_CONTENT_OPS = {"BDC", "DP"}
 
 #: Padding around a word box, in points — a glyph's ink can sit a hair outside
 #: its reported box, and a redaction bar that leaves a sliver of a digit
@@ -460,15 +463,74 @@ def _map_joined_to_pieces(pieces: list[str], joined: str, masked: str) -> list[s
     return ["".join(c) for c in chunks]
 
 
+def _rewrite_mc_value(
+    obj: Any, replace: Callable[[str], "tuple[str, int]"], depth: int = 0
+) -> tuple[Any, int]:
+    """Recursively rewrite ``pikepdf.String`` entries inside inline ``BDC``/``DP``
+    property dictionaries (and nested arrays/dicts) without disturbing names or
+    numeric ``/MCID`` keys (C15-B1)."""
+    from pikepdf import Array, Dictionary, String
+
+    if depth > _MAX_DEPTH:
+        return obj, 0
+    if isinstance(obj, String):
+        masked, n = replace(str(obj))
+        return (String(masked), n) if n else (obj, 0)
+    if isinstance(obj, Array):
+        items = list(obj)
+        total = 0
+        for idx, item in enumerate(items):
+            new_item, n = _rewrite_mc_value(item, replace, depth + 1)
+            if n:
+                items[idx] = new_item
+                total += n
+        return (Array(items) if total else obj), total
+    if isinstance(obj, Dictionary):
+        total = 0
+        updated: dict[Any, Any] = {}
+        keys = list(obj.keys())
+        for key in keys:
+            val = obj.get(key)
+            new_val, n = _rewrite_mc_value(val, replace, depth + 1)
+            updated[key] = new_val
+            if n:
+                total += n
+        if not total:
+            return obj, 0
+        out_dict = Dictionary()
+        for key in keys:
+            out_dict[key] = updated[key]
+        return out_dict, total
+    return obj, 0
+
+
 def _rewrite_operands(ops: list[Any], replace: Callable[[str], "tuple[str, int]"]):
     """Apply *replace* to every text operand, reconstructing contiguous text
-    across kerning-split ``TJ`` arrays. Returns (new_ops, hits)."""
-    from pikepdf import ContentStreamInstruction, Operator, String
+    across kerning-split ``TJ`` arrays, and to inline ``BDC``/``DP`` property
+    dictionaries (C15-B1). Returns (new_ops, hits)."""
+    from pikepdf import Array, ContentStreamInstruction, Dictionary, Operator, String
 
     out: list[Any] = []
     hits = 0
     for ins in ops:
         op = str(ins.operator)
+        if op in _MARKED_CONTENT_OPS:
+            try:
+                operands = list(ins.operands)
+                mc_hits = 0
+                for idx, operand in enumerate(operands):
+                    if isinstance(operand, (Dictionary, Array, String)):
+                        new_op, n = _rewrite_mc_value(operand, replace)
+                        if n:
+                            operands[idx] = new_op
+                            mc_hits += n
+                if mc_hits:
+                    hits += mc_hits
+                    ins = ContentStreamInstruction(operands, Operator(op))
+            except Exception:  # noqa: BLE001 — never corrupt a stream we can't parse
+                pass
+            out.append(ins)
+            continue
         if op not in _TEXT_OPS:
             out.append(ins)
             continue
@@ -2630,6 +2692,156 @@ def _xmp_matched_targets(stream: Any, targets: list[str]) -> list[str]:
     return matched
 
 
+def _iter_resource_properties(pdf: Any):
+    """Yield every unique ``/Resources /Properties`` dictionary reachable from
+    pages (including inherited ``/Parent`` resources), ``/Form`` XObjects,
+    annotation/field ``/AP`` appearance streams, and any ``/Resources`` holder
+    in ``pdf.objects`` (cycle-guarded, C15-B1)."""
+    from pikepdf import Dictionary, Stream
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+
+    def _fresh(obj: Any) -> bool:
+        if not isinstance(obj, Dictionary):
+            return False
+        og = getattr(obj, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                return False
+            seen_og.add(og)
+            return True
+        nid = id(obj)
+        if nid in seen_ids:
+            return False
+        seen_ids.add(nid)
+        return True
+
+    def _props_from(holder: Any) -> Any:
+        if not isinstance(holder, (Dictionary, Stream)):
+            return None
+        try:
+            res = holder.get("/Resources")
+            if not isinstance(res, Dictionary):
+                return None
+            props = res.get("/Properties")
+            return props if isinstance(props, Dictionary) else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    for page in pdf.pages:
+        cur: Any = page
+        hop = 0
+        seen_parents: set[tuple[int, int]] = set()
+        while isinstance(cur, Dictionary) and hop <= _MAX_DEPTH:
+            props = _props_from(cur)
+            if _fresh(props):
+                yield props
+            try:
+                parent = cur.get("/Parent")
+            except Exception:  # noqa: BLE001
+                break
+            if not isinstance(parent, Dictionary):
+                break
+            pog = getattr(parent, "objgen", (0, 0))
+            if pog != (0, 0):
+                if pog in seen_parents:
+                    break
+                seen_parents.add(pog)
+            cur = parent
+            hop += 1
+        for form in _iter_form_xobjects(page):
+            props = _props_from(form)
+            if _fresh(props):
+                yield props
+    for field in _iter_fields(pdf):
+        for stream in _appearance_streams(field):
+            for st in (stream, *list(_iter_form_xobjects(stream))):
+                props = _props_from(st)
+                if _fresh(props):
+                    yield props
+    for annot in _iter_annots(pdf):
+        for stream in _appearance_streams(annot):
+            for st in (stream, *list(_iter_form_xobjects(stream))):
+                props = _props_from(st)
+                if _fresh(props):
+                    yield props
+    for obj in pdf.objects:
+        if isinstance(obj, (Dictionary, Stream)):
+            props = _props_from(obj)
+            if _fresh(props):
+                yield props
+
+
+def _marked_content_and_properties_texts(pdf: Any) -> list[str]:
+    """Extract all ``pikepdf.String`` values from inline ``BDC``/``DP`` property
+    dictionaries on page and ``/Form`` XObject content streams and from every
+    ``/Resources /Properties`` dictionary (cycle-guarded, C15-B1)."""
+    from pikepdf import Array, Dictionary, String, parse_content_stream
+
+    out: list[str] = []
+    seen_streams: set[tuple[int, int]] = set()
+
+    def _scan_mc_stream(container: Any) -> None:
+        try:
+            ops = parse_content_stream(container)
+        except Exception:  # noqa: BLE001
+            return
+        for ins in ops:
+            if str(ins.operator) not in _MARKED_CONTENT_OPS:
+                continue
+            for operand in ins.operands:
+                if isinstance(operand, (Dictionary, Array, String)):
+                    _operand_strings(operand, out)
+
+    for page in pdf.pages:
+        _scan_mc_stream(page)
+        for form in _iter_form_xobjects(page):
+            og = getattr(form, "objgen", (0, 0))
+            if og != (0, 0):
+                if og in seen_streams:
+                    continue
+                seen_streams.add(og)
+            _scan_mc_stream(form)
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+
+    def _walk_props(obj: Any, depth: int = 0) -> None:
+        if depth > _MAX_DEPTH or obj is None:
+            return
+        if isinstance(obj, String):
+            val = str(obj)
+            if val:
+                out.append(val)
+            return
+        if isinstance(obj, (Dictionary, Array)):
+            og = getattr(obj, "objgen", (0, 0))
+            if og != (0, 0):
+                if og in seen_og:
+                    return
+                seen_og.add(og)
+            else:
+                nid = id(obj)
+                if nid in seen_ids:
+                    return
+                seen_ids.add(nid)
+        if isinstance(obj, Array):
+            for item in obj:
+                _walk_props(item, depth + 1)
+        elif isinstance(obj, Dictionary):
+            for key in list(obj.keys()):
+                try:
+                    val = obj.get(key)
+                except Exception:  # noqa: BLE001
+                    continue
+                _walk_props(val, depth + 1)
+
+    for props in _iter_resource_properties(pdf):
+        _walk_props(props, 0)
+    return out
+
+
 def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targets: list[str]) -> list[str]:
     """The document's title/author/subject fields, ``/Outlines`` bookmarks
     (C8-B12), and every XMP ``/Metadata`` stream on Root, pages, XObjects, or
@@ -2872,6 +3084,57 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
     except Exception:  # noqa: BLE001 — the verification decides
         pass
 
+    # C15-B1: recursively scrub every string inside /Resources /Properties
+    # dictionaries (page, inherited /Parent, Form XObjects, and /AP streams).
+    try:
+        from pikepdf import Array as _PropArray
+
+        seen_prop_og: set[tuple[int, int]] = set()
+        seen_prop_ids: set[int] = set()
+
+        def _scrub_props_node(node: Any, depth: int = 0) -> None:
+            if depth > _MAX_DEPTH or not isinstance(node, (Dictionary, _PropArray)):
+                return
+            og = getattr(node, "objgen", (0, 0))
+            if og != (0, 0):
+                if og in seen_prop_og:
+                    return
+                seen_prop_og.add(og)
+            else:
+                nid = id(node)
+                if nid in seen_prop_ids:
+                    return
+                seen_prop_ids.add(nid)
+            if isinstance(node, Dictionary):
+                for key in list(node.keys()):
+                    try:
+                        val = node.get(key)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if isinstance(val, String):
+                        masked, n = replace(str(val))
+                        if n:
+                            node[key] = String(masked)
+                    elif isinstance(val, (Dictionary, _PropArray)):
+                        _scrub_props_node(val, depth + 1)
+            else:
+                for idx in range(len(node)):
+                    try:
+                        item = node[idx]
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if isinstance(item, String):
+                        masked, n = replace(str(item))
+                        if n:
+                            node[idx] = String(masked)
+                    elif isinstance(item, (Dictionary, _PropArray)):
+                        _scrub_props_node(item, depth + 1)
+
+        for props in _iter_resource_properties(pdf):
+            _scrub_props_node(props, 0)
+    except Exception:  # noqa: BLE001 — the verification decides
+        pass
+
     # C8-B4: scrub XML-entity-unescaped XMP /Metadata streams on Root, pages,
     # XObjects, and any other object carrying a /Metadata stream reference.
     def _scrub_meta_holder(holder: Any) -> None:
@@ -3043,6 +3306,11 @@ def _every_string_in(
     # /PageLabels, /Threads /I) so deeply nested direct dicts/arrays never evade _verify().
     try:
         out.extend(_catalog_structure_texts(pdf))
+    except Exception:  # noqa: BLE001
+        pass
+    # C15-B1: inline BDC/DP property dicts & /Resources /Properties dicts.
+    try:
+        out.extend(_marked_content_and_properties_texts(pdf))
     except Exception:  # noqa: BLE001
         pass
     return out

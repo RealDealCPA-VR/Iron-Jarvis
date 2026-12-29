@@ -528,6 +528,97 @@ KEY_WOULD_TRAVEL_UNENCRYPTED = (
     "http://, so its key would travel unencrypted. Use its https:// address "
     "to save a key for it."
 )
+ADDRESS_IS_METADATA = (
+    "Cloud metadata and link-local addresses cannot be added or probed as model servers."
+)
+KEY_NAME_NOT_FOR_MODEL_SERVER = (
+    "That secret name does not belong to a model server. Save the model server's "
+    "key under an endpoint key name instead."
+)
+
+_FLEET_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
+})
+
+
+def _is_noncanonical_ipv4(host: str) -> bool:
+    """True for hex/octal/integer/shorthand IPv4 spellings (C15-B4)."""
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _is_metadata_or_link_local_host(host: str) -> bool:
+    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
+    ``fe80::/10``), ``fd00:ec2::254``, unspecified/multicast, or non-canonical
+    IPv4 literals (C15-B4)."""
+    import ipaddress
+
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return True
+    if h in _FLEET_METADATA_HOSTS or h.endswith(
+        (".metadata.google.internal", ".metadata.goog", ".metadata.azure.internal")
+    ):
+        return True
+    if _is_noncanonical_ipv4(h):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    imds_v6 = ipaddress.IPv6Address("fd00:ec2::254")
+    this_net = ipaddress.IPv4Network("0.0.0.0/8")
+    candidates = [ip]
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        candidates.append(ip.ipv4_mapped)
+    for cand in candidates:
+        if (
+            cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+            or cand == imds_v6
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in this_net)
+        ):
+            return True
+    return False
+
+
+def _api_key_name_or_400(key_name: Any, *, existing: str = "") -> str:
+    """Validate that a caller-supplied ``api_key_name`` belongs to model-server /
+    fleet / peer key scope (C15-B4)."""
+    from ...fleet.endpoint_auth import is_fleet_key_name
+
+    raw = str(key_name or "").strip()
+    if not raw:
+        return ""
+    if existing and raw == existing:
+        return raw
+    if not is_fleet_key_name(raw):
+        raise HTTPException(status_code=400, detail=KEY_NAME_NOT_FOR_MODEL_SERVER)
+    return raw
 
 
 def model_server_address_problem(base_url: str, *, keyed: bool = False) -> str:
@@ -572,6 +663,8 @@ def model_server_address_problem(base_url: str, *, keyed: bool = False) -> str:
         return ADDRESS_NOT_AN_ADDRESS
     if not host:
         return ADDRESS_NOT_AN_ADDRESS
+    if _is_metadata_or_link_local_host(host):
+        return ADDRESS_IS_METADATA
     if parts.query or parts.fragment or "?" in text or "#" in text:
         return ADDRESS_HAS_MORE
     if keyed and key_would_travel_unencrypted(text):
@@ -636,8 +729,10 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
     base_url = (body.base_url or "").strip()
     if not base_url:
         raise HTTPException(status_code=400, detail="base_url is required")
-    # Second review F7: refused before anything is asked of the address.
-    _address_or_400(base_url, keyed=bool((body.api_key_name or "").strip()))
+    # C15-B4: refuse arbitrary vault secret names before any probe/request.
+    api_key_name = _api_key_name_or_400(body.api_key_name)
+    # Second review F7 + C15-B4: refused before anything is asked of the address.
+    _address_or_400(base_url, keyed=bool(api_key_name))
     protocol = _protocol_or_400(body.protocol or "openai", base_url) or "openai"
     try:
         max_streams = validate_max_streams(body.max_streams)
@@ -1130,12 +1225,27 @@ def register(app: FastAPI, d) -> None:
             fields["protocol"] = _protocol_or_400(fields["protocol"], effective_url)
         elif url_changed and getattr(current, "protocol", "openai") == "anthropic":
             _protocol_or_400("anthropic", effective_url)
+        if "api_key_name" in fields:
+            fields["api_key_name"] = _api_key_name_or_400(
+                fields["api_key_name"],
+                existing=str(getattr(current, "api_key_name", "") or "").strip(),
+            )
         if str(fields.get("api_key_name") or "").strip():
             # Second review F7: a key saved for a plain http server outside
             # this network would travel unencrypted. Only the key rule: the
-            # saved address itself is not re-judged by an edit.
+            # saved address itself is not re-judged by an edit (except IMDS).
             if key_would_travel_unencrypted(effective_url):
                 raise HTTPException(status_code=400, detail=KEY_WOULD_TRAVEL_UNENCRYPTED)
+            from urllib.parse import urlsplit
+
+            try:
+                eff_host = urlsplit(
+                    effective_url if "://" in effective_url else f"http://{effective_url}"
+                ).hostname or ""
+            except ValueError:
+                eff_host = ""
+            if eff_host and _is_metadata_or_link_local_host(eff_host):
+                raise HTTPException(status_code=400, detail=ADDRESS_IS_METADATA)
 
         def _patch_response(node_obj: Any) -> dict[str, Any]:
             sampler = getattr(d, "fleet_sampler", None)
@@ -1530,9 +1640,11 @@ def register(app: FastAPI, d) -> None:
         base_url = (body.base_url or "").strip()
         if not base_url:
             raise HTTPException(status_code=400, detail="base_url is required")
-        # Second review F7: the add route's refusals, before the form's key
+        # C15-B4: refuse arbitrary vault secret names before any probe/request.
+        api_key_name = _api_key_name_or_400(body.api_key_name)
+        # Second review F7 + C15-B4: the add route's refusals, before the form's key
         # (``api_key_name``) is sent anywhere.
-        _address_or_400(base_url, keyed=bool((body.api_key_name or "").strip()))
+        _address_or_400(base_url, keyed=bool(api_key_name))
         try:
             from ...fleet.models import FleetNode
             from ...fleet.probes import detect_kind, probe_node

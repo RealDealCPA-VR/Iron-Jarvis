@@ -1384,6 +1384,10 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
             return False, "the message carries no Authentication-Results"
         results = _auth_results(str(headers[0]))
         has_dmarc_fail = any(m == "dmarc" and r == "fail" for m, r, _ in results)
+        # C15-B9: an explicit dmarc=fail verdict from the receiving provider is
+        # fail-closed and cannot be overridden by relaxed DKIM/SPF alignment.
+        if has_dmarc_fail:
+            return False, "dmarc=fail"
         for method, result, props in results:
             if result != "pass":
                 continue
@@ -1397,7 +1401,7 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
                     return True, "dkim"
             elif method == "dmarc":
                 said = _domain_of(props.get("header.from", ""))
-                if said and said == from_domain and not has_dmarc_fail:
+                if said and said == from_domain:
                     return True, "dmarc"
             elif method == "spf":
                 if _aligned(_domain_of(props.get("smtp.mailfrom", "")), from_domain):
@@ -1405,6 +1409,25 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
         return False, "no aligned dkim, dmarc or spf pass"
     except Exception:  # noqa: BLE001 — unreadable proof is no proof
         return False, "the proof could not be read"
+
+
+def _cfg_bool(value: Any, *, default: bool = False) -> bool:
+    """Coerce channel config booleans defensively so legacy strings like
+    ``"false"`` or ``"0"`` do not evaluate truthy (C15-B10)."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("0", "false", "no", "off", "n"):
+            return False
+        if low in ("1", "true", "yes", "on", "y"):
+            return True
+        return default
+    return bool(value)
 
 
 class EmailChannel(Channel):
@@ -1492,14 +1515,15 @@ class EmailChannel(Channel):
             )
         port = int(cfg.get("port") or 587)
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
-        use_ssl = port == 465 or ssl_mode == "ssl"
+        use_ssl = port == 465 or ssl_mode == "ssl" or _cfg_bool(cfg.get("use_ssl"), default=False)
+        use_tls = _cfg_bool(cfg.get("use_tls"), default=True)
         tls_context = ssl.create_default_context()
         smtp_cls = getattr(smtplib, "SMTP_SSL") if use_ssl else smtplib.SMTP
         smtp_kw: dict[str, Any] = {"timeout": 15}
         if use_ssl:
             smtp_kw["context"] = tls_context
         with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
-            if not use_ssl and cfg.get("use_tls", True):
+            if not use_ssl and use_tls:
                 if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
                 else:

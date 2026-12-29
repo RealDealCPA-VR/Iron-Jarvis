@@ -434,12 +434,12 @@ def _sampler_at(gateway, home, *, kind="litellm"):
     from iron_jarvis.fleet.sampler import FleetSampler
     from iron_jarvis.fleet.upstreams import read_routes
 
-    node = FleetNode(id="gw", base_url=gateway.base + "/v1", kind=kind, api_key_name="gw_key", routable=True)
+    node = FleetNode(id="gw", base_url=gateway.base + "/v1", kind=kind, api_key_name="endpoint_gw_key", routable=True)
     # the registry saves the routing table under home: never the working folder
     cfg = SimpleNamespace(home=str(home), fleet_nodes=[node.model_dump()], custom_base_url="",
                           custom_model="", ollama_base_url="")
     reg = FleetRegistry(cfg, persist=lambda *a, **k: None)
-    reg.set_secret_resolver({"gw_key": KEY}.get)
+    reg.set_secret_resolver({"endpoint_gw_key": KEY}.get)
     now = [1000.0]
     sampler = FleetSampler(
         reg, clock=lambda: now[0],

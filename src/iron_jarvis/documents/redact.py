@@ -423,6 +423,7 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
         _iter_filespecs,
         _iter_outline_items,
         _iter_struct_elems,
+        _marked_content_and_properties_texts,
     )
 
     lines: list[str] = []
@@ -549,6 +550,9 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
             # /Names/Dests & /Names/JavaScript keys, /OCProperties /OCGs /Name,
             # /PageLabels /Nums /P, and /Threads /I info dicts.
             lines.extend(_catalog_structure_texts(pdf))
+            # C15-B1: inline BDC/DP marked-content property dicts and
+            # /Resources /Properties dicts on pages and Form XObjects.
+            lines.extend(_marked_content_and_properties_texts(pdf))
     except Exception:  # noqa: BLE001 — unread PDF handled by _with_pdf_form_text
         return ""
 
@@ -1072,13 +1076,13 @@ def _ole2_embedded_texts(
                         out.append(decoded)
                 except Exception:  # noqa: BLE001
                     pass
-            elif low_sname in ("ole10native", "package", "contents") and _looks_like_utf16le_text(
-                payload
-            ):
+            elif _looks_like_utf16le_text(payload):
                 out.append(payload.decode("utf-16-le", errors="replace"))
             elif not for_scan and not speculative:
                 out.append(payload.decode("utf-8", errors="ignore"))
                 out.append(payload.decode("utf-16-le", errors="ignore"))
+            elif for_scan and not speculative and len(payload) <= 2_000_000:
+                out.extend(_extract_binary_runs(payload))
     return out
 #: Standard OOXML / OPC / XML namespaces whose structural attributes are not custom data.
 _OOXML_STRUCT_NS_PREFIXES = (
@@ -1292,6 +1296,81 @@ def _clean_xlsx_hf_text(raw: str) -> str:
     return _XLSX_HF_CODE_RE.sub("\n", raw)
 
 
+_BIN_ASCII_RUN_RE = re.compile(rb"[\x20-\x7e\t]{6,}")
+_BIN_UTF16LE_RUN_RE = re.compile(rb"(?:[\x20-\x7e]\x00){6,}")
+_ZIP_LOCAL_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+
+def _extract_binary_runs(data: bytes) -> list[str]:
+    """Bounded extraction of printable ASCII and UTF-16-LE string runs from
+    binary Office containers (ActiveX, VBA, printerSettings, OLE2 streams) so
+    auto-scan and auto-redact catch PII mixed with binary structs (C15-B2)."""
+    if not data or len(data) > 2_000_000:
+        return []
+    out: list[str] = []
+    for m in _BIN_ASCII_RUN_RE.finditer(data):
+        s = m.group(0).decode("ascii", errors="ignore").strip()
+        if s:
+            out.append(s)
+    for m in _BIN_UTF16LE_RUN_RE.finditer(data):
+        s = m.group(0).decode("utf-16-le", errors="ignore").strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def _is_binary_container_path(name: str) -> bool:
+    """True for OOXML binary container paths outside ``*/embeddings/`` such as
+    ActiveX controls, VBA macro projects, and printer settings (C15-B2)."""
+    low = f"/{name.lower().lstrip('/')}"
+    if not low.endswith(".bin"):
+        return False
+    tail = low.rsplit("/", 1)[-1]
+    return (
+        "/activex/" in low
+        or "/printersettings/" in low
+        or tail.startswith("vbaproject")
+    )
+
+
+def _non_xml_part_scan_texts(name: str, data: bytes) -> list[str]:
+    """Extract scannable text from non-XML Office parts: ``*/embeddings/*``,
+    ``*/activeX/*.bin``, ``*/vbaProject*.bin``, ``*/printerSettings/*.bin``,
+    or ANY non-XML part whose leading magic bytes match OLE2, ZIP, or PDF
+    (C15-B2)."""
+    if not data:
+        return []
+    low = name.lower()
+    is_emb = _is_embedded(low)
+    is_bin = _is_binary_container_path(low)
+    if data.lstrip()[:5] == b"%PDF-":
+        try:
+            from . import pdf_redact as _pdf_redact
+
+            return _pdf_redact._pdf_bytes_texts(data, for_scan=True)
+        except Exception:  # noqa: BLE001
+            return []
+    if data[:4] in _ZIP_LOCAL_MAGICS or (is_emb and data[:2] == b"PK"):
+        return _embedded_zip_scan_texts(data)
+    if data[:8] == _OLE2_MAGIC:
+        return _ole2_embedded_texts(data, for_scan=True)
+    if is_emb or is_bin:
+        if len(data) <= 2_000_000 and b"\x00" not in data:
+            return [data.decode("utf-8", errors="replace")]
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            try:
+                decoded = data.decode("utf-16", errors="replace")
+                if decoded:
+                    return [decoded]
+            except Exception:  # noqa: BLE001
+                pass
+        if _looks_like_utf16le_text(data):
+            return [data.decode("utf-16-le", errors="replace")]
+        if is_bin and len(data) <= 2_000_000:
+            return _extract_binary_runs(data)
+    return []
+
+
 def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
     """Extract non-body text from ``.docx``, ``.xlsx``, and ``.pptx`` XML parts
     for :func:`scan_document` (C8-B3), matching ``_redact_office`` and
@@ -1326,30 +1405,26 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                 name = info.filename
                 low = name.lower()
                 if not low.endswith(_XML_PART_SUFFIXES):
-                    if _is_embedded(low):
+                    # C15-B2: scan */embeddings/*, */activeX/*.bin, */vbaProject*.bin,
+                    # */printerSettings/*.bin, and ANY non-XML part with OLE2/ZIP/PDF magic.
+                    want_read = _is_embedded(low) or _is_binary_container_path(low)
+                    if not want_read:
+                        try:
+                            with zf.open(info) as zfh:
+                                head = zfh.read(16)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        want_read = (
+                            head[:8] == _OLE2_MAGIC
+                            or head[:4] in _ZIP_LOCAL_MAGICS
+                            or head.lstrip()[:5] == b"%PDF-"
+                        )
+                    if want_read:
                         try:
                             emb_data = zf.read(info)
                         except Exception:  # noqa: BLE001
                             continue
-                        if emb_data and emb_data.lstrip()[:5] == b"%PDF-":
-                            try:
-                                from . import pdf_redact as _pdf_redact
-
-                                raw_items.extend(
-                                    _pdf_redact._pdf_bytes_texts(emb_data, for_scan=True)
-                                )
-                            except Exception:  # noqa: BLE001
-                                pass
-                        elif emb_data and emb_data[:2] == b"PK":
-                            raw_items.extend(_embedded_zip_scan_texts(emb_data))
-                        elif emb_data and emb_data[:8] == _OLE2_MAGIC:
-                            raw_items.extend(_ole2_embedded_texts(emb_data, for_scan=True))
-                        elif (
-                            emb_data
-                            and len(emb_data) <= 2_000_000
-                            and b"\x00" not in emb_data
-                        ):
-                            raw_items.append(emb_data.decode("utf-8", errors="replace"))
+                        raw_items.extend(_non_xml_part_scan_texts(name, emb_data))
                     continue
                 if (
                     low in _OFFICE_SKIP_SCAN_PARTS
@@ -2015,6 +2090,8 @@ def _part_label(name: str) -> str:
         return "the file's zip comment"
     if _is_embedded(n):
         return "an embedded file"
+    if _is_binary_container_path(n):
+        return "an embedded control or macro"
     if _is_picture(n):
         return "a picture"
     if _is_thumbnail(n):
@@ -2138,12 +2215,12 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
                 continue
             name = info.filename
             low = name.lower()
-            if low.endswith(_XML_PART_SUFFIXES) or _is_picture(low):
+            if low.endswith(_XML_PART_SUFFIXES):
                 continue
             data = zf.read(info)
             if not data:
                 continue
-            if data[:2] == b"PK":
+            if data[:4] in _ZIP_LOCAL_MAGICS or (_is_embedded(low) and data[:2] == b"PK"):
                 state: dict[str, bool] = {"truncated": False}
                 _embedded_zip_scan_texts(data, depth=0, _state=state)
                 if state["truncated"]:
@@ -2151,6 +2228,16 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
             elif data[:8] == _OLE2_MAGIC:
                 state = {"truncated": False}
                 _ole2_embedded_texts(data, for_scan=False, depth=0, _state=state)
+                if state["truncated"]:
+                    truncated_parts.append(name)
+            elif data.lstrip()[:5] == b"%PDF-":
+                state = {"truncated": False}
+                try:
+                    from . import pdf_redact as _pdf_redact
+
+                    _pdf_redact._pdf_bytes_texts(data, for_scan=False, _depth=0, _state=state)
+                except Exception:  # noqa: BLE001
+                    state["truncated"] = True
                 if state["truncated"]:
                     truncated_parts.append(name)
     return truncated_parts
@@ -2319,7 +2406,11 @@ def _zip_survivors(
                 # file. Plain-text embeddings are checked for all needle lengths.
                 raw = data.lower()
                 is_text_emb = (
-                    (_is_embedded(low_name) or (depth > 0 and not _is_picture(low_name)))
+                    (
+                        _is_embedded(low_name)
+                        or _is_binary_container_path(low_name)
+                        or (depth > 0 and not _is_picture(low_name))
+                    )
                     and b"\x00" not in data
                 )
                 for v in needles:
@@ -2392,30 +2483,11 @@ def _redact_office(
                 elif (
                     not info.is_dir()
                     and confirmed is None
-                    and _is_embedded(info.filename)
                     and data
                 ):
-                    if data.lstrip()[:5] == b"%PDF-":
-                        try:
-                            from . import pdf_redact as _pdf_redact
-
-                            pdf_txt = "\n".join(
-                                _pdf_redact._pdf_bytes_texts(data, for_scan=True)
-                            )
-                            if pdf_txt:
-                                recording(pdf_txt)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    elif data[:2] == b"PK":
-                        emb_txt = "\n".join(_embedded_zip_scan_texts(data))
-                        if emb_txt:
-                            recording(emb_txt)
-                    elif data[:8] == _OLE2_MAGIC:
-                        ole_txt = "\n".join(_ole2_embedded_texts(data, for_scan=True))
-                        if ole_txt:
-                            recording(ole_txt)
-                    elif len(data) <= 2_000_000 and b"\x00" not in data:
-                        recording(data.decode("utf-8", errors="replace"))
+                    bin_texts = _non_xml_part_scan_texts(info.filename, data)
+                    if bin_texts:
+                        recording("\n".join(bin_texts))
                 entries.append([info, data, root, changed, entry_comment])
             comment, zc_part = _scrub_zip_comment(zin.comment, recording)
             if zc_part:
@@ -3036,7 +3108,9 @@ def _check_xlsx_output(
                                     where.append(label)
                         continue
                     raw = data.lower()
-                    is_text_emb = _is_embedded(low) and b"\x00" not in data
+                    is_text_emb = (
+                        _is_embedded(low) or _is_binary_container_path(low)
+                    ) and b"\x00" not in data
                     for v in needles:
                         if not is_text_emb and len(v) < _RAW_MIN_LEN:
                             continue
@@ -3670,36 +3744,14 @@ def _redact_xlsx(
                 elif (
                     not info.is_dir()
                     and confirmed is None
-                    and _is_embedded(info.filename)
+                    and not info.filename.lower().endswith(_XML_PART_SUFFIXES)
                     and data
                 ):
-                    if data.lstrip()[:5] == b"%PDF-":
-                        try:
-                            from . import pdf_redact as _pdf_redact
-
-                            pdf_txt = "\n".join(
-                                _pdf_redact._pdf_bytes_texts(data, for_scan=True)
-                            )
-                            if pdf_txt:
-                                recording(pdf_txt)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    elif data[:2] == b"PK":
-                        # Record auto-detected PII in embedded Office/ZIP archives so
-                        # _check_xlsx_output fails closed rather than certifying clean (C13-B1).
-                        emb_txt = "\n".join(_embedded_zip_scan_texts(data))
-                        if emb_txt:
-                            recording(emb_txt)
-                    elif data[:8] == _OLE2_MAGIC:
-                        # Record auto-detected PII in embedded OLE2 objects so
-                        # _check_xlsx_output fails closed rather than certifying clean (C14-B1).
-                        ole_txt = "\n".join(_ole2_embedded_texts(data, for_scan=True))
-                        if ole_txt:
-                            recording(ole_txt)
-                    elif len(data) <= 2_000_000 and b"\x00" not in data:
-                        # Record auto-detected PII in embedded files so _check_xlsx_output
-                        # fails closed rather than certifying the copy clean (C9-B1).
-                        recording(data.decode("utf-8", errors="replace"))
+                    # Record auto-detected PII in embedded/binary/OLE2/ZIP/PDF parts
+                    # so _check_xlsx_output fails closed rather than certifying clean (C15-B2).
+                    bin_texts = _non_xml_part_scan_texts(info.filename, data)
+                    if bin_texts:
+                        recording("\n".join(bin_texts))
                 entries.append([info, data, root, part_changed, entry_comment])
         if removed and confirmed is None:
             lit_fn = _make_literal_fn()

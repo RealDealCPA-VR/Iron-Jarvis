@@ -419,14 +419,17 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
             ),
         }
     try:
+        from .channels import _cfg_bool
+
         port = int(cfg.get("port") or 587)
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
-        use_ssl = port == 465 or ssl_mode == "ssl"
+        use_ssl = port == 465 or ssl_mode == "ssl" or _cfg_bool(cfg.get("use_ssl"), default=False)
+        use_tls = _cfg_bool(cfg.get("use_tls"), default=True)
         connect_kw: dict[str, Any] = {}
         if use_ssl and _accepts_kwarg(_smtp_connect, "use_ssl", default=False):
             connect_kw["use_ssl"] = True
         with _smtp_connect(host, port, **connect_kw) as smtp:
-            if not use_ssl and cfg.get("use_tls", True):
+            if not use_ssl and use_tls:
                 tls_context = ssl.create_default_context()
                 if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
