@@ -179,9 +179,16 @@ REFUSED: tuple[Refusal, ...] = (
     _r(
         "programs",
         {"GET"},
-        r"^/(browser/jarvis/view|computeruse/(screen|approvals|runs/\{run_id\}))$",
+        r"^/(browser/jarvis/view|computeruse/(screen|approvals|runs/\{run_id\})|build/sessions/\{thread_id\}/browser(/shot)?)$",
         "Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
         "/settings?section=connections-browser",
+    ),
+    _r(
+        "programs",
+        {"POST"},
+        r"^/problem-reports/\{fp\}/send$",
+        "Problem reports are sent from your PC only. Open this on your PC: Settings.",
+        "/settings",
     ),
     _r(
         "programs",
@@ -219,7 +226,7 @@ REFUSED: tuple[Refusal, ...] = (
        "Destinations are removed on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
     _r("destinations", {"POST"}, r"^/comm/telegram/detect-chat$",
        "Destinations are set up on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
-    _r("apps", WRITES, r"^/mcp/(servers(/\{name\}(/(policy|sign-in|tools/\{tool\}/trust))?)?|settings|import/apply)$",
+    _r("apps", WRITES, r"^/mcp/(servers(/\{name\}(/(policy|sign-in|reload|test|tools/\{tool\}/trust))?)?|settings|import/(apply|preview))$",
        "Apps are added, changed and removed on your PC. Open this on your PC: Apps.", "/connections"),
     _r("apps", {"GET"}, r"^/mcp/import/sources$",
        "Apps are imported on your PC. Open this on your PC: Apps.", "/connections"),

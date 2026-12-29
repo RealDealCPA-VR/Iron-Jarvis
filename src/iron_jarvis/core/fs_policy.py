@@ -211,11 +211,38 @@ def _parse_lenient_ipv4(host: str) -> "ipaddress.IPv4Address | None":
     return ipaddress.IPv4Address(packed)
 
 
+def _ipv6_is_loopback_or_unspecified(v6: ipaddress.IPv6Address) -> bool:
+    """True when *v6* is native IPv6 loopback/unspecified or embeds a loopback
+    (127.0.0.0/8) or unspecified (0.0.0.0) IPv4 address via IPv4-mapped,
+    IPv4-compatible, SIIT IPv4-translated (``::ffff:0:x.x.x.x``), or NAT64
+    (``64:ff9b::/96``, ``64:ff9b:1::/48``) transition prefixes (C20-C8)."""
+    if v6.is_loopback or v6.is_unspecified:
+        return True
+    mapped = v6.ipv4_mapped
+    if mapped is not None:
+        return bool(mapped.is_loopback or mapped.is_unspecified)
+    n = int(v6)
+    hi96 = n >> 32
+    lo32 = n & 0xFFFFFFFF
+    # IPv4-compatible ::x.x.x.x (RFC 4291), SIIT ::ffff:0:x.x.x.x (RFC 2765),
+    # NAT64 well-known 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215).
+    if (
+        (hi96 == 0 and lo32 not in (0, 1))
+        or hi96 == 0xFFFF0000
+        or hi96 == 0x0064FF9B0000000000000000
+        or (n >> 80) == 0x0064FF9B0001
+    ):
+        v4 = ipaddress.IPv4Address(lo32)
+        return bool(v4.is_loopback or v4.is_unspecified)
+    return False
+
+
 def _is_loopback_or_unspecified_host(host: str) -> bool:
     """True when UNC *host* names loopback or unspecified address via any
     Windows-accepted spelling: ``localhost`` / ``*.localhost``, IPv6-literal
-    domains (``--1.ipv6-literal.net``, expanded, IPv4-mapped), literal IPv6,
-    or lenient decimal/octal/hex/shorthand IPv4 (C14-C2)."""
+    domains (``--1.ipv6-literal.net``, expanded, IPv4-mapped, IPv4-compatible,
+    SIIT, NAT64), literal IPv6, or lenient decimal/octal/hex/shorthand IPv4
+    (C14-C2, C20-C8)."""
     h = (host or "").strip().casefold().rstrip(".")
     if not h:
         return False
@@ -229,17 +256,24 @@ def _is_loopback_or_unspecified_host(host: str) -> bool:
         candidate = raw.replace("-", ":")
         try:
             v6 = ipaddress.IPv6Address(candidate)
-            if v6.is_loopback or v6.is_unspecified:
-                return True
-            if v6.ipv4_mapped is not None and (v6.ipv4_mapped.is_loopback or v6.ipv4_mapped.is_unspecified):
+            if _ipv6_is_loopback_or_unspecified(v6):
                 return True
         except ValueError:
             # Handle malformed/over-expanded zero-padded loopback or unspecified
             # spellings like `0-0-0-0-0-0-ffff-7f00-0002.ipv6-literal.net` conservatively.
             if (
-                re.fullmatch(r"(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}", candidate)
-                or re.fullmatch(r"(?:0+:)*ffff:0+:0+", candidate)
-                or re.fullmatch(r"(?:0+:)*ffff:(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0)", candidate)
+                re.fullmatch(
+                    r"(?:0+:)*(?:ffff:(?:0+:)?|0*64:ff9b:(?:0*1:)?(?:[0-9a-f]{1,4}:)*)?0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}",
+                    candidate,
+                )
+                or re.fullmatch(
+                    r"(?:0+:)*(?:ffff:(?:0+:)?|0*64:ff9b:(?:0*1:)?(?:[0-9a-f]{1,4}:)*)0+:0+",
+                    candidate,
+                )
+                or re.fullmatch(
+                    r"(?:0+:)*(?:ffff:(?:0+:)?|0*64:ff9b:(?:0*1:)?(?:[0-9a-f]{1,4}:)*)?(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0)",
+                    candidate,
+                )
                 or re.fullmatch(r"(?:0+:)*0*[01]", candidate)
             ):
                 return True
@@ -250,9 +284,7 @@ def _is_loopback_or_unspecified_host(host: str) -> bool:
         v6_text = v6_text.split("%", 1)[0]
         try:
             v6 = ipaddress.IPv6Address(v6_text)
-            if v6.is_loopback or v6.is_unspecified:
-                return True
-            if v6.ipv4_mapped is not None and (v6.ipv4_mapped.is_loopback or v6.ipv4_mapped.is_unspecified):
+            if _ipv6_is_loopback_or_unspecified(v6):
                 return True
         except ValueError:
             return False

@@ -226,8 +226,55 @@ def _night_time(v: Any) -> None:
     check_time(v)
 
 
+def _is_unc_or_device_path(raw: Any) -> bool:
+    """True when *raw* carries a NUL byte or spells a UNC network share or
+    Windows device/NT namespace path (``\\\\host\\share``, ``//host/share``,
+    ``\\/host\\share``, ``/\\host/share``, ``\\\\?\\...``, ``\\\\.\\...``,
+    ``\\??\\...``, ``/??/...``). Pure lexical check (zero SMB/NTLM I/O; C20-C12)."""
+    text = str(raw or "")
+    if "\x00" in text:
+        return True
+    norm = text.strip().strip("\"'").strip().replace("/", "\\")
+    if norm.startswith(("\\\\", "\\??\\")):
+        return True
+    from ..core import fs_policy
+
+    return fs_policy._network_text(text)
+
+
+def _check_local_path(value: Any) -> None:
+    """Refuse UNC network share, device/NT namespace, and NUL-byte paths on
+    local folder/path settings (C20-C12)."""
+    if value is None or value == "":
+        return
+    if _is_unc_or_device_path(value):
+        raise ValueError("must be a local folder on this PC, not a network share or device path")
+
+
+def _check_local_path_list(value: Any) -> None:
+    """Refuse UNC network share, device/NT namespace, and NUL-byte entries in
+    local folder list settings (C20-C12)."""
+    if value is None:
+        return
+    if isinstance(value, str):
+        items: list[Any] = value.splitlines()
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return
+    for item in items:
+        if not str(item or "").strip():
+            continue
+        if _is_unc_or_device_path(item):
+            raise ValueError("must list local folders on this PC, not network shares or device paths")
+
+
+_LOCAL_PATH_CHECKS = (_check_local_path, _check_local_path_list)
+
+
 def _nightly_folders(v: Any) -> list[str]:
     """28-c: the nightly test's folders, one full location each, kept once."""
+    _check_local_path_list(v)
     from ..harness_bench.replay_folders import clean
 
     return clean(v)
@@ -782,7 +829,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     # v1.358.0 (lane 8E, G76 scan): a SPEECH model that works offline, said
     # so — "offline model" is the demo model's retired name.
     S("voice_vosk_model_path", "Voice: offline speech model folder", "models", "string",
-      "Folder of an offline Vosk speech model.", tier="ask", section="Voice", advanced=True, pc_only=True),
+      "Folder of an offline Vosk speech model.", tier="ask", section="Voice", advanced=True,
+      check=_check_local_path, pc_only=True),
     # 10-a (decision D-10.1): the choice above was made for dictation. A voice
     # note from the phone goes to that service only after a yes, asked once on
     # the phone; the answer is kept here, and changing it has Undo.
@@ -1314,7 +1362,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("default_skills", "Skills always loaded", "automation", "list",
       "Skills injected into every run.", tier="ask", section="Skills", advanced=True),
     S("extra_skill_paths", "Extra skill folders", "automation", "list",
-      "More folders to find skills in.", tier="ask", section="Skills", advanced=True),
+      "More folders to find skills in.", tier="ask", section="Skills", advanced=True,
+      check=_check_local_path_list),
     # ------------------------------------------------------------------ memory
     S("profile.about", "About you", "memory", "string",
       "A few lines every model reads about you.", tier="allow", store="profile", attr="about",
@@ -1632,13 +1681,13 @@ SETTINGS: tuple[SettingDef, ...] = (
       pc_only=True),
     S("chat_files_root", "Chat files folder", "memory", "string",
       "Where files you hand to chat are kept. Empty = Documents\\Iron Jarvis.", tier="ask", advanced=True,
-      pc_only=True),
+      check=_check_local_path, pc_only=True),
     S("search_roots", "Extra folders for file search", "memory", "list",
       "More folders File Search looks in, besides the Iron Jarvis chat files folder and your "
       "projects' folders (it never looks in the app's own data folder). Searching by meaning "
       "looks only in these, and chat may recall short passages from them. You can also add "
       "and remove them on the File Search page; a change applies to the next search.",
-      tier="ask", advanced=True, pc_only=True),
+      tier="ask", advanced=True, check=_check_local_path_list, pc_only=True),
     # Wave C (item 28): these two are read at BOOT only (platform.build_platform
     # registers the connectors), so a change applies after a restart — said on
     # the row — and the Memory page's "Add a memory base" is the door that
@@ -1646,7 +1695,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("obsidian_vault", "Obsidian vault", "memory", "string",
       "A vault folder used as long-term memory, read when Iron Jarvis starts. Applies after a restart; "
       "the Memory page's \"Add a memory base\" adds a folder at once, with no restart.",
-      tier="ask", restart=True, advanced=True, section="Memory bases", pc_only=True),
+      tier="ask", restart=True, advanced=True, section="Memory bases",
+      check=_check_local_path, pc_only=True),
     S("notion_database_id", "Notion database", "memory", "string",
       "A Notion database used as long-term memory, read when Iron Jarvis starts (with the notion_token "
       "secret). Applies after a restart; the Memory page's \"Add a memory base\" adds Notion at once, "
@@ -1757,7 +1807,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("self_dev_root", "Iron Jarvis source folder", "system", "string",
       "The folder that holds a copy of Iron Jarvis's own source code, for fixes to Iron Jarvis itself. "
       "It takes effect at once.", tier="ask-floor", advanced=True,
-      section="Self-development", aliases=("Self-development repo folder", "source folder")),
+      section="Self-development", check=_check_local_path,
+      aliases=("Self-development repo folder", "source folder")),
     S("backup_mirror_dir", "Backup copy folder", "system", "string",
       "Also copy every backup to this folder (another drive, a synced folder).", tier="ask",
       section="Backups", aliases=("backup folder",),
@@ -1857,9 +1908,9 @@ SETTINGS: tuple[SettingDef, ...] = (
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("hold to talk", "hold the talk key", "talk while holding the key", "let go to send")),
     S("pi_sessions_dir", "Pi sessions folder", "system", "string", "Where Pi coding sessions are read from.",
-      tier="ask", advanced=True, pc_only=True),
+      tier="ask", advanced=True, check=_check_local_path, pc_only=True),
     S("opencode_data_dir", "OpenCode data folder", "system", "string", "Where OpenCode keeps its data.",
-      tier="ask", advanced=True, pc_only=True),
+      tier="ask", advanced=True, check=_check_local_path, pc_only=True),
     # ----------------------------------------------------- device preferences
     # v1.433.0 (Wave 1 B, decision D1): the screen applies this row live
     # (dashboard/lib/deviceSettings.ts) and the theme switcher saves it. Its

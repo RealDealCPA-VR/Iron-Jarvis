@@ -41,6 +41,7 @@ may import from ``computeruse``; ``computeruse`` never imports ``browser``.
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Mapping
 from typing import Any, NotRequired, TypedDict
 
@@ -1973,11 +1974,45 @@ def _legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return url_host._ipv4(host)
 
 
+def _strip_ipv6_zone(name: str) -> str:
+    """Strip an IPv6 zone identifier (``%lo`` or URL-encoded ``%25lo``; C20-C3)."""
+    if ":" in name and "%" in name:
+        return name.split("%", 1)[0]
+    return name
+
+
+def _extract_embedded_ipv4(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | None:
+    """Unwrap an IPv4 address embedded inside an IPv6 transition prefix (C20-C3):
+    IPv4-mapped (``::ffff:0:0/96``), IPv4-compatible (``::/96`` except ``::``
+    and ``::1``), SIIT IPv4-translated (``::ffff:0:0:0/96``), and NAT64
+    (``64:ff9b::/96`` and ``64:ff9b:1::/48``)."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    mapped = ip.ipv4_mapped
+    if mapped is not None:
+        return mapped
+    n = int(ip)
+    hi96 = n >> 32
+    lo32 = n & 0xFFFFFFFF
+    if hi96 == 0 and lo32 not in (0, 1):
+        return ipaddress.IPv4Address(lo32)
+    if hi96 == 0xFFFF0000:
+        return ipaddress.IPv4Address(lo32)
+    if hi96 == 0x0064FF9B0000000000000000:
+        return ipaddress.IPv4Address(lo32)
+    if (n >> 80) == 0x0064FF9B0001:
+        return ipaddress.IPv4Address(lo32)
+    return None
+
+
 def _loopback_host(host: str) -> bool:
     """Whether ``host`` names this computer: ``localhost``, a name ending in
-    ``.localhost``, 127.0.0.0/8, ``::1`` (and its IPv4-mapped form), or the
-    unspecified address a browser also reaches this computer by."""
-    name = str(host or "").strip().strip("[]").lower().rstrip(".")
+    ``.localhost``, 127.0.0.0/8, ``::1`` (and its IPv4-mapped, IPv4-compatible,
+    SIIT, NAT64, or zone-ID forms), or the unspecified address a browser also
+    reaches this computer by."""
+    name = _strip_ipv6_zone(str(host or "").strip().strip("[]").lower().rstrip("."))
     if not name:
         return False
     if name == "localhost" or name.endswith(".localhost"):
@@ -1988,10 +2023,37 @@ def _loopback_host(host: str) -> bool:
         ip = _legacy_ipv4(name)
     if ip is None:
         return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
+    embedded = _extract_embedded_ipv4(ip)
+    if embedded is not None:
+        ip = embedded
     return bool(ip.is_loopback or ip.is_unspecified)
+
+
+def _ipv6_zone_host_and_port(url: str) -> tuple[str, int | None] | None:
+    """Fallback when ``url_host.host_and_port`` returns ``None`` because a
+    bracketed IPv6 literal carries a zone identifier (``[::1%25lo]`` or
+    ``[::1%lo]``; C20-C3). Re-parses via ``url_host.host_and_port`` after
+    stripping the zone suffix inside the authority's ``[...]``."""
+    text = url_host.unwrap_nested(url)
+    if "[" not in text or "%" not in text:
+        return None
+    readings = [text] if "//" in text else [text, f"http://{text}"]
+    for reading in readings:
+        m = re.match(
+            r"^([A-Za-z][A-Za-z0-9+.\-]*:/+[^/?#]*?\[)([^\]%]+)%[^\]]*(\].*)$",
+            reading,
+        )
+        if not m:
+            continue
+        inner = m.group(2).strip().lower()
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            continue
+        found = url_host.host_and_port(f"{m.group(1)}{inner}{m.group(3)}")
+        if found is not None:
+            return found
+    return None
 
 
 def _host_and_port(url: str) -> tuple[str, int | None] | None:
@@ -2002,7 +2064,10 @@ def _host_and_port(url: str) -> tuple[str, int | None] | None:
     is this computer, not example.com. An address with no ``//``
     (``localhost:3000``) is also read as ``http://`` the way a person typing
     it means it."""
-    return url_host.host_and_port(url)
+    found = url_host.host_and_port(url)
+    if found is not None:
+        return found
+    return _ipv6_zone_host_and_port(url)
 
 
 _LOCAL_IPS_CACHE: tuple[float, frozenset[str]] = (0.0, frozenset())
@@ -2064,7 +2129,7 @@ def _local_interface_ips() -> frozenset[str]:
 
 def _own_interface_host(host: str) -> bool:
     """Whether ``host`` is one of this machine's own bound LAN/Tailscale IPs."""
-    name = str(host or "").strip().strip("[]").lower().rstrip(".")
+    name = _strip_ipv6_zone(str(host or "").strip().strip("[]").lower().rstrip("."))
     if not name:
         return False
     try:
@@ -2073,9 +2138,9 @@ def _own_interface_host(host: str) -> bool:
         ip = _legacy_ipv4(name)
     if ip is None:
         return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
+    embedded = _extract_embedded_ipv4(ip)
+    if embedded is not None:
+        ip = embedded
     return str(ip).lower() in _local_interface_ips()
 
 

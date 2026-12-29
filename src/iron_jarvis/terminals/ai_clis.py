@@ -226,7 +226,7 @@ def launch_line(entry: dict[str, str], shell: str | None) -> str:
         return entry["command_cmd"]
     try:
         argv = command.split()
-        if not argv or shutil.which(argv[0]):
+        if not argv or _which_on_safe_path(argv[0]):
             return command
         path = _installed_program(argv[0])
         if not path:
@@ -438,6 +438,18 @@ def _find_on_safe_path(exe: str) -> str | None:
     return None
 
 
+def _which_on_safe_path(exe: str) -> str | None:
+    """Resolve *exe* on explicit absolute local ``PATH`` entries (never probing
+    ``os.curdir``, drive-relative, or UNC/device shares; C19-C10, C20-C14),
+    preserving the unit-test monkeypatch seam on ``ai_clis.shutil.which``."""
+    if not exe or _is_unc_or_device(exe):
+        return None
+    if shutil.which is not _REAL_SHUTIL_WHICH:
+        found = shutil.which(exe)
+        return found if found and not _is_unc_or_device(found) else None
+    return _find_on_safe_path(exe)
+
+
 def _find(command: str) -> str | None:
     """Resolve ``command`` to an executable path, or None. Tries explicit
     absolute local ``PATH`` entries first (never ``os.curdir`` or UNC shares
@@ -445,15 +457,9 @@ def _find(command: str) -> str | None:
     exe = command.strip().split()[0] if command.strip() else command
     if not exe or _is_unc_or_device(exe):
         return None
-    if shutil.which is not _REAL_SHUTIL_WHICH:
-        # Preserve unit-test monkeypatch seam on ai_clis.shutil.which.
-        found = shutil.which(exe)
-        if found and not _is_unc_or_device(found):
-            return found
-    else:
-        found = _find_on_safe_path(exe)
-        if found:
-            return found
+    found = _which_on_safe_path(exe)
+    if found:
+        return found
     # v1.411.0: on Windows a program file comes BEFORE an extensionless one.
     # npm puts a POSIX ``sh`` shim (``pi``) beside ``pi.cmd``; that shim is
     # not a Windows program, so starting it fails (WinError 193) and typing
