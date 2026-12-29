@@ -808,6 +808,10 @@ def _validate_comm_download_url(
         if (
             "\\" in target
             or "\\" in decoded_path
+            or "?" in target
+            or "#" in target
+            or "?" in decoded_path
+            or "#" in decoded_path
             or parts.query
             or parts.fragment
             or not raw_path.startswith("/file/bot")

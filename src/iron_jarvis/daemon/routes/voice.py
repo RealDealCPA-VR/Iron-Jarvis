@@ -304,13 +304,17 @@ async def transcribe_clip(
     def _voice_url_problem(target_url: str, *, keyed: bool) -> str:
         import httpx as _httpx
 
+        from ...core import http as _core_http
         from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
 
-        if _probe_dns_is_custom_stub():
-            resolve = True
-        elif _probe_dns_guard_active() or not str(
+        ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+        ac_patched = not (ac_mod.endswith(".http") or ac_mod == "http")
+        httpx_patched = not str(
             getattr(_httpx.AsyncClient, "__module__", "") or ""
-        ).startswith("httpx"):
+        ).startswith("httpx")
+        if _probe_dns_is_custom_stub():
+            resolve: bool | None = True
+        elif _probe_dns_guard_active() or ac_patched or httpx_patched:
             resolve = False
         else:
             resolve = None
@@ -370,33 +374,153 @@ async def transcribe_clip(
     async def _bounded_voice_request(
         client: Any, method: str, target_url: str, **req_kw: Any
     ) -> Any:
+        import zlib
+
+        req_headers = dict(req_kw.get("headers") or {})
+        if not any(str(k).lower() == "accept-encoding" for k in req_headers):
+            req_headers["Accept-Encoding"] = "gzip, deflate"
+        stream_kw = {**req_kw, "headers": req_headers}
         stream_fn = getattr(client, "stream", None)
         if callable(stream_fn):
             try:
-                async with stream_fn(method, target_url, **req_kw) as r:
+                async with stream_fn(method, target_url, **stream_kw) as r:
                     hdrs = getattr(r, "headers", None) or {}
-                    declared = str(
-                        hdrs.get("content-length", "") if hasattr(hdrs, "get") else ""
-                    ).strip()
+                    req = getattr(r, "request", None)
+
+                    def _hdr(name: str) -> str:
+                        low = name.lower()
+                        if hasattr(hdrs, "get"):
+                            val = hdrs.get(name)
+                            if val is None:
+                                val = hdrs.get(low)
+                            if val is not None:
+                                return str(val)
+                        try:
+                            for k, v in dict(hdrs).items():
+                                if str(k).lower() == low:
+                                    return str(v)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return ""
+
+                    def _too_large() -> Any:
+                        return httpx.ReadError(
+                            f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes",
+                            request=req,
+                        )
+
+                    declared = _hdr("content-length").strip()
                     if declared.isdigit() and int(declared) > _VOICE_MAX_RESP_BYTES:
-                        raise httpx.ReadError(
-                            f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
-                        )
+                        raise _too_large()
+
+                    ce_raw = _hdr("content-encoding").strip().lower()
+                    encodings = [
+                        p.strip()
+                        for p in ce_raw.split(",")
+                        if p.strip() and p.strip() != "identity"
+                    ]
+                    aiter_raw = getattr(r, "aiter_raw", None)
+                    aiter_bytes = getattr(r, "aiter_bytes", None)
                     buf = bytearray()
-                    aiter = getattr(r, "aiter_bytes", None) or getattr(r, "aiter_raw", None)
-                    if callable(aiter):
-                        async for chunk in aiter():
-                            if len(buf) + len(chunk) > _VOICE_MAX_RESP_BYTES:
-                                raise httpx.ReadError(
-                                    f"voice server response exceeded {_VOICE_MAX_RESP_BYTES} bytes"
-                                )
-                            buf.extend(chunk)
-                        return httpx.Response(
-                            int(getattr(r, "status_code", 200)),
-                            headers=hdrs,
-                            content=bytes(buf),
-                            request=getattr(r, "request", None),
+                    decoded_here = False
+                    already_buffered = (
+                        bool(getattr(r, "is_stream_consumed", False))
+                        and isinstance(getattr(r, "_content", None), (bytes, bytearray))
+                    )
+
+                    if encodings and not (
+                        len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate")
+                    ):
+                        raise httpx.ReadError(
+                            f"unsupported or stacked Content-Encoding: {ce_raw}",
+                            request=req,
                         )
+                    if already_buffered:
+                        cached = getattr(r, "_content")
+                        if len(cached) > _VOICE_MAX_RESP_BYTES:
+                            raise _too_large()
+                        buf.extend(cached)
+                        decoded_here = bool(encodings)
+                    elif not encodings:
+                        src_iter = aiter_raw if callable(aiter_raw) else aiter_bytes
+                        if not callable(src_iter):
+                            raise AttributeError("response lacks async stream iterator")
+                        async for chunk in src_iter():
+                            if len(buf) + len(chunk) > _VOICE_MAX_RESP_BYTES:
+                                raise _too_large()
+                            buf.extend(chunk)
+                    else:
+                        if not callable(aiter_raw):
+                            raise httpx.ReadError(
+                                "cannot safely bound compressed voice response without aiter_raw",
+                                request=req,
+                            )
+                        is_gzip = encodings[0] in ("gzip", "x-gzip")
+                        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+                        decomp = zlib.decompressobj(wbits)
+                        raw_fallback_tried = False
+                        raw_total = 0
+
+                        def _feed_zlib(data_chunk: bytes) -> None:
+                            nonlocal decomp, raw_fallback_tried
+                            pending = data_chunk
+                            while pending:
+                                remaining = _VOICE_MAX_RESP_BYTES - len(buf)
+                                try:
+                                    out_b = decomp.decompress(pending, remaining + 1)
+                                except zlib.error as exc:
+                                    if not is_gzip and not raw_fallback_tried and not buf:
+                                        raw_fallback_tried = True
+                                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                                        try:
+                                            out_b = decomp.decompress(pending, remaining + 1)
+                                        except zlib.error as exc2:
+                                            raise httpx.DecodingError(str(exc2), request=req) from exc2
+                                    else:
+                                        raise httpx.DecodingError(str(exc), request=req) from exc
+                                if len(buf) + len(out_b) > _VOICE_MAX_RESP_BYTES or decomp.unconsumed_tail:
+                                    raise _too_large()
+                                buf.extend(out_b)
+                                if is_gzip and decomp.eof and decomp.unused_data:
+                                    pending = decomp.unused_data
+                                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                else:
+                                    pending = b""
+
+                        async for chunk in aiter_raw():
+                            raw_total += len(chunk)
+                            if raw_total > _VOICE_MAX_RESP_BYTES:
+                                raise _too_large()
+                            if chunk:
+                                _feed_zlib(chunk)
+                        try:
+                            tail = decomp.flush(max(1, _VOICE_MAX_RESP_BYTES - len(buf) + 1))
+                        except zlib.error as exc:
+                            raise httpx.DecodingError(str(exc), request=req) from exc
+                        if len(buf) + len(tail) > _VOICE_MAX_RESP_BYTES:
+                            raise _too_large()
+                        buf.extend(tail)
+                        decoded_here = True
+
+                    if decoded_here:
+                        raw_items = (
+                            hdrs.multi_items()
+                            if hasattr(hdrs, "multi_items")
+                            else dict(hdrs).items()
+                        )
+                        out_headers: Any = [
+                            (k, v)
+                            for k, v in raw_items
+                            if str(k).lower() not in ("content-encoding", "content-length")
+                        ]
+                    else:
+                        out_headers = hdrs
+                    return httpx.Response(
+                        int(getattr(r, "status_code", 200)),
+                        headers=out_headers,
+                        content=bytes(buf),
+                        request=req,
+                    )
             except (AttributeError, NotImplementedError):
                 pass
         if method.upper() == "GET":

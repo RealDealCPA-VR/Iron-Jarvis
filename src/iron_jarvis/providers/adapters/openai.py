@@ -700,6 +700,7 @@ def _is_loopback_literal(url: str) -> bool:
 
 
 def _should_resolve_endpoint_dns(url: str, owns_http: bool) -> bool:
+    from ...core import http as _core_http
     from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
 
     if _is_loopback_literal(url):
@@ -711,6 +712,9 @@ def _should_resolve_endpoint_dns(url: str, owns_http: bool) -> bool:
     import httpx
 
     if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
+        return False
+    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+    if not (ac_mod.endswith(".http") or ac_mod == "http"):
         return False
     return True
 

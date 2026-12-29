@@ -721,8 +721,24 @@ def _hollow(deck: "bytes | Path") -> "io.BytesIO":
     with zipfile.ZipFile(io.BytesIO(deck) if isinstance(deck, bytes) else deck) as z, \
             zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as hollow:
         _check_ooxml_zip_bounds(z, "deck", max_bytes=MAX_BYTES, strict_integrity=False)
+        total_xml = 0
         for info in z.infolist():
-            hollow.writestr(info.filename, z.read(info) if _is_xml(info.filename) else b"")
+            if not _is_xml(info.filename):
+                hollow.writestr(info.filename, b"")
+                continue
+            buf = bytearray()
+            with z.open(info, "r") as stream:
+                while True:
+                    chunk = stream.read(_CHUNK)
+                    if not chunk:
+                        break
+                    total_xml += len(chunk)
+                    if total_xml > MAX_BYTES:
+                        raise PptxEditError(
+                            f"deck holds too much XML once unpacked (over {_size(MAX_BYTES)}): nothing was changed"
+                        )
+                    buf.extend(chunk)
+            hollow.writestr(info.filename, bytes(buf))
     out.seek(0)
     return out
 

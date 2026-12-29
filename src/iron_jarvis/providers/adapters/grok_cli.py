@@ -219,8 +219,10 @@ def _grok_dns_is_custom_stub() -> bool:
 def _grok_should_resolve_dns(owns_http: bool) -> bool:
     """Resolve DNS in production and whenever a test monkeypatches
     ``socket.getaddrinfo``, while avoiding live network DNS lookups during
-    offline tests with injected ``http`` doubles or pytest's ``no_network``
-    guard (C21-B15)."""
+    offline tests with injected ``http`` doubles, patched ``core.http.async_client``,
+    or pytest's ``no_network`` guard (C21-B15)."""
+    from ...core import http as _core_http
+
     if _grok_dns_is_custom_stub():
         return True
     if not owns_http or _grok_dns_guard_active():
@@ -228,6 +230,9 @@ def _grok_should_resolve_dns(owns_http: bool) -> bool:
     import httpx
 
     if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
+        return False
+    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
+    if not (ac_mod.endswith(".http") or ac_mod == "http"):
         return False
     return True
 

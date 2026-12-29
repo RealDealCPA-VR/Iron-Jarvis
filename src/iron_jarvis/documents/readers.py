@@ -393,6 +393,10 @@ def _check_ooxml_zip_bounds(
     declared_total = 0
     compressed_total = 0
     for info in infos:
+        if getattr(info, "flag_bits", 0) & 0x1:
+            raise ValueError(
+                f"{label} contains encrypted archive entries and cannot be read safely"
+            )
         ctype = getattr(info, "compress_type", zipfile.ZIP_DEFLATED)
         if ctype not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError(
@@ -419,8 +423,9 @@ def _check_ooxml_zip_bounds(
     for info in infos:
         if info.is_dir():
             continue
-        declared_member = max(0, int(info.file_size))
+        declared_member = max(0, int(getattr(info, "file_size", 0) or 0))
         member_actual = 0
+        stream: Any = None
         try:
             with zf.open(info, "r") as stream:
                 while True:
@@ -449,19 +454,44 @@ def _check_ooxml_zip_bounds(
                         raise ValueError(
                             f"{label} has an unsafe archive compression ratio and cannot be read safely"
                         )
+                # Python's ZipExtFile truncates reads at info.file_size, so a
+                # spoofed-header Deflate bomb (even with matching spoofed CRC)
+                # leaves the zlib stream unfinished after EOF (C21-B10).
+                decomp = getattr(stream, "_decompressor", None)
+                if decomp is not None and (
+                    not getattr(decomp, "eof", True)
+                    or bool(getattr(decomp, "unconsumed_tail", b""))
+                ):
+                    raise ValueError(
+                        f"{label} has inconsistent archive size metadata and cannot be read safely"
+                    )
         except ValueError:
             raise
         except RuntimeError:
-            # Encrypted zip member — handled by the caller's password guard.
-            return
-        except (zipfile.BadZipFile, zlib.error, EOFError):
+            # Office encryption is OLE EncryptedPackage, never per-entry ZIP
+            # encryption; never abort scanning remaining members (C21-B10).
+            raise ValueError(
+                f"{label} contains encrypted archive entries and cannot be read safely"
+            ) from None
+        except zipfile.BadZipFile:
+            decomp = getattr(stream, "_decompressor", None) if stream is not None else None
+            truncated_deflate = decomp is not None and (
+                not getattr(decomp, "eof", True)
+                or bool(getattr(decomp, "unconsumed_tail", b""))
+            )
+            if strict_integrity or truncated_deflate:
+                raise ValueError(
+                    f"{label} has inconsistent or damaged archive size metadata and cannot be read safely"
+                ) from None
+            continue
+        except (zlib.error, EOFError):
             if strict_integrity:
                 raise ValueError(
                     f"{label} has inconsistent or damaged archive size metadata and cannot be read safely"
                 ) from None
-            return
+            continue
         except OSError:
-            return
+            continue
 
 
 def _check_ooxml_unpacked_size(

@@ -314,24 +314,29 @@ def _embedder_stays_local(embedder: Any) -> bool:
         from ..providers import egress as _egress
         from .embeddings import MockEmbedder, _resolve_upstream_place
 
+        # Traverse BOTH .base and .current() so CachingEmbedder -> SwitchableEmbedder
+        # -> leaf embedder checks every wrapper layer's _upstream_place (C21-B3).
         layers: list[Any] = []
-        cur = embedder
-        for _ in range(5):
-            if cur is None or cur in layers:
-                break
+        seen_ids: set[int] = set()
+        queue: list[Any] = [embedder]
+        while queue and len(layers) < 10:
+            cur = queue.pop(0)
+            if cur is None or id(cur) in seen_ids:
+                continue
+            seen_ids.add(id(cur))
             layers.append(cur)
+            nxt_base = getattr(cur, "base", None)
+            if nxt_base is not None and id(nxt_base) not in seen_ids:
+                queue.append(nxt_base)
             current_fn = getattr(cur, "current", None)
             if callable(current_fn):
-                nxt = current_fn()
-                if nxt is not cur:
-                    cur = nxt
-                    continue
-            nxt_base = getattr(cur, "base", None)
-            if nxt_base is not None and nxt_base is not cur:
-                cur = nxt_base
-                continue
-            break
-        base = layers[-1]
+                nxt_cur = current_fn()
+                if nxt_cur is not None and id(nxt_cur) not in seen_ids:
+                    queue.append(nxt_cur)
+        top_current = getattr(embedder, "current", None)
+        base = top_current() if callable(top_current) else layers[-1]
+        if base is None:
+            return False
         if (
             isinstance(base, MockEmbedder)
             or getattr(base, "builtin", False) is True

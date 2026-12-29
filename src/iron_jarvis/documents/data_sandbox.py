@@ -3703,12 +3703,19 @@ def _sandbox_wall_check_output_files(
                 except OSError:
                     _cleanup_leaking_outputs(output_dir, created_rels)
                     return False
-                if b"\x00" in raw_bytes:
+                if raw_bytes[:2] in (b"\xff\xfe", b"\xfe\xff") and len(raw_bytes) % 2 == 0:
+                    try:
+                        extracted = raw_bytes.decode("utf-16")
+                    except UnicodeDecodeError:
+                        _cleanup_leaking_outputs(output_dir, created_rels)
+                        return False
+                elif b"\x00" in raw_bytes:
                     # Opaque binary output whose text cannot be inspected under
                     # an active Client Wall fails closed.
                     _cleanup_leaking_outputs(output_dir, created_rels)
                     return False
-                extracted = raw_bytes.decode("utf-8", errors="replace")
+                else:
+                    extracted = raw_bytes.decode("utf-8", errors="replace")
             if extracted and not _sandbox_wall_check_output(
                 extracted, ws_real, turn, cmap
             ):
@@ -3730,10 +3737,56 @@ def _cleanup_leaking_outputs(output_dir: Path, created_rels: set[str]) -> None:
             pass
 
 
+def _sandbox_wall_chunk_ok(
+    wall: Any, turn: Any, cmap: Any, chunk: str
+) -> bool:
+    """Enforce both ``wall.may_tell`` and case-insensitive / unslugified
+    ``wall.names_in`` checks on one stdout/stderr/output-file chunk (C21-B8)."""
+    import re as _re
+
+    if not wall.may_tell(turn, cmap, folder="", title="", snippet=chunk):
+        return False
+    normalized = " ".join(_re.sub(r"[-_./\\]+", " ", chunk).split())
+    for text in (chunk, normalized):
+        if not text:
+            continue
+        try:
+            found = wall.names_in(cmap, text)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if found is None:
+            return False
+        if not found:
+            continue
+        if (
+            not getattr(turn, "ok", True)
+            or getattr(turn, "outside", False)
+            or getattr(turn, "spans", False)
+        ):
+            return False
+        owner = getattr(turn, "owner", None)
+        if owner is not None:
+            if not (found <= {owner}):
+                return False
+            continue
+        named = set(getattr(turn, "named", ()) or ())
+        confirmed = {
+            str(o)[len("client:") :]
+            for o in found
+            if str(o).startswith("client:")
+        }
+        if confirmed and not (confirmed <= named):
+            return False
+        if any(not str(o).startswith("client:") for o in found):
+            return False
+    return True
+
+
 def _sandbox_wall_check_output(
     text: str, ws_real: Path, turn: Any, cmap: Any
 ) -> bool:
-    """C7-A3 (P0): Verify stdout/stderr against Client Wall in overlapping chunks."""
+    """C7-A3 + C21-B8 (P0): Verify stdout/stderr/output-file text against
+    Client Wall in overlapping chunks (case-insensitive & unslugified)."""
     if not text or turn is None or cmap is None:
         return True
     try:
@@ -3742,20 +3795,14 @@ def _sandbox_wall_check_output(
         full = str(text)
         # Pass folder="" so wall.may_tell runs named-attribution across stdout/stderr
         # rather than short-circuiting on turn.owner when ws_real belongs to turn.owner.
-        if not wall.may_tell(
-            turn, cmap, folder="", title="", snippet=full[:_WALL_CHUNK_CHARS]
-        ):
+        if not _sandbox_wall_chunk_ok(wall, turn, cmap, full[:_WALL_CHUNK_CHARS]):
             return False
         if len(full) <= _WALL_CHUNK_CHARS:
             return True
         pos = _WALL_CHUNK_STEP
         while pos < len(full):
-            if not wall.may_tell(
-                turn,
-                cmap,
-                folder="",
-                title="",
-                snippet=full[pos : pos + _WALL_CHUNK_CHARS],
+            if not _sandbox_wall_chunk_ok(
+                wall, turn, cmap, full[pos : pos + _WALL_CHUNK_CHARS]
             ):
                 return False
             pos += _WALL_CHUNK_STEP

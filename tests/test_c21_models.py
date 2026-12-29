@@ -318,6 +318,41 @@ def test_c21_b3_memory_graph_blocks_local_only_nodes_from_cloud_embedder(
     build_memory_graph(plat)
     assert all("CONFIDENTIAL" not in t for t in sent_proxy), sent_proxy
 
+    # Production wrapper topology: CachingEmbedder(SwitchableEmbedder(OpenAICompatEmbedder(...)))
+    # where ONLY SwitchableEmbedder carries _upstream_place -> "cloud" (bounce #1454 #2).
+    from iron_jarvis.memory.embeddings import (
+        CachingEmbedder,
+        OpenAICompatEmbedder,
+        SwitchableEmbedder,
+    )
+    from iron_jarvis.memory.graph import _embedder_stays_local
+
+    sent_wrapped: list[str] = []
+
+    class _SpyWrapHTTP:
+        def post(self, _url: str, **kw: Any) -> Any:
+            body = kw.get("json") or {}
+            inp = body.get("input") or []
+            if isinstance(inp, str):
+                sent_wrapped.append(inp)
+            else:
+                sent_wrapped.extend(str(x) for x in inp)
+            n = 1 if isinstance(inp, str) else len(inp)
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"data": [{"embedding": [1.0, 0.0]} for _ in range(n)]},
+            )
+
+    leaf = OpenAICompatEmbedder("http://127.0.0.1:4000", "proxy-m", http=_SpyWrapHTTP())
+    sw = SwitchableEmbedder(leaf)
+    sw._upstream_place = lambda _u, _m: "cloud"
+    assert leaf._upstream_place is None
+    cached = CachingEmbedder(sw, engine=None)
+    assert _embedder_stays_local(cached) is False
+    plat.embedder = cached
+    build_memory_graph(plat)
+    assert all("CONFIDENTIAL" not in t for t in sent_wrapped), sent_wrapped
+
 
 # =========================================================================== #
 # C21-B4 [P0]: Client Wall slug & origin bypass in ltm/tools.py
@@ -729,6 +764,51 @@ async def test_c21_b8_data_sandbox_blocks_client_files_and_leaking_outputs(
     assert res_ok.ok is True, res_ok.error
     assert (shared_ws / data_sandbox.DEFAULT_OUTPUT_SUBDIR / "beta_summary.csv").is_file()
 
+    # 5. Bounce #1454 #3: lowercase output file, slugged filename in stdout,
+    #    lowercase stdout, and UTF-16 BOM allow/deny handling.
+    slug_file = shared_ws / "acme-corp-balances.csv"
+    slug_file.write_text("id,amount\n1,999999\n", encoding="utf-8")
+
+    res_lower_file = await data_sandbox.run_data_script(
+        "(OUTPUT_DIR / 'lower.csv').write_text('client,val\\nacme corp,999999\\n', encoding='utf-8')\nprint('done')",
+        shared_ws,
+        engine=object(),
+    )
+    assert res_lower_file.ok is False
+    assert not (shared_ws / data_sandbox.DEFAULT_OUTPUT_SUBDIR / "lower.csv").exists()
+
+    res_listdir = await data_sandbox.run_data_script(
+        "import os\nprint(sorted(os.listdir(INPUT_DIR)))",
+        shared_ws,
+        engine=object(),
+    )
+    assert res_listdir.ok is False
+    assert "acme" not in (res_listdir.stdout or "").lower()
+
+    res_lower_stdout = await data_sandbox.run_data_script(
+        "print('client: acme corp owed 999999')",
+        shared_ws,
+        engine=object(),
+    )
+    assert res_lower_stdout.ok is False
+    assert "acme" not in (res_lower_stdout.stdout or "").lower()
+
+    res_utf16_ok = await data_sandbox.run_data_script(
+        "(OUTPUT_DIR / 'report_u16.csv').write_bytes('Beta LLC,100\\n'.encode('utf-16'))\nprint('ok')",
+        shared_ws,
+        engine=object(),
+    )
+    assert res_utf16_ok.ok is True, res_utf16_ok.error
+    assert (shared_ws / data_sandbox.DEFAULT_OUTPUT_SUBDIR / "report_u16.csv").is_file()
+
+    res_utf16_leak = await data_sandbox.run_data_script(
+        "(OUTPUT_DIR / 'leak_u16.csv').write_bytes('acme corp,999999\\n'.encode('utf-16'))\nprint('ok')",
+        shared_ws,
+        engine=object(),
+    )
+    assert res_utf16_leak.ok is False
+    assert not (shared_ws / data_sandbox.DEFAULT_OUTPUT_SUBDIR / "leak_u16.csv").exists()
+
 
 # =========================================================================== #
 # C21-B9 [P0]: daemon/routes/documents.py _allowed_path UNC/device guard
@@ -834,13 +914,102 @@ def test_c21_b10_ooxml_bombs_preview_sheet_canvas_and_unique_tmp(
     with pytest.raises(ValueError, match="inconsistent"):
         readers._check_ooxml_unpacked_size(deflate_spoof, deflate_spoof.name)
 
-    # 3. /documents/preview rejects LZMA/spoofed .docx and .xlsx with HTTP 422.
+    # 3. /documents/preview, /documents/blocks, /documents/lines reject LZMA/spoofed OOXML with 422.
     app = create_app(str(tmp_path))
     with TestClient(app) as client:
         r_docx = client.get("/documents/preview", params={"path": str(lzma_docx)})
         assert r_docx.status_code == 422
         r_xlsx = client.get("/documents/preview", params={"path": str(lzma_xlsx)})
         assert r_xlsx.status_code == 422
+        r_blocks = client.get("/documents/blocks", params={"path": str(lzma_docx)})
+        assert r_blocks.status_code == 422
+        r_lines = client.get("/documents/lines", params={"path": str(lzma_docx)})
+        assert r_lines.status_code == 422
+
+    # 3b. Bounce #1454 #1: encrypted junk entry or corrupt junk entry BEFORE a spoofed-header
+    #     Deflate bomb must NEVER cause early-return bypass of subsequent members.
+    bomb_bytes = b"\x00" * (2 * 1024 * 1024)
+    buf_enc = io.BytesIO()
+    with zipfile.ZipFile(buf_enc, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a_junk.bin", b"X")
+        zf.writestr("word/document.xml", bomb_bytes)
+    raw_enc = bytearray(buf_enc.getvalue())
+    # Set bit 0 (encrypted flag) on a_junk.bin in local header & central directory,
+    # and spoof bomb_bytes uncompressed size to 10.
+    raw_enc[6] |= 0x01
+    cd_pos = raw_enc.find(b"PK\x01\x02")
+    assert cd_pos >= 0
+    raw_enc[cd_pos + 8] |= 0x01
+    real_le = struct.pack("<I", len(bomb_bytes))
+    spoof_le = struct.pack("<I", 10)
+    idx = 0
+    while True:
+        pos = raw_enc.find(real_le, idx)
+        if pos < 0:
+            break
+        raw_enc[pos : pos + 4] = spoof_le
+        idx = pos + 4
+    enc_bomb_docx = tmp_path / "enc_before_bomb.docx"
+    enc_bomb_docx.write_bytes(bytes(raw_enc))
+    with pytest.raises(ValueError, match="encrypted"):
+        readers._check_ooxml_unpacked_size(
+            enc_bomb_docx, enc_bomb_docx.name, max_bytes=1 * 1024 * 1024
+        )
+
+    buf_corrupt = io.BytesIO()
+    with zipfile.ZipFile(buf_corrupt, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a_junk.bin", b"0123456789abcdef" * 8)
+        zf.writestr("ppt/slides/slide1.xml", bomb_bytes)
+    raw_corrupt = bytearray(buf_corrupt.getvalue())
+    # Corrupt compressed payload bytes of a_junk.bin right after its local header + filename.
+    junk_name_pos = raw_corrupt.find(b"a_junk.bin")
+    assert junk_name_pos >= 0
+    data_off = junk_name_pos + len(b"a_junk.bin")
+    raw_corrupt[data_off : data_off + 6] = b"\xff\xff\xff\xff\xff\xff"
+    idx = 0
+    while True:
+        pos = raw_corrupt.find(real_le, idx)
+        if pos < 0:
+            break
+        raw_corrupt[pos : pos + 4] = spoof_le
+        idx = pos + 4
+    corrupt_bomb_pptx = tmp_path / "corrupt_before_bomb.pptx"
+    corrupt_bomb_pptx.write_bytes(bytes(raw_corrupt))
+    with zipfile.ZipFile(corrupt_bomb_pptx, "r") as zf:
+        with pytest.raises(ValueError):
+            readers._check_ooxml_zip_bounds(
+                zf,
+                corrupt_bomb_pptx.name,
+                max_bytes=1 * 1024 * 1024,
+                strict_integrity=False,
+            )
+    with pytest.raises((ValueError, pptx_edit.PptxEditError)):
+        pptx_edit._hollow(corrupt_bomb_pptx)
+
+    # Even if BOTH file_size=10 AND CRC32 are spoofed to match the first 10 bytes
+    # (so ZipExtFile exits without BadZipFile), unfinished zlib stream MUST raise ValueError.
+    import zlib as _zlib
+
+    real_crc_le = struct.pack("<I", _zlib.crc32(bomb_bytes) & 0xFFFFFFFF)
+    spoof_crc_le = struct.pack("<I", _zlib.crc32(bomb_bytes[:10]) & 0xFFFFFFFF)
+    raw_spoof_crc = bytearray(raw_corrupt)
+    idx = 0
+    while True:
+        pos = raw_spoof_crc.find(real_crc_le, idx)
+        if pos < 0:
+            break
+        raw_spoof_crc[pos : pos + 4] = spoof_crc_le
+        idx = pos + 4
+    spoof_crc_pptx = tmp_path / "spoof_crc_bomb.pptx"
+    spoof_crc_pptx.write_bytes(bytes(raw_spoof_crc))
+    with zipfile.ZipFile(spoof_crc_pptx, "r") as zf:
+        with pytest.raises(ValueError, match="inconsistent"):
+            readers._check_ooxml_zip_bounds(
+                zf,
+                spoof_crc_pptx.name,
+                max_bytes=1 * 1024 * 1024,
+                strict_integrity=False,
+            )
 
     # 4. sheet_view on a legitimately "too_big" workbook opens openpyxl.load_workbook ONLY ONCE
     #    while still preserving formulas.
@@ -1307,6 +1476,10 @@ async def test_c21_b15_grok_dns_rebinding_and_comm_download_noncanonical_ipv4(
         "https://api.telegram.org/file/botTOK/%2e%2e/%2e%2e/botTOK/getMe",
         "https://api.telegram.org/botTOK/getMe",
         "https://api.telegram.org/file/botTOK/photos\\a.jpg",
+        "https://api.telegram.org/file/botTOK/photos/file.jpg?",
+        "https://api.telegram.org/file/botTOK/photos/file.jpg#",
+        "https://api.telegram.org/file/botTOK/photos/file.jpg%3Ffoo=1",
+        "https://api.telegram.org/file/botTOK/photos/file.jpg%23frag",
     ):
         with pytest.raises(FileNotTaken):
             _validate_comm_download_url(
@@ -1325,3 +1498,195 @@ async def test_c21_b15_grok_dns_rebinding_and_comm_download_noncanonical_ipv4(
         is_redirect=False,
         resolve_dns=False,
     ) == ("https", "api.telegram.org", None)
+
+
+# =========================================================================== #
+# Bounce #1454 #4 & #5: Bounded gzip decompression + patched core.http DNS skip
+# =========================================================================== #
+
+
+@pytest.mark.asyncio
+async def test_c21_b11_b12_bounded_gzip_bomb_and_stacked_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gzip
+    import tracemalloc
+
+    from iron_jarvis.core import http as core_http
+    from iron_jarvis.daemon.routes import voice as voice_routes
+    from iron_jarvis.fleet import library as fleet_lib
+
+    bomb_gz = gzip.compress(b"A" * (40 * 1024 * 1024))
+    assert len(bomb_gz) < 256 * 1024  # tiny wire payload (~40 KB)
+
+    class _SyncStream(httpx.SyncByteStream):
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def __iter__(self):
+            for i in range(0, len(self._data), 8192):
+                yield self._data[i : i + 8192]
+
+    class _AsyncStream(httpx.AsyncByteStream):
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        async def __aiter__(self):
+            for i in range(0, len(self._data), 8192):
+                yield self._data[i : i + 8192]
+
+    # 1. fleet/library._bounded_library_http rejects 40 MiB gzip bomb in bounded RAM.
+    sync_bomb_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            stream=_SyncStream(bomb_gz),
+        )
+    )
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        with httpx.Client(transport=sync_bomb_transport) as c:
+            with pytest.raises(httpx.ReadError):
+                fleet_lib._bounded_library_http(c, "GET", "http://127.0.0.1:11434/api/tags")
+        _cur, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * 1024 * 1024, f"gzip bomb spiked peak RAM to {peak} bytes"
+
+    # Stacked and unsupported Content-Encoding rejected; valid small gzip decoded cleanly.
+    for bad_ce in ("gzip, gzip", "br", "zstd"):
+        tr_bad = httpx.MockTransport(
+            lambda _req, ce=bad_ce: httpx.Response(
+                200, headers={"Content-Encoding": ce}, stream=_SyncStream(b"x")
+            )
+        )
+        with httpx.Client(transport=tr_bad) as c:
+            with pytest.raises(httpx.ReadError):
+                fleet_lib._bounded_library_http(c, "GET", "http://127.0.0.1:11434/api/tags")
+
+    small_gz = gzip.compress(json.dumps({"models": [{"name": "llama3"}]}).encode("utf-8"))
+    tr_ok = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            stream=_SyncStream(small_gz),
+        )
+    )
+    with httpx.Client(transport=tr_ok) as c:
+        resp_ok = fleet_lib._bounded_library_http(c, "GET", "http://127.0.0.1:11434/api/tags")
+    assert resp_ok.status_code == 200
+    assert resp_ok.json() == {"models": [{"name": "llama3"}]}
+
+    # 2. daemon/routes/voice.transcribe_clip rejects 40 MiB gzip bomb in bounded RAM,
+    #    rejects stacked/unsupported encoding, and decodes small valid gzip JSON cleanly.
+    audio_b64 = base64.b64encode(b"RIFFfakewav" * 20).decode()
+    deps = SimpleNamespace(
+        _voice_backend=lambda: ("stt", "http://127.0.0.1:9999/v1/audio/transcriptions", ""),
+        _VOICE_MAX_BYTES=25 * 1024 * 1024,
+        platform=SimpleNamespace(
+            config=SimpleNamespace(voice_transcribe_model="whisper-1"),
+            fleet=None,
+        ),
+    )
+
+    async_bomb_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            stream=_AsyncStream(bomb_gz),
+        )
+    )
+    monkeypatch.setattr(
+        core_http, "async_client", lambda **_kw: httpx.AsyncClient(transport=async_bomb_transport)
+    )
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        with pytest.raises(HTTPException) as ei:
+            await voice_routes.transcribe_clip(deps, audio_b64=audio_b64, local_only=False)
+        assert ei.value.status_code == 424
+        _cur2, peak2 = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak2 < 16 * 1024 * 1024, f"voice gzip bomb spiked peak RAM to {peak2} bytes"
+
+    for bad_ce in ("gzip, gzip", "br"):
+        tr_vbad = httpx.MockTransport(
+            lambda _req, ce=bad_ce: httpx.Response(
+                200, headers={"Content-Encoding": ce}, stream=_AsyncStream(b"x")
+            )
+        )
+        monkeypatch.setattr(
+            core_http, "async_client", lambda tr=tr_vbad, **_kw: httpx.AsyncClient(transport=tr)
+        )
+        with pytest.raises(HTTPException) as ei_ce:
+            await voice_routes.transcribe_clip(deps, audio_b64=audio_b64, local_only=False)
+        assert ei_ce.value.status_code == 424
+
+    voice_ok_gz = gzip.compress(json.dumps({"text": "hello gzip voice"}).encode("utf-8"))
+    tr_vok = httpx.MockTransport(
+        lambda _req: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            stream=_AsyncStream(voice_ok_gz),
+        )
+    )
+    monkeypatch.setattr(
+        core_http, "async_client", lambda **_kw: httpx.AsyncClient(transport=tr_vok)
+    )
+    out = await voice_routes.transcribe_clip(deps, audio_b64=audio_b64, local_only=False)
+    assert out["text"] == "hello gzip voice"
+
+
+@pytest.mark.asyncio
+async def test_c21_no_live_dns_when_core_http_patched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from iron_jarvis.core import http as core_http
+    from iron_jarvis.daemon.routes import voice as voice_routes
+    from iron_jarvis.fleet import library as fleet_lib
+    from iron_jarvis.providers.adapters.grok_cli import _grok_should_resolve_dns
+    from iron_jarvis.providers.adapters.openai import _should_resolve_endpoint_dns
+
+    dns_calls: list[str] = []
+
+    def _spy_getaddrinfo(host: str, *_a: Any, **_kw: Any):
+        dns_calls.append(str(host))
+        raise AssertionError(f"unexpected live DNS lookup for {host}")
+
+    # Mimic real stdlib socket.getaddrinfo module so _probe_dns_guard_active()
+    # and _probe_dns_is_custom_stub() are both False, testing the patched-client guard directly.
+    _spy_getaddrinfo.__module__ = "socket"
+    monkeypatch.setattr(socket, "getaddrinfo", _spy_getaddrinfo)
+
+    # Positive control: unpatched core.http.async_client enables DNS resolution.
+    assert _should_resolve_endpoint_dns("https://fake-openai.invalid/v1", owns_http=True) is True
+    assert _grok_should_resolve_dns(owns_http=True) is True
+
+    # Patching core.http.async_client MUST disable live DNS in openai, grok_cli, and voice.
+    tr_v = httpx.MockTransport(
+        lambda _req: httpx.Response(200, json={"text": "patched ok"})
+    )
+    monkeypatch.setattr(
+        core_http, "async_client", lambda **_kw: httpx.AsyncClient(transport=tr_v)
+    )
+    assert _should_resolve_endpoint_dns("https://fake-openai.invalid/v1", owns_http=True) is False
+    assert _grok_should_resolve_dns(owns_http=True) is False
+
+    audio_b64 = base64.b64encode(b"RIFFfakewav" * 20).decode()
+    deps = SimpleNamespace(
+        _voice_backend=lambda: ("stt", "https://fake-stt.invalid/v1/audio/transcriptions", ""),
+        _VOICE_MAX_BYTES=25 * 1024 * 1024,
+        platform=SimpleNamespace(
+            config=SimpleNamespace(voice_transcribe_model="whisper-1"),
+            fleet=None,
+        ),
+    )
+    res = await voice_routes.transcribe_clip(deps, audio_b64=audio_b64, local_only=False)
+    assert res["text"] == "patched ok"
+
+    # Patching core.http.client MUST disable live DNS in fleet/library.
+    monkeypatch.setattr(core_http, "client", lambda **_kw: httpx.Client(transport=tr_v))
+    assert fleet_lib._library_address_problem("https://fake-fleet.invalid", keyed=False) == ""
+    assert dns_calls == []

@@ -767,11 +767,14 @@ def register(app: FastAPI, d) -> None:
         blocks.blocks_of``): stable ids, styles and runs, locked blocks with
         why. Sync: FastAPI runs it on the threadpool."""
         from ...documents.blocks import blocks_of, is_canvas_file
+        from ...documents.readers import _check_ooxml_unpacked_size
 
         p = _preview_path(path)
         if not is_canvas_file(p):
             raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
         try:
+            if p.suffix.lower() in (".docx", ".xlsx", ".xlsm", ".pptx"):
+                _check_ooxml_unpacked_size(p, p.name)
             tree = blocks_of(p)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
@@ -829,11 +832,14 @@ def register(app: FastAPI, d) -> None:
         words changed" only over equal marks). Sync: FastAPI runs it on the
         threadpool."""
         from ...documents.blocks import compare_read, file_sha256, opens_on_canvas
+        from ...documents.readers import _check_ooxml_unpacked_size
 
         p = _preview_path(path)
         if not opens_on_canvas(p):
             raise HTTPException(status_code=422, detail="The canvas opens documents, workbooks and charts.")
         try:
+            if p.suffix.lower() in (".docx", ".xlsx", ".xlsm", ".pptx"):
+                _check_ooxml_unpacked_size(p, p.name)
             lines, cut, unread = compare_read(p)
             sha = file_sha256(p)
         except Exception as exc:  # noqa: BLE001
@@ -852,6 +858,10 @@ def register(app: FastAPI, d) -> None:
 
         p = await asyncio.to_thread(_preview_path, body.path)
         try:
+            if p.suffix.lower() in (".docx", ".xlsx", ".xlsm", ".pptx"):
+                from ...documents.readers import _check_ooxml_unpacked_size
+
+                await asyncio.to_thread(_check_ooxml_unpacked_size, p, p.name)
             out = await asyncio.to_thread(
                 type_into, d.platform.engine, d.platform.config.home, p,
                 block=body.block, text=body.text, base_sha256=body.base_sha256,
@@ -1028,6 +1038,10 @@ def register(app: FastAPI, d) -> None:
             copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
             copy.write_bytes(data)
             try:
+                if copy.suffix.lower() in (".docx", ".xlsx", ".xlsm", ".pptx"):
+                    from ...documents.readers import _check_ooxml_unpacked_size
+
+                    _check_ooxml_unpacked_size(copy, copy.name)
                 tree = blocks_of(copy)
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
