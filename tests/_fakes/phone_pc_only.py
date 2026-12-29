@@ -59,6 +59,10 @@ PC_ONLY_TOOLS: dict[str, tuple[str, str]] = {
     # merging from chat (25-c, D-25.2): the phone tells you what passed
     "night_land": ("_MERGE_WORDS", "the phone tells you what passed; you merge in the app (D-25.2)"),
     "night_land_undo": ("_MERGE_WORDS", "the phone tells you what passed; you merge, and undo, in the app"),
+    # watchers (C19-C4): PC filesystem/git/HTTP polling stays on the PC
+    "sentinel_add": ("_WATCHERS_WORDS", "a watcher polls local files, git repos, or URLs on this PC"),
+    "sentinel_delete": ("_WATCHERS_WORDS", "watchers are created, changed and removed on the PC only"),
+    "sentinel_update": ("_WATCHERS_WORDS", "changing a watcher can point PC polling at a new path or URL"),
 }
 
 #: Tool name -> (argument, the values that hold it, the name of its words):
@@ -102,6 +106,7 @@ PC_ONLY_UNDO_KINDS: dict[str, str] = {
     "model_server": "a model server put back is sent your words again",
     "model_server_removed": "a removed model server put back is sent your words again",
     "webhook": "a webhook put back takes data in or sends it out again",
+    "sentinel": "a watcher put back restarts PC filesystem, git, or URL polling",
 }
 
 #: Undo journal kind -> why it is never put back from the phone
@@ -281,6 +286,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/brain/profiles'): 'accounts',
     ('DELETE', '/brain/profiles/{profile_id}'): 'accounts',
     ('PATCH', '/brain/profiles/{profile_id}'): 'accounts',
+    ('POST', '/brain/profiles/{profile_id}/check'): 'accounts',
+    ('POST', '/brain/profiles/{profile_id}/test-save'): 'accounts',
     ('POST', '/build/accounts/{account_id}/default'): 'accounts',
     ('POST', '/build/accounts/{account_id}/usage/refresh'): 'accounts',
     ('DELETE', '/connections/{provider}'): 'accounts',
@@ -370,6 +377,8 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('GET', '/build/git/folder'): 'programs',
     ('POST', '/build/git/init'): 'programs',
     ('GET', '/changes/{action_id}/before-after'): 'programs',
+    ('GET', '/computeruse/approvals'): 'programs',
+    ('GET', '/computeruse/runs/{run_id}'): 'programs',
     ('GET', '/computeruse/screen'): 'programs',
     ('GET', '/creative/file-by-path'): 'programs',
     ('POST', '/creative/ingest'): 'programs',
@@ -426,6 +435,7 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/self-fixes/{fix_id}/keep'): 'programs',
     ('POST', '/self-fixes/{fix_id}/queue'): 'programs',
     ('POST', '/sentinels'): 'programs',
+    ('POST', '/sentinels/poll'): 'programs',
     ('DELETE', '/sentinels/{name}'): 'programs',
     ('PATCH', '/sentinels/{name}'): 'programs',
     ('POST', '/worktrees/prune'): 'programs',

@@ -132,43 +132,36 @@ def clean_host(raw: str) -> str:
     """A host typed or sent by a route: an address is read for its host,
     a bare name is lower-cased (H-23: and written in plain letters,
     :func:`ascii_host`). IPv6 literals (``[::1]``, ``[::1]:8787``, ``::1``)
-    are normalised via ``ipaddress.IPv6Address``. "" when nothing usable is left."""
+    are normalised via ``ipaddress.IPv6Address``. "" when nothing usable is left.
+
+    C19-C13: bare host/authority inputs delegate through ``url_host.parse``
+    so IPv4 shorthands (``127.1``, ``0x7f.0.0.1``), userinfo, backslashes, and
+    query/fragment suffixes canonicalize identically to :func:`host_of`."""
     text = str(raw or "").strip().lower()
     if not text:
         return ""
     cleaned = url_host.clean(text)
     if "://" in cleaned or cleaned.startswith(("http:", "https:")):
         return host_of(cleaned)
-    authority = cleaned.split("/", 1)[0]
-    if not authority or any(ch.isspace() for ch in authority):
+    # Bare unbracketed IPv6 literal (e.g. `::1`, `2001:db8::1`).
+    if (
+        not cleaned.startswith("[")
+        and cleaned.count(":") >= 2
+        and not any(ch in cleaned for ch in "/?#\\@")
+        and not any(ch.isspace() for ch in cleaned)
+    ):
+        return _canonical_ipv6(cleaned)
+    found = url_host.parse(f"http://{cleaned}")
+    if found.scheme not in ("http", "https") or found.bad_port:
         return ""
-    if authority.startswith("["):
-        end = authority.find("]")
-        if end <= 1:
-            return ""
-        inner = authority[1:end]
-        after = authority[end + 1 :]
-        if after:
-            if not after.startswith(":") or not after[1:].isascii() or not after[1:].isdigit():
-                return ""
-            if int(after[1:]) > 65535:
-                return ""
-        return _canonical_ipv6(inner)
-    if authority.count(":") >= 2:
-        return _canonical_ipv6(authority)
-    if ":" in authority:
-        # C17-C9: only accept bare `host:port` when the suffix is a valid port;
-        # non-http(s) schemes like `javascript:alert(1)` or `data:text/html`
-        # must never be misparsed with the scheme taken as a hostname.
-        host_part, port_part = authority.split(":", 1)
-        if not port_part or not port_part.isascii() or not port_part.isdigit() or int(port_part) > 65535:
-            return ""
-        host = host_part.rstrip(".")
-    else:
-        host = authority.rstrip(".")
-    if not host or any(ch.isspace() for ch in host):
+    if found.problem and found.problem != "a user name in front of the site's name":
         return ""
-    return ascii_host(host)
+    raw_host = found.host.strip().lower().rstrip(".")
+    if not raw_host:
+        return ""
+    if ":" in raw_host:
+        return _canonical_ipv6(raw_host)
+    return ascii_host(raw_host)
 
 
 #: H-23 review 4: what is said of an address or a name with a site's name

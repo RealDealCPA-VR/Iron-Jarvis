@@ -179,7 +179,7 @@ REFUSED: tuple[Refusal, ...] = (
     _r(
         "programs",
         {"GET"},
-        r"^/(browser/jarvis/view|computeruse/screen)$",
+        r"^/(browser/jarvis/view|computeruse/(screen|approvals|runs/\{run_id\}))$",
         "Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
         "/settings?section=connections-browser",
     ),
@@ -286,12 +286,12 @@ REFUSED: tuple[Refusal, ...] = (
        "Backgrounds are downloaded and removed on your PC only. Open this on your PC: Settings.", "/settings"),
     _r("programs", {"DELETE"}, r"^/backgrounds/\{bg_id\}$",
        "Backgrounds are downloaded and removed on your PC only. Open this on your PC: Settings.", "/settings"),
-    _r("programs", {"POST", "PATCH", "DELETE"}, r"^/sentinels(/\{name\})?$",
-       "Watchers are created, changed and removed on your PC only. Open this on your PC: Rules.", "/reflex"),
+    _r("programs", {"POST", "PATCH", "DELETE"}, r"^/sentinels(/poll|/\{name\})?$",
+       "Watchers are created, changed, run and removed on your PC only. Open this on your PC: Rules.", "/reflex"),
     _r("programs", {"POST"}, r"^/excel/live/goto$",
        "Live Excel windows are controlled on your PC only. Open this on your PC: Documents.", "/documents"),
-    _r("accounts", {"POST", "PATCH", "DELETE"}, r"^/brain/profiles(/\{profile_id\})?$",
-       "Memory profiles are added, changed and removed on your PC. Open this on your PC: Memory.", "/memory"),
+    _r("accounts", {"POST", "PATCH", "DELETE"}, r"^/brain/profiles(/\{profile_id\}(/(check|test-save))?)?$",
+       "Memory profiles are added, changed, checked and removed on your PC. Open this on your PC: Memory.", "/memory"),
     _r("programs", {"POST"}, r"^/self-fixes/\{fix_id\}/(queue|keep)$",
        "Self-fixes are queued and kept on your PC only. Open this on your PC: Build.", "/terminals"),
     _r("programs", {"POST"}, r"^/browser/disconnect$",
@@ -685,6 +685,10 @@ _MODEL_SERVERS_WORDS = (
     "Model servers are added, changed and removed on your PC. Open this on your PC: Model servers."
 )
 _ACCOUNTS_WORDS = "Accounts are added on your PC. Open this on your PC: Settings › Connections."
+#: C19-C4: file/git/HTTP watchers run on this PC and stay PC-only.
+_WATCHERS_WORDS = (
+    "Watchers are created, changed and removed on your PC. Open this on your PC: Rules."
+)
 #: 25-c (D-25.2): a merge from chat waits for the app on your PC.
 _MERGE_WORDS = (
     "Chat merges branches only in the app on your PC: the phone tells you what passed. Open this on your PC: "
@@ -725,6 +729,10 @@ PHONE_HELD_TOOLS: dict[str, str] = {
     # message: the phone tells you what passed; you merge in the app.
     "night_land": _MERGE_WORDS,
     "night_land_undo": _MERGE_WORDS,
+    # C19-C4: watchers monitor local files, git repos, and URLs on this PC.
+    "sentinel_add": _WATCHERS_WORDS,
+    "sentinel_delete": _WATCHERS_WORDS,
+    "sentinel_update": _WATCHERS_WORDS,
 }
 
 #: The record tools a turn from the phone may run (each still asks on its
@@ -767,7 +775,6 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "project_archive", "project_create", "project_focus", "project_update",
     "reflex_create", "reflex_delete", "reflex_update",
     "schedule_create", "schedule_delete", "schedule_update",
-    "sentinel_add", "sentinel_delete", "sentinel_update",
     "workflow_create", "workflow_delete", "workflow_put_back", "workflow_schedule", "workflow_update",
     "workflow_versions",
 })
@@ -1094,7 +1101,7 @@ PHONE_UNDO_KINDS: frozenset[str] = frozenset({
     "agent", "build_checks", "build_defaults", "build_team", "client", "destination_alerts", "goal",
     "goal_contract", "memory_fix", "night_answer", "night_issues", "night_order",
     "night_task", "persona", "pr_comments_quiet", "preference", "project", "reflex", "schedule",
-    "sentinel", "workflow",
+    "workflow",
     # Intent-first release 6: a way you asked for something, put back on
     # this PC's own list (it is shown only to the provider it went to).
     "asked_example",
@@ -1115,6 +1122,8 @@ PC_UNDO_KINDS: frozenset[str] = frozenset({
     # network again).
     "night_room",
     "session_sealed",
+    # C19-C4: putting a removed watcher back restarts PC filesystem/git/HTTP polling.
+    "sentinel",
 })
 
 

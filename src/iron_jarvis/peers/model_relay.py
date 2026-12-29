@@ -77,6 +77,8 @@ router refuses for a local primary.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import hashlib
 import json
@@ -464,17 +466,124 @@ _RELAY_URL_KEYS = frozenset({
     "path",
     "file",
 })
-_RELAY_REMOTE_SCHEME_RE = re.compile(r"^\s*(?:https?|file|ftp|gopher):", re.IGNORECASE)
+#: Inline media payload keys (Ollama ``images``, multimodal ``image``/``audio``/
+#: ``video``/``attachments``/``data``) that must carry ONLY inline ``data:`` URIs
+#: or strict raw base64 payloads, never local/UNC filesystem paths or URLs (C19-C12).
+_RELAY_INLINE_MEDIA_KEYS = frozenset({
+    "images",
+    "image",
+    "audio",
+    "video",
+    "attachments",
+    "data",
+})
+_RELAY_INLINE_MEDIA_META_KEYS = frozenset({
+    "type",
+    "format",
+    "mime_type",
+    "media_type",
+    "detail",
+    "name",
+    "filename",
+})
+_RELAY_ANY_SCHEME_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.\-]*):", re.IGNORECASE)
+_RELAY_LOCAL_OR_UNC_PATH_RE = re.compile(r"^\s*(?:\\\\|//|[A-Za-z]:[\\/]|/)")
+_RELAY_BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _RELAY_MAX_PART_DEPTH = 16
 _RELAY_REMOTE_REF_MSG = (
     "A picture or file must be sent inside the message, never as a web address."
 )
 
 
+def _is_strict_base64_media(value: str) -> bool:
+    """True only for raw base64 payloads (such as Ollama ``images: [...]``),
+    never local/UNC paths, relative filenames, or URI schemes (C19-C12)."""
+    s = value.strip()
+    if len(s) < 8 or len(s) % 4 != 0:
+        return False
+    if not _RELAY_BASE64_RE.fullmatch(s):
+        return False
+    # Leading `/` is only permitted for genuine JPEG base64 (`/9j/...`), never
+    # POSIX paths such as `/etc/passwd` or `//host/share`.
+    if s.startswith("/") and not s.startswith("/9j/"):
+        return False
+    try:
+        base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return True
+
+
+def _is_safe_inline_media_str(value: str) -> bool:
+    s = value.strip()
+    if not s:
+        return True
+    if s.lower().startswith("data:"):
+        return True
+    return _is_strict_base64_media(s)
+
+
+def _is_forbidden_ref_str(value: str) -> bool:
+    """True when *value* looks like any non-``data:`` URI scheme, UNC share,
+    Windows drive path, or POSIX root path (except valid JPEG base64)."""
+    s = value.lstrip()
+    if not s:
+        return False
+    m = _RELAY_ANY_SCHEME_RE.match(s)
+    if m and m.group(1).lower() != "data":
+        return True
+    if _RELAY_LOCAL_OR_UNC_PATH_RE.match(s):
+        if s.startswith("/9j/") and _is_strict_base64_media(s):
+            return False
+        return True
+    return False
+
+
+def _check_inline_media_value(obj: Any, *, depth: int = 0) -> None:
+    """Strictly validate strings inside inline-media fields (``images``,
+    ``image``, ``audio``, ``video``, ``attachments``, ``data``) (C19-C12)."""
+    if depth > _RELAY_MAX_PART_DEPTH:
+        raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+    if isinstance(obj, str):
+        if not _is_safe_inline_media_str(obj):
+            raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+    elif isinstance(obj, list):
+        for item in obj:
+            _check_inline_media_value(item, depth=depth + 1)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            key_low = str(k).strip().lower()
+            if key_low in _RELAY_URL_KEYS:
+                _check_url_key_value(v, depth=depth + 1)
+                continue
+            if key_low in _RELAY_INLINE_MEDIA_META_KEYS and isinstance(v, str):
+                if _is_forbidden_ref_str(v):
+                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+                continue
+            _check_inline_media_value(v, depth=depth + 1)
+
+
+def _check_url_key_value(obj: Any, *, depth: int = 0) -> None:
+    """Validate scalar or nested values under a ``_RELAY_URL_KEYS`` field so
+    only inline ``data:`` URIs are accepted for string URLs (C10-B13, C19-C12)."""
+    if depth > _RELAY_MAX_PART_DEPTH:
+        raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+    if isinstance(obj, str):
+        stripped = obj.lstrip()
+        if stripped and not stripped.lower().startswith("data:"):
+            raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+    elif isinstance(obj, list):
+        for item in obj:
+            _check_url_key_value(item, depth=depth + 1)
+    else:
+        _check_part_for_remote_refs(obj, is_text_part=False, depth=depth + 1)
+
+
 def _check_part_for_remote_refs(obj: Any, *, is_text_part: bool, depth: int = 0) -> None:
     """Recursively reject remote URL/file references inside multimodal parts
-    (allowing only inline ``data:`` URIs and plain prose inside a top-level
-    ``{"type": "text", "text": "..."}`` field, C10-B13)."""
+    (allowing only inline ``data:`` URIs, strict raw base64 media, and plain
+    prose inside a top-level ``{"type": "text", "text": "..."}`` field;
+    C10-B13, C19-C12)."""
     if depth > _RELAY_MAX_PART_DEPTH:
         raise BodyRefused(_RELAY_REMOTE_REF_MSG)
     if isinstance(obj, dict):
@@ -482,17 +591,18 @@ def _check_part_for_remote_refs(obj: Any, *, is_text_part: bool, depth: int = 0)
             key_low = str(k).strip().lower()
             if depth == 0 and is_text_part and key_low == "text" and isinstance(v, str):
                 continue
-            if key_low in _RELAY_URL_KEYS and isinstance(v, str):
-                stripped = v.lstrip()
-                if stripped and not stripped.lower().startswith("data:"):
-                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+            if key_low in _RELAY_URL_KEYS:
+                _check_url_key_value(v, depth=depth + 1)
+                continue
+            if key_low in _RELAY_INLINE_MEDIA_KEYS:
+                _check_inline_media_value(v, depth=depth + 1)
                 continue
             _check_part_for_remote_refs(v, is_text_part=False, depth=depth + 1)
     elif isinstance(obj, list):
         for item in obj:
             _check_part_for_remote_refs(item, is_text_part=False, depth=depth + 1)
     elif isinstance(obj, str):
-        if _RELAY_REMOTE_SCHEME_RE.match(obj):
+        if _is_forbidden_ref_str(obj):
             raise BodyRefused(_RELAY_REMOTE_REF_MSG)
 
 
@@ -537,15 +647,16 @@ def clean_body(body: dict[str, Any]) -> dict[str, Any]:
         elif content is not None and not isinstance(content, str):
             _check_part_for_remote_refs(content, is_text_part=False, depth=0)
         # Inspect any extra message keys (e.g. images, image_url, attachments)
-        # outside safe prose/control fields (C10-B13).
+        # outside safe prose/control fields (C10-B13, C19-C12).
         for mk, mv in msg.items():
             mk_low = str(mk).strip().lower()
             if mk_low in _RELAY_SAFE_MSG_KEYS:
                 continue
-            if mk_low in _RELAY_URL_KEYS and isinstance(mv, str):
-                stripped = mv.lstrip()
-                if stripped and not stripped.lower().startswith("data:"):
-                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+            if mk_low in _RELAY_URL_KEYS:
+                _check_url_key_value(mv, depth=0)
+                continue
+            if mk_low in _RELAY_INLINE_MEDIA_KEYS:
+                _check_inline_media_value(mv, depth=0)
                 continue
             _check_part_for_remote_refs(mv, is_text_part=False, depth=0)
     return out

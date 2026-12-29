@@ -1987,6 +1987,10 @@ const PROTECTED_STATE_DIRS = [
   "shell-logs",
   "terminals-scrollback",
   "trash",
+  "bridge",
+  "mcp-packages",
+  "kept-results",
+  "handed-over",
 ];
 
 // Shared protected-state guard (C9-C8, C10-C14): mirrors platform.py protected
@@ -2278,14 +2282,23 @@ function isProtectedStatePath(realPath, stateHome) {
       }
     }
     for (const h of homes) {
-      for (const stateFile of ["terminals.json"]) {
+      for (const stateFile of ["terminals.json", "task-door.json", "config.toml"]) {
         const fileCandidates = new Set([
           path.join(h, stateFile),
           realNative(path.join(h, stateFile)),
         ]);
         for (const fp of fileCandidates) {
-          if (targets.has(cmp(fp))) return true;
+          const cmpFp = cmp(fp);
+          if (targets.has(cmpFp)) return true;
+          if (stateFile !== "terminals.json") {
+            for (const normTarget of targets) {
+              if (normTarget.startsWith(cmpFp + ".")) return true;
+            }
+          }
         }
+      }
+      for (const stateLogsDir of new Set([path.join(h, "logs"), realNative(path.join(h, "logs"))])) {
+        if (targets.has(cmp(stateLogsDir))) return true;
       }
       for (const logName of ["iron-proxy.log", "iron-proxy.log.1"]) {
         const logCandidates = new Set([
@@ -2299,6 +2312,55 @@ function isProtectedStatePath(realPath, stateHome) {
       const siblingProxy = path.join(path.dirname(h), ".iron-proxy");
       for (const sp of new Set([path.resolve(siblingProxy), realNative(siblingProxy)])) {
         if (matchesRoot(sp)) return true;
+      }
+    }
+    // C19-C14: protect Electron userData credential, token, cookie, and log stores
+    // (Local Storage holds the live daemon bearer token ij_token).
+    const userDataDirs = new Set();
+    for (const h of homes) {
+      const parentDir = path.dirname(h);
+      if (path.basename(parentDir).toLowerCase() === "iron jarvis") {
+        userDataDirs.add(path.resolve(parentDir));
+        userDataDirs.add(realNative(parentDir));
+      }
+    }
+    try {
+      if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
+        const ud = app.getPath("userData");
+        if (ud) {
+          userDataDirs.add(path.resolve(ud));
+          userDataDirs.add(realNative(ud));
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const protectedUserDataEntries = [
+      "Local Storage",
+      "Session Storage",
+      "Network",
+      "IndexedDB",
+      "Cookies",
+      "Preferences",
+      "Local State",
+      "logs",
+    ];
+    const protectedUserDataPrefixes = ["Cookies", "Preferences", "Local State"];
+    for (const ud of userDataDirs) {
+      for (const entry of protectedUserDataEntries) {
+        for (const ep of new Set([path.join(ud, entry), realNative(path.join(ud, entry))])) {
+          if (matchesRoot(ep)) return true;
+        }
+      }
+      for (const pf of protectedUserDataPrefixes) {
+        for (const fp of new Set([path.join(ud, pf), realNative(path.join(ud, pf))])) {
+          const cmpFp = cmp(fp);
+          for (const normTarget of targets) {
+            if (normTarget.startsWith(cmpFp + "-") || normTarget.startsWith(cmpFp + ".")) {
+              return true;
+            }
+          }
+        }
       }
     }
   }
@@ -2436,19 +2498,30 @@ function validateOpenFolderPath(rawPath, stateHome) {
     if (cmpTargets.has(cmpU)) {
       return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
     }
-    const udLogs = new Set([path.join(ud, "logs"), realNative(path.join(ud, "logs"))]);
-    for (const ld of udLogs) {
-      const cmpL = cmp(ld);
-      for (const ct of cmpTargets) {
-        if (ct === cmpL || ct.startsWith(cmpL + path.sep)) {
-          return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+    for (const udEntry of [
+      "Local Storage",
+      "Session Storage",
+      "Network",
+      "IndexedDB",
+      "Cookies",
+      "Preferences",
+      "Local State",
+      "logs",
+    ]) {
+      const udDirs = new Set([path.join(ud, udEntry), realNative(path.join(ud, udEntry))]);
+      for (const ld of udDirs) {
+        const cmpL = cmp(ld);
+        for (const ct of cmpTargets) {
+          if (ct === cmpL || ct.startsWith(cmpL + path.sep)) {
+            return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+          }
         }
       }
     }
   }
   if (typeof isProtectedStatePath !== "function" && stateHome) {
     try {
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash", "logs"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash", "bridge", "mcp-packages", "kept-results", "handed-over", "logs"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
@@ -8850,7 +8923,7 @@ async function quickReadFile(p, stateHomeOverride) {
     }
     if (!blocked && home) {
       const homes = new Set([path.resolve(home), realNative(home)]);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash", "bridge", "mcp-packages", "kept-results", "handed-over"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const dirPath of dirs) {
@@ -8867,7 +8940,7 @@ async function quickReadFile(p, stateHomeOverride) {
       }
       if (!blocked) {
         for (const h of homes) {
-          for (const stateFile of ["terminals.json", "config.toml"]) {
+          for (const stateFile of ["terminals.json", "task-door.json", "config.toml"]) {
             const fileCandidates = new Set([
               path.join(h, stateFile),
               realNative(path.join(h, stateFile)),
@@ -8877,7 +8950,7 @@ async function quickReadFile(p, stateHomeOverride) {
               for (const cmpTarget of targets) {
                 if (
                   cmpTarget === cmpFp ||
-                  (stateFile === "config.toml" && cmpTarget.startsWith(cmpFp + "."))
+                  (stateFile !== "terminals.json" && cmpTarget.startsWith(cmpFp + "."))
                 ) {
                   blocked = true;
                   break;
@@ -8954,14 +9027,21 @@ async function quickReadFile(p, stateHomeOverride) {
     for (const h of homes) {
       const cmpH = cmp(h);
       const cmpCfg = cmp(path.join(h, "config.toml"));
+      const cmpTaskDoor = cmp(path.join(h, "task-door.json"));
       const cmpLogs = cmp(path.join(h, "logs"));
+      const extraDirs = ["bridge", "mcp-packages", "kept-results", "handed-over"].map((d) =>
+        cmp(path.join(h, d))
+      );
       for (const t of normTargets) {
         if (
           t === cmpH ||
           t === cmpCfg ||
           t.startsWith(cmpCfg + ".") ||
+          t === cmpTaskDoor ||
+          t.startsWith(cmpTaskDoor + ".") ||
           t === cmpLogs ||
-          t.startsWith(cmpLogs + path.sep)
+          t.startsWith(cmpLogs + path.sep) ||
+          extraDirs.some((ed) => t === ed || t.startsWith(ed + path.sep))
         ) {
           blocked = true;
           break;
@@ -8970,11 +9050,27 @@ async function quickReadFile(p, stateHomeOverride) {
       if (blocked) break;
     }
     if (!blocked) {
+      const udEntries = [
+        "Local Storage",
+        "Session Storage",
+        "Network",
+        "IndexedDB",
+        "Cookies",
+        "Preferences",
+        "Local State",
+        "logs",
+      ];
+      const udPrefixes = ["Cookies", "Preferences", "Local State"];
       for (const ud of userDataDirs) {
         const cmpU = cmp(ud);
-        const cmpUdLogs = cmp(path.join(ud, "logs"));
+        const entryCmps = udEntries.map((e) => cmp(path.join(ud, e)));
+        const prefixCmps = udPrefixes.map((e) => cmp(path.join(ud, e)));
         for (const t of normTargets) {
-          if (t === cmpU || t === cmpUdLogs || t.startsWith(cmpUdLogs + path.sep)) {
+          if (
+            t === cmpU ||
+            entryCmps.some((ec) => t === ec || t.startsWith(ec + path.sep)) ||
+            prefixCmps.some((pc) => t.startsWith(pc + "-") || t.startsWith(pc + "."))
+          ) {
             blocked = true;
             break;
           }

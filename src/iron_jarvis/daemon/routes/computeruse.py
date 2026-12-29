@@ -110,7 +110,15 @@ def register(app: FastAPI, d) -> None:
         # v1.515.0 (second review B5): no typed text leaves here. New rows keep
         # none (``computeruse.approvals.stored_action``); a row kept by an
         # older version is masked on the way out, never shown.
+        # C19-C5: pending approval rows carry live PC browser screenshots.
         from ...computeruse.approvals import masked_action_json
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
+            )
 
         rows = []
         for a in d.platform.computeruse.approvals.pending():
@@ -202,7 +210,15 @@ def register(app: FastAPI, d) -> None:
 
     @app.get("/computeruse/runs/{run_id}")
     def computeruse_run(run_id: str) -> dict[str, Any]:
+        # C19-C5: run detail includes full PC browser trace URLs and page text.
         from ...computeruse.models import ComputerUseRun
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Live browser screens are viewed on your PC only. Open this on your PC: Browser.",
+            )
 
         with session_scope(d.platform.engine) as db:
             run = db.get(ComputerUseRun, run_id)
