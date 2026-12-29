@@ -474,46 +474,113 @@ async function pickFolder(owner, raw) {
       const fsMod = typeof fs !== "undefined" && fs ? fs : require("fs");
       const stateHome = typeof codeHostHome === "function" ? codeHostHome() : "";
       const roots = [];
+      const addRoot = (r) => {
+        if (!r) return;
+        if (!roots.includes(r)) roots.push(r);
+        try {
+          const rr =
+            typeof fsMod.realpathSync.native === "function"
+              ? fsMod.realpathSync.native(r)
+              : fsMod.realpathSync(r);
+          if (rr && !roots.includes(rr)) roots.push(rr);
+        } catch {
+          /* ignore */
+        }
+      };
       if (stateHome) {
-        roots.push(stateHome);
+        addRoot(stateHome);
         const parentDir = pathMod.dirname(stateHome);
         if (pathMod.basename(parentDir).toLowerCase() === "iron jarvis") {
-          roots.push(parentDir);
+          addRoot(parentDir);
         }
       }
       try {
         if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
           const ud = app.getPath("userData");
-          if (ud) roots.push(ud);
+          if (ud) addRoot(ud);
         }
       } catch {
         /* ignore */
       }
-      let blocked =
-        isProtectedSpelling(start) ||
-        (typeof isProtectedStatePath === "function" && isProtectedStatePath(start, stateHome)) ||
-        roots.some((r) => matchesProtectedRoot(start, r));
-      if (!blocked) {
-        try {
-          const st = fsMod.lstatSync(start);
-          if (st.isSymbolicLink() || !st.isDirectory()) {
+      const isProtectedPath = (candidate) =>
+        isProtectedSpelling(candidate) ||
+        (typeof isProtectedStatePath === "function" && isProtectedStatePath(candidate, stateHome)) ||
+        roots.some((r) => matchesProtectedRoot(candidate, r));
+      const isNativeAbsPath = (p) =>
+        process.platform === "win32"
+          ? /^[A-Za-z]:[\\/]/.test(p)
+          : p.startsWith("/") && !p.startsWith("//");
+      const stripTrailingSlashes = (p) => {
+        if (/^[A-Za-z]:[\\/]+$/.test(p)) return p.slice(0, 3);
+        if (/^\/+$/.test(p)) return "/";
+        return p.replace(/[\\/]+$/, "");
+      };
+      let blocked = isProtectedPath(start);
+      if (!blocked && isNativeAbsPath(start)) {
+        // Strip trailing slashes so lstatSync inspects a symlink/junction itself
+        // instead of following it. When the leaf does not exist yet (ENOENT /
+        // ENOTDIR), walk upward to the nearest existing ancestor (up to 64 levels)
+        // so `linkToProtected/nonexistent` and 8.3 short-path + nonexistent child
+        // cannot bypass symlink or protected-state checks.
+        let cur = stripTrailingSlashes(start);
+        let existing = "";
+        let existingStat = null;
+        for (let depth = 0; depth < 64; depth += 1) {
+          try {
+            existingStat = fsMod.lstatSync(cur);
+            existing = cur;
+            break;
+          } catch (err) {
+            if (!err || (err.code !== "ENOENT" && err.code !== "ENOTDIR")) {
+              blocked = true;
+              break;
+            }
+            const parent = stripTrailingSlashes(pathMod.dirname(cur));
+            if (!parent || parent === cur || !isNativeAbsPath(parent)) {
+              break;
+            }
+            cur = parent;
+          }
+        }
+        if (!blocked && existing && existingStat) {
+          if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
             blocked = true;
           } else {
-            const real =
-              typeof fsMod.realpathSync.native === "function"
-                ? fsMod.realpathSync.native(start)
-                : fsMod.realpathSync(start);
-            if (
-              isProtectedSpelling(real) ||
-              (typeof isProtectedStatePath === "function" && isProtectedStatePath(real, stateHome)) ||
-              roots.some((r) => matchesProtectedRoot(real, r))
-            ) {
+            try {
+              const real =
+                typeof fsMod.realpathSync.native === "function"
+                  ? fsMod.realpathSync.native(existing)
+                  : fsMod.realpathSync(existing);
+              if (isProtectedPath(real)) {
+                blocked = true;
+              }
+            } catch {
               blocked = true;
             }
           }
-        } catch (err) {
-          if (err && err.code !== "ENOENT") {
-            blocked = true;
+          // Check every existing ancestor up to root for symlinks/junctions
+          // (exempting OS-standard POSIX symlinks /var, /tmp, /etc).
+          if (!blocked) {
+            let anc = stripTrailingSlashes(pathMod.dirname(existing));
+            for (let depth = 0; depth < 64; depth += 1) {
+              if (!anc || !isNativeAbsPath(anc)) break;
+              try {
+                const ancStat = fsMod.lstatSync(anc);
+                const isPosixOsLink =
+                  process.platform !== "win32" &&
+                  (anc === "/var" || anc === "/tmp" || anc === "/etc");
+                if (ancStat.isSymbolicLink() && !isPosixOsLink) {
+                  blocked = true;
+                  break;
+                }
+              } catch {
+                blocked = true;
+                break;
+              }
+              const nextAnc = stripTrailingSlashes(pathMod.dirname(anc));
+              if (!nextAnc || nextAnc === anc) break;
+              anc = nextAnc;
+            }
           }
         }
       }

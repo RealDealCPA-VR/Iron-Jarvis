@@ -37,7 +37,6 @@ def register(app: FastAPI, d) -> None:
     @app.post("/computeruse/enable")
     def computeruse_enable(body: ComputerUseEnable) -> dict[str, Any]:
         from ...computeruse import ComputerUsePolicy, PlaywrightBrowser
-        from ...core.config import persist_config_values
         from ...phone.context import from_phone
         from ...settings.writer import SettingError
         from .settings import config_writer
@@ -64,44 +63,46 @@ def register(app: FastAPI, d) -> None:
                 "max_retries": cu.policy.max_retries,
             }
         )
-        cfg = d.platform.config
-        old_cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
-        old_enabled = cu.policy.enabled
-
-        # C16-C11: validate and persist through config_writer FIRST before
-        # mutating live cu.policy or cfg.computer_use, so any refusal or failure
-        # leaves live policy and config completely untouched.
+        writer = config_writer(d)
         try:
-            config_writer(d).apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
+            writer._validate({"agent_browser_enabled": bool(body.enabled)})
         except SettingError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
-        new_cu_cfg = dict(getattr(cfg, "computer_use", {}) or old_cu_cfg)
-        new_cu_cfg["enabled"] = bool(fresh.enabled)
-        new_cu_cfg["domain_allowlist"] = list(fresh.domain_allowlist)
-        new_cu_cfg["action_allowlist"] = list(fresh.action_allowlist)
-        try:
-            persist_config_values(cfg.home, {"computer_use": new_cu_cfg})
-        except Exception:
-            cfg.computer_use = old_cu_cfg
-            cu.policy.enabled = old_enabled
-            raise
-        cfg.computer_use = new_cu_cfg
+        cfg = d.platform.config
+        # C16-C11: stage allowlists under the writer lock and persist enabled +
+        # allowlists atomically in ONE persist_config_values call via
+        # writer.apply(), rolling back cfg.computer_use on any error so neither
+        # memory nor config.toml diverges.
+        with writer._lock:
+            old_cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
+            staged_cu_cfg = dict(old_cu_cfg)
+            staged_cu_cfg["domain_allowlist"] = list(fresh.domain_allowlist)
+            staged_cu_cfg["action_allowlist"] = list(fresh.action_allowlist)
+            cfg.computer_use = staged_cu_cfg
+            try:
+                writer.apply({"agent_browser_enabled": bool(body.enabled)}, actor="browser_page")
+            except SettingError as exc:
+                cfg.computer_use = old_cu_cfg
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            except BaseException:
+                cfg.computer_use = old_cu_cfg
+                raise
 
-        # UPDATED IN PLACE, NEVER REBOUND (v1.235.0): Browser capability holds
-        # the same ComputerUsePolicy instance as computeruse.
-        for field in (
-            "enabled",
-            "domain_allowlist",
-            "action_allowlist",
-            "isolation",
-            "max_steps",
-            "max_retries",
-        ):
-            setattr(cu.policy, field, getattr(fresh, field))
-        # Switch to a real isolated browser when enabling (needs `playwright install`).
-        if body.enabled and type(cu.browser).__name__ == "FakeBrowser":
-            cu.browser = PlaywrightBrowser()
+            # UPDATED IN PLACE, NEVER REBOUND (v1.235.0): Browser capability holds
+            # the same ComputerUsePolicy instance as computeruse.
+            for field in (
+                "enabled",
+                "domain_allowlist",
+                "action_allowlist",
+                "isolation",
+                "max_steps",
+                "max_retries",
+            ):
+                setattr(cu.policy, field, getattr(fresh, field))
+            # Switch to a real isolated browser when enabling (needs `playwright install`).
+            if body.enabled and type(cu.browser).__name__ == "FakeBrowser":
+                cu.browser = PlaywrightBrowser()
         return d._cu_status()
 
     @app.get("/computeruse/approvals")

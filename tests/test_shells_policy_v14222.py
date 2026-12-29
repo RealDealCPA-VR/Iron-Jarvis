@@ -118,6 +118,15 @@ def test_a_restored_windows_powershell_pane_follows_the_policy_rule_of_today(mon
     from iron_jarvis.terminals.manager import TerminalManager
 
     monkeypatch.setattr(SH, "script_policy_unset", lambda: unset)
+    monkeypatch.setattr(
+        SH,
+        "available_shells",
+        lambda: [
+            {"name": "powershell", "argv": SH._windows_powershell_argv(), "label": SH.LABELS["powershell"]},
+            {"name": "pwsh", "argv": ["C:/Program Files/PowerShell/7/pwsh.exe", "-NoLogo"], "label": SH.LABELS["pwsh"]},
+            {"name": "cmd", "argv": ["cmd"], "label": SH.LABELS["cmd"]},
+        ],
+    )
     m = TerminalManager()
     try:
         got = m.restore({"id": "term_ps", "cwd": str(tmp_path), "shell": "powershell", "argv": list(saved)},
@@ -139,6 +148,15 @@ def test_any_other_saved_argv_is_restored_as_it_was(monkeypatch, tmp_path, unset
     from iron_jarvis.terminals.manager import TerminalManager
 
     monkeypatch.setattr(SH, "script_policy_unset", lambda: unset)
+    monkeypatch.setattr(
+        SH,
+        "available_shells",
+        lambda: [
+            {"name": "powershell", "argv": SH._windows_powershell_argv(), "label": SH.LABELS["powershell"]},
+            {"name": "pwsh", "argv": ["C:/Program Files/PowerShell/7/pwsh.exe", "-NoLogo"], "label": SH.LABELS["pwsh"]},
+            {"name": "cmd", "argv": ["cmd"], "label": SH.LABELS["cmd"]},
+        ],
+    )
     m = TerminalManager()
     try:
         got = m.restore({"id": "term_x", "cwd": str(tmp_path), "shell": shell, "argv": list(saved)},

@@ -470,7 +470,7 @@ def card_waits(kind: str, decision: str = "once") -> str:
     try:
         if not from_phone():
             return ""
-        k = str(kind or "").strip()
+        k = str(kind or "").strip().lower()
         if not k or str(decision or "").strip().lower() in DENY_DECISIONS:
             return ""
         if k in PC_ONLY_CARD_KINDS:

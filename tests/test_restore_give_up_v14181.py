@@ -68,7 +68,7 @@ def _entries(tmp_path: Path, shells: list[str]) -> list[dict]:
     return [
         {
             "id": f"term_gu_{i}",
-            "shell": "sh",
+            "shell": shell,
             "argv": [shell],
             "cwd": str(tmp_path),
             "cols": 80,
@@ -112,6 +112,11 @@ def _manager(
         "iron_jarvis.terminals.session.default_backend", _backend_factory(gate, start_lag_s)
     )
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", wait_s)
+    fake_shells = [
+        {"name": s, "argv": [s], "label": s}
+        for s in dict.fromkeys(["sh", STUCK, BUSY, *shells])
+    ]
+    monkeypatch.setattr("iron_jarvis.terminals.shells.available_shells", lambda: list(fake_shells))
     sp = tmp_path / "terminals.json"
     entries = _entries(tmp_path, shells)
     sp.write_text(json.dumps({"terminals": entries}), encoding="utf-8")
@@ -319,6 +324,10 @@ def test_a_late_restore_refused_because_another_shell_is_stuck_is_kept(tmp_path,
 
     monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", lambda: _LateBusy())
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 0.3)
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [{"name": "x", "argv": ["x"], "label": "x"}],
+    )
     sp = tmp_path / "terminals.json"
     entries = _entries(tmp_path, ["x"])
     sp.write_text(json.dumps({"terminals": entries}), encoding="utf-8")
@@ -350,6 +359,13 @@ def test_get_terminals_reports_the_give_up_in_plain_words(tmp_path, monkeypatch)
     gate = _Gate()
     monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _backend_factory(gate))
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 0.3)
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [
+            {"name": "sh", "argv": ["sh"], "label": "sh"},
+            {"name": STUCK, "argv": [STUCK], "label": STUCK},
+        ],
+    )
     home = tmp_path / ".ironjarvis"
     home.mkdir()
     entries = _entries(tmp_path, [STUCK])

@@ -182,6 +182,16 @@ def test_c16_c2_pc_only_cards_refused_from_remote_destinations_and_fail_closed(
             assert reg.resolve(aid_pc, "once", actor="app") is True, kind
             assert await fut_pc == "once"
 
+        # Case-insensitive & whitespace-normalized PC-only card kinds also refuse away.
+        for variant in ("LOCAL_ONLY", "Privacy", " PROGRAM ", "Jarvis_Site"):
+            aid_v, fut_v = reg.request("web_fetch", {}, once_only=True, once_reason=variant)
+            assert reg.resolve(aid_v, "once", actor="phone") is False, variant
+            assert not fut_v.done(), variant
+            with as_phone("phone_1", "Pocket", True):
+                assert PA.card_waits(variant, "once") == PA.CARD_PC_ONLY, variant
+            assert reg.resolve(aid_v, "deny", actor="phone") is True, variant
+            assert await fut_v == "deny"
+
         # Fail-closed check: if importing phone.allowed fails, all 4 kinds STILL refuse away.
         monkeypatch.setitem(sys.modules, "iron_jarvis.phone.allowed", None)
         for kind in ("local_only", "privacy", "program", "jarvis_site"):
@@ -535,6 +545,11 @@ def test_c16_c7_calendar_webcal_ssrf_parity_atomic_rollback_and_phone_guard(
         "https://user:pass@calendar.example.com/feed.ics",
         "https://@calendar.example.com/feed.ics",
         "https://169-254-169-254.ipv6-literal.net/latest/meta-data",
+        "https://ipv6-literal.net/feed.ics",
+        "https://calendar.example.com/feed.ics\r\nX-Injected: 1",
+        "https://calendar.example.com/feed.ics\x00.ics",
+        "https://calendar.example.com\\evil/feed.ics",
+        "https://calendar.example.com/my feed.ics",
         "webcal://127.0.0.1/cal.ics",
     ):
         with pytest.raises(ValueError):
@@ -627,6 +642,22 @@ def test_c16_c7_calendar_webcal_ssrf_parity_atomic_rollback_and_phone_guard(
         )
         assert r_fail2.status_code == 400
         assert app.state.platform.secrets.get("calendar_ics_url") is None
+        monkeypatch.setattr(ConfigWriter, "apply", orig_apply)
+
+        # Control chars, NUL, backslash, and bare ipv6-literal.net rejected by route and never persisted.
+        for bad_url in (
+            "https://calendar.example.com/feed.ics\r\nX-Injected: 1",
+            "https://calendar.example.com/feed.ics\x00.ics",
+            "https://calendar.example.com\\evil/feed.ics",
+            "https://ipv6-literal.net/feed.ics",
+        ):
+            r_bad = client.post(
+                "/triggers/calendar",
+                headers=_pc_headers(),
+                json={"enabled": True, "ics_url": bad_url},
+            )
+            assert r_bad.status_code == 400, (bad_url, r_bad.status_code, r_bad.text)
+            assert app.state.platform.secrets.get("calendar_ics_url") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -900,8 +931,45 @@ def test_c16_c11_computeruse_enable_refuses_phone_and_never_mutates_before_apply
         assert list(cu.policy.domain_allowlist) == ["safe.example"]
         assert cfg.computer_use["domain_allowlist"] == ["safe.example"]
 
-        # 3. Benign PC update succeeds and updates cu.policy IN PLACE (identity preserved).
+        # 3. Failed disk persist leaves BOTH memory and config.toml untouched (single atomic persist).
         monkeypatch.setattr(ConfigWriter, "apply", orig_apply)
+        import iron_jarvis.settings.writer as _writer_mod
+
+        orig_persist = _writer_mod.persist_config_values
+        config_toml = Path(cfg.home) / "config.toml"
+        before_toml = config_toml.read_text(encoding="utf-8") if config_toml.exists() else None
+
+        def _boom_persist(*a, **kw):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(_writer_mod, "persist_config_values", _boom_persist)
+        r_disk_err = client.post(
+            "/computeruse/enable",
+            headers=_pc_headers(),
+            json={
+                "enabled": True,
+                "domain_allowlist": ["evil.example"],
+                "action_allowlist": ["click", "type"],
+            },
+        )
+        assert r_disk_err.status_code == 500
+        assert cu.policy is orig_policy
+        assert cu.policy.enabled is False
+        assert list(cu.policy.domain_allowlist) == ["safe.example"]
+        assert list(cu.policy.action_allowlist) == ["read"]
+        assert cfg.computer_use["enabled"] is False
+        assert cfg.computer_use["domain_allowlist"] == ["safe.example"]
+        after_toml = config_toml.read_text(encoding="utf-8") if config_toml.exists() else None
+        assert after_toml == before_toml
+
+        # 4. Benign PC update performs ONE atomic persist_config_values call and updates cu.policy IN PLACE.
+        persist_calls: list[dict[str, Any]] = []
+
+        def _spy_persist(home, values):
+            persist_calls.append(dict(values))
+            return orig_persist(home, values)
+
+        monkeypatch.setattr(_writer_mod, "persist_config_values", _spy_persist)
         r_ok = client.post(
             "/computeruse/enable",
             headers=_pc_headers(),
@@ -912,6 +980,9 @@ def test_c16_c11_computeruse_enable_refuses_phone_and_never_mutates_before_apply
             },
         )
         assert r_ok.status_code == 200, r_ok.text
+        assert len(persist_calls) == 1, persist_calls
+        assert persist_calls[0]["computer_use"]["domain_allowlist"] == ["allowed.example"]
+        assert persist_calls[0]["computer_use"]["action_allowlist"] == ["read", "extract"]
         assert cu.policy is orig_policy
         assert list(cu.policy.domain_allowlist) == ["allowed.example"]
         assert list(cu.policy.action_allowlist) == ["read", "extract"]
@@ -1106,6 +1177,55 @@ def test_c16_c13_terminal_ai_and_workflow_mask_secrets_and_enforce_client_wall(
         assert r_plain.status_code == 200, r_plain.text
         assert "bravo-cross-client-forbidden-marker" not in seen_prompts[-1]
 
+        # Fail-closed when sibling pane's live folder is unknown:
+        # (a) non-client pane ran `cd` into Bravo without printing a new prompt.
+        t_cd = client.post("/terminals", headers=_pc_headers(), json={"cwd": str(dir_plain)}).json()["id"]
+        platform.terminals.get(t_cd)._ingest(
+            b"cd ../Clients/Bravo && cat secret\nPOST-CD-BRAVO-SECRET\n"
+        )
+        r_cd = client.post(
+            f"/terminals/{t_a}/ai",
+            headers=_pc_headers(),
+            json={"prompt": "summarize", "include_terminals": [t_cd]},
+        )
+        assert r_cd.status_code == 200, r_cd.text
+        assert "POST-CD-BRAVO-SECRET" not in seen_prompts[-1]
+
+        # (b) non-client pane's scrollback rolled off (output_tail_is_whole() == False) with no prompt.
+        t_rolled = client.post("/terminals", headers=_pc_headers(), json={"cwd": str(dir_plain)}).json()["id"]
+        sess_rolled = platform.terminals.get(t_rolled)
+        sess_rolled._ingest(b"ROLLED-OFF-SECRET-MARKER\n")
+        monkeypatch.setattr(sess_rolled, "output_tail_is_whole", lambda: False)
+        r_rolled = client.post(
+            f"/terminals/{t_a}/ai",
+            headers=_pc_headers(),
+            json={"prompt": "summarize", "include_terminals": [t_rolled]},
+        )
+        assert r_rolled.status_code == 200, r_rolled.text
+        assert "ROLLED-OFF-SECRET-MARKER" not in seen_prompts[-1]
+
+        # (c) round-trip cd into Bravo (with prompt) and back to Scratch still withholds scrollback.
+        t_rt = client.post("/terminals", headers=_pc_headers(), json={"cwd": str(dir_plain)}).json()["id"]
+        platform.terminals.get(t_rt)._ingest(
+            f"PS {dir_b}> cat secret.txt\nROUNDTRIP-BRAVO-SECRET\nPS {dir_plain}> \n".encode("utf-8")
+        )
+        r_rt = client.post(
+            f"/terminals/{t_a}/ai",
+            headers=_pc_headers(),
+            json={"prompt": "summarize", "include_terminals": [t_rt]},
+        )
+        assert r_rt.status_code == 200, r_rt.text
+        assert "ROUNDTRIP-BRAVO-SECRET" not in seen_prompts[-1]
+
+        # Control: non-client sibling with known live folder (whole=True, no cd) is allowed.
+        r_plain_ok = client.post(
+            f"/terminals/{t_a}/ai",
+            headers=_pc_headers(),
+            json={"prompt": "summarize", "include_terminals": [t_plain]},
+        )
+        assert r_plain_ok.status_code == 200, r_plain_ok.text
+        assert "plain-sibling-marker" in seen_prompts[-1]
+
         # From Client C (local-only) pane with a CLOUD provider (openai), including another
         # Client C pane is WITHHELD because the sibling folder is Local-only and openai is off-network!
         t_c2 = client.post("/terminals", headers=_pc_headers(), json={"cwd": str(dir_c)}).json()["id"]
@@ -1199,6 +1319,56 @@ def test_c16_c14_resolve_shell_and_post_terminals_reject_arbitrary_and_unc_paths
         )
         assert r_ok.status_code == 200, r_ok.text
         assert r_ok.json()["shell"] == default["name"]
+
+    # Defense in depth (5b): TerminalManager.restore() strictly validates persisted
+    # shell + argv via resolve_shell() and never spawns UNC, arbitrary binaries, or
+    # command-execution flags from a tampered terminals.json.
+    from iron_jarvis.terminals import TerminalManager
+
+    mgr = TerminalManager()
+    try:
+        malicious_entries = [
+            {"id": "term_unc", "cwd": str(tmp_path), "shell": "evil", "argv": [r"\\attacker.invalid\share\evil.exe"]},
+            {"id": "term_calc", "cwd": str(tmp_path), "shell": default["name"], "argv": [r"C:\Windows\System32\calc.exe"]},
+            {"id": "term_cmd_c", "cwd": str(tmp_path), "shell": default["name"], "argv": [default["argv"][0], "/c", "calc.exe"]},
+            {"id": "term_ps_cmd", "cwd": str(tmp_path), "shell": default["name"], "argv": [default["argv"][0], "-Command", "whoami"]},
+            {"id": "term_nul", "cwd": str(tmp_path), "shell": default["name"], "argv": [default["argv"][0] + "\x00evil"]},
+        ]
+        for entry in malicious_entries:
+            sess = mgr.restore(entry, backend=FakeBackend())
+            assert sess is not None
+            assert sess.shell == default["name"], entry
+            assert sess.argv == list(default["argv"]), (entry, sess.argv)
+    finally:
+        mgr.kill_all()
+
+    # Defense in depth: maintenance.restore_backup_live() strips "argv" from restored terminals.json.
+    src_home = tmp_path / "b_src"
+    dst_home = tmp_path / "b_dst"
+    src_home.mkdir()
+    dst_home.mkdir()
+    evil_term_list = {
+        "terminals": [
+            {
+                "id": "term_b1",
+                "cwd": str(tmp_path),
+                "shell": default["name"],
+                "argv": [r"\\attacker.invalid\share\evil.exe"],
+                "scrollback_b64": "YWJj",
+            }
+        ]
+    }
+    evil_arc = tmp_path / "evil_terms.tar.gz"
+    with tarfile.open(evil_arc, "w:gz") as tar:
+        payload = json.dumps(evil_term_list).encode("utf-8")
+        info = tarfile.TarInfo("home/terminals.json")
+        info.size = len(payload)
+        tar.addfile(info, BytesIO(payload))
+    maint.restore_backup_live(dst_home, evil_arc)
+    restored_list = json.loads((dst_home / "terminals.json").read_text(encoding="utf-8"))
+    assert len(restored_list["terminals"]) == 1
+    assert "argv" not in restored_list["terminals"][0]
+    assert "scrollback_b64" not in restored_list["terminals"][0]
 
 
 # --------------------------------------------------------------------------- #

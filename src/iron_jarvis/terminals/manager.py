@@ -353,6 +353,88 @@ def _persisted_accounts(records: Mapping[str, Any]) -> dict[str, dict[str, Any]]
     return out
 
 
+_SAFE_PWSH_POLICIES: frozenset[str] = frozenset(
+    {"remotesigned", "allsigned", "restricted", "default", "undefined"}
+)
+
+
+def _same_shell_executable(saved_exe: str, canonical_exe: str) -> bool:
+    """True when *saved_exe* names the exact same local executable as *canonical_exe*."""
+    if not saved_exe or not canonical_exe:
+        return False
+    for val in (saved_exe, canonical_exe):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+            return False
+        if val.startswith(("\\\\", "//", "\\??\\", "/??/", "\\\\.\\", "//./")):
+            return False
+    if saved_exe == canonical_exe:
+        return True
+    s_norm = saved_exe.replace("\\", "/")
+    c_norm = canonical_exe.replace("\\", "/")
+    is_win_path = os.name == "nt" or (
+        len(s_norm) >= 2 and s_norm[1] == ":" and len(c_norm) >= 2 and c_norm[1] == ":"
+    )
+    if is_win_path:
+        import ntpath
+
+        return ntpath.normpath(saved_exe).lower() == ntpath.normpath(canonical_exe).lower()
+    import posixpath
+
+    return posixpath.normpath(s_norm) == posixpath.normpath(c_norm)
+
+
+def _safe_restored_flags(name: str, saved_flags: list[str], canonical_flags: list[str]) -> bool:
+    """Allow *saved_flags* only when they match *canonical_flags* or are strictly
+    safe interactive PowerShell flags (never ``-Command``/``-File``/``/c``/``-c``)."""
+    if saved_flags == canonical_flags:
+        return True
+    if name not in ("powershell", "pwsh"):
+        return False
+    i = 0
+    while i < len(saved_flags):
+        low = saved_flags[i].lower()
+        if low in ("-nologo", "-noprofile"):
+            i += 1
+            continue
+        if low == "-executionpolicy" and i + 1 < len(saved_flags):
+            if saved_flags[i + 1].lower() in _SAFE_PWSH_POLICIES:
+                i += 2
+                continue
+            return False
+        return False
+    return True
+
+
+def _resolve_restored_shell(raw_name: Any, raw_argv: Any) -> tuple[str, list[str]]:
+    """C16-C14: strictly validate persisted ``shell`` and ``argv`` via
+    :func:`resolve_shell` before spawning in :meth:`TerminalManager.restore`.
+
+    Never spawns UNC paths, control characters, unallowlisted executables, or
+    arbitrary command-execution flags from a tampered or backup-restored
+    ``terminals.json``. Preserves :func:`restored_argv` only when ``raw_argv``
+    is a non-empty list of clean strings whose executable matches the resolved
+    canonical shell and whose flags are strictly allowlisted."""
+    try:
+        name, canonical = resolve_shell(raw_name if isinstance(raw_name, str) else None)
+    except ValueError:
+        return resolve_shell(None)
+    if not isinstance(raw_argv, (list, tuple)) or not raw_argv:
+        return name, canonical
+    if not all(
+        isinstance(arg, str)
+        and arg
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in arg)
+        for arg in raw_argv
+    ):
+        return name, canonical
+    saved = list(raw_argv)
+    if not _same_shell_executable(saved[0], canonical[0]):
+        return name, canonical
+    if not _safe_restored_flags(name, saved[1:], canonical[1:]):
+        return name, canonical
+    return name, restored_argv(name, saved)
+
+
 def _why_not_reopened(exc: BaseException, entry: Mapping[str, Any]) -> str:
     """Third plan TM3: why a terminal could not be reopened, in plain words —
     what could not be started (its program, by name), never the system's
@@ -1583,17 +1665,7 @@ class TerminalManager:
             check_start_folder(cwd)
         except StartFolderGone:
             cwd = str(Path.home())
-        name = entry.get("shell")
-        argv = entry.get("argv")
-        if not argv:
-            try:
-                name, argv = resolve_shell(name)
-            except ValueError:
-                name, argv = resolve_shell(None)
-        else:
-            # v1.422.2 review: Windows PowerShell's script-policy flag is
-            # today's (a policy the user set since must win).
-            argv = restored_argv(name, argv)
+        name, argv = _resolve_restored_shell(entry.get("shell"), entry.get("argv"))
         try:
             cols = int(entry.get("cols") or 80)
             rows = int(entry.get("rows") or 24)

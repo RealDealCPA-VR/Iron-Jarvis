@@ -2183,9 +2183,30 @@ def register(app: FastAPI, d) -> None:
         other_whole = bool(other_is_whole()) if callable(other_is_whole) else False
         primary_live = _live_folder(primary_cwd, primary_tail, whole=primary_whole)
         other_live = _live_folder(other_cwd, other_tail, whole=other_whole)
+        # Fail closed whenever the sibling pane's live folder cannot be proven
+        # (e.g. a `cd` with no subsequent prompt, or scrollback rolled off
+        # with no prompt) — mirrors `_client_block_for_pane` / `_work_block_for_pane`.
+        if not other_live:
+            return False
         engine = getattr(d.platform, "engine", None)
         if engine is None:
             return not bool(getattr(other, "local_only", False))
+
+        # Collect start, live, and every prompt folder visible in `other_tail`
+        # so even a round-trip `cd` through another client or Local-only folder
+        # cannot leak that scrollback into a sibling prompt.
+        other_folders: list[str] = []
+        for candidate in (other_cwd, other_live):
+            if candidate and candidate not in other_folders:
+                other_folders.append(candidate)
+        for line in str(other_tail or "").splitlines():
+            for rx in _PROMPT_RXS:
+                m = rx.match(line)
+                if m:
+                    pf = _prompt_path(m.group(1))
+                    if pf and pf not in other_folders:
+                        other_folders.append(pf)
+                    break
 
         def _check() -> bool:
             import json as _json
@@ -2200,20 +2221,21 @@ def register(app: FastAPI, d) -> None:
             from ...workmap.models import WorkClient, WorkEntry
 
             cmap = _client_store.load_wall_map(engine)
-            o_start_owner, _, o_start_root = _wall._owner_of_folder(cmap, other_cwd)
-            o_live_owner, _, o_live_root = (
-                _wall._owner_of_folder(cmap, other_live) if other_live else (None, "", None)
-            )
-            o_spans = bool(
-                (other_cwd and cmap.spans(other_cwd))
-                or (other_live and cmap.spans(other_live))
-            )
-            if o_start_owner is not None or o_live_owner is not None or o_spans:
-                if not other_live:
+            o_owners: set[str] = set()
+            o_roots: list[Any] = []
+            saw_unowned = False
+            for folder in other_folders:
+                owner, _, root = _wall._owner_of_folder(cmap, folder)
+                if cmap.spans(folder) and owner is None:
                     return False
-                if o_spans and o_start_owner is None and o_live_owner is None:
-                    return False
-                if o_start_owner != o_live_owner:
+                if owner is None:
+                    saw_unowned = True
+                else:
+                    o_owners.add(owner)
+                    if root is not None:
+                        o_roots.append(root)
+            if o_owners:
+                if len(o_owners) > 1 or saw_unowned:
                     return False
                 if not primary_live:
                     return False
@@ -2221,7 +2243,7 @@ def register(app: FastAPI, d) -> None:
                 p_live_owner, _, _ = _wall._owner_of_folder(cmap, primary_live)
                 if p_start_owner is None or p_start_owner != p_live_owner:
                     return False
-                if o_start_owner != p_start_owner:
+                if next(iter(o_owners)) != p_start_owner:
                     return False
 
             # Local-only guard: never send a Local-only sibling pane or client
@@ -2233,14 +2255,18 @@ def register(app: FastAPI, d) -> None:
                     return False
                 fkeys = {
                     _wkeys.folder_key(_wkeys.home_folder(f))
-                    for f in (other_cwd, other_live)
+                    for f in other_folders
                     if f
                 }
                 fkeys.discard("")
-                root = o_start_root or o_live_root
+                seen_root_ids: set[str] = set()
                 with _scope(engine) as db:
-                    if root is not None:
-                        wc = db.get(WorkClient, root.client_id)
+                    for root in o_roots:
+                        cid = getattr(root, "client_id", None)
+                        if not cid or cid in seen_root_ids:
+                            continue
+                        seen_root_ids.add(cid)
+                        wc = db.get(WorkClient, cid)
                         if wc is not None:
                             try:
                                 ev = _json.loads(wc.evidence_json or "{}")

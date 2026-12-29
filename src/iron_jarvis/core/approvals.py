@@ -522,7 +522,7 @@ class ChatApprovals:
         ``local_only``, ``privacy``, ``program``, ``jarvis_site``) answered away
         from this PC? Fails CLOSED on import/lookup errors."""
         try:
-            kind = self.once_kind(approval_id)
+            kind = str(self.once_kind(approval_id) or "").strip().lower()
         except Exception:  # noqa: BLE001 — fail closed when kind cannot be read
             try:
                 return _answer_is_away(actor)
@@ -538,7 +538,7 @@ class ChatApprovals:
         except Exception:  # noqa: BLE001 — fail closed with local fallback set
             pc_only_kinds = self._FALLBACK_PC_ONLY_CARD_KINDS
             site_kind = "jarvis_site"
-        if kind == site_kind:
+        if kind == str(site_kind or "").strip().lower():
             return self._site_yes_away(approval_id, actor)
         if kind not in pc_only_kinds:
             return False
@@ -551,7 +551,7 @@ class ChatApprovals:
         """Is this a site's yes for the Jarvis browser (``phone/allowed
         .JARVIS_SITE_CARD``) answered away from this PC? Fails closed."""
         try:
-            kind = self.once_kind(approval_id)
+            kind = str(self.once_kind(approval_id) or "").strip().lower()
         except Exception:  # noqa: BLE001 — fail closed when kind cannot be read
             try:
                 return _answer_is_away(actor)
@@ -565,7 +565,7 @@ class ChatApprovals:
             site_kind = JARVIS_SITE_CARD
         except Exception:  # noqa: BLE001 — fail closed with fallback kind name
             site_kind = "jarvis_site"
-        if kind != site_kind:
+        if kind != str(site_kind or "").strip().lower():
             return False
         try:
             return _answer_is_away(actor)

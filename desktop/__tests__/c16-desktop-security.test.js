@@ -51,15 +51,20 @@ test("C16-C15: pickFolder strips UNC/SMB, device paths, NUL/control chars, relat
   const safeDir = path.join(root, "workspace-project");
   const safeFile = path.join(safeDir, "readme.txt");
   const linkToState = path.join(root, "link-to-state");
+  const linkToUserData = path.join(root, "link-to-userdata");
+  const linkToSafe = path.join(root, "link-to-safe");
 
   try {
     fs.mkdirSync(secretsDir, { recursive: true });
     fs.mkdirSync(safeDir, { recursive: true });
     fs.writeFileSync(safeFile, "hello", "utf8");
 
+    const linkType = process.platform === "win32" ? "junction" : "dir";
     let linkCreated = false;
     try {
-      fs.symlinkSync(stateHome, linkToState, process.platform === "win32" ? "junction" : "dir");
+      fs.symlinkSync(stateHome, linkToState, linkType);
+      fs.symlinkSync(userDataDir, linkToUserData, linkType);
+      fs.symlinkSync(safeDir, linkToSafe, linkType);
       linkCreated = true;
     } catch {
       linkCreated = false;
@@ -110,10 +115,20 @@ test("C16-C15: pickFolder strips UNC/SMB, device paths, NUL/control chars, relat
       secretsDir,
       userDataDir,
       safeFile,
+      path.join(safeFile, "nonexistent"),
+      path.join(stateHome, "nonexistent"),
+      path.join(userDataDir, "nonexistent"),
     ];
     if (linkCreated) {
       blockedPaths.push(linkToState);
+      blockedPaths.push(linkToState + path.sep);
       blockedPaths.push(path.join(linkToState, "secrets"));
+      blockedPaths.push(path.join(linkToState, "nonexistent"));
+      blockedPaths.push(path.join(linkToState, "secrets", "nonexistent"));
+      blockedPaths.push(linkToUserData);
+      blockedPaths.push(path.join(linkToUserData, "nonexistent"));
+      blockedPaths.push(linkToSafe);
+      blockedPaths.push(path.join(linkToSafe, "nonexistent"));
     }
 
     for (const badPath of blockedPaths) {
@@ -136,17 +151,25 @@ test("C16-C15: pickFolder strips UNC/SMB, device paths, NUL/control chars, relat
     assert.deepEqual({ ...okRes }, { path: safeDir });
     assert.equal(calls[0][1].defaultPath, safeDir);
 
+    // Benign non-existent child under a clean real directory passes through.
+    calls.length = 0;
+    const futureSafeChild = path.join(safeDir, "new-subfolder");
+    await ctx.pickFolder(owner, { defaultPath: futureSafeChild });
+    assert.equal(calls[0][1].defaultPath, futureSafeChild);
+
     // Benign non-protected Windows path (matches test_desktop_pick_folder_v1412.py contract).
     calls.length = 0;
     await ctx.pickFolder(owner, { defaultPath: "C:\\Users\\demo\\Projects\\Iron-Jarvis" });
     assert.equal(calls[0][1].defaultPath, "C:\\Users\\demo\\Projects\\Iron-Jarvis");
   } finally {
-    try {
-      if (fs.existsSync(linkToState) || fs.lstatSync(linkToState)) {
-        fs.rmSync(linkToState, { recursive: true, force: true });
+    for (const lnk of [linkToState, linkToUserData, linkToSafe]) {
+      try {
+        if (fs.existsSync(lnk) || fs.lstatSync(lnk)) {
+          fs.rmSync(lnk, { recursive: true, force: true });
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
     fs.rmSync(root, { recursive: true, force: true });
   }

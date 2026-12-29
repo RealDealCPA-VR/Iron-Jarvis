@@ -378,8 +378,16 @@ def test_ctm2_an_account_that_cannot_be_used_opens_nothing(client, fake, repo, i
 # C-TM-1: "Open with {usual shell}" on a terminal whose program is gone
 # --------------------------------------------------------------------------- #
 @pytest.fixture
-def gone_client(proj):
+def gone_client(proj, monkeypatch):
     """An app whose boot restore meets a terminal whose program is gone."""
+    from iron_jarvis.terminals import shells as SH
+
+    real_shells = SH.available_shells()
+    monkeypatch.setattr(
+        SH,
+        "available_shells",
+        lambda: [*real_shells, {"name": GONE, "argv": [GONE], "label": GONE}],
+    )
     app = create_app(str(proj))
     m = app.state.platform.terminals
     m._pty_ok = True

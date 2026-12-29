@@ -96,7 +96,12 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
 
     from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
 
-    normalized = normalize_calendar_url(url)
+    raw_text = str(url or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_text):
+        raise ValueError("calendar feed URL must not contain control characters")
+    normalized = normalize_calendar_url(raw_text)
+    if "\\" in normalized or any(ch.isspace() for ch in normalized):
+        raise ValueError("calendar feed URL must not contain whitespace or backslashes")
     parts = urlsplit(normalized)
     scheme = (parts.scheme or "").lower()
     if scheme != "https":
@@ -110,7 +115,7 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
         raise ValueError("calendar feed URL has an invalid host or port") from exc
     if not host:
         raise ValueError("calendar feed URL has no host")
-    if host == "localhost" or host.endswith(
+    if host in ("localhost", "ipv6-literal.net") or host.endswith(
         (".localhost", ".local", ".internal", ".ipv6-literal.net")
     ):
         raise ValueError("calendar feed URL must not target a local/private host")

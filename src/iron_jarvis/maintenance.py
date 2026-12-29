@@ -137,6 +137,31 @@ def _add_terminal_list(tar: "tarfile.TarFile", path: Path, arcname: str) -> bool
     return True
 
 
+def _sanitize_restored_terminal_list(path: Path) -> bool:
+    """C16-C14: strip persisted ``argv`` (and any ``scrollback_b64``) from a
+    backup-restored ``terminals.json`` in staging so restored panes always
+    resolve their shell executable strictly through :func:`resolve_shell`."""
+    import json
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    entries = data.get("terminals") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return False
+    kept = [
+        {k: v for k, v in e.items() if k not in ("argv", "scrollback_b64")}
+        for e in entries
+        if isinstance(e, dict)
+    ]
+    try:
+        path.write_text(json.dumps({"terminals": kept}), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def _is_link_or_junction(path: str) -> bool:
     """True when *path* is a symlink or a Windows NTFS directory junction
     (reparse mount point) that ``create_backup`` must never descend into."""
@@ -1106,6 +1131,9 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 target.parent.resolve().relative_to(home_resolved)
             except ValueError as exc:
                 raise ValueError(f"restore destination escapes home: {rel}") from exc
+            if len(rel.parts) == 1 and pname_low == "terminals.json":
+                if not _sanitize_restored_terminal_list(p):
+                    continue
             os.replace(p, target)
             moved += 1
         return moved
