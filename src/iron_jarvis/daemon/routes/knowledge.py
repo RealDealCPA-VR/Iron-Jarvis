@@ -387,6 +387,8 @@ def register(app: FastAPI, d) -> None:
         from ...core.fs_policy import _share_form, setting_folders
 
         norm_target = _share_form(raw_root).casefold().rstrip("\\")
+        if not norm_target.startswith("\\\\") or len(norm_target) <= 2:
+            return False
         cfg = getattr(d.platform, "config", None)
         configured: list[str] = list(setting_folders())
         extra = getattr(cfg, "search_roots", None) if cfg is not None else None
@@ -397,6 +399,8 @@ def register(app: FastAPI, d) -> None:
             if not cs.startswith(("\\\\", "//", "\\??\\", "/??/")):
                 continue
             norm_cfg = _share_form(cs).casefold().rstrip("\\")
+            if not norm_cfg.startswith("\\\\") or len(norm_cfg) <= 2:
+                continue
             if norm_target == norm_cfg or norm_target.startswith(norm_cfg + "\\"):
                 return True
         return False
@@ -426,8 +430,8 @@ def register(app: FastAPI, d) -> None:
                 detail="Local files and drives are searched directly on your PC only. Open this on your PC: Documents.",
             )
         clamped_limit = max(1, min(int(limit), 500))
-        if root:
-            raw_root = str(root).strip()
+        raw_root = str(root).strip() if root else ""
+        if raw_root:
             if (
                 raw_root.startswith(("\\\\", "//", "\\??\\", "/??/"))
                 or _network_spelling(raw_root)
@@ -439,7 +443,7 @@ def register(app: FastAPI, d) -> None:
             ok, reason = fs_read_ok(raw_root)
             if not ok:
                 raise HTTPException(status_code=403, detail=reason)
-        roots = [Path(root)] if root else None
+        roots = [Path(raw_root)] if raw_root else None
         results = d.platform.filesearch.search(q, mode=mode, limit=clamped_limit, roots=roots)
         # Filter protected/out-of-allowlist hits (a default-root search can reach
         # them) — same as the agent file_search tool.

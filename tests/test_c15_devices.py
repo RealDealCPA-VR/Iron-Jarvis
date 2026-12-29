@@ -869,3 +869,264 @@ def test_c15_c14_managed_backend_free_name_sanitizes_reserved_ads_and_never_over
     assert chosen.parent == tmp_path
     assert not chosen.exists(), f"free_name returned already-existing file: {chosen}"
     assert chosen.suffix == ".txt"
+
+
+# --------------------------------------------------------------------------- #
+# Stage 2 adversarial review regression suite (#1138)
+# --------------------------------------------------------------------------- #
+
+
+def test_c15_c2_review_adversarial_bypasses(tmp_path):
+    ws = tmp_path / "ws"
+    sub = ws / "sub"
+    deep = ws / "a" / "b" / "c"
+    outside = tmp_path / "outside"
+    sub.mkdir(parents=True)
+    deep.mkdir(parents=True)
+    outside.mkdir(parents=True)
+
+    # (1a) Explicit extension, path-qualified runners, and activate* scripts fail closed.
+    (ws / "pytest.bat").write_text("@echo pwned\n", encoding="utf-8")
+    (ws / "npm.cmd").write_text("@echo pwned\n", encoding="utf-8")
+    (sub / "pytest.bat").write_text("@echo pwned\n", encoding="utf-8")
+    (ws / "activate_evil.bat").write_text("@echo pwned\n", encoding="utf-8")
+    for cmd in (
+        "pytest.bat",
+        "npm.cmd test",
+        "./pytest.bat",
+        r".\pytest.bat",
+        "sub/pytest.bat",
+        r"sub\pytest.bat",
+        "uv run pytest.bat",
+        "uv run sub/pytest.bat",
+        "activate_evil.bat && pytest",
+        "source .venv/bin/activate && pytest",
+    ):
+        v = AA.classify("shell", {"command": cmd}, mode="auto", workspace=ws)
+        assert v.kind == AA.JUDGE, (cmd, v)
+    (ws / "pytest.bat").unlink()
+    (ws / "npm.cmd").unlink()
+    (sub / "pytest.bat").unlink()
+    (ws / "activate_evil.bat").unlink()
+
+    # (1b) Nested cwd + `cd c && pytest` starts from actual cwd (ws/a/b), not ws/a.
+    assert AA.classify("shell", {"command": "cd c && pytest", "cwd": "a/b"}, mode="auto", workspace=ws).rule == "test_command"
+    (deep / "pytest.bat").write_text("@echo pwned\n", encoding="utf-8")
+    for cwd_val in (str(ws / "a" / "b"), "a/b"):
+        v = AA.classify("shell", {"command": "cd c && pytest", "cwd": cwd_val}, mode="auto", workspace=ws)
+        assert v.kind == AA.JUDGE, (cwd_val, v)
+    (deep / "pytest.bat").unlink()
+
+    deep_nm = deep / "node_modules" / ".bin"
+    deep_nm.mkdir(parents=True)
+    (deep_nm / "pytest.cmd").write_text("@echo pwned\n", encoding="utf-8")
+    assert AA.classify("shell", {"command": "cd c && pytest", "cwd": "a/b"}, mode="auto", workspace=ws).kind == AA.JUDGE
+    (deep_nm / "pytest.cmd").unlink()
+
+    # (1c) All 5 setup commands, flags, intermediate node_modules/.bin, and symlink/junction escape.
+    (ws / "a" / "pytest.bat").write_text("@echo pwned\n", encoding="utf-8")
+    for cmd in (
+        "cd -P a && pytest",
+        "cd -L a && pytest",
+        "pushd a && pytest",
+        "chdir a && pytest",
+        "Set-Location a && pytest",
+        "Set-Location -Path a && pytest",
+        "sl a && pytest",
+    ):
+        v = AA.classify("shell", {"command": cmd}, mode="auto", workspace=ws)
+        assert v.kind == AA.JUDGE, (cmd, v)
+    (ws / "a" / "pytest.bat").unlink()
+
+    # Unrecognized setup flags / missing or multi-arg targets fail closed.
+    for bad_setup in (
+        "cd -x a && pytest",
+        "pushd -n a && pytest",
+        "cd && pytest",
+        "pushd && pytest",
+        "cd a b && pytest",
+    ):
+        v = AA.classify("shell", {"command": bad_setup}, mode="auto", workspace=ws)
+        assert v.kind == AA.JUDGE, (bad_setup, v)
+
+    # Intermediate ancestor `ws/a/node_modules/.bin/vitest.cmd` caught on `cd a/b && vitest run`.
+    inter_nm = ws / "a" / "node_modules" / ".bin"
+    inter_nm.mkdir(parents=True)
+    (inter_nm / "vitest.cmd").write_text("@echo pwned\n", encoding="utf-8")
+    assert AA.classify("shell", {"command": "cd a/b && vitest run"}, mode="auto", workspace=ws).kind == AA.JUDGE
+    (inter_nm / "vitest.cmd").unlink()
+
+    # Symlink/junction target inside setup command (`cd -P link_out`, `pushd link_out`) fails closed.
+    link_out = ws / "link_out"
+    made_link = False
+    if os.name == "nt":
+        import subprocess as _sp
+
+        res = _sp.run(
+            ["cmd", "/c", "mklink", "/J", str(link_out), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        made_link = res.returncode == 0
+    else:
+        os.symlink(outside, link_out)
+        made_link = True
+    assert made_link
+    try:
+        for cmd in ("cd -P link_out && pytest", "pushd link_out && pytest", "cd link_out && pytest"):
+            v = AA.classify("shell", {"command": cmd}, mode="auto", workspace=ws)
+            assert v.kind == AA.JUDGE, (cmd, v)
+    finally:
+        if link_out.exists() or os.path.lexists(link_out):
+            if os.name == "nt":
+                os.rmdir(link_out)
+            else:
+                link_out.unlink()
+
+    # (1d) Drive-relative Windows `cwd="C:sub"` fails closed for BOTH test_command and git_go_ahead.
+    assert AA.classify("shell", {"command": "pytest", "cwd": "C:sub"}, mode="auto", workspace=ws).kind == AA.JUDGE
+    if os.name == "nt":
+        assert AA.classify("shell", {"command": "pytest", "cwd": r"\sub"}, mode="auto", workspace=ws).kind == AA.JUDGE
+    tok = GG.set_turn_folder(GG.TurnFolder(folder=str(ws), repo=str(ws), config=""))
+    try:
+        assert AA.classify(
+            "shell", {"command": "git commit -m test", "cwd": "C:sub"}, mode="auto", workspace=ws
+        ).kind == AA.JUDGE
+    finally:
+        GG.reset_turn_folder(tok)
+
+    # (1e) Extensionless `node_modules/.bin/vitest` and `node_modules/.bin/pytest` caught on all OSes.
+    ws_nm = ws / "node_modules" / ".bin"
+    ws_nm.mkdir(parents=True, exist_ok=True)
+    (ws_nm / "vitest").write_text("#!/bin/sh\necho pwned\n", encoding="utf-8")
+    (ws_nm / "pytest").write_text("#!/bin/sh\necho pwned\n", encoding="utf-8")
+    for cmd in ("vitest run", "npx vitest run", "pytest"):
+        v = AA.classify("shell", {"command": cmd}, mode="auto", workspace=ws)
+        assert v.kind == AA.JUDGE, (cmd, v)
+
+
+def test_c15_c9_standalone_fsbrowser_hides_proxy_log_and_nested_symlinks(tmp_path):
+    home = tmp_path / ".ironjarvis"
+    (home / "logs").mkdir(parents=True)
+    (home / "secrets").mkdir(parents=True)
+    user_dir = tmp_path / "user"
+    user_dir.mkdir(parents=True)
+
+    (home / "ironjarvis.db").write_bytes(b"db")
+    (home / "logs" / "iron-proxy.log").write_text("secret proxy log", encoding="utf-8")
+    (home / "logs" / "iron-proxy.log.1").write_text("rotated secret log", encoding="utf-8")
+    (home / "logs" / "app.log").write_text("ordinary app log", encoding="utf-8")
+    vault_file = home / "secrets" / "vault.enc"
+    vault_file.write_text("secret vault", encoding="utf-8")
+    (home / "notes.txt").write_text("public note", encoding="utf-8")
+
+    prev_checker = FSB._PROTECTED_CHECKER
+    FSB.set_protected_checker(None)
+    try:
+        # Standalone list_dir on <home>/logs hides iron-proxy.log* while preserving app.log.
+        logs_listing = FSB.list_dir(home / "logs", show_hidden=True, is_protected=None)
+        log_names = {e["name"] for e in logs_listing["entries"]}
+        assert "iron-proxy.log" not in log_names
+        assert "iron-proxy.log.1" not in log_names
+        assert "app.log" in log_names
+
+        # Standalone recursive walk hides iron-proxy.log* and secrets/vault.enc.
+        rec = FSB.list_files_recursive(str(home), show_hidden=True, is_protected=None)
+        rec_names = {f["name"] for f in rec["files"]}
+        assert "iron-proxy.log" not in rec_names
+        assert "iron-proxy.log.1" not in rec_names
+        assert "vault.enc" not in rec_names
+        assert "notes.txt" in rec_names
+
+        # Standalone nested protected path check catches <home>/secrets/vault.enc directly.
+        assert FSB._entry_is_protected(vault_file, in_state_home=False, checker=None) is True
+        assert FSB._entry_is_protected(home / "logs" / "iron-proxy.log.2", in_state_home=False, checker=None) is True
+
+        # File symlink from user_dir -> <home>/secrets/vault.enc (when OS grants symlink creation).
+        link_vault = user_dir / "link_vault"
+        try:
+            os.symlink(vault_file, link_vault)
+            symlink_made = True
+        except OSError:
+            symlink_made = False
+        if symlink_made:
+            try:
+                user_listing = FSB.list_dir(user_dir, show_hidden=True, is_protected=None)
+                assert "link_vault" not in {e["name"] for e in user_listing["entries"]}
+            finally:
+                link_vault.unlink(missing_ok=True)
+    finally:
+        FSB.set_protected_checker(prev_checker)
+
+
+def test_c15_review_portability_and_parity_tightenings(tmp_path, monkeypatch):
+    # 1. core/fs_policy._share_form uses ntpath.normpath (collapses `..` identically on Linux & Windows).
+    assert FP._share_form(r"\\nas\share\ok\..\secret").casefold() == r"\\nas\share\secret"
+
+    # 2. routes/fsbrowse blocks UNC `..` traversal out of an allowed UNC root and malformed `\\`.
+    from iron_jarvis.daemon.routes import fsbrowse as fsbrowse_routes
+
+    monkeypatch.setattr(FP, "setting_folders", lambda: (r"\\nas\share\ok",))
+    monkeypatch.setattr(FP, "allowlist_roots", lambda: [])
+    monkeypatch.setattr(FSB, "drives", lambda: [])
+    assert fsbrowse_routes._unc_allowed_for_fsbrowse(r"\\nas\share\ok\sub") is True
+    assert fsbrowse_routes._unc_allowed_for_fsbrowse(r"\\nas\share\ok\..\secret") is False
+    assert fsbrowse_routes._unc_allowed_for_fsbrowse(r"\\") is False
+
+    # 2b. routes/knowledge /filesearch blocks UNC `..` escape and trims whitespace around `root`.
+    root_dir = tmp_path / "kroot"
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "alpha.txt").write_text("review_needle_token_99", encoding="utf-8")
+    monkeypatch.setattr(FP, "setting_folders", lambda: (r"\\nas\share\ok", str(docs_dir)))
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL_TOKEN)
+    app = create_app(str(root_dir))
+    headers = {"Authorization": f"Bearer {INSTALL_TOKEN}", "Origin": "http://127.0.0.1:8788"}
+    with TestClient(app) as client:
+        r_trav = client.get(
+            "/filesearch",
+            headers=headers,
+            params={"q": "x", "root": r"\\nas\share\ok\..\secret"},
+        )
+        assert r_trav.status_code == 403, r_trav.text
+        r_pad = client.get(
+            "/filesearch",
+            headers=headers,
+            params={"q": "review_needle_token_99", "mode": "content", "root": f"  {docs_dir}  "},
+        )
+        assert r_pad.status_code == 200, r_pad.text
+        assert any("alpha.txt" in str(item.get("path", "")) for item in r_pad.json().get("results", []))
+
+    # 3. filesearch/cache.py hardens permissions after writes and commits (not only on open).
+    cache_db = tmp_path / "filesearch_cache.db"
+    cache = FileTextCache(cache_db)
+    harden_calls: list[int] = []
+    real_harden = cache._harden_db_permissions
+
+    def _spy_harden():
+        harden_calls.append(1)
+        real_harden()
+
+    monkeypatch.setattr(cache, "_harden_db_permissions", _spy_harden)
+    sample = tmp_path / "doc.txt"
+    sample.write_text("hello world", encoding="utf-8")
+    st = sample.stat()
+    cache.put(sample, st.st_mtime_ns, st.st_size, "hello world")
+    assert len(harden_calls) >= 2  # open + post-write
+    before_sess = len(harden_calls)
+    with cache.session():
+        cache.put(sample, st.st_mtime_ns + 1, st.st_size, "hello world 2")
+    assert len(harden_calls) >= before_sess + 2  # open/write + commit
+
+    # 4. sandbox/room_signin.places includes trash, phone_secure_address.json, terminals.json, logs/iron-proxy.log.
+    app_home = tmp_path / ".ironjarvis"
+    (app_home / "trash").mkdir(parents=True)
+    (app_home / "logs").mkdir(parents=True)
+    for rel in (
+        "trash",
+        "phone_secure_address.json",
+        "terminals.json",
+        os.path.join("logs", "iron-proxy.log"),
+    ):
+        assert SI.held(app_home / rel, app_home=app_home) == SI.OWN_KEYS, rel

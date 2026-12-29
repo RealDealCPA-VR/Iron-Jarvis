@@ -398,8 +398,24 @@ def _entry_is_protected(
         return True
     if in_state_home and leaf in _PROTECTED_STATE_CHILDREN:
         return True
-    if in_state_home and leaf in ("iron-proxy.log", "iron-proxy.log.1") and _clean_leaf(p.parent.name) == "logs":
-        return True
+    if leaf.startswith("iron-proxy.log") and _clean_leaf(p.parent.name) == "logs":
+        if _looks_like_state_home(p.parent.parent):
+            return True
+    # Walk ancestors so nested protected paths (e.g. symlink -> <state_home>/secrets/vault.enc)
+    # are refused even when fsbrowser is used standalone with checker=None (C15-C9).
+    # Note: only `.iron-proxy` is unconditionally blocked as an ancestor (never
+    # `.ironjarvis` itself, whose non-secret children like `logs/app.log` remain listable).
+    cur = p
+    for _ in range(32):
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur_leaf = _clean_leaf(cur.name)
+        if cur_leaf == ".iron-proxy":
+            return True
+        if cur_leaf in _PROTECTED_STATE_CHILDREN and _looks_like_state_home(parent):
+            return True
+        cur = parent
     return False
 
 

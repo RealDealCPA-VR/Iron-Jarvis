@@ -218,9 +218,13 @@ def places(app_home: Any = None) -> "list[tuple[str, str]]":
             "undo",
             "shell-logs",
             "terminals-scrollback",
+            "trash",
+            "terminals.json",
+            "phone_secure_address.json",
             "token.txt",
             "ironjarvis.db",
             "filesearch_cache.db",
+            os.path.join("logs", "iron-proxy.log"),
         ):
             out.append((OWN_KEYS, os.path.join(home, rel)))
         parent_token = os.path.join(str(Path(home).parent), "token.txt")

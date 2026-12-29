@@ -290,6 +290,7 @@ class FileTextCache:
         if getattr(self._tls, "in_tx", False):
             conn.execute("COMMIT")
             self._tls.in_tx = False
+            self._harden_db_permissions()
 
     @contextmanager
     def session(self) -> Iterator[None]:
@@ -457,6 +458,7 @@ class FileTextCache:
             )
             if owned:
                 self._prune_if_needed(conn)
+                self._harden_db_permissions()
             else:
                 self._tls.dirty = True
                 writes = int(getattr(self._tls, "writes", 0)) + 1
@@ -464,6 +466,8 @@ class FileTextCache:
                 if writes % _PRUNE_EVERY_WRITES == 0:
                     self._prune_if_needed(conn)
                     self._commit_session_tx(conn)
+                else:
+                    self._harden_db_permissions()
         except sqlite3.Error as exc:
             log.debug("filesearch cache write error for %s: %s", key, exc)
             if _looks_corrupt(exc):

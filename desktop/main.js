@@ -1946,7 +1946,7 @@ function isProtectedStatePath(realPath, stateHome) {
       prefix = rest[0];
       rest = rest.slice(1);
     }
-    const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+    const sep = rest.includes("\\") || prefix.includes("\\") ? "\\" : "/";
     const parts = rest.split(/[\\/]/).map((seg) => {
       if (!seg || seg === "." || seg === "..") return seg;
       const colonIdx = seg.indexOf(":");
@@ -2011,8 +2011,8 @@ function isProtectedStatePath(realPath, stateHome) {
   for (const normTarget of targets) {
     const base = path.basename(normTarget).toLowerCase();
     if (
-      base === "token.txt" ||
-      base === "phone_secure_address.json" ||
+      base.startsWith("token.txt") ||
+      base.startsWith("phone_secure_address.json") ||
       base.startsWith(".secrets.key") ||
       base.startsWith(".vault.key") ||
       base.startsWith("ironjarvis.db") ||
@@ -8429,7 +8429,7 @@ async function quickReadFile(p, stateHomeOverride) {
         prefix = rest[0];
         rest = rest.slice(1);
       }
-      const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+      const sep = rest.includes("\\") || prefix.includes("\\") ? "\\" : "/";
       const parts = rest.split(/[\\/]/).map((seg) => {
         if (!seg || seg === "." || seg === "..") return seg;
         const colonIdx = seg.indexOf(":");
@@ -8477,8 +8477,8 @@ async function quickReadFile(p, stateHomeOverride) {
     for (const cmpTarget of targets) {
       const base = path.basename(cmpTarget).toLowerCase();
       if (
-        base === "token.txt" ||
-        base === "phone_secure_address.json" ||
+        base.startsWith("token.txt") ||
+        base.startsWith("phone_secure_address.json") ||
         base.startsWith(".secrets.key") ||
         base.startsWith(".vault.key") ||
         base.startsWith("ironjarvis.db") ||

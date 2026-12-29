@@ -282,6 +282,7 @@ def _share_form(text: str) -> str:
     long ways in (``\\?\UNC\``, ``\\.\UNC\``, ``\??\UNC\``) as ``\\``. ``..``
     and ``.`` are folded LEXICALLY (``ntpath.normpath``: it never opens
     anything, and it never climbs above ``\\host\share``)."""
+    import ntpath
     import re
 
     t = str(text).strip().replace("/", "\\")
@@ -294,7 +295,7 @@ def _share_form(text: str) -> str:
     # escaped string) name the same share: two at the start, one elsewhere.
     lead = "\\\\" if t.startswith("\\\\") else ""
     t = lead + re.sub(r"\\{2,}", "\\\\", t[len(lead):].lstrip("\\") if lead else t)
-    return os.path.normpath(t)
+    return ntpath.normpath(t)
 
 
 def _share_kind(text: str) -> str:

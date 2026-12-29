@@ -70,11 +70,13 @@ test("C15-C4: isProtectedStatePath, quickReadFile, and validateOpenFolderPath bl
     const phonesJson = path.join(phoneDir, "phones.json");
     const phoneAddr = path.join(stateHome, "phone_secure_address.json");
     const tokenFile = path.join(stateHome, "token.txt");
+    const tokenTmp = path.join(stateHome, "token.txt.tmp");
+    const phoneAddrTmp = path.join(stateHome, "phone_secure_address.json.tmp");
     const vaultFile = path.join(secretsDir, "vault.enc");
     const cookiesFile = path.join(browserDir, "Cookies");
     const normalFile = path.join(userDir, "notes.txt");
 
-    for (const f of [cacheDb, cacheWal, cacheShm, phonesJson, phoneAddr, tokenFile, vaultFile, cookiesFile]) {
+    for (const f of [cacheDb, cacheWal, cacheShm, phonesJson, phoneAddr, phoneAddrTmp, tokenFile, tokenTmp, vaultFile, cookiesFile]) {
       fs.writeFileSync(f, "DUMMY_PROTECTED_DATA");
     }
     fs.writeFileSync(normalFile, "ordinary user doc");
@@ -88,7 +90,7 @@ test("C15-C4: isProtectedStatePath, quickReadFile, and validateOpenFolderPath bl
     ].join("\n");
 
     const liveCtx = evalInContext(fullCode, { codeHostHome: () => stateHome });
-    for (const blockedFile of [cacheDb, cacheWal, cacheShm, phonesJson, phoneAddr, tokenFile, vaultFile]) {
+    for (const blockedFile of [cacheDb, cacheWal, cacheShm, phonesJson, phoneAddr, phoneAddrTmp, tokenFile, tokenTmp, vaultFile]) {
       assert.equal(
         liveCtx.isProtectedStatePath(blockedFile, stateHome),
         true,
@@ -122,11 +124,31 @@ test("C15-C4: isProtectedStatePath, quickReadFile, and validateOpenFolderPath bl
       ),
       { codeHostHome: () => stateHome }
     );
-    for (const blockedFile of [cacheDb, cacheWal, phonesJson, phoneAddr, tokenFile]) {
+    for (const blockedFile of [cacheDb, cacheWal, phonesJson, phoneAddr, phoneAddrTmp, tokenFile, tokenTmp]) {
       const qr = await fallbackReadCtx.quickReadFile(blockedFile);
       assert.ok(qr.error, `fallback quickReadFile must refuse ${blockedFile}`);
       assert.equal(qr.data, undefined);
     }
+
+    // Cross-platform Linux simulation: stripping `\\?\` from a POSIX path must keep `/` separators.
+    const posixHome = "/tmp/ij-c15-posix/.ironjarvis";
+    const posixCtx = evalInContext(fullCode, {
+      codeHostHome: () => posixHome,
+      process: { ...process, platform: "win32" },
+      path: path.posix,
+    });
+    assert.equal(
+      posixCtx.isProtectedStatePath(`\\\\?\\${posixHome}/secrets/future.key`, posixHome),
+      true
+    );
+    assert.equal(
+      posixCtx.isProtectedStatePath(`${posixHome}/token.txt.tmp`, posixHome),
+      true
+    );
+    assert.equal(
+      posixCtx.isProtectedStatePath(`${posixHome}/phone_secure_address.json.bak`, posixHome),
+      true
+    );
 
     // Cross-platform Windows simulation (runs on both Linux CI and Windows):
     // loopback & this-PC admin-share spellings + 8.3 short-path canonicalization.

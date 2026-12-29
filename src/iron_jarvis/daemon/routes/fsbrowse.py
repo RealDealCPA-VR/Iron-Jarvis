@@ -124,6 +124,8 @@ def _unc_allowed_for_fsbrowse(raw: str) -> bool:
     from ...fsbrowser import drives as _fs_drives
 
     norm_target = _share_form(raw).casefold().rstrip("\\")
+    if not norm_target.startswith("\\\\") or len(norm_target) <= 2:
+        return False
     allowed_unc: list[str] = []
     for root in setting_folders():
         if str(root).strip().startswith(("\\\\", "//", "\\??\\", "/??/")):
@@ -141,6 +143,8 @@ def _unc_allowed_for_fsbrowse(raw: str) -> bool:
         pass
     for base in allowed_unc:
         norm_base = _share_form(base).casefold().rstrip("\\")
+        if not norm_base.startswith("\\\\") or len(norm_base) <= 2:
+            continue
         if norm_target == norm_base or norm_target.startswith(norm_base + "\\"):
             return True
     return False
