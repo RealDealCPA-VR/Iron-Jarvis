@@ -367,6 +367,7 @@ export function ConnectDoors({
   const { busy: pressBusy, note: pressNote, press } = useAnswerPress(after);
 
   // --- subscription door ---------------------------------------------------
+  const mountedRef = useRef(true);
   const rescanRef = useRef(false);
   const [rescanBusy, setRescanBusy] = useState(false);
   /** v1.445.0: per CLI, the check-now press's answer when it still reads
@@ -388,6 +389,7 @@ export function ConnectDoors({
       const res = await post<{ detected?: { provider?: string; signed_in?: boolean | null }[] }>(
         "/providers/rescan",
       );
+      if (!mountedRef.current) return;
       if (c) {
         const row = (res?.detected ?? []).find((r) => r?.provider === c.provider);
         if (lookFor === "installed") {
@@ -397,11 +399,13 @@ export function ConnectDoors({
         }
       }
     } catch (e) {
-      if (c) setCheckNote((n) => ({ ...n, [c.cli]: errText(e) }));
+      if (mountedRef.current && c) setCheckNote((n) => ({ ...n, [c.cli]: errText(e) }));
     } finally {
       rescanRef.current = false;
-      after();
-      setRescanBusy(false);
+      if (mountedRef.current) {
+        after();
+        setRescanBusy(false);
+      }
     }
   }
 
@@ -481,14 +485,15 @@ export function ConnectDoors({
     setOllamaError(null);
     try {
       await put("/settings", { values: { ollama_base_url: OLLAMA_LOCAL_URL } });
+      if (!mountedRef.current) return;
       setOllamaSaved(true);
       onEnabled?.("ollama");
       after(); // immediate re-check — don't wait for the 5s health poll
     } catch (e) {
-      setOllamaError(errText(e));
+      if (mountedRef.current) setOllamaError(errText(e));
     } finally {
       ollamaRef.current = false;
-      setOllamaBusy(false);
+      if (mountedRef.current) setOllamaBusy(false);
     }
   }
 
@@ -518,12 +523,14 @@ export function ConnectDoors({
       if (getFn) {
         await getFn("/health").catch(() => null);
       }
+      if (!mountedRef.current) return;
       await press(ollamaCandidate, (provider, label) => {
+        if (!mountedRef.current) return;
         onEnabled?.(provider);
         onChosen?.(label);
       });
     } finally {
-      setSwitchingStarter(false);
+      if (mountedRef.current) setSwitchingStarter(false);
     }
   };
   useEffect(() => {
@@ -536,6 +543,10 @@ export function ConnectDoors({
 
   // --- key door (the pre-v1.197.0 form, unchanged) -------------------------
   const [keyProvider, setKeyProvider] = useState<KeyProvider>("anthropic");
+  const keyProviderRef = useRef<KeyProvider>(keyProvider);
+  keyProviderRef.current = keyProvider;
+  const prevKeyProviderRef = useRef<KeyProvider>(keyProvider);
+  const keyGenRef = useRef(0);
   const [keyValue, setKeyValue] = useState("");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customModel, setCustomModel] = useState("");
@@ -551,6 +562,27 @@ export function ConnectDoors({
   const [keyChose, setKeyChose] = useState(false);
   /** v1.445.0: the daemon said the key failed its test and was NOT stored. */
   const [keyNotSaved, setKeyNotSaved] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      keyGenRef.current += 1;
+      rescanRef.current = false;
+      ollamaRef.current = false;
+      keyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyProviderRef.current === keyProvider) return;
+    prevKeyProviderRef.current = keyProvider;
+    keyGenRef.current += 1;
+    keyRef.current = false;
+    setKeyBusy(false);
+    setKeyChose(false);
+    setKeyNotSaved(false);
+  }, [keyProvider]);
 
   function onKeyInput(value: string) {
     setKeyValue(value);
@@ -587,8 +619,13 @@ export function ConnectDoors({
      chat keeps saying after the doors are gone (onChosen). */
   async function connectKey() {
     if (keyRef.current) return;
-    const isCustom = keyProvider === "custom";
-    if (isCustom ? !customBaseUrl.trim() : !keyValue.trim()) return;
+    const startedProvider = keyProvider;
+    const isCustom = startedProvider === "custom";
+    const submittedKey = keyValue.trim();
+    const submittedBaseUrl = customBaseUrl.trim();
+    const submittedModel = customModel.trim();
+    if (isCustom ? !submittedBaseUrl : !submittedKey) return;
+    const gen = ++keyGenRef.current;
     keyRef.current = true;
     setKeyBusy(true);
     setKeyError(null);
@@ -602,14 +639,16 @@ export function ConnectDoors({
         // Save the endpoint FIRST so a key-less local server (LM Studio, etc.)
         // still sticks, then optionally attach a key.
         await put("/settings", {
-          values: { custom_base_url: customBaseUrl.trim(), custom_model: customModel.trim() },
+          values: { custom_base_url: submittedBaseUrl, custom_model: submittedModel },
         });
+        if (!mountedRef.current || keyGenRef.current !== gen || keyProviderRef.current !== startedProvider) return;
         // v1.449.0 (item 25): the `?check=1` answer is READ here too — a key
         // the server refused was not stored, and the panel says so, instead
         // of a Test's failure with nothing about what was kept.
         let keyAnswer: KeySaveAnswer | undefined;
-        if (keyValue.trim()) {
-          keyAnswer = await post<KeySaveAnswer>(`/connections/custom/key?check=1`, { key: keyValue.trim() });
+        if (submittedKey) {
+          keyAnswer = await post<KeySaveAnswer>(`/connections/custom/key?check=1`, { key: submittedKey });
+          if (!mountedRef.current || keyGenRef.current !== gen || keyProviderRef.current !== startedProvider) return;
         }
         if (keyAnswer?.saved === false && keyAnswer.test && typeof keyAnswer.test.ok === "boolean") {
           saved = false;
@@ -618,10 +657,11 @@ export function ConnectDoors({
           result = await post<ConnectionTestResult>(`/connections/custom/test`);
         }
       } else {
-        const encProvider = encodeURIComponent(keyProvider);
+        const encProvider = encodeURIComponent(startedProvider);
         const answer = await post<KeySaveAnswer>(`/connections/${encProvider}/key?check=1`, {
-          key: keyValue.trim(),
+          key: submittedKey,
         });
+        if (!mountedRef.current || keyGenRef.current !== gen || keyProviderRef.current !== startedProvider) return;
         saved = answer?.saved !== false;
         // The route's own test when it ran one; an older daemon (no `test`)
         // stored the key, so the Test route says what it thinks.
@@ -630,26 +670,32 @@ export function ConnectDoors({
             ? (answer.test as ConnectionTestResult)
             : await post<ConnectionTestResult>(`/connections/${encProvider}/test`);
       }
+      if (!mountedRef.current || keyGenRef.current !== gen || keyProviderRef.current !== startedProvider) return;
       setKeyResult(result);
       setKeyNotSaved(!saved);
       if (saved) setKeyValue("");
       if (result?.ok && saved) {
-        onEnabled?.(keyProvider);
+        onEnabled?.(startedProvider);
         if (demo) {
           setKeyChose(true);
-          const label = PRESS_LABELS[keyProvider] ?? keyPickFor(keyProvider)?.label ?? keyProvider;
-          await press({ provider: keyProvider, label, where: "" }, (_provider, chosen) =>
-            onChosen?.(chosen),
-          );
+          const label = PRESS_LABELS[startedProvider] ?? keyPickFor(startedProvider)?.label ?? startedProvider;
+          await press({ provider: startedProvider, label, where: "" }, (_provider, chosen) => {
+            if (!mountedRef.current || keyGenRef.current !== gen || keyProviderRef.current !== startedProvider) return;
+            onChosen?.(chosen);
+          });
           return; // the press refreshed /health itself
         }
       }
       after(); // immediate green — don't wait for the 5s health poll
     } catch (e) {
-      setKeyError(errText(e));
+      if (mountedRef.current && keyGenRef.current === gen && keyProviderRef.current === startedProvider) {
+        setKeyError(errText(e));
+      }
     } finally {
-      keyRef.current = false;
-      setKeyBusy(false);
+      if (keyGenRef.current === gen && keyProviderRef.current === startedProvider) {
+        keyRef.current = false;
+        if (mountedRef.current) setKeyBusy(false);
+      }
     }
   }
 
@@ -1155,6 +1201,7 @@ export function ConnectDoors({
                   data-testid="ollama-use"
                   onClick={() =>
                     void press(ollamaCandidate, (provider, label) => {
+                      if (!mountedRef.current) return;
                       onEnabled?.(provider);
                       onChosen?.(label);
                     })

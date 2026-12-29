@@ -12,6 +12,8 @@
  * other PC". Pinned: __tests__/update-channel-v14050.test.tsx.
  */
 
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
 export type UpdateChannel = "fresh" | "stable";
 
 export const UPDATE_CHANNEL_KEY = "update_channel";
@@ -92,6 +94,13 @@ export interface HoldView {
   actions_url: string;
 }
 
+function safeHttpsUrl(raw: unknown, max = 2000): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
+
 export function asHoldView(raw: unknown): HoldView | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -101,6 +110,6 @@ export function asHoldView(raw: unknown): HoldView | null {
     can_run: r.can_run === true,
     reason: typeof r.reason === "string" ? r.reason : "",
     command: r.command,
-    actions_url: typeof r.actions_url === "string" ? r.actions_url : "",
+    actions_url: safeHttpsUrl(r.actions_url, 2000),
   };
 }

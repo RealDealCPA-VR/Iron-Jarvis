@@ -892,8 +892,16 @@ function SessionPane({
   const [branching, setBranching] = useState(false);
   const branchingRef = useRef(false);
   const continuingRef = useRef(false);
+  const closeToolRef = useRef(false);
+  const restartingCliRef = useRef(false);
+  const continuingCutRef = useRef(false);
+  const cancelWaitRef = useRef(false);
+  const openTerminalRef = useRef(false);
+  const archivingRef = useRef(false);
   const rewindPreviewSeqRef = useRef(0);
   const prevSessionIdRef = useRef(sessionId);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const sessionEpoch = useDaemonEpoch();
   const prevSessionEpochRef = useRef(sessionEpoch);
   const loadErrorRef = useRef<string | null>(loadError);
@@ -1354,7 +1362,6 @@ function SessionPane({
   // A new session id: revalidate in the background (preserving any LRU-cached
   // view already initialized for this sessionId so there is no blank spinner flash).
   useEffect(() => {
-    genRef.current += 1;
     abortRef.current?.abort();
     if (folderTimerRef.current !== null) {
       clearTimeout(folderTimerRef.current);
@@ -1365,12 +1372,21 @@ function SessionPane({
     answeredRef.current = new Set();
     if (prevSessionIdRef.current !== sessionId) {
       prevSessionIdRef.current = sessionId;
+      genRef.current += 1;
       branchingRef.current = false;
       setBranching(false);
       continuingRef.current = false;
       setContinuing(false);
       steeringRef.current = false;
       setSteering(false);
+      closeToolRef.current = false;
+      restartingCliRef.current = false;
+      setRestartingCli(false);
+      continuingCutRef.current = false;
+      setContinuingCut(false);
+      cancelWaitRef.current = false;
+      openTerminalRef.current = false;
+      archivingRef.current = false;
       rewindPreviewSeqRef.current += 1;
       setRewindAsk(null);
     }
@@ -1399,7 +1415,6 @@ function SessionPane({
     setSwitchAsk(null);
     setInfo(null);
     setPiConfigOpen(false);
-    setRestartingCli(false);
     followedTurnsRef.current = new Set();
     lastEventIdRef.current = { turnId: null, eventId: null };
     prewarmedSessionRef.current = null;
@@ -1423,6 +1438,12 @@ function SessionPane({
       branchingRef.current = false;
       continuingRef.current = false;
       steeringRef.current = false;
+      closeToolRef.current = false;
+      restartingCliRef.current = false;
+      continuingCutRef.current = false;
+      cancelWaitRef.current = false;
+      openTerminalRef.current = false;
+      archivingRef.current = false;
       if (folderTimerRef.current !== null) {
         clearTimeout(folderTimerRef.current);
         folderTimerRef.current = null;
@@ -2157,28 +2178,40 @@ function SessionPane({
   // because its tool runs a program (two presses: the program stops too).
   // v1.512.0 (H1): also offered beside a Stop the tool has not acted on.
   const closeTool = useCallback(async () => {
-    if (!session) return;
+    if (!session || closeToolRef.current) return;
+    closeToolRef.current = true;
+    const gen = genRef.current;
+    const sid = session.id;
     try {
-      await post(`${SESSIONS}/${encodeURIComponent(session.id)}/close`);
+      await post(`${SESSIONS}/${encodeURIComponent(sid)}/close`);
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       setNote(null);
       setStopPending(null);
       void load({ follow: false });
     } catch (e) {
-      setNote(errorWords(e, `${toolName} could not be closed.`));
+      if (sessionMountedRef.current && gen === genRef.current && sessionIdRef.current === sid) {
+        setNote(errorWords(e, `${toolName} could not be closed.`));
+      }
+    } finally {
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        closeToolRef.current = false;
+      }
     }
   }, [session, toolName, load]);
 
   // v1.801.0: restart a session's coding tool process after an on-disk CLI update.
   const restartCli = useCallback(async () => {
-    if (!session || restartingCli || runningRef.current) return;
+    if (!session || restartingCliRef.current || restartingCli || runningRef.current) return;
+    restartingCliRef.current = true;
     const gen = genRef.current;
+    const sid = session.id;
     const targetVer = session.cliUpdatedTo;
     setRestartingCli(true);
     setNote(null);
     setInfo(null);
     try {
-      const res = await restartSessionCli(session.id);
-      if (gen !== genRef.current) return;
+      const res = await restartSessionCli(sid);
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       if (res.restarted) {
         setInfo(
           targetVer
@@ -2187,13 +2220,17 @@ function SessionPane({
         );
       }
       await load({ follow: false });
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       onConfigSaved?.();
     } catch (e) {
-      if (gen === genRef.current) {
+      if (sessionMountedRef.current && gen === genRef.current && sessionIdRef.current === sid) {
         setNote(errorWords(e, `${toolName} could not be restarted.`));
       }
     } finally {
-      if (gen === genRef.current) setRestartingCli(false);
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        restartingCliRef.current = false;
+        if (sessionMountedRef.current) setRestartingCli(false);
+      }
     }
   }, [session, restartingCli, toolName, load, onConfigSaved]);
 
@@ -2794,18 +2831,27 @@ function SessionPane({
    *  carry-on the app sends by itself, started by this press; the running
    *  turn is then followed as on any read. */
   const continueCut = useCallback(async () => {
-    if (!session || continuingCut) return;
+    if (!session || continuingCutRef.current || continuingCut) return;
+    continuingCutRef.current = true;
+    const gen = genRef.current;
+    const sid = session.id;
     setContinuingCut(true);
     setNote(null);
     setInfo(null);
     try {
-      await post<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}/continue`, {});
+      await post<unknown>(`${SESSIONS}/${encodeURIComponent(sid)}/continue`, {});
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       setCarryFacts((c) => ({ ...c, cut: null }));
       await load({ follow: true });
     } catch (e) {
-      setNote(errorWords(e, "The reply could not be carried on."));
+      if (sessionMountedRef.current && gen === genRef.current && sessionIdRef.current === sid) {
+        setNote(errorWords(e, "The reply could not be carried on."));
+      }
     } finally {
-      setContinuingCut(false);
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        continuingCutRef.current = false;
+        if (sessionMountedRef.current) setContinuingCut(false);
+      }
     }
   }, [session, continuingCut, load]);
   continueCutRef.current = continueCut;
@@ -2813,45 +2859,74 @@ function SessionPane({
   /** v1.422.0 (B5): Cancel on a limit card that waits by itself — nothing
    *  carries on by itself after it; the card and its press stay. */
   const cancelWait = useCallback(async () => {
-    if (!session) return;
+    if (!session || cancelWaitRef.current) return;
+    cancelWaitRef.current = true;
+    const gen = genRef.current;
+    const sid = session.id;
     setNote(null);
     try {
-      await post<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}/wait/cancel`, {});
+      await post<unknown>(`${SESSIONS}/${encodeURIComponent(sid)}/wait/cancel`, {});
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       setCarryFacts((c) => ({ ...c, wait: null }));
     } catch (e) {
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       setNote(errorWords(e, "The wait could not be cancelled."));
       void load({ follow: false });
+    } finally {
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        cancelWaitRef.current = false;
+      }
     }
   }, [session, load]);
 
   const openInTerminal = useCallback(async () => {
-    if (!session) return;
+    if (!session || openTerminalRef.current) return;
+    openTerminalRef.current = true;
+    const gen = genRef.current;
+    const sid = session.id;
     setMoreOpen(false);
     setNote(null);
     try {
       const size = measureOpenTerminalSize();
-      const path = `${SESSIONS}/${encodeURIComponent(session.id)}/open-terminal`;
+      const path = `${SESSIONS}/${encodeURIComponent(sid)}/open-terminal`;
       const res = await (size
         ? post<{ terminal_id?: string; pane?: TerminalInfo }>(path, size)
         : post<{ terminal_id?: string; pane?: TerminalInfo }>(path));
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
       const id = typeof res?.terminal_id === "string" ? res.terminal_id : "";
       if (id) {
         if (res?.pane && typeof res.pane === "object" && res.pane.id === id) onOpenedTerminal(id, res.pane);
         else onOpenedTerminal(id);
       } else setNote("The terminal did not open.");
     } catch (e) {
-      setNote(errorWords(e, "The terminal did not open."));
+      if (sessionMountedRef.current && gen === genRef.current && sessionIdRef.current === sid) {
+        setNote(errorWords(e, "The terminal did not open."));
+      }
+    } finally {
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        openTerminalRef.current = false;
+      }
     }
   }, [session, onOpenedTerminal]);
 
   const archive = useCallback(async () => {
-    if (!session) return;
+    if (!session || archivingRef.current) return;
+    archivingRef.current = true;
+    const gen = genRef.current;
+    const sid = session.id;
     setMoreOpen(false);
     try {
-      const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}/archive`);
-      onArchived(session.id, archiveSummaryError(raw));
+      const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(sid)}/archive`);
+      if (!sessionMountedRef.current || gen !== genRef.current || sessionIdRef.current !== sid) return;
+      onArchived(sid, archiveSummaryError(raw));
     } catch (e) {
-      setNote(errorWords(e, ARCHIVE_FAILED));
+      if (sessionMountedRef.current && gen === genRef.current && sessionIdRef.current === sid) {
+        setNote(errorWords(e, ARCHIVE_FAILED));
+      }
+    } finally {
+      if (gen === genRef.current && sessionIdRef.current === sid) {
+        archivingRef.current = false;
+      }
     }
   }, [session, onArchived]);
 

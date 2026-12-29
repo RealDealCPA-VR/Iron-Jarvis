@@ -210,6 +210,8 @@ export function TimeTravelFeed({
   // Guard against out-of-order responses when filters change mid-flight.
   const reqRef = useRef(0);
   const mountedRef = useRef(true);
+  const loadingMoreRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
   const errorRef = useRef<ApiError | null>(error);
   errorRef.current = error;
   // Coalesces a burst of live events into a single trailing head refetch.
@@ -220,6 +222,8 @@ export function TimeTravelFeed({
     return () => {
       mountedRef.current = false;
       reqRef.current += 1;
+      loadingMoreRef.current = false;
+      pendingRefreshRef.current = false;
     };
   }, []);
 
@@ -248,6 +252,8 @@ export function TimeTravelFeed({
       clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
     }
+    pendingRefreshRef.current = false;
+    loadingMoreRef.current = false;
     let cancelled = false;
     setLoading(true);
     setLoadingMore(false);
@@ -291,7 +297,8 @@ export function TimeTravelFeed({
 
   // Load an older page (keyset). Never clears what's already shown.
   async function loadOlder() {
-    if (!cursor || loadingMore) return;
+    if (!cursor || loadingMoreRef.current || loadingMore) return;
+    loadingMoreRef.current = true;
     const seq = reqRef.current;
     setLoadingMore(true);
     setLoadMoreError(null);
@@ -307,7 +314,10 @@ export function TimeTravelFeed({
       if (!mountedRef.current || seq !== reqRef.current) return;
       setLoadMoreError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (mountedRef.current && seq === reqRef.current) setLoadingMore(false);
+      if (seq === reqRef.current) {
+        loadingMoreRef.current = false;
+        if (mountedRef.current) setLoadingMore(false);
+      }
     }
   }
 
@@ -332,7 +342,7 @@ export function TimeTravelFeed({
     const seq = reqRef.current; // do not bump; a filter change supersedes us
     get<AuditTimeline>(buildQuery())
       .then((res) => {
-        if (seq !== reqRef.current) return;
+        if (!mountedRef.current || seq !== reqRef.current) return;
         setEntries((prev) => {
           const seen = new Set(prev.map((e) => e.id));
           const fresh = (res.entries || []).filter((e) => !seen.has(e.id));
@@ -347,15 +357,39 @@ export function TimeTravelFeed({
         /* transient — the next tick retries */
       });
   }, [buildQuery]);
+  const refreshHeadRef = useRef(refreshHead);
+  refreshHeadRef.current = refreshHead;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => {
+      if (!document.hidden && pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        refreshHeadRef.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (!latestLive) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      pendingRefreshRef.current = true;
+      return;
+    }
     // A busy run emits many tool.executed/llm.completed events per second, and
     // each refreshHead() is a full GET /audit. Debounce: clear+reset the timer
     // on every event so a burst collapses into ONE trailing refetch (~600ms).
     if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(() => {
       refreshTimer.current = null;
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingRefreshRef.current = true;
+        return;
+      }
       refreshHead();
     }, 600);
     return () => {

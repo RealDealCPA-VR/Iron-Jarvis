@@ -12,6 +12,7 @@
  */
 
 import { post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 
 /** The label that queues an issue (the daemon's github_issues.LABEL). */
 export const ISSUE_LABEL = "jarvis";
@@ -68,8 +69,22 @@ function str(v: unknown, max = 2000): string {
 
 /** A link only to a GitHub issue page (https), else "". */
 export function issueLink(raw: unknown): string {
-  const url = str(raw, 500).trim();
-  return /^https:\/\/[A-Za-z0-9.-]*github[A-Za-z0-9.-]*\/[^\s]+\/issues\/\d+$/i.test(url) ? url : "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > 500) return "";
+  try {
+    const u = new URL(safe);
+    if (u.protocol !== "https:") return "";
+    if (u.port || u.search || u.hash) return "";
+    const host = u.hostname.toLowerCase();
+    const validGithubHost =
+      host === "github.com" ||
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.github\.com$/.test(host);
+    if (!validGithubHost) return "";
+    if (!/^\/[^/\s]+\/[^/\s]+\/issues\/\d+$/.test(u.pathname)) return "";
+    return safe;
+  } catch {
+    return "";
+  }
 }
 
 function decodeFolder(raw: unknown): IssueFolder | null {

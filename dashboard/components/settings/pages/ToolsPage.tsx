@@ -724,6 +724,21 @@ export default function ToolsPage() {
   const tools = data?.tools ?? [];
 
   // Describe-a-tool (LLM designer) -----------------------------------------
+  const mountedRef = useRef(true);
+  const removingToolsRef = useRef<Set<string>>(new Set());
+  const [removingTools, setRemovingTools] = useState<Set<string>>(() => new Set());
+  const removingServersRef = useRef<Set<string>>(new Set());
+  const [removingServers, setRemovingServers] = useState<Set<string>>(() => new Set());
+  const sugBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      removingToolsRef.current.clear();
+      removingServersRef.current.clear();
+      sugBusyRef.current = false;
+    };
+  }, []);
   const genBusyRef = useRef(false);
   const [genDesc, setGenDesc] = useState("");
   const [genBusy, setGenBusy] = useState(false);
@@ -830,13 +845,21 @@ export default function ToolsPage() {
   }
 
   async function remove(toolName: string) {
+    if (removingToolsRef.current.has(toolName)) return;
+    removingToolsRef.current.add(toolName);
+    setRemovingTools(new Set(removingToolsRef.current));
     setOk(null);
     setFormError(null);
     try {
       await del(`/tools/custom/${encodeURIComponent(toolName)}`);
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingToolsRef.current.delete(toolName);
+      if (mountedRef.current) setRemovingTools(new Set(removingToolsRef.current));
     }
   }
 
@@ -1259,16 +1282,24 @@ export default function ToolsPage() {
   }
 
   async function removeServer(serverName: string) {
+    if (removingServersRef.current.has(serverName)) return;
+    removingServersRef.current.add(serverName);
+    setRemovingServers(new Set(removingServersRef.current));
     setMcpError(null);
     setMcpOk(null);
     try {
       await del(`/mcp/servers/${encodeURIComponent(serverName)}`);
+      if (!mountedRef.current) return;
       // v1.342.0: the route closes the pack's tools itself, so there is no
       // restart to ask for.
       setMcpOk(`Removed "${serverName}". Its tools are closed.`);
       reloadServers();
     } catch (err) {
+      if (!mountedRef.current) return;
       setMcpError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingServersRef.current.delete(serverName);
+      if (mountedRef.current) setRemovingServers(new Set(removingServersRef.current));
     }
   }
 
@@ -1462,6 +1493,7 @@ export default function ToolsPage() {
               confirmLabel="Remove — press again"
               title={`Remove "${entry.name}" and its saved settings`}
               testId={`pack-remove-${entry.id}`}
+              disabled={removingServers.has(entry.id)}
               onConfirm={() => removeServer(entry.id)}
             />
           ) : (
@@ -1516,7 +1548,8 @@ export default function ToolsPage() {
   async function suggest(e: React.FormEvent) {
     e.preventDefault();
     const d = sugDesc.trim();
-    if (!d || sugBusy) return;
+    if (!d || sugBusyRef.current || sugBusy) return;
+    sugBusyRef.current = true;
     setSugBusy(true);
     setSugError(null);
     setSuggestion(null);
@@ -1524,11 +1557,14 @@ export default function ToolsPage() {
       const res = await post<{ suggestion: McpSuggestion }>("/mcp/suggest", {
         description: d,
       });
+      if (!mountedRef.current) return;
       setSuggestion(res.suggestion);
     } catch (err) {
+      if (!mountedRef.current) return;
       setSugError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setSugBusy(false);
+      sugBusyRef.current = false;
+      if (mountedRef.current) setSugBusy(false);
     }
   }
 
@@ -1960,7 +1996,7 @@ export default function ToolsPage() {
                             icon={<X size={13} />}
                             title={`Remove "${t.name}" from your tools`}
                             testId={`suite-remove-${t.name}`}
-                            disabled={isAdding}
+                            disabled={isAdding || removingTools.has(t.name)}
                             onClick={() => void remove(t.name)}
                           />
                         ) : (
@@ -2130,7 +2166,7 @@ export default function ToolsPage() {
                 <button
                   type="button"
                   data-testid="verify-setup"
-                  disabled={mcpBusy === probe.id || mcpBusy === `del:${probe.id}`}
+                  disabled={mcpBusy === probe.id || mcpBusy === `del:${probe.id}` || removingServers.has(probe.id)}
                   onClick={() => {
                     if (on) {
                       void removeServer(probe.id);
@@ -2796,6 +2832,7 @@ export default function ToolsPage() {
                             here, Disconnect there). */}
                         <ConfirmButton
                           onConfirm={() => removeServer(s.name)}
+                          disabled={removingServers.has(s.name)}
                           label="Remove"
                           confirmLabel="Remove?"
                           icon={<Trash2 size={14} aria-hidden />}
@@ -3057,6 +3094,7 @@ export default function ToolsPage() {
                     </div>
                     <ConfirmButton
                       onConfirm={() => remove(tool.name)}
+                      disabled={removingTools.has(tool.name)}
                       label="Delete"
                       confirmLabel="Delete?"
                       icon={<Trash2 size={14} aria-hidden />}

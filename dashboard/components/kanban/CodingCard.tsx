@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useDraggable } from "@dnd-kit/core";
 import { ChevronDown, ChevronRight, FolderOpen, GitBranch, GitPullRequest } from "lucide-react";
 import { timeAgo } from "@/lib/format";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { cardHref, cardToolWords, prWords, type CodingCardView } from "@/lib/codingBoard";
 import { MOVE_TO_LABEL, mainButton, moveChoices, openHref, type MoveChoice } from "@/lib/codingBoardActs";
 import { CheckFolderButton, PaneCheckLine, usePaneCheck } from "@/components/terminal/PaneCheck";
@@ -243,20 +244,24 @@ export function CodingCard({
           {card.at ? <span className="shrink-0">{timeAgo(card.at)}</span> : null}
         </div>
       </Link>
-      {pr && card.pr?.url ? (
-        <a
-          href={card.pr.url}
-          target="_blank"
-          rel="noreferrer"
-          data-testid="coding-card-pr"
-          onPointerDown={noDrag.onPointerDown}
-          onKeyDown={noDrag.onKeyDown}
-          className="mt-2 inline-flex max-w-full items-center gap-1 truncate rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[11.5px] text-zinc-400 hover:text-zinc-200"
-        >
-          <GitPullRequest size={12} aria-hidden className="shrink-0" />
-          <span className="truncate">{pr}</span>
-        </a>
-      ) : null}
+      {(() => {
+        const rawPrHref = pr ? safeExternalUrl(card.pr?.url) : "";
+        const prHref = rawPrHref.startsWith("https://") ? rawPrHref : "";
+        return prHref ? (
+          <a
+            href={prHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="coding-card-pr"
+            onPointerDown={noDrag.onPointerDown}
+            onKeyDown={noDrag.onKeyDown}
+            className="mt-2 inline-flex max-w-full items-center gap-1 truncate rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[11.5px] text-zinc-400 hover:text-zinc-200"
+          >
+            <GitPullRequest size={12} aria-hidden className="shrink-0" />
+            <span className="truncate">{pr}</span>
+          </a>
+        ) : null;
+      })()}
       {card.terminal_id && (card.kind === "terminal" || card.kind === "tool") ? <TerminalCheck card={card} /> : null}
       {main || choices.length ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-1">

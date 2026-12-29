@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Button } from "@/components/ui";
 import { extractSecret, guessSecretName } from "@/lib/configCards";
 
@@ -51,15 +52,22 @@ export function SecretPasteNotice({
   const savingRef = useRef(false);
   const genRef = useRef(0);
   const mountedRef = useRef(true);
+  const prevMessageRef = useRef(message);
+  const daemonEpoch = useDaemonEpoch();
+  const schemaLoadedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
+      savingRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    if (prevMessageRef.current === message) return;
+    prevMessageRef.current = message;
     genRef.current += 1;
     savingRef.current = false;
     setBusy(false);
@@ -70,17 +78,20 @@ export function SecretPasteNotice({
   }, [message]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || schemaLoadedRef.current) return;
     let live = true;
     get<{ secrets?: SecretKind[] }>("/settings/schema")
       .then((s) => {
-        if (live && Array.isArray(s?.secrets) && s.secrets.length) setKinds(s.secrets);
+        if (live && Array.isArray(s?.secrets) && s.secrets.length) {
+          schemaLoadedRef.current = true;
+          setKinds(s.secrets);
+        }
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [open]);
+  }, [open, daemonEpoch]);
 
   const chosen = kinds.find((k) => k.key === kind) ?? kinds[0];
   const name = chosen?.pattern ? chosen.key.replace(/\{[^}]+\}/, arg.trim()) : chosen?.key ?? "";

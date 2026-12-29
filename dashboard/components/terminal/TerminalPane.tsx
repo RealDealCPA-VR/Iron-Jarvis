@@ -49,6 +49,7 @@ import {
 import { resizeAllowed } from "@/components/terminal/resizeGate";
 import { PANE_TOGGLE_SLOT } from "@/components/terminal/paneViewToggle";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { AiCli, BrowserStatus, ModelOption, Skill, TerminalInfo } from "@/lib/types";
 import { PANE_CAPABILITIES, capabilityStatus } from "@/components/terminal/PaneRail";
 import { PaneStateChip, type PaneState } from "@/components/terminal/PaneState";
@@ -389,19 +390,28 @@ export function LaunchToolsDialog({
   onOpen: (tools: LaunchTools, account?: string) => Promise<string | null>;
   onCancel: () => void;
 }) {
+  const daemonEpoch = useDaemonEpoch();
   const [tools, setTools] = useState<LaunchTools>({ memory: false, browser: false });
   const [access, setAccess] = useState("");
   const [accessFailed, setAccessFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
+  const mountedRef = useRef(true);
+  const openBusyRef = useRef(false);
+  const statusLoadedRef = useRef(false);
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openBusyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
-      if (hasOpenModal() || busyRef.current) return;
+      if (hasOpenModal() || openBusyRef.current) return;
       e.preventDefault();
       e.stopPropagation();
       cancelRef.current();
@@ -410,32 +420,40 @@ export function LaunchToolsDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
   // The install's browser setting, read when the boxes are shown (the
-  // Capabilities popover's rule): an unknown setting is not a live box.
+  // Capabilities popover's rule): an unknown setting is not a live box;
+  // retry on daemon reconnect after a cold-start failure.
   useEffect(() => {
+    if (statusLoadedRef.current) return;
     let live = true;
+    setAccessFailed(false);
     get<BrowserStatus>("/browser/status")
       .then((s) => {
-        if (live) setAccess(String(s?.access || "off"));
+        if (!live || !mountedRef.current) return;
+        statusLoadedRef.current = true;
+        setAccess(String(s?.access || "off"));
+        setAccessFailed(false);
       })
       .catch(() => {
-        if (live) setAccessFailed(true);
+        if (live && mountedRef.current) setAccessFailed(true);
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [daemonEpoch]);
   const boxes = PANE_CAPABILITIES.filter((c) => c.key === "memory" || c.key === "browser");
   const anyTicked = tools.memory || tools.browser;
 
   async function open() {
-    if (!anyTicked || busy) return;
+    if (!anyTicked || openBusyRef.current || busy) return;
+    openBusyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const why = account ? await onOpen(tools, account.choice) : await onOpen(tools);
-      if (why) setError(why);
+      if (mountedRef.current && why) setError(why);
     } finally {
-      setBusy(false);
+      openBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

@@ -40,6 +40,7 @@ import { sessionCard } from "@/lib/mergeAny";
 import type { MergeRecord } from "@/lib/nightLand";
 import { ConfirmButton } from "@/components/ui";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   PR_POLL_MS,
@@ -138,7 +139,11 @@ export function BranchView({
   const [body, setBody] = useState("");
   const [prFallback, setPrFallback] = useState(false);
   const [pr, setPr] = useState<PrInfo | null>(null);
-  const [prUrl, setPrUrl] = useState(git.prUrl);
+  const safeHttps = (raw: unknown): string => {
+    const safe = safeExternalUrl(raw);
+    return safe.startsWith("https://") ? safe : "";
+  };
+  const [prUrl, setPrUrl] = useState(() => safeHttps(git.prUrl));
   // `record`/`note`: a merge made by the merge card (25-c) — its record's id,
   // and the note it put on screen.
   const [merged, setMerged] = useState<{ into: string; where: string; record?: string; note?: string } | null>(null);
@@ -199,7 +204,8 @@ export function BranchView({
       if (!mountedRef.current || seq !== prSeq.current) return;
       if (info) {
         setPr(info);
-        if (info.url) setPrUrl(info.url);
+        const safe = safeHttps(info.url);
+        if (safe) setPrUrl(safe);
       }
     } catch (e) {
       if (!mountedRef.current || seq !== prSeq.current) return;
@@ -305,7 +311,7 @@ export function BranchView({
     setBody("");
     setPrFallback(false);
     setPr(null);
-    setPrUrl(git.prUrl);
+    setPrUrl(safeHttps(git.prUrl));
     setMerged(null);
     setMerging(false);
     setCi(null);
@@ -388,7 +394,7 @@ export function BranchView({
       const made = await createPr(sessionId, title, body, root);
       if (!stillLive()) return null;
       setMode("idle");
-      setPrUrl(made.url);
+      setPrUrl(safeHttps(made.url));
       onChanged?.();
       return made.number ? `Pull request #${made.number} is open.` : "The pull request is open.";
     });
@@ -707,54 +713,60 @@ export function BranchView({
       {prFallback ? (
         <div data-testid="branch-pr-fallback" className="space-y-1 text-[12px] text-zinc-400">
           <p>{ghNote || "Pull requests are made on GitHub's own page."}</p>
-          {status?.compareUrl ? (
-            <a
-              data-testid="branch-compare-link"
-              href={status.compareUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-accent underline-offset-2 hover:underline"
-            >
-              Open a pull request on GitHub
-            </a>
-          ) : (
-            <p>This remote is not on GitHub, so there is no page to open from here.</p>
-          )}
+          {(() => {
+            const safeCompareUrl = safeHttps(status?.compareUrl);
+            return safeCompareUrl ? (
+              <a
+                data-testid="branch-compare-link"
+                href={safeCompareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent underline-offset-2 hover:underline"
+              >
+                Open a pull request on GitHub
+              </a>
+            ) : (
+              <p>This remote is not on GitHub, so there is no page to open from here.</p>
+            );
+          })()}
         </div>
       ) : null}
 
-      {prUrl ? (
-        <div data-testid="branch-pr-row" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
-          <a
-            data-testid="branch-pr-link"
-            href={prUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-accent underline-offset-2 hover:underline"
-          >
-            {pr?.number ? `Pull request #${pr.number}` : "The pull request"}
-          </a>
-          {pr?.words ? (
-            <span
-              data-testid="branch-pr-checks"
-              className={pr.checks.failed ? "text-tone-danger" : pr.checks.pending ? "text-tone-warn" : "text-zinc-400"}
+      {(() => {
+        const safePrHref = safeHttps(prUrl);
+        return safePrHref ? (
+          <div data-testid="branch-pr-row" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+            <a
+              data-testid="branch-pr-link"
+              href={safePrHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-accent underline-offset-2 hover:underline"
             >
-              {pr.words}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            data-testid="branch-pr-check"
-            onClick={() => {
-              void readPr();
-              if (ciLive) void readCi();
-            }}
-            className={ACTION}
-          >
-            Check again
-          </button>
-        </div>
-      ) : null}
+              {pr?.number ? `Pull request #${pr.number}` : "The pull request"}
+            </a>
+            {pr?.words ? (
+              <span
+                data-testid="branch-pr-checks"
+                className={pr.checks.failed ? "text-tone-danger" : pr.checks.pending ? "text-tone-warn" : "text-zinc-400"}
+              >
+                {pr.words}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              data-testid="branch-pr-check"
+              onClick={() => {
+                void readPr();
+                if (ciLive) void readCi();
+              }}
+              className={ACTION}
+            >
+              Check again
+            </button>
+          </div>
+        ) : null;
+      })()}
       {ciLive && ciWords && ci?.watch ? (
         <p
           data-testid="branch-ci-watch"

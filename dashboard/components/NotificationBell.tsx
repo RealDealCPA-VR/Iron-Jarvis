@@ -30,6 +30,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { usePolledApi } from "@/lib/useApi";
 import { useDesktopNotifications } from "@/lib/useDesktopNotifications";
@@ -1784,7 +1785,7 @@ export function parseBusyRuns(events: readonly IJEvent[]): BusyRunsAsk | null {
  *  saves `max_concurrent_sessions` through the one settings writer (a ledger
  *  row with Undo, like any setting); "Not now" keeps the daemon quiet about
  *  it for a day. */
-function BusyRunsRow({
+export function BusyRunsRow({
   ask,
   onGone,
 }: {
@@ -1796,6 +1797,7 @@ function BusyRunsRow({
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const genRef = useRef(0);
+  const prevAskIdRef = useRef(ask.id);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1807,6 +1809,8 @@ function BusyRunsRow({
   }, []);
 
   useEffect(() => {
+    if (prevAskIdRef.current === ask.id) return;
+    prevAskIdRef.current = ask.id;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
@@ -1886,7 +1890,7 @@ function BusyRunsRow({
  *  into a silent degrade. GET /chat/approvals/pending lists them (id + tool +
  *  session, NEVER args — the registry's own no-secrets posture) and the answer
  *  goes through the same POST /chat/approvals/{id} the chat card uses. */
-interface PendingAgentApproval {
+export interface PendingAgentApproval {
   id: string;
   tool: string;
   sessionId: string;
@@ -2292,7 +2296,7 @@ function agentAskHref(ask: PendingAgentApproval): string | null {
   return ask.sessionId ? `/sessions/${encodeURIComponent(ask.sessionId)}` : null;
 }
 
-function AgentApprovalRow({
+export function AgentApprovalRow({
   ask,
   onGone,
   onAnswered,
@@ -2310,6 +2314,7 @@ function AgentApprovalRow({
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const genRef = useRef(0);
+  const prevAskIdRef = useRef(ask.id);
   const rowRef = useRef<HTMLLIElement>(null);
 
   useEffect(() => {
@@ -2322,6 +2327,8 @@ function AgentApprovalRow({
   }, []);
 
   useEffect(() => {
+    if (prevAskIdRef.current === ask.id) return;
+    prevAskIdRef.current = ask.id;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
@@ -3112,14 +3119,26 @@ export function NotificationBell() {
   // when nothing came back, so an empty read costs no render. `get` is
   // reached through a resolved promise: a test's bare lib/api mock (or an
   // older daemon's 4xx) degrades to no rows, never a crash.
+  const daemonEpoch = useDaemonEpoch();
+  const awayLoadedRef = useRef(false);
+  const awaySeqRef = useRef(0);
+  const awayPathRef = useRef<string | null>(null);
   const [away, setAway] = useState<ActivityItem[]>([]);
   useEffect(() => {
+    if (awayLoadedRef.current) return;
     let alive = true;
-    const path = awayPath(BELL_ACTIVITY_TYPES, awaySince());
+    const seq = ++awaySeqRef.current;
+    if (awayPathRef.current === null) {
+      awayPathRef.current = awayPath(BELL_ACTIVITY_TYPES, awaySince());
+    }
+    const path = awayPathRef.current;
     void Promise.resolve()
       .then(() => get<{ entries?: unknown }>(path))
       .then((res) => {
-        if (!alive) return;
+        if (!alive || seq !== awaySeqRef.current) return;
+        if (res && typeof res === "object") {
+          awayLoadedRef.current = true;
+        }
         const rows: ActivityItem[] = [];
         for (const ev of auditEntriesToEvents(res?.entries, BELL_ACTIVITY_TYPES)) {
           const item = toActivity(ev);
@@ -3135,7 +3154,7 @@ export function NotificationBell() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [daemonEpoch]);
   const awayShown = useMemo(() => {
     const live = new Set(allActivity.map((a) => a.id));
     return pickShown(

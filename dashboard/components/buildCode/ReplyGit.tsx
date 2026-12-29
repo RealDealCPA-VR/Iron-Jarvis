@@ -31,6 +31,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { GitBranch, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import {
   COMMIT_LABEL,
   MESSAGE_FROM_RECORD,
@@ -269,7 +270,8 @@ export const ReplyGit = memo(function ReplyGit({
     try {
       const made = await api.openPr(startedSession, title, git.prDraft.body);
       if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
-      setOpenedUrl(made.url);
+      const safeMade = safeExternalUrl(made.url);
+      setOpenedUrl(safeMade.startsWith("https://") ? safeMade : "");
       setNote(made.number ? `Pull request #${made.number} is open.` : "The pull request is open.");
       onChanged?.();
       await readRef.current();
@@ -312,7 +314,11 @@ export const ReplyGit = memo(function ReplyGit({
     }
   }
 
-  const link = openedUrl || prLinkFor(git, prUrl);
+  const safeHttps = (raw: unknown): string => {
+    const safe = safeExternalUrl(raw);
+    return safe.startsWith("https://") ? safe : "";
+  };
+  const link = safeHttps(openedUrl) || safeHttps(prLinkFor(git, prUrl));
   if (!git || !hasGitWork(git, link)) {
     return note ? (
       <p role="status" data-testid="code-git-note" className="mt-3 break-words text-[12px] text-zinc-400">
@@ -436,17 +442,20 @@ export const ReplyGit = memo(function ReplyGit({
         ) : (
           <div data-testid="code-git-pr-fallback" className="space-y-1 text-[12px] text-zinc-400">
             <p className="break-words">{ghNoteWords(gh?.note || "") || "Pull requests are made on GitHub's own page."}</p>
-            {(git.kind === "branch" ? git.status?.compareUrl : git.compareUrl) ? (
-              <a
-                data-testid="code-git-compare"
-                href={(git.kind === "branch" ? git.status?.compareUrl : git.compareUrl) || ""}
-                target="_blank"
-                rel="noreferrer"
-                className="text-accent underline-offset-2 hover:underline"
-              >
-                {OPEN_PR_LABEL} on GitHub
-              </a>
-            ) : null}
+            {(() => {
+              const safeCompareUrl = safeHttps(git.kind === "branch" ? git.status?.compareUrl : git.compareUrl);
+              return safeCompareUrl ? (
+                <a
+                  data-testid="code-git-compare"
+                  href={safeCompareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-accent underline-offset-2 hover:underline"
+                >
+                  {OPEN_PR_LABEL} on GitHub
+                </a>
+              ) : null;
+            })()}
           </div>
         )
       ) : !toCommit && !link && git.prNote ? (
@@ -461,7 +470,7 @@ export const ReplyGit = memo(function ReplyGit({
             data-testid="code-git-pr-link"
             href={link}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="w-fit text-[12px] text-accent underline-offset-2 hover:underline"
           >
             {prLinkWords(Number(link.match(/\/pull\/(\d+)/)?.[1]) || null)}

@@ -525,6 +525,8 @@ export function CodeAskCard({
     }, ENTER_BLOCKED_MS);
   }, []);
 
+  const prevHeadIdRef = useRef(headId);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -536,9 +538,12 @@ export function CodeAskCard({
   }, []);
 
   useEffect(() => {
-    answerSeqRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
+    if (prevHeadIdRef.current !== headId) {
+      prevHeadIdRef.current = headId;
+      answerSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+    }
     if (!headId) return;
     shownAtRef.current = Date.now();
     setEnterBlocked(false);

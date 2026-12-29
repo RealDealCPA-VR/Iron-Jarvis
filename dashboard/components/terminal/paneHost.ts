@@ -41,6 +41,7 @@
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { wsUrl } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { terminalReconnectDelayMs } from "@/components/terminal/paneStatusCore";
 
 export type ConnState = "connecting" | "open" | "reconnecting" | "closed";
@@ -557,8 +558,9 @@ export class PaneHost {
               },
               text: m.url,
               activate: (_ev, url) => {
-                if (typeof window !== "undefined" && /^https?:\/\//i.test(url)) {
-                  window.open(url, "_blank", "noopener,noreferrer");
+                const safe = safeExternalUrl(url);
+                if (typeof window !== "undefined" && safe) {
+                  window.open(safe, "_blank", "noopener,noreferrer");
                 }
               },
             })),

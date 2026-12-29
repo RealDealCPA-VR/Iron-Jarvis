@@ -47,6 +47,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { ChevronRight, TriangleAlert, Users, X } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { composerChipClass, fitIconChip, fitShows, fitWords } from "@/lib/composerChips";
 import { tryOnMenuPosition } from "@/lib/buildAttempts";
 import { matchTryOn, placeWord, tryOnGroups, type TryOnGroup, type TryOnModel } from "@/lib/tryOnMenu";
@@ -202,26 +203,68 @@ export function TeamControl({
   const doneRef = useRef<HTMLButtonElement | null>(null);
   /** v1.403.0 review: the folder's one button (use it / stop using it). */
   const folderRef = useRef<HTMLButtonElement | null>(null);
+  const daemonEpoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const scopeKey = `${threadId}\0${folder}`;
+  const prevScopeKeyRef = useRef(scopeKey);
+  const folderSeqRef = useRef(0);
+  const prevLoadFolderRef = useRef(folder);
+  const folderLoadedRef = useRef<{ folder: string; loaded: boolean }>({ folder, loaded: false });
 
-  // Read once per folder: the folder's saved team, and whether teams exist.
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+    setPicking(null);
+  }, [scopeKey]);
+
+  // Read once per folder (retrying on daemon reconnect after transient error):
+  // the folder's saved team, and whether teams exist.
+  useEffect(() => {
+    if (prevLoadFolderRef.current !== folder) {
+      prevLoadFolderRef.current = folder;
+      folderLoadedRef.current = { folder, loaded: false };
+      setFolderTeam(null);
+    }
+    if (folderLoadedRef.current.folder === folder && folderLoadedRef.current.loaded) return;
     let alive = true;
+    const seq = ++folderSeqRef.current;
     getFolderTeam(folder)
       .then((t) => {
-        if (!alive) return;
+        if (!alive || !mountedRef.current || seq !== folderSeqRef.current) return;
+        folderLoadedRef.current = { folder, loaded: true };
         setAvail("yes");
         setFolderTeam(t);
       })
       .catch((e: unknown) => {
-        if (!alive) return;
-        // Only a 404 is an Iron Jarvis without teams; another refusal (or no
-        // answer) still has the control — its folder's team is just unknown.
-        setAvail(missing(e) || !(e instanceof ApiError) ? "no" : "yes");
+        if (!alive || !mountedRef.current || seq !== folderSeqRef.current) return;
+        // Only a 404 is an Iron Jarvis without teams; another refusal or
+        // transient network error keeps the control visible and retries on reconnect.
+        if (missing(e)) {
+          folderLoadedRef.current = { folder, loaded: true };
+          setAvail("no");
+        } else {
+          setAvail("yes");
+        }
       });
     return () => {
       alive = false;
     };
-  }, [folder]);
+  }, [folder, daemonEpoch]);
 
   const fromTeam = teamNamesOf(team);
   const current: TeamNames | null = draft
@@ -380,21 +423,28 @@ export function TeamControl({
 
   /** Set the session's team; a 404 means this Iron Jarvis has none.
    *  v1.437.0: in `draft`, the new-session box keeps it (no session yet). */
-  async function save(next: TeamNames | null) {
+  async function save(next: TeamNames | null, gen: number, startedThreadId: string): Promise<boolean> {
+    if (!mountedRef.current || genRef.current !== gen) return false;
     if (draft) {
       draft.onChange(teamPatch(next).team);
-      return;
+      return true;
     }
-    const v = await patchSession(threadId, teamPatch(next));
+    const v = await patchSession(startedThreadId, teamPatch(next));
+    if (!mountedRef.current || genRef.current !== gen) return false;
     if (v) onView(v);
+    return true;
   }
 
-  async function run(job: () => Promise<void>) {
+  async function run(job: (gen: number) => Promise<void>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = ++genRef.current;
     setBusy(true);
     setError("");
     try {
-      await job();
+      await job(gen);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (missing(e)) {
         setOpen(false);
         setAvail("no");
@@ -402,12 +452,16 @@ export function TeamControl({
       }
       setError(refusal(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   const pick = (m: TryOnModel, part: Part) =>
-    run(async () => {
+    run(async (gen) => {
+      const startedThreadId = threadId;
       const sameModel = (x: TeamMemberView) => x.provider === m.provider && x.model === m.model;
       const label = m.label || m.model;
       if (workers.some(sameModel)) {
@@ -419,6 +473,7 @@ export function TeamControl({
         return;
       }
       const made = await memberFromModel(m.provider, m.model, part);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (draft) {
         const facts = { provider: made.provider, model: made.model, label: made.label || label };
         if (draft.onKnown) draft.onKnown(made.name, facts);
@@ -440,49 +495,58 @@ export function TeamControl({
         part === "worker"
           ? { workers: [...names.workers, made.name].slice(0, MAX_WORKERS), reviewer: names.reviewer, ...modePart }
           : { workers: names.workers, reviewer: made.name, ...modePart };
-      await save(next);
+      if (!(await save(next, gen, startedThreadId))) return;
       setPicking(null);
       refocus(part);
     });
 
   const removeWorker = (name: string) =>
-    run(async () => {
+    run(async (gen) => {
+      const startedThreadId = threadId;
       const names = current;
       if (!names) return;
       const left = names.workers.filter((w) => w !== name);
       const modePart = names.mode === "swarm" ? { mode: "swarm" as const } : {};
       // No worker left: the session works alone (a reviewer checks workers).
-      await save(left.length ? { workers: left, reviewer: names.reviewer, ...modePart } : null);
+      if (!(await save(left.length ? { workers: left, reviewer: names.reviewer, ...modePart } : null, gen, startedThreadId))) return;
       refocus("worker");
     });
 
   const removeReviewer = () =>
-    run(async () => {
+    run(async (gen) => {
+      const startedThreadId = threadId;
       if (!current) return;
       const modePart = current.mode === "swarm" ? { mode: "swarm" as const } : {};
-      await save({ workers: current.workers, reviewer: "", ...modePart });
+      if (!(await save({ workers: current.workers, reviewer: "", ...modePart }, gen, startedThreadId))) return;
       refocus("reviewer");
     });
 
   const setTeamMode = (nextMode: TeamMode) =>
-    run(async () => {
+    run(async (gen) => {
+      const startedThreadId = threadId;
       if (!current || teamMode(current) === nextMode) return;
       await save(
         nextMode === "swarm"
           ? { workers: current.workers, reviewer: current.reviewer, mode: "swarm" }
           : { workers: current.workers, reviewer: current.reviewer },
+        gen,
+        startedThreadId,
       );
     });
 
   const noTeam = () =>
-    run(async () => {
-      await save(null);
+    run(async (gen) => {
+      const startedThreadId = threadId;
+      if (!(await save(null, gen, startedThreadId))) return;
       refocus("worker");
     });
 
   const saveFolder = (names: TeamNames | null) =>
-    run(async () => {
-      setFolderTeam(await putFolderTeam(folder, names));
+    run(async (gen) => {
+      const startedFolder = folder;
+      const saved = await putFolderTeam(startedFolder, names);
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setFolderTeam(saved);
       refocusTo(() => folderRef.current);
     });
 
