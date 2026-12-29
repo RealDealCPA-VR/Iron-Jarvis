@@ -385,13 +385,21 @@ describe("C17-D1: PluginScreenFrame URL validation, ev.origin, CSP escape, and u
       url: "http://[::1]:9000/app",
       origin: "http://[::1]:9000",
     });
-    // Blocked: same origin (sandbox escape), javascript:, relative path, external host, credentials, control chars, backslashes
+    // Blocked: same origin, loopback-alias same port, opaque "null" origin, javascript:, relative path, external host, credentials, control chars, backslashes, triple-slash
     expect(safePluginPageUrl("http://127.0.0.1:8788/chat", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http://localhost:8788/chat", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http://[::1]:8788/chat", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http://127.0.0.1/chat", "http://localhost")).toBeNull();
+    expect(safePluginPageUrl("http://127.0.0.1:9123/panel", "null")).toBeNull();
+    expect(safePluginPageUrl("http://127.0.0.1:9123/panel", "")).toBeNull();
     expect(safePluginPageUrl("javascript:alert(1)", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("/settings", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("https://evil.example.com/ui", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("http://user:pass@127.0.0.1:9123/", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http://@127.0.0.1:9123/", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("http://127.0.0.1\\@evil.com/", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http:///\\127.0.0.1:9000/ui", "http://127.0.0.1:8788")).toBeNull();
+    expect(safePluginPageUrl("http:////127.0.0.1:9000/ui", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("http://127.0.0.1:9123/\r\n", "http://127.0.0.1:8788")).toBeNull();
     expect(safePluginPageUrl("http:\\\\127.0.0.1:9123/", "http://127.0.0.1:8788")).toBeNull();
   });
@@ -548,9 +556,14 @@ describe("C17-D2: safeExternalUrl and OAuth / MCP sign-in hardening", () => {
     expect(safeExternalUrl("data:text/html,hi")).toBe("");
     expect(safeExternalUrl("file:///C:/Windows/win.ini")).toBe("");
     expect(safeExternalUrl("https://user:pass@example.com/oauth")).toBe("");
+    expect(safeExternalUrl("https://@evil.example.com/oauth")).toBe("");
+    expect(safeExternalUrl("https://:@evil.example.com/oauth")).toBe("");
     expect(safeExternalUrl("/relative")).toBe("");
     expect(safeExternalUrl("blob:https://example.com/uuid")).toBe("");
     expect(safeExternalUrl("https://evil.example.com\\@good.example.com")).toBe("");
+    expect(safeExternalUrl("https:///\\evil.example.com")).toBe("");
+    expect(safeExternalUrl("https:///evil.example.com\\@good.example.com")).toBe("");
+    expect(safeExternalUrl("https:////evil.example.com")).toBe("");
     expect(safeExternalUrl("https:\\\\example.com/oauth")).toBe("");
     expect(safeExternalUrl("https://example.com/oauth\r\nx")).toBe("");
     expect(safeExternalUrl("java\tscript:alert(1)")).toBe("");
