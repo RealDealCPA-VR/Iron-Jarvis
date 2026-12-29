@@ -1012,7 +1012,7 @@ def test_c15_wire_track_15b_15c_vault_ssrf_phone_knowledge_chain(
             ("GET", "/fs/list", "/api/fs/list?path=.", None),
             ("GET", "/changes/{action_id}/before-after", "/api/changes/act_1/before-after", None),
             ("POST", "/documents/redact/scan", "/api/documents/redact/scan", {}),
-            ("POST", "/build/merge", "/api/build/merge", {}),
+            ("POST", "/fleet/nodes/{node_id}/models/download", "/api/fleet/nodes/local/models/download", {}),
             ("POST", "/voice/speak/download", "/api/voice/speak/download", {}),
             ("POST", "/fleet/speech-model/download", "/api/fleet/speech-model/download", {}),
             ("POST", "/diagnostics/repair", "/api/diagnostics/repair", {"action": "db_integrity"}),

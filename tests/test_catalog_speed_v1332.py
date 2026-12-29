@@ -466,8 +466,8 @@ def test_an_openai_endpoint_lists_its_v1_models_ids(tmp_path, monkeypatch):
 
 def test_an_anthropic_endpoint_is_asked_with_x_api_key_and_anthropic_version(tmp_path, monkeypatch):
     client, d = _app(tmp_path)
-    d.platform.secrets.set("box_key", "sk-box-1", kind="api_key")
-    _add_node(d, "proxy", protocol="anthropic", key_name="box_key")
+    d.platform.secrets.set("endpoint_box_key", "sk-box-1", kind="api_key")
+    _add_node(d, "proxy", protocol="anthropic", key_name="endpoint_box_key")
     seen: list[tuple[str, dict]] = []
 
     def fake_get_json(url, headers):

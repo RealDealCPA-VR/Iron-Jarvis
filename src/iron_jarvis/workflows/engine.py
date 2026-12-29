@@ -3881,11 +3881,19 @@ class WorkflowEngine:
                     # Third plan PG2 (step 3): in the app's words. Never "set the
                     # tool to auto-approve": a floor tool cannot be, and a stored
                     # workflow is not the place to lift a tool's ask.
+                    from ..core.models import PermissionMode as _PermMode
+
                     refused_by_tier = tier_refusal_words(step, base)
-                    if not rehearsal and not getattr(base, "held", ""):
-                        # A hold for the PC (next leaps 11-a) is recorded below,
-                        # through the registry's deny seam, like a refusal in a
-                        # rehearsal: the ledger says what was held and why.
+                    if (
+                        not rehearsal
+                        and not getattr(base, "held", "")
+                        and getattr(base, "mode", None) is not _PermMode.DENY
+                    ):
+                        # A hold for the PC (next leaps 11-a) and explicit DENY
+                        # refusals (C15-A4 + leap09a) are recorded below through
+                        # the registry's deny seam, like a refusal in a rehearsal:
+                        # the ledger says what was refused and why without running
+                        # the tool.
                         return {
                             "status": "failed",
                             "summary": refused_by_tier,

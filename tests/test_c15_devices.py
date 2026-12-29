@@ -78,9 +78,6 @@ C15_C1_REFUSED_ROUTES: list[tuple[str, str, str, dict[str, Any] | None]] = [
     ("POST", "/documents/redact/scan", "/api/documents/redact/scan", {}),
     ("POST", "/documents/batch/preview", "/api/documents/batch/preview", {}),
     ("POST", "/documents/enhance", "/api/documents/enhance", {}),
-    ("POST", "/build/merge", "/api/build/merge", {}),
-    ("POST", "/build/night/summaries/{night}/land", "/api/build/night/summaries/2026-12-28/land", {}),
-    ("POST", "/build/night/land/{record_id}/undo", "/api/build/night/land/rec_1/undo", {}),
     ("POST", "/voice/speak/download", "/api/voice/speak/download", {}),
     ("DELETE", "/voice/speak/download", "/api/voice/speak/download", None),
     ("POST", "/voice/speak/download/cancel", "/api/voice/speak/download/cancel", {}),
@@ -96,7 +93,7 @@ C15_C1_REFUSED_ROUTES: list[tuple[str, str, str, dict[str, Any] | None]] = [
 ]
 
 
-def test_c15_c1_phone_census_refuses_all_31_routes_through_live_phone_door(tmp_path, monkeypatch):
+def test_c15_c1_phone_census_refuses_all_28_routes_through_live_phone_door(tmp_path, monkeypatch):
     monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL_TOKEN)
     app = create_app(str(tmp_path / "pc"))
     platform = app.state.platform

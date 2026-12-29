@@ -517,6 +517,62 @@ class RunCodeTool(Tool):
     name = "run_code"
     reversibility = Reversibility.IRREVERSIBLE  # a script can do anything
     returns_untrusted_content = True  # its output may echo untrusted file text
+    preflight_state_tests = ()
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b + C15-A7: check where ``run_code`` would write its script
+        (workspace policy, top-down link/junction escape, and Client Wall)
+        without creating folders or writing files on disk."""
+        from ..core import fs_policy
+        from .base import _is_link_or_junction, safe_path
+
+        if ctx.workspace is None:
+            return "no workspace folder is set for running scripts"
+        try:
+            ws_root = safe_path(Path(ctx.workspace), ".")
+            if fs_policy.is_protected_path(str(ws_root)):
+                return "That folder holds protected files and cannot be used to run scripts."
+            allowed, reason = fs_policy.fs_read_ok(str(ws_root))
+            if not allowed:
+                return reason or "That folder isn't one Jarvis may read."
+
+            from .builtins import _builtins_wall_context, _builtins_wall_path_ok
+
+            wall_active, wall_turn, wall_cmap, wall_err, _check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return wall_err
+                if not _builtins_wall_path_ok(ws_root, wall_turn, wall_cmap, is_dir=True):
+                    return "That folder belongs to a client and cannot be accessed here."
+
+            keep = bool(args.get("keep", False)) if isinstance(args, dict) else False
+            folder_name = "scripts" if keep else ".scratch"
+            if _is_link_or_junction(ws_root / folder_name):
+                return f"path '{folder_name}' cannot be a symbolic link or junction"
+            folder = safe_path(ws_root, folder_name)
+
+            lang = str(args.get("language", "python") if isinstance(args, dict) else "python").strip().lower()
+            suffix = _LANGS.get(lang, _LANGS["python"])["suffix"]
+            raw_name = str(args.get("filename", "") if isinstance(args, dict) else "")
+            stem = "".join(ch for ch in raw_name if ch.isalnum() or ch in "._-").strip("._") or "run_preflight"
+            base_first = stem.split(".", 1)[0].strip().lower()
+            if base_first in (
+                "con", "prn", "aux", "nul",
+                *(f"com{n}" for n in range(1, 10)),
+                *(f"lpt{n}" for n in range(1, 10)),
+            ):
+                stem = f"s_{stem}"
+            fname = stem if stem.endswith(suffix) else stem + suffix
+            if _is_link_or_junction(folder / fname):
+                return f"path '{folder_name}/{fname}' cannot be a symbolic link or junction"
+            script = safe_path(ws_root, f"{folder_name}/{fname}")
+            if wall_active and not _builtins_wall_path_ok(script, wall_turn, wall_cmap, is_dir=False):
+                return "That script path belongs to a client and cannot be written here."
+        except (PermissionError, ValueError, OSError) as exc:
+            return str(exc) or "the script path cannot be written there"
+        return ""
     description = (
         "Write and execute a small DISPOSABLE script when no other tool can "
         "reliably do the job (odd file formats, bulk transforms, gnarly "

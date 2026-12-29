@@ -238,9 +238,17 @@ async def test_create_agent_on_an_existing_member_keeps_its_model_roles_and_acco
     assert (rec.provider, rec.model, rec.base_type, rec.description) == (
         "codex-cli", "gpt-6", "researcher", "writes code")
     assert T.roles_of(rec) == ["code", "test"] and rec.account == "x-plus"
-    # A field the call DOES name is changed.
+    # A field the call DOES name is changed (C15-A9: changing base_type on an
+    # existing agent requires explicit overwrite=True).
     res = await w.p.registry.get("create_agent").execute(
-        {"name": "codex", "system_prompt": "p", "tools": ["read_file"], "description": "", "base_type": "builder"},
+        {
+            "name": "codex",
+            "system_prompt": "p",
+            "tools": ["read_file"],
+            "description": "",
+            "base_type": "builder",
+            "overwrite": True,
+        },
         _ctx(w.p, tmp_path))
     assert res.ok
     rec = reg.get("codex")

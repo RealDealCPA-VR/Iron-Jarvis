@@ -341,7 +341,12 @@ async def test_no_tonight_card_for_a_folder_whose_repository_holds_a_sign_in(tmp
     for where in (repo, repo / ".codex"):  # the repository IS it, then HOLDS it
         where.mkdir(exist_ok=True)
         monkeypatch.setenv("CODEX_HOME", str(where))
-        assert R.sign_in_misfit(("its folder", str(sub))) == ""  # only its repository can catch it
+        # C15-C5: a subfolder inside the sign-in folder is refused directly too,
+        # while a subfolder next to a sibling .codex directory still requires the repo check.
+        if where == repo:
+            assert "holds Codex's sign-in" in R.sign_in_misfit(("its folder", str(sub))), where
+        else:
+            assert R.sign_in_misfit(("its folder", str(sub))) == "", where  # only its repository can catch it
         status, listing = await asgi_get(app, "/build/night")
         assert status == 200 and listing["room"]["asks"] == [], (where, listing["room"])
 

@@ -437,9 +437,6 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/build/night/room/setup'): 'sealed_room',
     # board_merge
     ('POST', '/board/coding/merge'): 'board_merge',
-    ('POST', '/build/merge'): 'board_merge',
-    ('POST', '/build/night/land/{record_id}/undo'): 'board_merge',
-    ('POST', '/build/night/summaries/{night}/land'): 'board_merge',
     # developer
     ('GET', '/docs'): 'developer',
     ('GET', '/docs/oauth2-redirect'): 'developer',

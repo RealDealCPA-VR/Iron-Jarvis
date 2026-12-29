@@ -73,12 +73,20 @@ export function TalkKeyOffer({ trigger, hold = false }: { trigger: boolean; hold
   }, []);
 
   // Asked once per window once the read actually resolves (retrying on daemon
-  // reconnect if an earlier cold-start read failed or returned null).
+  // reconnect if an earlier cold-start read failed or returned null). Invoke
+  // readTalkKey() synchronously inside the effect so the desktop bridge query
+  // fires immediately on trigger without a microtask lag.
   useEffect(() => {
     if (!trigger || askedRef.current || readingRef.current || dismissedRef.current) return;
     readingRef.current = true;
-    void Promise.resolve()
-      .then(() => readTalkKey())
+    let pending: ReturnType<typeof readTalkKey>;
+    try {
+      pending = readTalkKey();
+    } catch {
+      readingRef.current = false;
+      return;
+    }
+    void Promise.resolve(pending)
       .then((state) => {
         readingRef.current = false;
         if (!liveRef.current || dismissedRef.current) return;

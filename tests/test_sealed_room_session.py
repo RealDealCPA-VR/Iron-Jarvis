@@ -380,7 +380,12 @@ async def test_the_start_box_refuses_at_once_a_folder_whose_repository_holds_a_s
     for where in (repo, repo / ".codex"):  # the repository IS it, then HOLDS it
         where.mkdir(exist_ok=True)
         monkeypatch.setenv("CODEX_HOME", str(where))
-        assert R.sign_in_misfit(("its folder", str(sub))) == ""  # only its repository can catch it
+        # C15-C5: a subfolder inside the sign-in folder is refused directly too,
+        # while a subfolder next to a sibling .codex directory still requires the repo check.
+        if where == repo:
+            assert "holds Codex's sign-in" in R.sign_in_misfit(("its folder", str(sub))), where
+        else:
+            assert R.sign_in_misfit(("its folder", str(sub))) == "", where  # only its repository can catch it
         status, body = await asgi(app, "POST", "/build/sessions", {"folder": str(sub), "sealed": True})
         assert status == 409 and body["code"] == SS.CODE_NOT_AVAILABLE, (where, body)
         assert body["detail"].startswith("Its folder holds Codex's sign-in"), body

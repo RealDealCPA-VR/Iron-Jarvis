@@ -138,8 +138,9 @@ REFUSED: tuple[Refusal, ...] = (
     ),
     # C15-C1: close paired-phone census drift across remaining direct host
     # document reads/scans, host file search & directory browsing, before/after
-    # file diffs, night-shift merge/land, model downloads, diagnostics repair,
-    # and PC browser precheck/recordings/live screen views.
+    # file diffs, model downloads, diagnostics repair, and PC browser
+    # precheck/recordings/live screen views (keeping Leap 11-b day-gated
+    # FRESH_ROUTES `/build/merge` and `/build/night/.../land|undo` in ALLOWED).
     _r(
         "programs",
         ANY,
@@ -379,8 +380,6 @@ REFUSED: tuple[Refusal, ...] = (
     # from the board on the PC, where its merge card is shown in full. The
     # phone may LOOK (the board, the merge card, what Queued would do).
     _r("board_merge", WRITES, r"^/board/coding/merge$", BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
-    _r("board_merge", WRITES, r"^/build/(merge|night/(summaries/\{night\}/land|land/\{record_id\}/undo))$",
-       BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
     _r("apps", ANY, r"^/plugins/.+$",
        "Extensions and add-ons are managed on your PC. Open this on your PC: Apps.", "/plugins"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",
