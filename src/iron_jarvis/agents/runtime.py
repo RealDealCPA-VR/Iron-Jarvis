@@ -5431,13 +5431,20 @@ class AgentRuntime:
         """The gate's ``card_allow`` for a held-back tool's call (PG1): the
         names the user allowed for this run on a card that showed them, plus
         this call's own name when the user allowed THIS call once (taken
-        here: one answer runs one call)."""
+        here: one answer runs one call). C15-A14: for ``mcp_read_resource`` /
+        ``mcp_list_resources`` also emits server-scoped ``<tool>:<server>``."""
         # A LOCKED app's tool: only this call's own "once" (owner decision 8).
         names = set() if self._locked(tc.name) else set(self._held_grants.get(session.id, ()))
         once = self._held_once.get(session.id)
         if once is not None and id(tc) in once:
             once.discard(id(tc))
             names.add(tc.name)
+            if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
+                getattr(tc, "arguments", None), dict
+            ):
+                srv = str(tc.arguments.get("server") or "").strip()
+                if srv:
+                    names.add(f"{tc.name}:{srv}")
         return frozenset(names)
 
     def _note_auto_changes(self, session: Session, calls) -> None:
@@ -6176,6 +6183,17 @@ class AgentRuntime:
         if decision in ("conversation", "always", "once", "tab"):
             if _lo_ask:
                 self._lo_once.setdefault(session.id, set()).update(id(c) for c in calls)
+            # C15-A14: Record server-scoped consent for mcp_read_resource /
+            # mcp_list_resources when approved on a card.
+            for _c in calls:
+                if _c.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
+                    getattr(_c, "arguments", None), dict
+                ):
+                    _srv = str(_c.arguments.get("server") or "").strip()
+                    if _srv:
+                        self._lo_once.setdefault(session.id, set()).add(id(_c))
+                        if decision == "conversation":
+                            self._held_grants.setdefault(session.id, set()).add(f"{_c.name}:{_srv}")
             # PG1: the user answered a card that showed these calls. A
             # held-back app tool among them is lifted by THIS answer only.
             _held = {c.name for c in calls if self._held_back(c.name)}
@@ -7573,6 +7591,29 @@ class AgentRuntime:
                 if _lo_set is not None and id(tc) in _lo_set:
                     _lo_set.discard(id(tc))
                     _card_names.add(tc.name)
+                    if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
+                        getattr(tc, "arguments", None), dict
+                    ):
+                        _srv = str(tc.arguments.get("server") or "").strip()
+                        if _srv:
+                            _card_names.add(f"{tc.name}:{_srv}")
+                if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(
+                    getattr(tc, "arguments", None), dict
+                ):
+                    _srv = str(tc.arguments.get("server") or "").strip()
+                    if _srv:
+                        _srv_locked = any(
+                            isinstance(r, dict)
+                            and str(r.get("name") or "").strip() == _srv
+                            and bool(r.get("locked"))
+                            for r in (
+                                getattr(getattr(self.p, "config", None), "mcp_servers", None) or ()
+                            )
+                        )
+                        if not _srv_locked:
+                            _tok = f"{tc.name}:{_srv}"
+                            if _tok in self._held_grants.get(session.id, ()):
+                                _card_names.add(_tok)
                 return await self.p.registry.invoke(
                     tc.name,
                     _args,

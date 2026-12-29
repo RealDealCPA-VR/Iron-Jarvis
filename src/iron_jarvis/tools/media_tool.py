@@ -115,6 +115,9 @@ class GenerateMediaTool(Tool):
     reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.EXTERNAL_COMMIT
     spend_check_reaches_outside = True
+    #: C15-A11 (P1): Remote media service metadata, URLs, and error strings come
+    #: from external providers and must be fenced/scanned (parity with Pixio).
+    returns_untrusted_content = True
 
     def __init__(
         self,
@@ -248,8 +251,34 @@ class GenerateMediaTool(Tool):
             words = f"{words} (uploads {n} local file{'s' if n != 1 else ''} to a public CDN)"
         return SpendCheck(ask=True, words=words, cost_note=PRICE_UNKNOWN)
 
+    async def _low_trust_blocked(self, ctx: ToolContext) -> ToolResult | None:
+        """C15-A11 (P1): Block media generation/upload/quote in low-trust or
+        tainted turns (parity with C14-A4 ``tools/pixio.py``)."""
+        from ..core.trust import current_turn_trust
+        from .pixio import _session_is_low_trust
+
+        is_low, is_tainted = current_turn_trust()
+        if not (is_low or is_tainted):
+            engine = getattr(ctx, "engine", None) or getattr(self._platform, "engine", None)
+            sid = str(getattr(ctx, "session_id", "") or "").strip()
+            if engine is not None and sid:
+                is_low = await asyncio.to_thread(_session_is_low_trust, engine, sid)
+        if is_low or is_tainted:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "generate_media is blocked in a low-trust or tainted conversation "
+                    "so untrusted content cannot spend credits or publish files."
+                ),
+            )
+        return None
+
     # ------------------------------------------------------------ the check
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        # C15-A11 (P1): Never reach remote pricing/quote endpoints in a
+        # low-trust or tainted turn.
+        if await self._low_trust_blocked(ctx) is not None:
+            return None
         # C8-B1: Never send prompts or touch remote model/pricing/estimate
         # endpoints during a Local-only turn or rehearsal before user approval.
         from ..providers.egress import local_only_now
@@ -295,6 +324,9 @@ class GenerateMediaTool(Tool):
 
     # ------------------------------------------------------------ execute
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        blocked = await self._low_trust_blocked(ctx)
+        if blocked is not None:
+            return blocked
         try:
             provider, model, params, kind, refs = await self._resolve(args)
         except MediaError as exc:

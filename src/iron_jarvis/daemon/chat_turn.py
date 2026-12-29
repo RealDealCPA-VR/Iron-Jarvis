@@ -16613,7 +16613,34 @@ async def run_chat_turn(
                                 frozenset() if _locked(d.platform, tc.name) else frozenset(_card_grants)
                             )}
                             if _held(d.platform, tc.name, ctx)
-                            else {}
+                            else (
+                                {
+                                    "card_allow": frozenset(
+                                        g for g in _card_grants
+                                        if g in (
+                                            f"{tc.name}:{str(tc.arguments.get('server') or '').strip()}",
+                                            f"mcp__{str(tc.arguments.get('server') or '').strip()}",
+                                        )
+                                    )
+                                }
+                                if (
+                                    tc.name in ("mcp_read_resource", "mcp_list_resources")
+                                    and isinstance(tc.arguments, dict)
+                                    and str(tc.arguments.get("server") or "").strip()
+                                    and not any(
+                                        isinstance(r, dict)
+                                        and str(r.get("name") or "").strip()
+                                        == str(tc.arguments.get("server") or "").strip()
+                                        and bool(r.get("locked"))
+                                        for r in (getattr(getattr(d.platform, "config", None), "mcp_servers", None) or ())
+                                    )
+                                    and (
+                                        f"{tc.name}:{str(tc.arguments.get('server') or '').strip()}" in _card_grants
+                                        or f"mcp__{str(tc.arguments.get('server') or '').strip()}" in _card_grants
+                                    )
+                                )
+                                else {}
+                            )
                         ),
                         # v1.246.0: the agent run's tool deadline, so a hung
                         # tool ends as a failed result instead of a hung turn.

@@ -17,6 +17,7 @@ fields they know.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,11 +71,78 @@ def read_skill_md(skill_dir: Path) -> tuple[dict[str, Any], str]:
     return _parse_frontmatter(md.read_text(encoding="utf-8"))
 
 
-def write_skill_md(skill_dir: Path, meta: dict[str, Any], body: str) -> Path:
-    """Write ``<skill_dir>/SKILL.md`` from a frontmatter dict + body."""
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """C15-A5 (P0): True if *path* is a symlink or Windows NTFS directory
+    junction; fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """C15-A5 (P0): True if *path* or any ancestor up to *stop_at* (or root)
+    is a symlink or Windows NTFS directory junction."""
+    cur = Path(os.path.abspath(str(path)))
+    if _is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if stop_resolved is not None:
+            if cur == stop_abs:
+                return _is_link_or_junction(cur)
+            try:
+                if cur.resolve() == stop_resolved:
+                    return _is_link_or_junction(cur)
+            except OSError:
+                return True
+        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def write_skill_md(
+    skill_dir: Path,
+    meta: dict[str, Any],
+    body: str,
+    *,
+    skills_root: Path | None = None,
+) -> Path:
+    """Write ``<skill_dir>/SKILL.md`` from a frontmatter dict + body.
+
+    C15-A5 (P0): Refuses symlinks and Windows NTFS junctions on ``skill_dir``,
+    any ancestor under ``skills_root`` (or root), and ``SKILL.md`` itself.
+    """
     skill_dir = Path(skill_dir)
-    skill_dir.mkdir(parents=True, exist_ok=True)
     md = skill_dir / SKILL_FILE
+    if (
+        _is_link_or_junction(skill_dir)
+        or _has_link_or_junction_ancestor(skill_dir, stop_at=skills_root)
+        or _is_link_or_junction(md)
+    ):
+        raise ValueError(
+            "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
+        )
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(skill_dir) or _is_link_or_junction(md):
+        raise ValueError(
+            "skill folder or SKILL.md cannot be a symbolic link or junction"
+        )
     md.write_text(compose_skill_md(meta, body), encoding="utf-8")
     return md
 
@@ -130,9 +198,19 @@ def save_skill(
         raise ValueError("skill instructions are required")
     if created_by is not None and created_by not in CREATED_BY_VALUES:
         raise ValueError(f"created_by must be one of {CREATED_BY_VALUES}")
-    skill_dir = Path(skills_root) / slugify(name)
+    skills_root_p = Path(skills_root)
+    skill_dir = skills_root_p / slugify(name)
+    md_path = skill_dir / SKILL_FILE
+    if (
+        _is_link_or_junction(skill_dir)
+        or _has_link_or_junction_ancestor(skill_dir, stop_at=skills_root_p)
+        or _is_link_or_junction(md_path)
+    ):
+        raise ValueError(
+            "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
+        )
     existing: dict[str, Any] = {}
-    if (skill_dir / SKILL_FILE).is_file():
+    if md_path.is_file():
         try:
             existing, _ = read_skill_md(skill_dir)
         except Exception:  # noqa: BLE001 — a mangled file is simply overwritten
@@ -156,7 +234,7 @@ def save_skill(
             meta["local_only"] = True
         else:
             meta.pop("local_only", None)
-    write_skill_md(skill_dir, meta, instructions)
+    write_skill_md(skill_dir, meta, instructions, skills_root=skills_root_p)
     return skill_dir
 
 

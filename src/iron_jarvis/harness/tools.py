@@ -1502,6 +1502,11 @@ def _check_mcp_resource_access(
             return policy_deny, is_local_only
 
     # 4. Ask-each-use consent policy (locked apps & approval == "ask")
+    # C15-A14 (P1): Require a SERVER-SCOPED consent token
+    # (`<tool_name>:<server_name>` or `mcp__<server_name>`), NEVER bare
+    # `tool_name in card_allow`, so approving a resource read for one pack
+    # cannot silently authorize locked apps (e.g. Microsoft 365) or other
+    # ask-each-use packs.
     live_pol = _mcp_policy.policy(server_name)
     row_approval = _mcp_policy.normalise_approval(row.get("approval"))
     needs_consent = bool(
@@ -1515,8 +1520,7 @@ def _check_mcp_resource_access(
         consented = bool(
             card_allow is not None
             and (
-                tool_name in card_allow
-                or f"{tool_name}:{server_name}" in card_allow
+                f"{tool_name}:{server_name}" in card_allow
                 or f"mcp__{server_name}" in card_allow
             )
         )

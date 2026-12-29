@@ -216,7 +216,12 @@ class SkillSearchTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = str(args.get("query", ""))
-        k = int(args.get("k", 5))
+        raw_k = args.get("k", 5)
+        try:
+            k = 5 if isinstance(raw_k, bool) or raw_k is None else int(raw_k)
+        except (TypeError, ValueError):
+            k = 5
+        k = max(1, min(k, 50))
         is_mcp = _is_mcp_session(ctx)
         is_ext = _is_ext_mcp_session(ctx)
         wall_active, turn, cmap, failed_closed = await asyncio.to_thread(_skill_wall_context, ctx)
@@ -475,10 +480,31 @@ class SkillCreateTool(Tool):
         from ..workmap.clients import CLIENT_ID_RE, wall as _wall
         from .client_only import hidden_dir
         from .loader import SKILL_FILE, save_skill, slugify
-        from .saved_scripts import check_code, with_run_note, write_script
+        from .saved_scripts import (
+            SCRIPT_DIR,
+            SCRIPT_FILE,
+            check_code,
+            has_link_or_junction_ancestor,
+            is_link_or_junction,
+            with_run_note,
+            write_script,
+        )
 
         skills_root = self._config.home / "skills"
         name = str(args.get("name", ""))
+        # C15-A5 (P0): Refuse symlink/junction targets on skill_dir, SKILL.md,
+        # and scripts/ BEFORE any filesystem read/write.
+        if name.strip():
+            cand_dir = skills_root / slugify(name)
+            if (
+                is_link_or_junction(cand_dir)
+                or has_link_or_junction_ancestor(cand_dir, stop_at=skills_root)
+                or is_link_or_junction(cand_dir / SKILL_FILE)
+            ):
+                return ToolResult(
+                    ok=False,
+                    error="nothing was saved: that skill folder or file is a symbolic link or junction",
+                )
         # Next leaps 19-c + C7-A9: check hidden client/Local-only skill name
         # collision BEFORE turn-wall error wording so another client's (or
         # Local-only) skill always answers uniformly as CREATE_NAME_TAKEN
@@ -559,6 +585,18 @@ class SkillCreateTool(Tool):
             problem = check_code(script)
             if problem:
                 return ToolResult(ok=False, error=f"nothing was saved: {problem}")
+            cand_dir = skills_root / slugify(name)
+            script_dir = cand_dir / SCRIPT_DIR
+            if (
+                is_link_or_junction(script_dir)
+                or is_link_or_junction(script_dir / SCRIPT_FILE)
+                or is_link_or_junction(script_dir / "run.py")
+                or has_link_or_junction_ancestor(script_dir / SCRIPT_FILE, stop_at=skills_root)
+            ):
+                return ToolResult(
+                    ok=False,
+                    error="nothing was saved: the skill's scripts folder or script file is a symbolic link or junction",
+                )
             instructions = with_run_note(instructions, name.strip())
         # Provenance (v1.297.0): a skill the LOOP CREATES is "agent"-made and
         # remembers the session — the curator's sweep only ever considers
@@ -688,8 +726,10 @@ class SkillUpdateTool(Tool):
             # existence oracle).
             return "", {}, f"there is no skill named `{name}` in your skills"
 
-        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(
-            skill_dir, stop_at=skills_root
+        if (
+            is_link_or_junction(skill_dir)
+            or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root)
+            or is_link_or_junction(skill_dir / SKILL_FILE)
         ):
             return "", {}, f"the skill `{name}` is a link, so it was not changed"
         if not (skill_dir / SKILL_FILE).is_file():
@@ -768,8 +808,12 @@ class SkillUpdateTool(Tool):
             text = text.rstrip() + "\n\n" + given["append"].strip() + "\n"
         if not text.strip():
             return "", {}, "nothing was changed: a skill needs instructions"
-        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root):
-            return "", {}, "nothing was changed: that skill's folder is a link"
+        if (
+            is_link_or_junction(skill_dir)
+            or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root)
+            or is_link_or_junction(skill_dir / SKILL_FILE)
+        ):
+            return "", {}, "nothing was changed: that skill's folder or file is a link"
         # The version before the change, kept beside the skill.
         history = skill_dir / ".history"
         stamp = time.strftime("%Y%m%d-%H%M%S")

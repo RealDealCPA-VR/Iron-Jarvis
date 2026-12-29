@@ -37,7 +37,9 @@ are deliberately strict and every one of them is a real attack:
 from __future__ import annotations
 
 import base64
+import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -57,6 +59,11 @@ MAX_FILES = 20
 _NAME_OK = re.compile(r"[^A-Za-z0-9._ ()\[\]-]")
 
 _MAX_NAME_LEN = 120
+_WINDOWS_RESERVED_STEMS: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
 
 
 def safe_filename(raw: Any, *, fallback: str = "remote-file") -> str:
@@ -64,9 +71,10 @@ def safe_filename(raw: Any, *, fallback: str = "remote-file") -> str:
 
     Deliberately paranoid: it takes the last path segment under BOTH separators
     (a Windows daemon still receives POSIX names and vice versa), strips
-    anything outside the allowlist, refuses names that are only dots, and caps
-    the length. The result still goes through ``safe_path`` — this is the first
-    of two locks, not the only one.
+    anything outside the allowlist, refuses names that are only dots, neutralises
+    Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9; C15-A12),
+    and caps the length. The result still goes through ``safe_path`` — this is
+    the first of two locks, not the only one.
     """
     name = str(raw or "").strip()
     # Take the basename under either separator, and drop a drive letter.
@@ -75,6 +83,9 @@ def safe_filename(raw: Any, *, fallback: str = "remote-file") -> str:
     name = _NAME_OK.sub("_", name).strip(" .")
     if not name or set(name) <= {"_"}:
         return fallback
+    first_stem = name.split(".", 1)[0].rstrip(" .").lower()
+    if first_stem in _WINDOWS_RESERVED_STEMS:
+        name = f"file-{name}"
     if len(name) > _MAX_NAME_LEN:
         stem, dot, ext = name.rpartition(".")
         if dot and len(ext) <= 12:
@@ -193,19 +204,40 @@ async def collect(
     return files, notes
 
 
+def _path_occupied(p: Path) -> bool:
+    """True when *p* already exists OR is a symlink (including dangling) or
+    Windows NTFS directory junction (C15-A12). Fails closed on OSError."""
+    try:
+        if p.exists() or p.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(p)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def unique_path(directory: Path, name: str) -> Path:
-    """A path that does not overwrite an existing file.
+    """A path that does not overwrite an existing file or collide with a
+    dangling symlink/junction.
 
     A remote must not be able to replace something already in the workspace by
     naming its file the same thing.
     """
     target = directory / name
-    if not target.exists():
+    if not _path_occupied(target):
         return target
     stem, dot, ext = name.rpartition(".")
     stem = stem or name
     for i in range(2, 500):
         candidate = directory / (f"{stem}-{i}.{ext}" if dot else f"{name}-{i}")
-        if not candidate.exists():
+        if not _path_occupied(candidate):
             return candidate
-    return directory / f"{stem}-{len(name)}{dot}{ext}"
+    for _ in range(16):
+        nonce = secrets.token_hex(6)
+        candidate = directory / (f"{stem}-{nonce}.{ext}" if dot else f"{name}-{nonce}")
+        if not _path_occupied(candidate):
+            return candidate
+    nonce = secrets.token_hex(8)
+    return directory / (f"{stem}-{nonce}.{ext}" if dot else f"{name}-{nonce}")

@@ -650,13 +650,32 @@ def _session_of(ctx: ToolContext) -> str:
 
 def _resolve_cwd(ctx: Any, raw_cwd: Any, *, exists: bool = True) -> Path:
     """The folder a program starts in: the work folder, or ``cwd`` inside
-    it. Raises ``ValueError`` in words. BLOCKING (it resolves the path)."""
+    it. Enforces ``safe_path``, ``fs_policy`` (protected paths & allowlist),
+    and Client Wall (C15-A8). Raises ``ValueError`` in words. BLOCKING."""
+    from ..core import fs_policy
+    from ..tools.builtins import _builtins_wall_context, _builtins_wall_path_ok
+
     if raw_cwd is None or str(raw_cwd).strip() in ("", "."):
-        return ctx.workspace.resolve()
-    try:
-        folder = safe_path(ctx.workspace, str(raw_cwd))
-    except PermissionError:
-        raise ValueError(f"`cwd` '{raw_cwd}' is outside the session's folder") from None
+        try:
+            folder = safe_path(ctx.workspace, ".")
+        except PermissionError as exc:
+            raise ValueError(str(exc)) from None
+    else:
+        try:
+            folder = safe_path(ctx.workspace, str(raw_cwd))
+        except PermissionError:
+            raise ValueError(f"`cwd` '{raw_cwd}' is outside the session's folder") from None
+    if fs_policy.is_protected_path(str(folder)):
+        raise ValueError("That folder holds protected files and cannot be used as a working directory.")
+    allowed, reason = fs_policy.fs_read_ok(str(folder))
+    if not allowed:
+        raise ValueError(reason or "That folder isn't one Jarvis may read.")
+    wall_active, turn, cmap, wall_err, _check_text = _builtins_wall_context(ctx)
+    if wall_active:
+        if wall_err:
+            raise ValueError(wall_err)
+        if not _builtins_wall_path_ok(folder, turn, cmap, is_dir=True):
+            raise ValueError("That folder belongs to a client and cannot be accessed here.")
     if exists and not folder.is_dir():
         raise ValueError(f"`cwd` '{raw_cwd}' is not a folder in the workspace")
     return folder
@@ -1334,6 +1353,9 @@ class ProcessStopTool(Tool):
     )
     permission_key = "process_stop"
     risk_class = RiskClass.LOCAL_UI
+    #: C15-A8 (P1): Trailing stdout/stderr returned on stop comes from the child
+    #: process and must be fenced/scanned like ProcessStart/Read/Write.
+    returns_untrusted_content = True
     input_schema = {
         "type": "object",
         "properties": {"id": {"type": "string"}},

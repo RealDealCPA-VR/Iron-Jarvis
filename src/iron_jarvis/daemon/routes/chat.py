@@ -8987,10 +8987,17 @@ async def chat_stream(
                             _decision = "once"
                         if _decision == "once":
                             _grant_extra = {tc.name, _perm_name}
-                            # PG1: the user's answer about THIS call, kept
-                            # apart from the names arming added — the one
+                            # PG1 + C15-A14: the user's answer about THIS call,
+                            # kept apart from the names arming added — the one
                             # "once" that lifts a held-back tool (`card_allow`).
-                            _plan["card_once"] = {tc.name}
+                            # For mcp_read_resource / mcp_list_resources also
+                            # record the server-scoped token `<tool>:<server>`.
+                            _once_allow = {tc.name}
+                            if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(tc.arguments, dict):
+                                _mcp_srv = str(tc.arguments.get("server") or "").strip()
+                                if _mcp_srv:
+                                    _once_allow.add(f"{tc.name}:{_mcp_srv}")
+                            _plan["card_once"] = _once_allow
                             # 07-c review 5: the call runs marked with WHO
                             # answered its card (`_registry_invoke`).
                             _plan["card_away"] = bool(_m_away)
@@ -9030,7 +9037,12 @@ async def chat_stream(
                             # stops strict mode re-carding this tool —
                             # armed_grant alone cannot say WHO granted.
                             armed_grant.update({tc.name, _perm_name})
-                            card_grants.update({tc.name, _perm_name})
+                            _conv_allow = {tc.name, _perm_name}
+                            if tc.name in ("mcp_read_resource", "mcp_list_resources") and isinstance(tc.arguments, dict):
+                                _mcp_srv = str(tc.arguments.get("server") or "").strip()
+                                if _mcp_srv:
+                                    _conv_allow.add(f"{tc.name}:{_mcp_srv}")
+                            card_grants.update(_conv_allow)
                             if _tool_session.startswith("build:") and not (
                                 _trust_state.get("low") or _trust_state.get("tainted")
                             ):
@@ -9283,14 +9295,43 @@ async def chat_stream(
                             )}
                             if _held(d.platform, tc.name, ctx)
                             else (
-                                # v1.789.1: an explicitly approved once-only Local-only
-                                # card (e.g. rest_call in a Local-only chat) conveys its
-                                # per-call consent into ToolRegistry.invoke so
-                                # kits/reach honors the user's explicit approval while
-                                # still blocking unapproved calls and P6 Sealed policies.
-                                {"card_allow": frozenset(_p["card_once"])}
-                                if _p.get("local_ask") and _p.get("carded") and _p["card_once"]
-                                else {}
+                                # C15-A14: carry server-scoped card consent for
+                                # mcp_read_resource / mcp_list_resources (locked
+                                # servers receive only this call's card_once,
+                                # never conversation-wide card_grants).
+                                {
+                                    "card_allow": frozenset(
+                                        _p["card_once"]
+                                        if any(
+                                            isinstance(r, dict)
+                                            and str(r.get("name") or "").strip()
+                                            == str((tc.arguments or {}).get("server") or "").strip()
+                                            and bool(r.get("locked"))
+                                            for r in (getattr(getattr(d.platform, "config", None), "mcp_servers", None) or ())
+                                        )
+                                        else (card_grants | _p["card_once"])
+                                    )
+                                }
+                                if (
+                                    tc.name in ("mcp_read_resource", "mcp_list_resources")
+                                    and isinstance(tc.arguments, dict)
+                                    and str(tc.arguments.get("server") or "").strip()
+                                    and (
+                                        _p["card_once"]
+                                        or f"{tc.name}:{str(tc.arguments.get('server') or '').strip()}" in card_grants
+                                        or f"mcp__{str(tc.arguments.get('server') or '').strip()}" in card_grants
+                                    )
+                                )
+                                else (
+                                    # v1.789.1: an explicitly approved once-only Local-only
+                                    # card (e.g. rest_call in a Local-only chat) conveys its
+                                    # per-call consent into ToolRegistry.invoke so
+                                    # kits/reach honors the user's explicit approval while
+                                    # still blocking unapproved calls and P6 Sealed policies.
+                                    {"card_allow": frozenset(_p["card_once"])}
+                                    if _p.get("local_ask") and _p.get("carded") and _p["card_once"]
+                                    else {}
+                                )
                             )
                         ),
                         # v1.246.0 — lock-step with chat_turn.

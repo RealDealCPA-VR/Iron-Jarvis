@@ -298,7 +298,8 @@ class ReplTool(Tool):
         persistent host-side Python worker, any active confinement mode must
         fail closed rather than silently escaping to unconfined host execution."""
         rid = str(getattr(ctx, "rehearsal_id", "") or "")
-        if rid.startswith("tryout-"):
+        sid = str(getattr(ctx, "session_id", "") or "")
+        if rid.startswith("tryout-") or sid.startswith("tryout-"):
             from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
 
             return ToolResult(
