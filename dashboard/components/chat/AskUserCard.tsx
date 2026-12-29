@@ -69,11 +69,44 @@ function OptionRows({
   onToggle: (index: number) => void;
 }) {
   const role = q.multi ? "checkbox" : "radio";
+  const pickedIndex = !q.multi && picked.length > 0 ? picked[0] : -1;
+  function go(from: HTMLDivElement, to: (at: number, n: number) => number) {
+    const group = from.closest('[role="radiogroup"]');
+    if (!group) return;
+    const rows = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"]'));
+    if (rows.length === 0) return;
+    const next = to(rows.indexOf(from), rows.length);
+    if (!picked.includes(next)) onToggle(next);
+    rows[next]?.focus();
+  }
   function onKey(e: KeyboardEvent<HTMLDivElement>, i: number) {
     if (disabled || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === " ") {
       e.preventDefault();
       onToggle(i);
+      return;
+    }
+    if (q.multi) return;
+    const row = e.currentTarget;
+    switch (e.key) {
+      case "ArrowDown":
+      case "ArrowRight":
+        e.preventDefault();
+        go(row, (at, n) => (at + 1) % n);
+        return;
+      case "ArrowUp":
+      case "ArrowLeft":
+        e.preventDefault();
+        go(row, (at, n) => (at - 1 + n) % n);
+        return;
+      case "Home":
+        e.preventDefault();
+        go(row, () => 0);
+        return;
+      case "End":
+        e.preventDefault();
+        go(row, (_at, n) => n - 1);
+        return;
     }
   }
   return (
@@ -86,6 +119,9 @@ function OptionRows({
       {q.options.map((opt, i) => {
         const letter = choiceLetter(i);
         const checked = picked.includes(i);
+        const tabbable = q.multi
+          ? !disabled
+          : !disabled && (checked || (pickedIndex < 0 && i === 0));
         return (
           <div
             key={i}
@@ -93,7 +129,7 @@ function OptionRows({
             aria-checked={checked}
             aria-disabled={disabled || undefined}
             aria-keyshortcuts={letter}
-            tabIndex={disabled ? -1 : 0}
+            tabIndex={tabbable ? 0 : -1}
             data-choice-letter={letter}
             data-testid={`ask-user-choice-${q.id}-${letter}`}
             onClick={() => {
@@ -144,10 +180,21 @@ export function AskUserCard({
   const [error, setError] = useState<string | null>(null);
   const activeIdRef = useRef(ask.id);
   activeIdRef.current = ask.id;
+  const prevAskIdRef = useRef(ask.id);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const answer = cardAnswer(ask.questions, picks, typed);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAskIdRef.current === ask.id) return;
+    prevAskIdRef.current = ask.id;
     inFlightRef.current = false;
     setPicks({});
     setTyped({});
@@ -175,7 +222,7 @@ export function AskUserCard({
     setError(null);
     try {
       const problem = await onAnswer(skip ? null : answer);
-      if (activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || activeIdRef.current !== startedId) return;
       if (problem) {
         setError(problem);
         setBusy("");
@@ -183,7 +230,7 @@ export function AskUserCard({
       }
       // Answered: the card goes when the turn says the question is settled.
     } catch (e) {
-      if (activeIdRef.current !== startedId) return;
+      if (!mountedRef.current || activeIdRef.current !== startedId) return;
       setError(e instanceof Error && e.message.trim() ? e.message.trim() : "Could not send your answer. Try again.");
       setBusy("");
       inFlightRef.current = false;

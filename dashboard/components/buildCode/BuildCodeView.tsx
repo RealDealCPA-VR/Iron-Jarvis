@@ -951,6 +951,14 @@ function SessionPane({
    *  out) — put back as soon as the answer names them. */
   const returnedEarlyRef = useRef<Set<string>>(new Set());
   const [steering, setSteering] = useState(false);
+  const steeringRef = useRef(false);
+  const sessionMountedRef = useRef(true);
+  useEffect(() => {
+    sessionMountedRef.current = true;
+    return () => {
+      sessionMountedRef.current = false;
+    };
+  }, []);
   const sessionToolRef = useRef("");
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
@@ -1352,6 +1360,8 @@ function SessionPane({
       setBranching(false);
       continuingRef.current = false;
       setContinuing(false);
+      steeringRef.current = false;
+      setSteering(false);
       rewindPreviewSeqRef.current += 1;
       setRewindAsk(null);
     }
@@ -1403,6 +1413,7 @@ function SessionPane({
       rewindPreviewSeqRef.current += 1;
       branchingRef.current = false;
       continuingRef.current = false;
+      steeringRef.current = false;
       abortRef.current?.abort();
       cancelFrameRef.current?.();
       cancelFrameRef.current = null;
@@ -1616,7 +1627,9 @@ function SessionPane({
    *  works): optimistic echo in transcript, rolled back on error. No reply
    *  running after all (409 `not_working`) → it goes as a message. */
   const steer = useCallback(async (payload: ComposerPayload) => {
-    if (!session || steering) return;
+    const cur = sessionRef.current;
+    if (!cur || steeringRef.current) return;
+    const startedSessionId = cur.id;
     const words = payload.text.trim();
     const uploads = payload.uploads;
     const picks = payload.picks;
@@ -1632,14 +1645,16 @@ function SessionPane({
       state: "sent",
       how: "",
     };
+    steeringRef.current = true;
     setSteering(true);
     setNote(null);
     setEvents((prev) => [...prev, optSteer]);
     try {
-      const res = await post<{ id?: string; state?: string }>(`${SESSIONS}/${encodeURIComponent(session.id)}/steer`, {
+      const res = await post<{ id?: string; state?: string }>(`${SESSIONS}/${encodeURIComponent(startedSessionId)}/steer`, {
         text: words,
         ...(all.length ? { files: all } : {}),
       });
+      if (!sessionMountedRef.current || sessionRef.current?.id !== startedSessionId) return;
       const id = typeof res?.id === "string" ? res.id : "";
       if (id) {
         notesMineRef.current.set(id, { text: words, files: picks, uploads });
@@ -1654,6 +1669,7 @@ function SessionPane({
         setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       }
     } catch (e) {
+      if (!sessionMountedRef.current || sessionRef.current?.id !== startedSessionId) return;
       setEvents((prev) => prev.filter((e) => !(e.type === "steer" && e.id === tempId)));
       const body = e instanceof ApiError ? (e as ApiError & { body?: unknown }).body : null;
       const code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
@@ -1668,9 +1684,12 @@ function SessionPane({
       restoreComposer({ text: words, mode: "ifEmpty", files: picks, uploads });
       setNote(errorWords(e, "Your note did not reach the coding tool."));
     } finally {
-      setSteering(false);
+      if (sessionRef.current?.id === startedSessionId) {
+        steeringRef.current = false;
+        if (sessionMountedRef.current) setSteering(false);
+      }
     }
-  }, [session, steering, giveNoteBack]);
+  }, [giveNoteBack]);
 
   /** v1.418.0 (C4.8): the waiting messages taken back into the box (the
    *  reply ended with Stop, a failure or an account's limit card — nothing
@@ -1965,7 +1984,7 @@ function SessionPane({
   );
 
   const onSteerBox = useCallback((payload: ComposerPayload): boolean => {
-    if (!sessionRef.current) return false;
+    if (!sessionRef.current || steeringRef.current) return false;
     if (!payload.text.trim() && !payload.uploads.length && !payload.picks.length) return false;
     void steerRef.current(payload);
     return true;

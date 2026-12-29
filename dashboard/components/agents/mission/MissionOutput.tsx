@@ -43,6 +43,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, RotateCcw, Square } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { ApiError, post } from "@/lib/api";
 import { Markdown, MemoMarkdown, CopyIconButton } from "@/components/Markdown";
@@ -167,17 +168,23 @@ function MissionApproval({
   onRedirect?: (words: string) => void;
 }) {
   const planAsk = waiting.tool === PLAN_TOOL;
-  const [plan, setPlan] = useState<PlanView | null>(null);
+  const daemonEpoch = useDaemonEpoch();
+  const [loadedPlan, setLoadedPlan] = useState<{ session: string; plan: PlanView | null } | null>(null);
   useEffect(() => {
-    if (!planAsk || !session) return;
+    if (!planAsk || !session) {
+      setLoadedPlan(null);
+      return;
+    }
     let alive = true;
+    setLoadedPlan((prev) => (prev && prev.session === session ? prev : null));
     void readSessionPlan(session).then((p) => {
-      if (alive) setPlan(p);
+      if (alive) setLoadedPlan({ session, plan: p });
     });
     return () => {
       alive = false;
     };
-  }, [planAsk, session]);
+  }, [planAsk, session, daemonEpoch]);
+  const plan = planAsk && session && loadedPlan?.session === session ? loadedPlan.plan : null;
   const approval = useMemo(() => missionAskApproval(waiting, plan), [waiting, plan]);
   return (
     <div data-testid="mission-approval" className="mt-3">
@@ -448,6 +455,13 @@ export function MissionOutput({
   const [redirectNote, setRedirectNote] = useState<string | null>(null);
   const stoppingRef = useRef(false);
   const actingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const out = deliverableFor(view, live);
   const docs = view?.deliverable.documents ?? [];
   const running = view !== null && !MISSION_TERMINAL.has(view.session.status);
@@ -491,15 +505,15 @@ export function MissionOutput({
     setStopNote(null);
     try {
       await post(`/sessions/${encodeURIComponent(startedSid)}/cancel`, {});
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || activeSidRef.current !== startedSid) return;
       onChanged();
     } catch (e) {
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || activeSidRef.current !== startedSid) return;
       setStopNote(e instanceof Error ? e.message : "Could not stop it.");
     } finally {
       if (activeSidRef.current === startedSid) {
         stoppingRef.current = false;
-        setStopping(false);
+        if (mountedRef.current) setStopping(false);
       }
     }
   };
@@ -514,7 +528,7 @@ export function MissionOutput({
     setActNote(null);
     try {
       const row = openedRow(await post<unknown>(path, body));
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || activeSidRef.current !== startedSid) return;
       if (row) {
         if (name === "followup") setFollowup("");
         onOpen(row.id, row.project || project);
@@ -523,12 +537,12 @@ export function MissionOutput({
         onChanged();
       }
     } catch (e) {
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || activeSidRef.current !== startedSid) return;
       setActNote(actionError(e, name));
     } finally {
       if (activeSidRef.current === startedSid) {
         actingRef.current = false;
-        setActing(null);
+        if (mountedRef.current) setActing(null);
       }
     }
   };
@@ -541,6 +555,7 @@ export function MissionOutput({
   // declined the step; a running objective takes no note mid-run, so the
   // words wait in the Ask for changes box, which opens once it has finished.
   const redirectAsk = (words: string) => {
+    if (!mountedRef.current) return;
     const note = words.trim();
     if (!note) return;
     setFollowup(note);
@@ -673,9 +688,9 @@ export function MissionOutput({
             </Link>
           )}
         </div>
-        {stopNote && <div className="mt-1 text-[12px] text-tone-danger">{stopNote}</div>}
+        {stopNote && <div role="alert" className="mt-1 text-[12px] text-tone-danger">{stopNote}</div>}
         {actNote && (
-          <div data-testid="mission-action-note" className="mt-1 text-[12px] text-tone-danger">
+          <div role="alert" data-testid="mission-action-note" className="mt-1 text-[12px] text-tone-danger">
             {actNote}
           </div>
         )}

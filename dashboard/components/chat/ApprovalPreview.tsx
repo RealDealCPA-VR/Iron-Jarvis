@@ -88,7 +88,13 @@ function ArgLine({ entry, full }: { entry: ArgEntry; full: boolean }) {
   // v1.314.0: wrap, never truncate. A cut here is the model's long text with
   // an ellipsis and a "Show in full" beside it, never a path (those are kept).
   return (
-    <p className="whitespace-pre-wrap break-all text-[11px] text-zinc-400">
+    <p
+      className={
+        full && entry.cut
+          ? `${SCROLL_BLOCK} whitespace-pre-wrap break-all text-[11px] text-zinc-400`
+          : "whitespace-pre-wrap break-all text-[11px] text-zinc-400"
+      }
+    >
       {label} {full ? entry.full : entry.short}
     </p>
   );
@@ -315,7 +321,19 @@ function CodeLines({ code }: { code: string }) {
 
 export function ApprovalPreview({ tool, args }: { tool: string; args: Record<string, unknown> }) {
   const model = useMemo(() => approvalPreview(tool, args), [tool, args]);
+  const sig = useMemo(() => {
+    try {
+      return `${tool}\0${JSON.stringify(args)}`;
+    } catch {
+      return tool;
+    }
+  }, [tool, args]);
+  const [prevSig, setPrevSig] = useState(sig);
   const [fullArgs, setFullArgs] = useState(false);
+  if (prevSig !== sig) {
+    setPrevSig(sig);
+    if (fullArgs) setFullArgs(false);
+  }
   const argsId = useId();
   const anyCut = model.parts.some((p) => p.type === "arg" && p.entry.cut);
   if (model.parts.length === 0) return null;
@@ -327,15 +345,15 @@ export function ApprovalPreview({ tool, args }: { tool: string; args: Record<str
             case "arg":
               return <ArgLine key={i} entry={p.entry} full={fullArgs} />;
             case "diff":
-              return <DiffBlock key={i} part={p} />;
+              return <DiffBlock key={`${sig}:${i}`} part={p} />;
             case "content":
-              return <ContentBlock key={i} lines={p.lines} />;
+              return <ContentBlock key={`${sig}:${i}`} lines={p.lines} />;
             case "command":
               return <CommandLine key={i} command={p.command} />;
             case "code":
               return <CodeLines key={i} code={p.code} />;
             case "plan":
-              return <PlanSteps key={i} part={p} />;
+              return <PlanSteps key={`${sig}:${i}`} part={p} />;
           }
         })}
       </div>

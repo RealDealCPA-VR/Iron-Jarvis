@@ -110,7 +110,7 @@ export function SidebarDock({
       closeDock();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.stopPropagation();
       closeDock();
       root.querySelector<HTMLElement>(`[data-testid="sidebar-dock-${openKey}"]`)?.focus();

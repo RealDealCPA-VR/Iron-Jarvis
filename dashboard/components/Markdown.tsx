@@ -178,8 +178,11 @@ export function isTrustedMediaUrl(src: string): boolean {
 }
 
 function RemoteMediaGate({ src, children }: { src: string; children: ReactNode }) {
-  const [allowed, setAllowed] = useState(false);
-  if (allowed) return <>{children}</>;
+  const [allowedSrc, setAllowedSrc] = useState<string | null>(null);
+  if (allowedSrc !== null && allowedSrc !== src) {
+    setAllowedSrc(null);
+  }
+  if (allowedSrc === src) return <>{children}</>;
   let host = src;
   try {
     host = new URL(src).host || src;
@@ -190,7 +193,7 @@ function RemoteMediaGate({ src, children }: { src: string; children: ReactNode }
     <button
       type="button"
       data-testid="remote-media-gate"
-      onClick={() => setAllowed(true)}
+      onClick={() => setAllowedSrc(src)}
       title={src}
       className="my-2 inline-flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-left text-[12px] text-zinc-300 hover:border-white/20"
     >
@@ -362,16 +365,25 @@ const TOOL_BTN =
 function TableCopyButton({ getText }: { getText: () => string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
   function done(next: "copied" | "failed") {
+    if (!mountedRef.current) return;
     setState(next);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setState("idle"), 1500);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setState("idle");
+    }, 1500);
   }
   function copy() {
     try {

@@ -132,15 +132,39 @@ export default function OverviewPage({ embedded = false }: { embedded?: boolean 
   const { events, connected } = useEvents(40, { types: OVERVIEW_EVENT_TYPES });
   const reloadMap = map.reload;
   const lastSeen = useRef<string | null>(null);
+  const pendingMapReloadRef = useRef(false);
   useEffect(() => {
     const newest = events[0]?.id ?? null;
     if (newest === null || newest === lastSeen.current) return;
     const first = lastSeen.current === null;
     lastSeen.current = newest;
     if (first) return; // the backlog on mount is already in the first read
-    const t = window.setTimeout(reloadMap, 1200);
+    if (typeof document !== "undefined" && document.hidden) {
+      pendingMapReloadRef.current = true;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingMapReloadRef.current = true;
+        return;
+      }
+      pendingMapReloadRef.current = false;
+      reloadMap();
+    }, 1200);
     return () => window.clearTimeout(t);
   }, [events, reloadMap]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => {
+      if (!document.hidden && pendingMapReloadRef.current) {
+        pendingMapReloadRef.current = false;
+        reloadMap();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [reloadMap]);
 
   // v1.352.0 (G26): the Running vital opens the Running now list in place.
   const [runningOpen, setRunningOpen] = useState(false);

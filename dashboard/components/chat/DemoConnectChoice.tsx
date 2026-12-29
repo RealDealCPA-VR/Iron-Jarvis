@@ -25,7 +25,7 @@
  */
 
 import dynamic from "next/dynamic";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Cable, X } from "lucide-react";
 import { useDaemon } from "@/lib/daemon";
 import { isDemoDefault } from "@/lib/onboarding";
@@ -69,11 +69,28 @@ export function DemoConnectChoice({ onOther }: { onOther?: () => void }) {
   const [chosen, setChosen] = useState("");
   const rootRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const scrollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useConnectTarget(rootRef, demo, () => {
     setOpen(true);
     // The panel draws on the next frame; look for it then.
-    window.setTimeout(() => bringIntoView(panelRef.current), 0);
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null;
+      if (mountedRef.current) bringIntoView(panelRef.current);
+    }, 0);
   });
 
   return (

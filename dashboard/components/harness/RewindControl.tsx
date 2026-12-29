@@ -64,9 +64,21 @@ export function RewindControl({
   const [error, setError] = useState<string | null>(null);
   const activeKeyRef = useRef(`${threadId}\0${turnId}`);
   activeKeyRef.current = `${threadId}\0${turnId}`;
+  const prevKeyRef = useRef(`${threadId}\0${turnId}`);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const key = `${threadId}\0${turnId}`;
+    if (prevKeyRef.current === key) return;
+    prevKeyRef.current = key;
     busyRef.current = false;
     setPhase({ kind: "idle" });
     setError(null);
@@ -80,7 +92,7 @@ export function RewindControl({
     setPhase({ kind: "reading" });
     try {
       const preview = await previewRewind(threadId, turnId);
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
       if (!preview) {
         setPhase({ kind: "idle" });
         setError("This version of Iron Jarvis cannot rewind a session.");
@@ -92,7 +104,7 @@ export function RewindControl({
       }
       setPhase({ kind: "confirm", preview });
     } catch (e) {
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "idle" });
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -108,7 +120,7 @@ export function RewindControl({
     setPhase({ kind: "working", preview });
     try {
       const out = await rewindTo(threadId, turnId);
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
       if (out.ok) {
         setPhase({ kind: "idle" });
         onRewound(out.question || preview.question, {
@@ -124,7 +136,7 @@ export function RewindControl({
       setPhase({ kind: "refused", detail: out.detail, problems: out.problems, restored: out.restored });
       onTouched?.();
     } catch (e) {
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "confirm", preview });
       setError(e instanceof Error ? e.message : String(e));
     } finally {

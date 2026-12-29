@@ -3791,7 +3791,7 @@ const MessageRow = memo(function MessageRow({
             {agentDisplayName(m.panelWho)}
           </span>
           {m.panelError && (
-            <span data-testid="panel-error-label" className="text-tone-danger">
+            <span role="alert" data-testid="panel-error-label" className="text-tone-danger">
               {PANEL_ERROR_LABEL}
             </span>
           )}
@@ -4897,6 +4897,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // started — never on Stop — so an upload that finishes after the user left
   // never lands in the conversation they moved to.
   const convGenRef = useRef(0);
+  useEffect(
+    () => () => {
+      convGenRef.current += 1;
+    },
+    [],
+  );
   // v1.323.0: FOLLOW-UP QUESTIONS (setting chat_followups, off by default) —
   // fetched after a finished reply, shown only while that reply is the newest.
   const followupsOnRef = useRef(false);
@@ -5010,6 +5016,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   const [cloudAsk, setCloudAsk] = useState<
     (CloudAsk & { id: string; proceed: () => void; keep: () => void }) | null
   >(null);
+  const cloudAskRef = useRef(cloudAsk);
+  cloudAskRef.current = cloudAsk;
   const [localRefusal, setLocalRefusal] = useState<LocalOnlyRefusal | null>(null);
   // Bumped on every USER edit to the thread setup (tools/skill/workspace/model)
   // — drives the persist-on-change effect below. Restores never bump it, so
@@ -7547,7 +7555,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setLocalOnlyUnread(false);
     setLocalOnlyNow(on);
     writeLocalOnlyDefault(on);
-    if (!on) setCloudAsk(null);
+    if (!on) {
+      cloudAskRef.current = null;
+      setCloudAsk(null);
+    }
     markSetupChanged();
     if (!on) void recheckLocalOnlyHeld();
   }
@@ -7568,7 +7579,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (next === null || next === localOnlyRef.current) return;
     if (!next && localOnlyHeldRef.current.length > 0) return;
     setLocalOnlyNow(next);
-    if (!next) setCloudAsk(null);
+    if (!next) {
+      cloudAskRef.current = null;
+      setCloudAsk(null);
+    }
     markSetupChanged();
   }
 
@@ -10520,21 +10534,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // v1.428.0: a chat held Local only (it read Microsoft 365) is asked with
     // no "Send once": the daemon refuses any message off this network there.
     const held = localOnlyHeldRef.current;
-    setCloudAsk({
+    const nextAsk = {
       ...ask,
       ...(held.length > 0 ? { held } : {}),
       id: mintTurnId(),
       proceed: () => proceed(ask.provider),
       keep,
-    });
+    };
+    cloudAskRef.current = nextAsk;
+    setCloudAsk(nextAsk);
     return true;
   }
 
   /** v1.332.0: the ask-first card's answer. */
   function answerCloudAsk(send: boolean) {
-    const ask = cloudAsk;
-    setCloudAsk(null);
+    const ask = cloudAskRef.current;
     if (!ask) return;
+    cloudAskRef.current = null;
+    setCloudAsk(null);
     if (send) ask.proceed();
     else ask.keep();
   }
@@ -12454,16 +12471,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  refusal), or a plain message when nothing runs any more. A note the
    *  turn could not take (it ended first) goes out as a message; words that
    *  could not go at all stay in the box, said. */
+  const redirectConvGen = convGenRef.current;
   async function redirectAfterDeny(words: string): Promise<void> {
     const note = words.trim();
-    if (!note) return;
+    if (!note || convGenRef.current !== redirectConvGen) return;
     const id = turnIdRef.current;
     if (id && busyRef.current) {
       try {
         await post(`/chat/turns/${encodeURIComponent(id)}/steer`, { text: note });
+        if (convGenRef.current !== redirectConvGen) return;
         setPendingSteers((prev) => [...prev, note]);
         return;
       } catch (e) {
+        if (convGenRef.current !== redirectConvGen) return;
         const status = e instanceof ApiError ? e.status : 0;
         if (status !== 404) {
           composer.setText(note);
@@ -12473,6 +12493,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         // The turn ended before the note: send it as the next message.
       }
     }
+    if (convGenRef.current !== redirectConvGen) return;
     if (busyRef.current) {
       composer.setText(note);
       return;
@@ -13548,6 +13569,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     pendingForkRef.current = null;
     setPageCtx(null);
     // v1.332.0: the ask-first card and a refusal belong to this conversation.
+    cloudAskRef.current = null;
     setCloudAsk(null);
     setLocalRefusal(null);
     // v1.323.0: what is half-typed for a SAVED conversation is kept for it
@@ -15542,13 +15564,23 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     if (homeReadinessAskedRef.current) return;
     homeReadinessAskedRef.current = true;
+    let alive = true;
+    let settled = false;
     get<unknown>("/onboarding")
-      .then((raw) => setHomeReadiness(decodeHomeReadiness(raw)))
+      .then((raw) => {
+        settled = true;
+        if (alive) setHomeReadiness(decodeHomeReadiness(raw));
+      })
       .catch(() => {
-        // Nothing to say, so the lines stay away; a later new chat asks again.
+        // Nothing to say, so the lines stay away; a later new chat or reconnect asks again.
+        settled = true;
         homeReadinessAskedRef.current = false;
       });
-  }, [emptyHero]);
+    return () => {
+      alive = false;
+      if (!settled) homeReadinessAskedRef.current = false;
+    };
+  }, [emptyHero, daemonEpoch]);
 
   // The project chip and its menu. ONE definition, drawn in one of two places:
   // in the card's toolbar once the conversation has a message, and just above

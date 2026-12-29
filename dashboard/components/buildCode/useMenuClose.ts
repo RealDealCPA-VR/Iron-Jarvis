@@ -31,7 +31,7 @@ export function useMenuClose(
       if (el && !el.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       e.preventDefault();
       close();

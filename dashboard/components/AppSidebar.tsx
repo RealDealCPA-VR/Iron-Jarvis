@@ -394,7 +394,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
   useEffect(() => {
     if (!helpOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       setHelpOpen(false);
     };
@@ -435,7 +435,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
     if (!runningOpen) return;
     runningRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       setRunningOpen(false);
       footerRef.current?.querySelector<HTMLElement>('[data-testid="mood-orb"]')?.focus();

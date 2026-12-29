@@ -33,6 +33,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { TurnChangesArgs, TurnChangeSet } from "./ChangedFiles";
 import { ChangedFiles, type ChangeUndoState } from "./ChangedFiles";
 import { ReplyChangeLine } from "./ReplyChangeLine";
@@ -111,6 +112,20 @@ export function ReplyChanges({
   const [got, setGot] = useState<Got | null>(() => held(key, turn, ask));
   // Bumped after an Undo so the rows are read again.
   const [round, setRound] = useState(0);
+  const daemonEpoch = useDaemonEpoch();
+  const failedRef = useRef(false);
+  const prevEpochRef = useRef(daemonEpoch);
+  useEffect(() => {
+    if (prevEpochRef.current === daemonEpoch) return;
+    prevEpochRef.current = daemonEpoch;
+    if (!failedRef.current) return;
+    failedRef.current = false;
+    const a = askRef.current;
+    if (a) forgetReplyChanges(a);
+    const fw = windowOf(turnRef.current, a);
+    if (fw) forgetTurnChanges(fw);
+    setRound((n) => n + 1);
+  }, [daemonEpoch]);
   // 40-b: a card under the reply did something since (a key saved on its
   // secure card is that reply's change too): forget what is held, read again.
   const revisionRef = useRef(revision);
@@ -155,10 +170,14 @@ export function ReplyChanges({
     };
     read()
       .then((r) => {
-        if (alive && r) setGot(r);
+        if (alive) {
+          failedRef.current = false;
+          if (r) setGot(r);
+        }
       })
       .catch(() => {
         // Nothing to show: a reply without its changes line reads as before.
+        if (alive) failedRef.current = true;
       });
     return () => {
       alive = false;

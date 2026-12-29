@@ -26,6 +26,7 @@ import {
   MessageSquareQuote,
 } from "lucide-react";
 import { useApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { get, post, put, ApiError } from "@/lib/api";
 import { PageShell, Reveal } from "@/components/motion";
 import { PageHeader } from "@/components/PageHeader";
@@ -224,6 +225,7 @@ export default function YouPage() {
   // the pool includes feedback and distilled rows the user never typed.
   // null = unknown (an older daemon, a failed read, a non-number): the line
   // is simply not shown, never guessed.
+  const daemonEpoch = useDaemonEpoch();
   const [prefCount, setPrefCount] = useState<number | null>(null);
 
   useEffect(() => {
@@ -246,7 +248,7 @@ export default function YouPage() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   useEffect(() => {
     if (loaded.data) {

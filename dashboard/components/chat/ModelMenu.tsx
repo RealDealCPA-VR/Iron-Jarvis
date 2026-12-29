@@ -840,6 +840,14 @@ export function ModelMenu({
   );
   /** v1.640.0: Claude Code's update press: idle, opened, or its error. */
   const [cliUpdate, setCliUpdate] = useState<"" | "busy" | "opened" | string>("");
+  const cliUpdateBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // v1.376.0 (IJ harness): the rows listed (a keyless API folded into the
   // CLI that serves it), the pick as that list spells it, and the filter and
   // Recent rows, each on the account it runs on. The chat: its own catalog
@@ -1138,12 +1146,16 @@ export function ModelMenu({
     const newer = listed.find((m) => m.provider === "claude-cli" && m.cli_newer?.length)?.cli_newer;
     if (!newer?.length) return null;
     const start = async () => {
+      if (cliUpdateBusyRef.current) return;
+      cliUpdateBusyRef.current = true;
       setCliUpdate("busy");
       try {
         await launchInstall("claude");
-        setCliUpdate("opened");
+        if (mountedRef.current) setCliUpdate("opened");
       } catch (e) {
-        setCliUpdate(e instanceof Error ? e.message : String(e));
+        if (mountedRef.current) setCliUpdate(e instanceof Error ? e.message : String(e));
+      } finally {
+        cliUpdateBusyRef.current = false;
       }
     };
     return (
@@ -1164,7 +1176,7 @@ export function ModelMenu({
           </button>
         )}
         {cliUpdate && cliUpdate !== "busy" && cliUpdate !== "opened" && (
-          <p className="mt-1 text-tone-danger">{cliUpdate}</p>
+          <p role="alert" className="mt-1 text-tone-danger">{cliUpdate}</p>
         )}
       </div>
     );

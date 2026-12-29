@@ -287,7 +287,7 @@ export default function MemoryGraph() {
   // Esc backs out of linking mode, then out of the selection.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       if (linkFrom) setLinkFrom(null);
       else setSelectedId(null);

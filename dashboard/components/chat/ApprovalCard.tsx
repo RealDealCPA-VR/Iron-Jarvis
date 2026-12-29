@@ -390,7 +390,7 @@ export function ApprovalCard({
       return;
     }
     if (reqId !== reqIdRef.current) return;
-    onAnswered?.("deny");
+    if (mountedRef.current) onAnswered?.("deny");
     try {
       await onRedirect(text);
     } catch (err) {
@@ -508,7 +508,7 @@ export function ApprovalCard({
                   The plan is the reply above.
                 </p>
               )
-          : Object.keys(args).length > 0 && <ApprovalPreview tool={approval.tool} args={args} />}
+          : Object.keys(args).length > 0 && <ApprovalPreview key={approval.id} tool={approval.tool} args={args} />}
 
       {startCard ? <CouncilStartCard plan={startCard} /> : null}
       {mergeCard ? <MergeAskCard ask={mergeCard} /> : null}

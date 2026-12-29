@@ -26,6 +26,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Circle, CircleHelp, Minus, X, type LucideIcon } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   foldPlanEvents,
   phaseSaysPlan,
@@ -214,11 +215,17 @@ export function useLivePlan({ session, events, boundary = null, eager = false, h
     setSeed((prev) => (prev === null ? prev : null));
   }, [key]);
 
+  const daemonEpoch = useDaemonEpoch();
+  const prevEpochRef = useRef(daemonEpoch);
   const sawCreated = planEvents.some((e) => e.type === "plan.created");
   const hinted = planEvents.length > 0 || phaseSaysPlan(hint);
   useEffect(() => {
+    const epochChanged = prevEpochRef.current !== daemonEpoch;
+    prevEpochRef.current = daemonEpoch;
     if (!key || !session) return;
-    if (triesRef.current.key !== key) triesRef.current = { key, eager: false, hinted: false };
+    if (triesRef.current.key !== key || epochChanged) {
+      triesRef.current = { key, eager: false, hinted: false };
+    }
     const tries = triesRef.current;
     if (sawCreated || seedPlan) return; // the plan is known whole
     let go = false;
@@ -235,7 +242,7 @@ export function useLivePlan({ session, events, boundary = null, eager = false, h
       if (!aliveRef.current || triesRef.current.key !== key) return; // another turn now
       setSeed({ key, plan: answer });
     });
-  }, [key, session, eager, hinted, sawCreated, seedPlan]);
+  }, [key, session, eager, hinted, sawCreated, seedPlan, daemonEpoch]);
 
   return plan;
 }

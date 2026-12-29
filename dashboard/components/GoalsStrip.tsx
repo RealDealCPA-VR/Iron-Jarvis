@@ -392,6 +392,7 @@ export function useLiveGoals(): ApiState<{ goals: GoalRecord[] }> {
   // on the Overview, and every other frame re-rendered it for nothing.
   const { events } = useEvents(40, { types: GOALS_EVENT_TYPES });
   const seenRef = useRef<string | null>(null);
+  const pendingReloadRef = useRef(false);
   const reload = goals.reload;
   useEffect(() => {
     const newest = events[0];
@@ -403,8 +404,26 @@ export function useLiveGoals(): ApiState<{ goals: GoalRecord[] }> {
       if (e.id === boundary) break; // frames already processed
       if (typeof e.type === "string" && e.type.startsWith("goal.")) stale = true;
     }
-    if (stale) reload();
+    if (stale) {
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingReloadRef.current = true;
+      } else {
+        pendingReloadRef.current = false;
+        reload();
+      }
+    }
   }, [events, reload]);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => {
+      if (!document.hidden && pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        reload();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [reload]);
   return goals;
 }
 
