@@ -145,7 +145,15 @@ def _sanitize_win_path_str(raw: str) -> str:
             idx += 1
         prefix = rest[:idx]
         rest = rest[idx:]
-    elif rest.startswith(("\\\\", "//")):
+    elif (
+        len(rest) >= 4
+        and rest[0] in ("\\", "/")
+        and rest[1:3] == "??"
+        and rest[3] in ("\\", "/")
+    ):
+        prefix = rest[:4]
+        rest = rest[4:]
+    elif len(rest) >= 2 and rest[0] in ("\\", "/") and rest[1] in ("\\", "/"):
         prefix = rest[:2]
         rest = rest[2:]
     elif rest.startswith(("\\", "/")):
@@ -258,19 +266,33 @@ def _is_loopback_or_unspecified_host(host: str) -> bool:
 
 def _network_text(path: str | Path) -> bool:
     r"""Windows only: is *path* SPELLED as a place on another computer or a
-    device (``\\host\share``, ``//host/share``, ``\\?\UNC\host``,
-    ``\\?\GLOBALROOT\…``, ``\\?\Volume{…}``, ``\??\UNC\…``)? The one rule,
-    ``tools/base._network_spelling``, read from the TEXT: nothing is opened.
-    A local drive behind a long-path prefix (``\\?\C:\x``) is not one, and a
-    mapped drive letter (``Z:\``) is not one either: the user mapped it."""
+    device (``\\host\share``, ``//host/share``, ``\/host\share``, ``/\host/share``,
+    ``\\?\UNC\host``, ``\\?\GLOBALROOT\…``, ``\\?\Volume{…}``, ``\??\UNC\…``)?
+    The one rule, ``tools/base._network_spelling``, read from the TEXT: nothing
+    is opened. A local drive behind a long-path prefix (``\\?\C:\x``) is not
+    one, and a mapped drive letter (``Z:\``) is not one either: the user mapped
+    it."""
     if os.name != "nt":
         return False
     from ..tools.base import _network_spelling  # lazy: core never loads tools at import
 
     try:
-        return _network_spelling(os.fspath(path))
+        raw = os.fspath(path)
     except TypeError:
         return False
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8", errors="surrogateescape")
+        except Exception:  # noqa: BLE001
+            return False
+    else:
+        text = str(raw)
+    # C17-C14: normalize mixed-slash leading UNC/NT prefixes (`\/`, `/\`, `\??\`,
+    # `/??/`) before consulting `_network_spelling` so zero SMB/NTLM I/O occurs.
+    norm = text.strip().replace("/", "\\")
+    if norm.startswith(("\\\\", "\\??\\")):
+        return _network_spelling(norm)
+    return _network_spelling(text)
 
 
 #: The names a share on THIS PC is written with, besides this PC's own name.

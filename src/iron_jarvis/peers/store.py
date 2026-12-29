@@ -140,7 +140,8 @@ def _checked_folders(raw: object, *, writable: bool) -> list[str]:
             continue
         if len(folder) > FOLDER_CHARS:
             raise AllowsProblem("That folder's path is too long.")
-        if folder.startswith(("\\\\", "//")):
+        norm_slashes = folder.replace("/", "\\")
+        if norm_slashes.startswith(("\\\\", "\\??\\")):
             raise AllowsProblem(f"{folder} is on another computer. Choose a folder on this PC.")
         problem = root_problem(folder, for_reading=not writable)
         if problem:

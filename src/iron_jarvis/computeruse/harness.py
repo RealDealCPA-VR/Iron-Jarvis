@@ -146,10 +146,16 @@ class ComputerUseHarness:
                 raise PolicyDenied(decision.reason)
 
             allow_sensitive = False
+            approved_reason: str | None = None
+            approved_url = ""
+            approved_field: dict[str, Any] | None = None
             if decision.requires_approval:
                 stop = await self._handle_approval(run, action, decision.reason)
                 if stop is not None:
                     return stop  # awaiting_approval / blocked
+                approved_reason = decision.reason
+                approved_url = self._page.url if self._page is not None else ""
+                approved_field = self.policy._field_for(action, self._page)
                 # C14-C11: grant live-DOM sensitive typing ONLY when human
                 # approval explicitly covered a credential/payment/PII/unmatched
                 # typing decision — never for unrelated approvals.
@@ -163,7 +169,13 @@ class ComputerUseHarness:
 
             # --- execute with retry + recovery ---------------------------
             try:
-                result = await self._execute_with_retry(action, allow_sensitive=allow_sensitive)
+                result = await self._execute_with_retry(
+                    action,
+                    allow_sensitive=allow_sensitive,
+                    approved_reason=approved_reason,
+                    pre_url=approved_url,
+                    pre_field=approved_field,
+                )
             except PolicyDenied:
                 self._persist(run)
                 raise
@@ -181,9 +193,15 @@ class ComputerUseHarness:
     # Approval gate
     # ------------------------------------------------------------------ #
     async def _reverify_after_approval(
-        self, run: ComputerUseRun, action: Action, pre_url: str
+        self,
+        run: ComputerUseRun,
+        action: Action,
+        pre_url: str,
+        approved_reason: str = "",
+        *,
+        pre_field: dict[str, Any] | None = None,
     ) -> None:
-        """Re-verify the live page after human approval before executing (C12-C7)."""
+        """Re-verify the live page after human approval before executing (C12-C7, C17-C5)."""
         if action.kind == "navigate":
             if not self.policy.domain_allowed(action.value):
                 reason = f"domain not on allowlist: {self.policy._host(action.value)!r}"
@@ -220,11 +238,41 @@ class ComputerUseHarness:
             self.trace.record_error(f"policy denied: {recheck.reason}", where="policy")
             self._persist(run)
             raise PolicyDenied(recheck.reason)
+        # C17-C5: refuse if the post-approval policy reason escalated or changed,
+        # or if the matched target element's label/role/type/autocomplete mutated
+        # between approval and execution (matching C16-C3 WebActionTool).
+        exp_reason = str(approved_reason or "").strip().lower()
+        got_reason = str(recheck.reason or "").strip().lower()
+        if recheck.requires_approval and (not exp_reason or got_reason != exp_reason):
+            reason = (
+                f"target changed during approval ({approved_reason!r} -> {recheck.reason!r})"
+            )
+            self.trace.record_error(f"policy denied: {reason}", where="policy")
+            self._persist(run)
+            raise PolicyDenied(reason)
+        if pre_field is not None:
+            live_field = self.policy._field_for(action, live_page)
+            if live_field is None:
+                reason = "target element disappeared during approval"
+                self.trace.record_error(f"policy denied: {reason}", where="policy")
+                self._persist(run)
+                raise PolicyDenied(reason)
+            for attr in ("name", "role", "type", "autocomplete"):
+                old_v = str(pre_field.get(attr, "") or "").strip().lower()
+                new_v = str(live_field.get(attr, "") or "").strip().lower()
+                if old_v != new_v:
+                    reason = (
+                        f"target element changed during approval ({attr}: {old_v!r} -> {new_v!r})"
+                    )
+                    self.trace.record_error(f"policy denied: {reason}", where="policy")
+                    self._persist(run)
+                    raise PolicyDenied(reason)
 
     async def _handle_approval(
         self, run: ComputerUseRun, action: Action, reason: str
     ) -> str | None:
         pre_url = self._page.url if self._page is not None else ""
+        pre_field = self.policy._field_for(action, self._page)
         # Consume-on-use: a standing dashboard approval of this EXACT action (this
         # run) unblocks the retry without minting a fresh pending gate. This is the
         # path that makes a human approval actually take effect when no synchronous
@@ -235,7 +283,13 @@ class ComputerUseHarness:
             self.trace.record_approval(prior.id, "consumed", reason)
             run.status = "running"
             self._persist(run)
-            await self._reverify_after_approval(run, action, pre_url)
+            await self._reverify_after_approval(
+                run,
+                action,
+                pre_url,
+                approved_reason=str(prior.reason or reason or ""),
+                pre_field=pre_field,
+            )
             return None  # proceed to execute
 
         req = self.approvals.create_request(run.id, action, reason)
@@ -256,7 +310,13 @@ class ComputerUseHarness:
             self.trace.record_approval(req.id, "approved", reason)
             run.status = "running"
             self._persist(run)
-            await self._reverify_after_approval(run, action, pre_url)
+            await self._reverify_after_approval(
+                run,
+                action,
+                pre_url,
+                approved_reason=reason,
+                pre_field=pre_field,
+            )
             return None  # proceed to execute
 
         self.approvals.deny(req.id)
@@ -267,7 +327,13 @@ class ComputerUseHarness:
     # Execution + recovery
     # ------------------------------------------------------------------ #
     async def _execute_with_retry(
-        self, action: Action, *, allow_sensitive: bool = False
+        self,
+        action: Action,
+        *,
+        allow_sensitive: bool = False,
+        approved_reason: str | None = None,
+        pre_url: str = "",
+        pre_field: dict[str, Any] | None = None,
     ) -> ActionResult:
         attempts = 0
         last_error = ""
@@ -300,11 +366,61 @@ class ComputerUseHarness:
                 )
                 try:
                     self._page = await self.browser.read()
-                except Exception:  # noqa: BLE001
-                    pass
-                else:
-                    self._check_page_allowed(self._page, where="recovery")
-                    self._scan(self._page.text, where="recovery")
+                except Exception as read_exc:  # noqa: BLE001 — fail closed when recovery cannot verify page
+                    reason = f"could not re-verify page during recovery: {read_exc}"
+                    self.trace.record_error(f"policy denied: {reason}", where="policy")
+                    raise PolicyDenied(reason) from None
+                self._check_page_allowed(self._page, where="recovery")
+                self._scan(self._page.text, where="recovery")
+                # C17-C5: re-evaluate policy against the freshly read page
+                # before retrying so a newly appeared or swapped element cannot
+                # execute without fresh approval.
+                recheck = self.policy.check(action, self._page)
+                if not recheck.allowed:
+                    self.trace.record_error(
+                        f"policy denied: {recheck.reason}", where="policy"
+                    )
+                    raise PolicyDenied(recheck.reason)
+                if recheck.requires_approval:
+                    exp = str(approved_reason or "").strip().lower()
+                    got = str(recheck.reason or "").strip().lower()
+                    if approved_reason is None or not exp or got != exp:
+                        reason = (
+                            f"action requires approval after recovery: {recheck.reason}"
+                        )
+                        self.trace.record_error(
+                            f"policy denied: {reason}", where="policy"
+                        )
+                        raise PolicyDenied(reason)
+                if approved_reason is not None:
+                    if pre_url and (self._page.url or "") != pre_url:
+                        reason = (
+                            f"page changed during recovery ({pre_url!r} -> {self._page.url!r})"
+                        )
+                        self.trace.record_error(
+                            f"policy denied: {reason}", where="policy"
+                        )
+                        raise PolicyDenied(reason)
+                    if pre_field is not None:
+                        live_field = self.policy._field_for(action, self._page)
+                        if live_field is None:
+                            reason = "target element disappeared during recovery"
+                            self.trace.record_error(
+                                f"policy denied: {reason}", where="policy"
+                            )
+                            raise PolicyDenied(reason)
+                        for attr in ("name", "role", "type", "autocomplete"):
+                            old_v = str(pre_field.get(attr, "") or "").strip().lower()
+                            new_v = str(live_field.get(attr, "") or "").strip().lower()
+                            if old_v != new_v:
+                                reason = (
+                                    f"target element changed during recovery "
+                                    f"({attr}: {old_v!r} -> {new_v!r})"
+                                )
+                                self.trace.record_error(
+                                    f"policy denied: {reason}", where="policy"
+                                )
+                                raise PolicyDenied(reason)
                 if action.kind in ("click", "screenshot_click"):
                     use_fallback = True
 
@@ -344,6 +460,10 @@ class ComputerUseHarness:
         if kind == "extract":
             if action.selector is None:
                 return ActionResult(action, ok=False, error="extract requires a selector")
+            # C17-C5: verify the live page domain before extracting content.
+            live = await self.browser.read()
+            self._page = live
+            self._check_page_allowed(live, where="extract")
             text = await self.browser.extract(action.selector)
             self._scan(text, where="extract")
             return ActionResult(action, ok=True, output=text, page=self._page, retries=retries)
@@ -380,6 +500,10 @@ class ComputerUseHarness:
             return ActionResult(action, ok=True, output="typed", page=page, retries=retries)
 
         if kind == "screenshot":
+            # C17-C5: verify the live page domain before capturing a screenshot.
+            live = await self.browser.read()
+            self._page = live
+            self._check_page_allowed(live, where="screenshot")
             data = await self.browser.screenshot()
             self.trace.record_screenshot(data, label="screenshot")
             return ActionResult(action, ok=True, output=f"{len(data)} bytes", retries=retries)
@@ -397,6 +521,9 @@ class ComputerUseHarness:
                 )
             if action.selector is None:
                 return ActionResult(action, ok=False, error="screenshot_click requires a selector")
+            live = await self.browser.read()
+            self._page = live
+            self._check_page_allowed(live, where="screenshot_click")
             data = await self.browser.screenshot()
             self.trace.record_screenshot(data, label="screenshot_click")
             page = await self.browser.click(action.selector, fallback=True)

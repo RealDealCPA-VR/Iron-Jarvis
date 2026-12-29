@@ -1589,24 +1589,64 @@ def sweep_cleared_records(
     is the record's modified time; ``now`` is injectable for tests. Returns the
     number removed. Never raises."""
     root = Path(home) / TRASH_DIRNAME
-    cutoff = (time.time() if now is None else now) - max(0, int(days)) * 86400.0
-    removed = 0
+    if _is_link(root):
+        return 0
     try:
-        records = list(root.glob(f"*/{CLEARED_RUNS_DIRNAME}/*/{CLEARED_RECORD_NAME}"))
+        if not root.is_dir():
+            return 0
+        root_real = root.resolve()
+        stamps = list(root.iterdir())
     except OSError:
         return 0
-    for rec in records:
+    cutoff = (time.time() if now is None else now) - max(0, int(days)) * 86400.0
+    removed = 0
+    for stamp in stamps:
+        if _is_link(stamp):
+            continue
         try:
-            if rec.stat().st_mtime > cutoff:
+            if not stamp.is_dir():
                 continue
-            rec.unlink()
-            removed += 1
         except OSError:
             continue
-        try:  # a run that left no files leaves no empty folder behind
-            rec.parent.rmdir()
+        cleared = stamp / CLEARED_RUNS_DIRNAME
+        if _is_link(cleared):
+            continue
+        try:
+            if not cleared.is_dir():
+                continue
+            run_dirs = list(cleared.iterdir())
         except OSError:
-            pass
+            continue
+        for run_dir in run_dirs:
+            if _is_link(run_dir):
+                continue
+            try:
+                if not run_dir.is_dir():
+                    continue
+                if not run_dir.resolve().is_relative_to(root_real):
+                    continue
+            except OSError:
+                continue
+            rec = run_dir / CLEARED_RECORD_NAME
+            if _is_link(rec):
+                continue
+            try:
+                st = rec.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if not rec.resolve().is_relative_to(root_real):
+                    continue
+                if st.st_mtime > cutoff:
+                    continue
+                rec.unlink()
+                removed += 1
+            except OSError:
+                continue
+            try:  # a run that left no files leaves no empty folder behind
+                if not _is_link(run_dir):
+                    run_dir.rmdir()
+            except OSError:
+                pass
     return removed
 
 

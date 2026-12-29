@@ -1226,8 +1226,8 @@ def test_c16_c13_terminal_ai_and_workflow_mask_secrets_and_enforce_client_wall(
         assert r_plain_ok.status_code == 200, r_plain_ok.text
         assert "plain-sibling-marker" in seen_prompts[-1]
 
-        # From Client C (local-only) pane with a CLOUD provider (openai), including another
-        # Client C pane is WITHHELD because the sibling folder is Local-only and openai is off-network!
+        # C17-C12: From Client C (local-only) pane with a CLOUD provider (openai),
+        # the primary pane itself is refused with HTTP 409 before any cloud call.
         t_c2 = client.post("/terminals", headers=_pc_headers(), json={"cwd": str(dir_c)}).json()["id"]
         platform.terminals.get(t_c2)._ingest(b"charlie-second-local-marker\n")
         orig_get_provider = platform.providers.get
@@ -1236,6 +1236,7 @@ def test_c16_c13_terminal_ai_and_workflow_mask_secrets_and_enforce_client_wall(
             "get",
             lambda p, m=None: SimpleNamespace(name=p) if p == "openai" else orig_get_provider(p, m),
         )
+        prompts_before_c_cloud = len(seen_prompts)
         r_c_cloud = client.post(
             f"/terminals/{t_c}/ai",
             headers=_pc_headers(),
@@ -1246,7 +1247,22 @@ def test_c16_c13_terminal_ai_and_workflow_mask_secrets_and_enforce_client_wall(
                 "include_terminals": [t_c2],
             },
         )
-        assert r_c_cloud.status_code == 200, r_c_cloud.text
+        assert r_c_cloud.status_code == 409, r_c_cloud.text
+        assert len(seen_prompts) == prompts_before_c_cloud
+
+        # From a non-Local-only primary pane with a CLOUD provider (openai),
+        # including a Local-only sibling pane is WITHHELD.
+        r_plain_cloud = client.post(
+            f"/terminals/{t_plain}/ai",
+            headers=_pc_headers(),
+            json={
+                "prompt": "summarize",
+                "provider": "openai",
+                "model": "gpt-5",
+                "include_terminals": [t_c2],
+            },
+        )
+        assert r_plain_cloud.status_code == 200, r_plain_cloud.text
         assert "charlie-second-local-marker" not in seen_prompts[-1]
 
         # Control: with a local provider (mock), same-client Client C sibling pane IS allowed.

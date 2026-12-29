@@ -851,6 +851,8 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
     from datetime import datetime, timezone
     from pathlib import Path
 
+    from ...core.fs_policy import fs_read_ok, is_protected_path
+
     if not workspace_dir or _is_unc_or_unsafe_raw(workspace_dir):
         return [], False
     try:
@@ -863,6 +865,13 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
     except OSError:
         return [], False
 
+    # C17-C13: enforce the same fs_read_ok / is_protected_path gate as
+    # _resolve_deliverable_file so paired phones never enumerate files outside
+    # configured readable_folders or inside protected roots.
+    ok_ws, _reason_ws = fs_read_ok(str(ws))
+    if not ok_ws or is_protected_path(str(ws)):
+        return [], False
+
     found: list[tuple[float, dict[str, Any]]] = []
     visited = 0
     truncated = False
@@ -870,6 +879,10 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
 
     for root, dirs, files in os.walk(ws, followlinks=False):
         root_path = Path(root)
+        ok_root, _reason_root = fs_read_ok(str(root_path))
+        if not ok_root or is_protected_path(str(root_path)):
+            dirs[:] = []
+            continue
         depth = len(root_path.parts) - base_depth
         if depth >= _DELIVERABLES_MAX_DEPTH:
             dirs[:] = []
@@ -879,6 +892,8 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
                 if d.lower() not in _DELIVERABLES_PRUNE_DIRS
                 and not d.startswith(".")
                 and not _is_reparse_or_link(root_path / d)
+                and not is_protected_path(str(root_path / d))
+                and fs_read_ok(str(root_path / d))[0]
             )
         for fname in sorted(files):
             visited += 1
@@ -892,6 +907,8 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
                 continue
             rel_posix = _safe_rel_inside_workspace(full, ws)
             if not rel_posix:
+                continue
+            if is_protected_path(str(full)) or not fs_read_ok(str(full))[0]:
                 continue
             try:
                 st = os.lstat(full)

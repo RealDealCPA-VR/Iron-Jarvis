@@ -2254,11 +2254,23 @@ def register(app: FastAPI, d) -> None:
             ):
                 if getattr(other, "local_only", False):
                     return False
-                fkeys = {
-                    _wkeys.folder_key(_wkeys.home_folder(f))
-                    for f in other_folders
-                    if f
-                }
+                fkeys: set[str] = set()
+                for f in other_folders:
+                    if not f:
+                        continue
+                    fk = _wkeys.folder_key(_wkeys.home_folder(f))
+                    if fk:
+                        fkeys.update(_client_store._ancestors(fk))
+                    rf = _wall.real_folder(f)
+                    if rf:
+                        rfk = _wkeys.folder_key(_wkeys.home_folder(rf))
+                        if rfk:
+                            fkeys.update(_client_store._ancestors(rfk))
+                for root in o_roots:
+                    for rkey in (getattr(root, "key", ""), getattr(root, "home_key", "")):
+                        rk = str(rkey or "").strip()
+                        if rk:
+                            fkeys.update(_client_store._ancestors(rk))
                 fkeys.discard("")
                 seen_root_ids: set[str] = set()
                 with _scope(engine) as db:
@@ -2316,6 +2328,164 @@ def register(app: FastAPI, d) -> None:
         except Exception:  # noqa: BLE001 — fail closed on any wall/DB error
             return False
 
+    async def _terminal_is_local_only(
+        session: Any,
+        cwd: str,
+        tail: str = "",
+        *,
+        whole: bool = False,
+    ) -> bool:
+        """C17-C12: fail-closed Local-only check for a terminal pane's session
+        flag, start folder, live folder, and any prompt folder visible in its
+        kept scrollback."""
+        if getattr(session, "local_only", False):
+            return True
+        engine = getattr(d.platform, "engine", None)
+        if engine is None:
+            return False
+        folder = str(cwd or "").strip()
+        live = _live_folder(folder, tail, whole=whole) if folder else None
+        folders: list[str] = []
+        for candidate in (folder, live):
+            if candidate and candidate not in folders:
+                folders.append(candidate)
+        for line in str(tail or "").splitlines():
+            for rx in _PROMPT_RXS:
+                m = rx.match(line)
+                if m:
+                    pf = _prompt_path(m.group(1))
+                    if pf and pf not in folders:
+                        folders.append(pf)
+                    break
+        if not folders:
+            return False
+
+        def _check() -> bool:
+            import json as _json
+
+            from sqlmodel import select as _select
+
+            from ...core.db import session_scope as _scope
+            from ...workmap import keys as _wkeys
+            from ...workmap.clients import store as _client_store
+            from ...workmap.clients import wall as _wall
+            from ...workmap.models import WorkClient, WorkEntry
+
+            cmap = _client_store.load_wall_map(engine)
+            roots: list[Any] = []
+            fkeys: set[str] = set()
+            for f in folders:
+                _, _, root = _wall._owner_of_folder(cmap, f)
+                if root is not None:
+                    roots.append(root)
+                    for rkey in (getattr(root, "key", ""), getattr(root, "home_key", "")):
+                        rk = str(rkey or "").strip()
+                        if rk:
+                            fkeys.update(_client_store._ancestors(rk))
+                fk = _wkeys.folder_key(_wkeys.home_folder(f))
+                if fk:
+                    fkeys.update(_client_store._ancestors(fk))
+                rf = _wall.real_folder(f)
+                if rf:
+                    rfk = _wkeys.folder_key(_wkeys.home_folder(rf))
+                    if rfk:
+                        fkeys.update(_client_store._ancestors(rfk))
+            fkeys.discard("")
+            seen_root_ids: set[str] = set()
+            with _scope(engine) as db:
+                for root in roots:
+                    cid = getattr(root, "client_id", None)
+                    if not cid or cid in seen_root_ids:
+                        continue
+                    seen_root_ids.add(cid)
+                    wc = db.get(WorkClient, cid)
+                    if wc is not None:
+                        try:
+                            ev = _json.loads(wc.evidence_json or "{}")
+                        except Exception:  # noqa: BLE001 — fail closed on corrupt client evidence
+                            return True
+                        if isinstance(ev, dict):
+                            if ev.get("made_local"):
+                                return True
+                            homes = ev.get("homes") or []
+                            if homes and all(
+                                isinstance(h, dict) and bool(h.get("local"))
+                                for h in homes
+                            ):
+                                return True
+                            for h in homes:
+                                if (
+                                    isinstance(h, dict)
+                                    and bool(h.get("local"))
+                                    and str(h.get("key") or "") in fkeys
+                                ):
+                                    return True
+                if fkeys:
+                    rows = list(
+                        db.exec(
+                            _select(WorkEntry).where(
+                                WorkEntry.folder_key.in_(list(fkeys)),
+                                WorkEntry.archived == False,  # noqa: E712
+                            )
+                        )
+                    )
+                    if any(bool(r.local_only or r.keep_home) for r in rows):
+                        return True
+            return False
+
+        try:
+            from ...workmap import clients as _clients
+
+            return bool(
+                await asyncio.wait_for(
+                    asyncio.to_thread(_check),
+                    timeout=float(_clients.CLIENT_HOP_MAX_S),
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — fail closed on any wall/DB error
+            return True
+
+    async def _pane_turn_wall(cwd: str, tail: str = "", *, whole: bool = False) -> Any:
+        """C17-C12: compute the ``TurnWall`` for a terminal pane's confirmed live
+        folder (only when live folder is known and belongs to the same client
+        owner as its start folder); returns ``NO_CLIENT`` otherwise so
+        ``skills.client_only.offered(..., turn=...)`` fails closed."""
+        from ...workmap.clients import NO_CLIENT
+
+        folder = str(cwd or "").strip()
+        engine = getattr(d.platform, "engine", None)
+        if not folder or engine is None:
+            return NO_CLIENT
+        live = _live_folder(folder, tail, whole=whole)
+        if not live:
+            return NO_CLIENT
+
+        def _read() -> Any:
+            from ...workmap.clients import store as _client_store
+            from ...workmap.clients import wall as _wall
+
+            cmap = _client_store.load_wall_map(engine)
+            started, now = cmap.client_of(folder), cmap.client_of(live)
+            if (started is None) != (now is None):
+                return NO_CLIENT
+            if started is not None and now is not None and started.client_id != now.client_id:
+                return NO_CLIENT
+            return _wall.turn_wall(engine, live, "")
+
+        try:
+            from ...workmap import clients as _clients
+
+            return await asyncio.wait_for(
+                asyncio.to_thread(_read),
+                timeout=float(_clients.CLIENT_HOP_MAX_S),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — fail closed on any wall/DB error
+            return NO_CLIENT
+
     @app.post("/terminals/{term_id}/ai")
     async def terminal_ai(term_id: str, body: TerminalAIBody) -> dict[str, Any]:
         """Per-terminal AI assist with a PER-PANE model choice.
@@ -2326,11 +2496,32 @@ def register(app: FastAPI, d) -> None:
         written into the shell here — running the suggestion is an explicit
         click in the UI, which types it through the normal WebSocket path.
         """
+        from ...providers import egress as _egress
+        from ...skills.capture import CaptureRefused, _check_model_egress
+
         session = d.platform.terminals.get(term_id)
         if session is None:
             raise HTTPException(status_code=404, detail="no such terminal")
         provider = body.provider or d.platform.config.default_provider
         model = body.model or d.platform.config.default_model
+        _cwd = getattr(session, "cwd", "") or ""
+        _is_whole = getattr(session, "output_tail_is_whole", None)
+        _whole = bool(_is_whole()) if callable(_is_whole) else False
+        _kept_tail = session.output_tail()
+        primary_local_only = await _terminal_is_local_only(
+            session, _cwd, _kept_tail, whole=_whole
+        )
+        if primary_local_only:
+            try:
+                _check_model_egress(
+                    provider,
+                    model,
+                    providers=d.platform.providers,
+                    config=d.platform.config,
+                    local_only=True,
+                )
+            except CaptureRefused as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.words)
         try:
             adapter = d.platform.providers.get(provider, model)
         except Exception as exc:  # unknown provider / no credential
@@ -2363,7 +2554,6 @@ def register(app: FastAPI, d) -> None:
         # Third plan TM18: the profile, the project (a database read) and the
         # lessons are read from disk and the database — OFF the event loop,
         # bounded; past the bound the answer goes on without them (logged).
-        _cwd = getattr(session, "cwd", "") or ""
 
         def _profile_project_lessons(base: str) -> str:
             text = base + _profile_section(d.platform)
@@ -2385,23 +2575,23 @@ def register(app: FastAPI, d) -> None:
         # The folder is read from the pane's whole kept window (not the 6000
         # characters the model is shown), and with no prompt in it the start
         # folder counts only while nothing has scrolled out (v1.499.1).
-        _is_whole = getattr(session, "output_tail_is_whole", None)
-        _whole = bool(_is_whole()) if callable(_is_whole) else False
-        _kept_tail = session.output_tail()
         system += await _client_block_for_pane(
-            getattr(session, "cwd", "") or "", _kept_tail, whole=_whole,
+            _cwd, _kept_tail, whole=_whole,
         )
         # THE STORY (v1.554.0, next leaps 14-a): what was done before in the
         # pane's live folder, right after the client block, under its rule
         # (the folder known, the same client as where the pane started).
         # "" when nothing is on record (byte-identical). Off the loop, bounded.
         system += await _work_block_for_pane(
-            getattr(session, "cwd", "") or "", _kept_tail, whole=_whole,
+            _cwd, _kept_tail, whole=_whole,
             words=body.prompt or "",
         )
         # Skills: make the WHOLE discovered library (builtin + user + Claude +
         # Codex) usable by ANY provider — as prompt injection, not tool calls,
         # so it works identically on models with weak/no tool support.
+        # C17-C12: enforce both client-only skill walls and Local-only skill
+        # egress on explicit ``body.skill`` and auto-search alike.
+        pane_wall = await _pane_turn_wall(_cwd, _kept_tail, whole=_whole)
         skills_used: list[str] = []
         chosen = []
         want = (body.skill or "").strip()
@@ -2416,6 +2606,21 @@ def register(app: FastAPI, d) -> None:
                 raise HTTPException(status_code=503, detail=SKILL_LIBRARY_SLOW)
             if sk is None:
                 raise HTTPException(status_code=404, detail=f"no such skill: {want}")
+            from ...skills.client_only import offered as _offered_skills
+
+            if not _offered_skills([sk], turn=pane_wall):
+                raise HTTPException(status_code=404, detail=f"no such skill: {want}")
+            if getattr(sk, "local_only", False):
+                try:
+                    _check_model_egress(
+                        provider,
+                        model,
+                        providers=d.platform.providers,
+                        config=d.platform.config,
+                        local_only=True,
+                    )
+                except CaptureRefused as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.words)
             chosen = [sk]
         else:  # AUTO: best matches for the request (quietly none if no hit)
 
@@ -2423,9 +2628,29 @@ def register(app: FastAPI, d) -> None:
                 try:
                     from ...skills.client_only import offered
 
-                    # Next leaps 19-c: never a skill made for ONE client
-                    # outside its folders (the turn's wall).
-                    return offered(d.platform.skills.search(body.prompt, k=4))[:2]
+                    # Next leaps 19-c / C17-C12: never a skill made for ONE
+                    # client outside its folders, and never a Local-only skill
+                    # sent to a cloud model.
+                    matches = offered(
+                        d.platform.skills.search(body.prompt, k=4), turn=pane_wall
+                    )
+                    allowed_matches = []
+                    for candidate in matches:
+                        if getattr(candidate, "local_only", False):
+                            try:
+                                _check_model_egress(
+                                    provider,
+                                    model,
+                                    providers=d.platform.providers,
+                                    config=d.platform.config,
+                                    local_only=True,
+                                )
+                            except CaptureRefused:
+                                continue
+                        allowed_matches.append(candidate)
+                        if len(allowed_matches) >= 2:
+                            break
+                    return allowed_matches
                 except Exception:  # noqa: BLE001 — skills must never break assist
                     return []
 
@@ -2471,12 +2696,16 @@ def register(app: FastAPI, d) -> None:
             f"{shared}\n\n"
             f"Request: {body.prompt}"
         )
-        resp, used_provider, used_model = await d._one_shot_complete(
-            provider,
-            adapter,
-            system=system,
-            messages=[LLMMessage(role="user", content=user)],
+        effective_local_only = primary_local_only or any(
+            getattr(sk, "local_only", False) for sk in chosen[:2]
         )
+        with _egress.local_only_scope(effective_local_only):
+            resp, used_provider, used_model = await d._one_shot_complete(
+                provider,
+                adapter,
+                system=system,
+                messages=[LLMMessage(role="user", content=user)],
+            )
         reply = resp.text
         if withheld:
             reply = TERMINAL_WITHHELD_NOTE + "\n\n" + (reply or "")
@@ -2603,14 +2832,37 @@ def register(app: FastAPI, d) -> None:
         into an ordered ``{name, steps}`` workflow. Saves + returns it so the
         dashboard can open it in the editor. Read-only w.r.t. the shell.
         """
+        from ...providers import egress as _egress
+        from ...skills.capture import CaptureRefused, _check_model_egress
+
         session = d.platform.terminals.get(term_id)
         if session is None:
             raise HTTPException(status_code=404, detail="no such terminal")
-        tail = session.output_tail()[-8000:]
+        full_tail = session.output_tail()
+        tail = full_tail[-8000:]
         if not tail.strip():
             raise HTTPException(
                 status_code=400, detail="this terminal has no output to turn into a workflow yet"
             )
+        _wf_is_whole = getattr(session, "output_tail_is_whole", None)
+        _wf_whole = bool(_wf_is_whole()) if callable(_wf_is_whole) else False
+        wf_cwd = getattr(session, "cwd", "") or ""
+        wf_local_only = await _terminal_is_local_only(
+            session, wf_cwd, full_tail, whole=_wf_whole
+        )
+        if wf_local_only:
+            wf_provider = body.provider or d.platform.config.default_provider
+            wf_model = body.model or d.platform.config.default_model
+            try:
+                _check_model_egress(
+                    wf_provider,
+                    wf_model,
+                    providers=d.platform.providers,
+                    config=d.platform.config,
+                    local_only=True,
+                )
+            except CaptureRefused as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.words)
         # TM1: the transcript is fenced and scanned (it used to sit between ```
         # marks a printed line could close). A transcript that tries to give
         # the model instructions is refused here: withheld, nothing would be
@@ -2638,7 +2890,8 @@ def register(app: FastAPI, d) -> None:
         if note:
             description += f"What this session was doing: {note}\n\n"
         description += f"Terminal transcript:\n{fenced}"
-        result = await d._build_workflow(description, body.provider, body.model)
+        with _egress.local_only_scope(wf_local_only):
+            result = await d._build_workflow(description, body.provider, body.model)
         # Never save/return an empty definition: if the model couldn't extract
         # any runnable steps from the transcript, surface an honest upstream
         # error rather than a hollow workflow.

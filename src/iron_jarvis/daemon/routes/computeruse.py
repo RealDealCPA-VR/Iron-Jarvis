@@ -121,16 +121,47 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/computeruse/approvals/{approval_id}/approve")
     def computeruse_approve(approval_id: str) -> dict[str, Any]:
+        from ...computeruse.approvals import ApprovalStateError
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="This card is answered on your PC: open Iron Jarvis there.",
+            )
         # 404 on an unknown/stale id instead of faking success — for a
         # human-gated capability, a "approved" reply that recorded nothing is a
-        # trust lie (mirrors every other id-based mutation).
-        if d.platform.computeruse.approvals.approve(approval_id) is None:
+        # trust lie (mirrors every other id-based mutation). C17-C4: 409 when
+        # already decided/consumed so spent or denied approvals cannot be replayed.
+        try:
+            updated = d.platform.computeruse.approvals.approve(approval_id)
+        except ApprovalStateError:
+            raise HTTPException(
+                status_code=409,
+                detail="That approval has already been decided.",
+            ) from None
+        if updated is None:
             raise HTTPException(status_code=404, detail="no such approval")
         return {"id": approval_id, "status": "approved"}
 
     @app.post("/computeruse/approvals/{approval_id}/deny")
     def computeruse_deny(approval_id: str) -> dict[str, Any]:
-        if d.platform.computeruse.approvals.deny(approval_id) is None:
+        from ...computeruse.approvals import ApprovalStateError
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="This card is answered on your PC: open Iron Jarvis there.",
+            )
+        try:
+            updated = d.platform.computeruse.approvals.deny(approval_id)
+        except ApprovalStateError:
+            raise HTTPException(
+                status_code=409,
+                detail="That approval has already been decided.",
+            ) from None
+        if updated is None:
             raise HTTPException(status_code=404, detail="no such approval")
         return {"id": approval_id, "status": "denied"}
 

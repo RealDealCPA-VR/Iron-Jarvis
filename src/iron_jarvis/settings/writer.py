@@ -194,6 +194,19 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "ollama_model",
     "custom_model",
     "voice_transcribe_model",
+    # C17-C11: cloud voice-note consent, media spend/provider, file size cap,
+    # local-preference routing, and PC background/power/queue/steward/backup-media switches.
+    "prefer_local_when_capable",
+    "phone_voice_service",
+    "phone_file_max_mb",
+    "media_provider",
+    "media_ask_when_free",
+    "assignments_enabled",
+    "build_auto_resume",
+    "memory_steward_enabled",
+    "backup_mirror_media",
+    "keep_awake",
+    "keep_running_in_background",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
@@ -217,7 +230,7 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         return None
     if key in PHONE_REFUSED_KEYS:
         return PHONE_REFUSED_WORDS.format(label=_label(key))
-    if d.destination or getattr(d, "pc_only", False):
+    if d.destination:
         cur = getattr(cfg, d.field_name, None)
         if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
             return PHONE_PLACE_WORDS.format(label=_label(key))
@@ -233,6 +246,7 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         d.tier == "ask-floor"
         or d.tier_for(value) == "ask-floor"
         or not d.put
+        or getattr(d, "pc_only", False)
         or key in PHONE_PC_ONLY_KEYS
         or key.startswith(("sandbox.", "permissions."))
     ):

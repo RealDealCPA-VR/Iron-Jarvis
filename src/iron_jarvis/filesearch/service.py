@@ -643,6 +643,9 @@ class FileSearchService:
                     if not is_file:
                         continue
                     if is_link:
+                        target_root = self._root_for(Path(entry.path), walk_roots)
+                        if target_root is None:
+                            continue
                         try:
                             if is_protected_path(Path(entry.path).resolve()):
                                 continue
@@ -670,7 +673,13 @@ class FileSearchService:
     ):
         """Yield ``(root, path)`` pairs under ``roots`` without re-resolving
         each path against every root when walking a known resolved root."""
-        for root, path, _trusted, _st in self._iter_entries_with_root(roots, max_walk):
+        walk_roots = self.roots if roots is None else roots
+        for root, path, trusted, _st in self._iter_entries_with_root(walk_roots, max_walk):
+            if not trusted:
+                verified_root = self._root_for(path, walk_roots)
+                if verified_root is None:
+                    continue
+                root = verified_root
             yield root, path
 
     def _iter_files(
@@ -766,11 +775,11 @@ class FileSearchService:
         # Office / PDF documents: extract their text so content search reaches
         # inside PDFs, Word, Excel, and PowerPoint (up to MAX_FILE_BYTES)
         # instead of skipping them.
-        if path.suffix.lower() in _DOCUMENT_SUFFIXES:
+        if resolved.suffix.lower() in _DOCUMENT_SUFFIXES:
             try:
                 from ..documents import extract_text
 
-                text = extract_text(path)
+                text = extract_text(resolved)
             except Exception:
                 # An encrypted, corrupt or truncated document. It carries text we
                 # simply could not reach — the user's search did not cover it.
@@ -784,7 +793,7 @@ class FileSearchService:
         # into memory so large binary blobs (archives, media, databases) are
         # skipped without allocating megabytes of RAM.
         try:
-            with open(path, "rb") as fh:
+            with open(resolved, "rb") as fh:
                 head = fh.read(_SNIFF_BYTES)
                 # UTF-16 BEFORE the NUL sniff (v1.232.0, audit T7): every other
                 # byte of a UTF-16 file IS a NUL, so a log PowerShell 5.1 wrote

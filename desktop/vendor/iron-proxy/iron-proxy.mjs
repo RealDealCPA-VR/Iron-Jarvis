@@ -2391,15 +2391,93 @@ function renderPrompt(req) {
     );
   return { prompt: lines.join("\n").trimEnd(), system };
 }
+const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SHELL",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "PYTHONHOME",
+  "PYTHONUSERBASE",
+  "RUBYOPT",
+  "RUBYLIB",
+  "PERL5OPT",
+  "PERL5LIB",
+  "PERLLIB",
+  "IFS",
+  "ELECTRON_RUN_AS_NODE",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "XDG_CONFIG_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "GEMINI_CLI_HOME",
+  "GIT_SSH_COMMAND",
+  "GIT_EXEC_PATH",
+  "GIT_CONFIG_PARAMETERS"
+]);
+function isDangerousCliEnvKey(key) {
+  const up = String(key || "").trim().toUpperCase();
+  if (!up) return true;
+  if (DANGEROUS_CLI_ENV_KEYS.has(up)) return true;
+  if (up.startsWith("LD_") || up.startsWith("DYLD_")) return true;
+  return false;
+}
+function validateCliMutation(cliPatch) {
+  if (!cliPatch || typeof cliPatch !== "object" || Array.isArray(cliPatch)) {
+    throw new IronProxyError("INVALID_REQUEST", "Profile `cli` settings must be an object.");
+  }
+  if (Object.prototype.hasOwnProperty.call(cliPatch, "binary") && cliPatch.binary !== void 0) {
+    throw new IronProxyError(
+      "INVALID_REQUEST",
+      "Custom CLI binaries cannot be configured via profile mutations."
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(cliPatch, "home") && cliPatch.home !== void 0) {
+    throw new IronProxyError(
+      "INVALID_REQUEST",
+      "CLI home directories cannot be changed via profile mutations."
+    );
+  }
+  let cleanEnv;
+  if (Object.prototype.hasOwnProperty.call(cliPatch, "env") && cliPatch.env !== void 0) {
+    if (!cliPatch.env || typeof cliPatch.env !== "object" || Array.isArray(cliPatch.env)) {
+      throw new IronProxyError("INVALID_REQUEST", "Profile `cli.env` must be an object of strings.");
+    }
+    cleanEnv = {};
+    for (const [k, v] of Object.entries(cliPatch.env)) {
+      if (isDangerousCliEnvKey(k)) {
+        throw new IronProxyError(
+          "INVALID_REQUEST",
+          `Environment variable "${k}" is not allowed on CLI profiles.`
+        );
+      }
+      if (typeof v !== "string") {
+        throw new IronProxyError("INVALID_REQUEST", `Environment variable "${k}" must be a string.`);
+      }
+      cleanEnv[k] = v;
+    }
+  }
+  const { binary: _binary, home: _home, env: _env, ...rest } = cliPatch;
+  return { ...rest, ...cleanEnv !== void 0 ? { env: cleanEnv } : {} };
+}
 var CliLane = class {
   constructor(spec) {
     this.spec = spec;
   }
   spec;
   kind = "cli";
-  /** Resolve executable + leading args. A `.js`/`.mjs` binary is run through the current Node. */
-  exe(profile) {
-    const bin = profile.cli?.binary ?? this.spec.binary;
+  /** Resolve executable + leading args. Always uses the lane's pinned vendor binary (C17-C8). */
+  exe(_profile) {
+    const bin = this.spec.binary;
     if (/\.(m?js|cjs)$/i.test(bin)) return { binary: process.execPath, lead: [bin] };
     return { binary: bin, lead: [] };
   }
@@ -2411,7 +2489,11 @@ var CliLane = class {
         {},
         `Remove this profile and add it again (iron-proxy profiles remove ${profile.id}), so it gets a home directory.`
       );
-    const env = baseEnv({ [this.spec.homeEnv]: profile.cli.home, ...profile.cli.env ?? {} });
+    const safeCliEnv = {};
+    for (const [k, v] of Object.entries(profile.cli.env ?? {})) {
+      if (!isDangerousCliEnvKey(k) && typeof v === "string") safeCliEnv[k] = v;
+    }
+    const env = baseEnv({ ...safeCliEnv, [this.spec.homeEnv]: profile.cli.home });
     for (const k of this.spec.stripEnv) delete env[k];
     return env;
   }
@@ -2439,14 +2521,15 @@ var CliLane = class {
     const full = this.env(profile);
     const set = { [this.spec.homeEnv]: full[this.spec.homeEnv] };
     for (const k of Object.keys(profile.cli?.env ?? {})) {
+      if (isDangerousCliEnvKey(k)) continue;
       const v = full[k];
       if (v !== void 0 && !this.spec.stripEnv.includes(k) && !/^path$/i.test(k)) set[k] = v;
     }
     return { set, unset: [...this.spec.stripEnv] };
   }
   /** Where the profile's binary resolves on this machine, or undefined when it is not installed. */
-  async findBinary(profile) {
-    return which(profile?.cli?.binary ?? this.spec.binary);
+  async findBinary(_profile) {
+    return which(this.spec.binary);
   }
   /** Create the isolated home. An adopted home belongs to the user and is never touched. */
   async ensureHome(profile) {
@@ -4737,9 +4820,11 @@ var IronProxy = class {
     };
     if (input.defaultModel) profile.defaultModel = input.defaultModel;
     if (input.lane === "cli") {
+      const cleanCli = input.cli !== void 0 ? validateCliMutation(input.cli) : {};
+      const { adopted: _adopted, home: _home, ...safeCli } = cleanCli;
       profile.cli = {
         home: join6(this.dataDir, "cli-homes", input.provider, id),
-        ...input.cli ?? {}
+        ...safeCli
       };
       const lane = this.registry.laneFor(profile);
       if (lane instanceof CliLane) await lane.ensureHome(profile);
@@ -4782,23 +4867,9 @@ var IronProxy = class {
       else delete p.defaultModel;
     }
     if (patch.cli && p.cli) {
-      const { adopted: _adopted, home, ...rest } = patch.cli;
-      const newHome = home !== void 0 && !p.cli.adopted ? home : void 0;
-      if (newHome !== void 0) {
-        const owner = (await this.profiles.list()).find(
-          (o) => o.id !== id && !!o.cli?.home && samePath(o.cli.home, newHome)
-        );
-        if (owner)
-          throw new IronProxyError(
-            "INVALID_REQUEST",
-            `Profile "${owner.title}" already uses "${resolve(newHome)}".`,
-            {
-              details: { home: resolve(newHome), profileId: owner.id },
-              hint: `Pick another directory; two profiles on one home would fail over onto the same account (${owner.id} uses it).`
-            }
-          );
-      }
-      p.cli = { ...p.cli, ...rest, ...newHome !== void 0 ? { home: newHome } : {} };
+      const cleanCli = validateCliMutation(patch.cli);
+      const { adopted: _adopted, home: _home, ...rest } = cleanCli;
+      p.cli = { ...p.cli, ...rest };
     }
     if (patch.apiKey && p.apiKey) p.apiKey = { ...p.apiKey, ...patch.apiKey };
     if (patch.oauth && p.oauth) p.oauth = { ...p.oauth, ...patch.oauth };
@@ -5659,10 +5730,17 @@ function createProxyServer(opts) {
     };
   }
   function presentedToken(req) {
-    const auth = req.headers.authorization;
-    if (auth?.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
-    const x = req.headers["x-iron-token"];
-    if (typeof x === "string") return x.trim();
+    if (Object.prototype.hasOwnProperty.call(req.headers, "authorization")) {
+      const auth = req.headers.authorization;
+      if (typeof auth === "string" && auth.toLowerCase().startsWith("bearer ")) {
+        return auth.slice(7).trim();
+      }
+      return "";
+    }
+    if (Object.prototype.hasOwnProperty.call(req.headers, "x-iron-token")) {
+      const x = req.headers["x-iron-token"];
+      return typeof x === "string" ? x.trim() : "";
+    }
     return void 0;
   }
   function tokenOk(presented) {
@@ -5677,7 +5755,7 @@ function createProxyServer(opts) {
       return;
     }
     if (!tokenOk(presented)) {
-      if (required) throw new HttpError(401, "Invalid token.", "AUTH_REQUIRED");
+      throw new HttpError(401, "Invalid token.", "AUTH_REQUIRED");
     }
   }
   function readBody(req) {

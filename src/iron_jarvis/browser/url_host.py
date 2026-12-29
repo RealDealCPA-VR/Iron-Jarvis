@@ -248,9 +248,10 @@ def parse(url: object) -> BrowserAddress:
 
 
 def unwrap_nested(url: object) -> str:
-    """Strip ALL leading ``blob:`` and ``filesystem:`` wrapper schemes in a
-    single O(N) pointer pass so arbitrarily deep chains reveal the inner origin
-    for ``host_and_port`` and ``local_page_kind`` checks (C13-C8)."""
+    """Strip ALL leading ``blob:``, ``filesystem:``, and ``view-source:``
+    wrapper schemes in a single O(N) pointer pass so arbitrarily deep chains
+    reveal the inner origin for ``host_and_port``, ``local_page_kind``, and
+    ``unsupported_page_scheme`` checks (C13-C8, C17-C9)."""
     text = clean(url)
     low = text.lower()
     pos = 0
@@ -262,6 +263,8 @@ def unwrap_nested(url: object) -> str:
             pos += 5
         elif low.startswith("filesystem:", pos):
             pos += 11
+        elif low.startswith("view-source:", pos):
+            pos += 12
         else:
             break
     return clean(text[pos:]) if pos else text

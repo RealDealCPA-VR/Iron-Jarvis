@@ -2293,52 +2293,149 @@ function validateOpenFolderPath(rawPath, stateHome) {
   if (!path.isAbsolute(trimmed)) {
     return { ok: false, error: "An absolute local folder path is required." };
   }
+  const stripTrailingSlashes = (p) => {
+    if (/^[A-Za-z]:[\\/]+$/.test(p)) return p.slice(0, 3);
+    if (/^\/+$/.test(p)) return "/";
+    return p.replace(/[\\/]+$/, "");
+  };
+  const stripped = stripTrailingSlashes(trimmed);
   let lstat;
   try {
-    lstat = fs.lstatSync(trimmed);
+    lstat = fs.lstatSync(stripped);
   } catch {
     return { ok: false, error: "That folder does not exist." };
   }
   if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
     return { ok: false, error: "Only an existing local folder can be opened." };
   }
+  // C17-C15: walk every ancestor up to root and reject symlinks/junctions
+  // (exempting OS-standard POSIX symlinks /var, /tmp, /etc).
+  let anc = stripTrailingSlashes(path.dirname(stripped));
+  for (let depth = 0; depth < 64; depth += 1) {
+    if (!anc || !path.isAbsolute(anc)) break;
+    const nextAnc = stripTrailingSlashes(path.dirname(anc));
+    try {
+      const ancStat = fs.lstatSync(anc);
+      const isPosixOsLink =
+        process.platform !== "win32" && (anc === "/var" || anc === "/tmp" || anc === "/etc");
+      if (ancStat.isSymbolicLink() && !isPosixOsLink) {
+        return { ok: false, error: "Only an existing local folder can be opened." };
+      }
+    } catch {
+      return { ok: false, error: "That folder could not be verified." };
+    }
+    if (!nextAnc || nextAnc === anc) break;
+    anc = nextAnc;
+  }
   let real;
   try {
     real =
       typeof fs.realpathSync.native === "function"
-        ? fs.realpathSync.native(trimmed)
-        : fs.realpathSync(trimmed);
+        ? fs.realpathSync.native(stripped)
+        : fs.realpathSync(stripped);
     if (!fs.statSync(real).isDirectory()) {
       return { ok: false, error: "Only an existing local folder can be opened." };
     }
   } catch {
     return { ok: false, error: "That folder could not be verified." };
   }
+  const realNative = (v) => {
+    try {
+      return typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(v)
+        : fs.realpathSync(v);
+    } catch {
+      return path.resolve(v);
+    }
+  };
+  const cmp = (v) => {
+    const clean = stripTrailingSlashes(path.resolve(v));
+    return process.platform === "win32" ? clean.toLowerCase() : clean;
+  };
+  const cmpTargets = new Set([cmp(real), cmp(stripped)]);
   if (typeof isProtectedStatePath === "function") {
-    if (isProtectedStatePath(real, stateHome)) {
+    if (isProtectedStatePath(real, stateHome) || isProtectedStatePath(stripped, stateHome)) {
       return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
     }
-  } else if (stateHome) {
-    try {
-      const realNative = (v) => {
-        try {
-          return typeof fs.realpathSync.native === "function"
-            ? fs.realpathSync.native(v)
-            : fs.realpathSync(v);
-        } catch {
-          return path.resolve(v);
+  }
+  // C17-C15: reject stateHome itself, userDataDir itself, stateHome/logs,
+  // userDataDir/logs, and (when standalone) all protected state subdirectories.
+  const homes = new Set();
+  if (stateHome) {
+    homes.add(path.resolve(stateHome));
+    homes.add(realNative(stateHome));
+  }
+  const userDataDirs = new Set();
+  for (const h of homes) {
+    const parentDir = path.dirname(h);
+    if (path.basename(parentDir).toLowerCase() === "iron jarvis") {
+      userDataDirs.add(path.resolve(parentDir));
+      userDataDirs.add(realNative(parentDir));
+    }
+  }
+  try {
+    if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
+      const ud = app.getPath("userData");
+      if (ud) {
+        userDataDirs.add(path.resolve(ud));
+        userDataDirs.add(realNative(ud));
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  for (const h of homes) {
+    const cmpH = cmp(h);
+    if (cmpTargets.has(cmpH)) {
+      return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+    }
+    const logsDirs = new Set([path.join(h, "logs"), realNative(path.join(h, "logs"))]);
+    for (const ld of logsDirs) {
+      const cmpL = cmp(ld);
+      for (const ct of cmpTargets) {
+        if (ct === cmpL || ct.startsWith(cmpL + path.sep)) {
+          return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
         }
-      };
-      const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
-      const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
-      const cmpA = cmp(real);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash"]) {
+      }
+    }
+  }
+  for (const ud of userDataDirs) {
+    const cmpU = cmp(ud);
+    if (cmpTargets.has(cmpU)) {
+      return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+    }
+    const udLogs = new Set([path.join(ud, "logs"), realNative(path.join(ud, "logs"))]);
+    for (const ld of udLogs) {
+      const cmpL = cmp(ld);
+      for (const ct of cmpTargets) {
+        if (ct === cmpL || ct.startsWith(cmpL + path.sep)) {
+          return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+        }
+      }
+    }
+  }
+  if (typeof isProtectedStatePath !== "function" && stateHome) {
+    try {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted", "phone", "shell-logs", "terminals-scrollback", "trash", "logs"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
           const cmpS = cmp(protectedDir);
-          if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
-            return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+          for (const ct of cmpTargets) {
+            if (ct === cmpS || ct.startsWith(cmpS + path.sep)) {
+              return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+            }
+          }
+        }
+      }
+      for (const h of homes) {
+        const siblingProxy = path.join(path.dirname(h), ".iron-proxy");
+        for (const sp of new Set([path.resolve(siblingProxy), realNative(siblingProxy)])) {
+          const cmpS = cmp(sp);
+          for (const ct of cmpTargets) {
+            if (ct === cmpS || ct.startsWith(cmpS + path.sep)) {
+              return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+            }
           }
         }
       }
@@ -4625,8 +4722,11 @@ function createLoadingWindow() {
     center: true,
     show: true,
     title: "Starting Iron Jarvis…",
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  loadingWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  loadingWin.webContents.on("will-navigate", (event) => event.preventDefault());
+  loadingWin.webContents.on("will-redirect", (event) => event.preventDefault());
   loadingWin.loadFile(path.join(__dirname, "loading.html"));
 }
 
@@ -5431,15 +5531,19 @@ function createSpotlightWindow() {
       preload: path.join(__dirname, "spotlight-preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       spellcheck: true,
     },
   });
   installSpellcheckMenu(spotlightWin);
   spotlightWin.setAlwaysOnTop(true, "screen-saver");
   spotlightWin.loadFile(path.join(__dirname, "spotlight.html"));
-  // 36-b: a file dropped on the box is added by the page (spotlight.html
-  // prevents the drop's default); the box's page is never replaced.
+  // 36-b / C17-C15: a file dropped on the box is added by the page (spotlight.html
+  // prevents the drop's default); the box's page is never replaced, redirected,
+  // or allowed to spawn popups.
+  spotlightWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   spotlightWin.webContents.on("will-navigate", (event) => event.preventDefault());
+  spotlightWin.webContents.on("will-redirect", (event) => event.preventDefault());
   // Close it if it loses focus (feels like a real spotlight). 36-b: not while
   // it holds something the user put there (typed words, a chip), so a click
   // away to start dragging a file in keeps it, and not while its own press
@@ -8436,6 +8540,30 @@ async function quickReadFile(p, stateHomeOverride) {
     return { error: "Symbolic links cannot be added here." };
   }
   if (!lst.isFile()) return { error: "Only a file can be added, not a folder." };
+  // C17-C15: walk every ancestor up to root and reject symlinks/junctions
+  // (exempting OS-standard POSIX symlinks /var, /tmp, /etc).
+  const stripTrailing = (v) => {
+    if (/^[A-Za-z]:[\\/]+$/.test(v)) return v.slice(0, 3);
+    if (/^\/+$/.test(v)) return "/";
+    return v.replace(/[\\/]+$/, "");
+  };
+  let anc = stripTrailing(path.dirname(stripTrailing(p)));
+  for (let depth = 0; depth < 64; depth += 1) {
+    if (!anc || !path.isAbsolute(anc)) break;
+    const nextAnc = stripTrailing(path.dirname(anc));
+    try {
+      const ancStat = await fs.promises.lstat(anc);
+      const isPosixOsLink =
+        process.platform !== "win32" && (anc === "/var" || anc === "/tmp" || anc === "/etc");
+      if (ancStat.isSymbolicLink() && !isPosixOsLink) {
+        return { error: "Symbolic links cannot be added here." };
+      }
+    } catch {
+      return { error: "That file could not be read." };
+    }
+    if (!nextAnc || nextAnc === anc) break;
+    anc = nextAnc;
+  }
   let real;
   let st;
   try {
@@ -8689,16 +8817,23 @@ async function quickReadFile(p, stateHomeOverride) {
       }
       if (!blocked) {
         for (const h of homes) {
-          for (const stateFile of ["terminals.json"]) {
+          for (const stateFile of ["terminals.json", "config.toml"]) {
             const fileCandidates = new Set([
               path.join(h, stateFile),
               realNative(path.join(h, stateFile)),
             ]);
             for (const fp of fileCandidates) {
-              if (targets.has(cmp(fp))) {
-                blocked = true;
-                break;
+              const cmpFp = cmp(fp);
+              for (const cmpTarget of targets) {
+                if (
+                  cmpTarget === cmpFp ||
+                  (stateFile === "config.toml" && cmpTarget.startsWith(cmpFp + "."))
+                ) {
+                  blocked = true;
+                  break;
+                }
               }
+              if (blocked) break;
             }
             if (blocked) break;
           }
@@ -8718,6 +8853,83 @@ async function quickReadFile(p, stateHomeOverride) {
           }
           if (blocked) break;
         }
+      }
+    }
+  }
+  // C17-C15: enforce stateHome/config.toml (incl. backups/tmp/trailing-dot/ADS),
+  // stateHome/logs, and userDataDir/logs protection uniformly across both the
+  // primary and standalone fallback paths.
+  if (!blocked && home) {
+    const isWin = process.platform === "win32";
+    const cmp = (v) => (isWin ? stripTrailing(path.resolve(v)).toLowerCase() : stripTrailing(path.resolve(v)));
+    const realNative = (v) => {
+      try {
+        return typeof fs.realpathSync.native === "function"
+          ? fs.realpathSync.native(v)
+          : fs.realpathSync(v);
+      } catch {
+        return path.resolve(v);
+      }
+    };
+    const normTargets = new Set([cmp(real), cmp(realNative(real)), cmp(p)]);
+    if (isWin) {
+      for (const raw of [p, real]) {
+        const cleaned = raw
+          .split(/[\\/]/)
+          .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : seg.split(":")[0].replace(/[. ]+$/, "")))
+          .join(path.sep);
+        if (cleaned) normTargets.add(cmp(cleaned));
+      }
+    }
+    const homes = new Set([path.resolve(home), realNative(home)]);
+    const userDataDirs = new Set();
+    for (const h of homes) {
+      const parentDir = path.dirname(h);
+      if (path.basename(parentDir).toLowerCase() === "iron jarvis") {
+        userDataDirs.add(path.resolve(parentDir));
+        userDataDirs.add(realNative(parentDir));
+      }
+    }
+    try {
+      if (typeof app !== "undefined" && app && typeof app.getPath === "function") {
+        const ud = app.getPath("userData");
+        if (ud) {
+          userDataDirs.add(path.resolve(ud));
+          userDataDirs.add(realNative(ud));
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    for (const h of homes) {
+      const cmpH = cmp(h);
+      const cmpCfg = cmp(path.join(h, "config.toml"));
+      const cmpLogs = cmp(path.join(h, "logs"));
+      for (const t of normTargets) {
+        if (
+          t === cmpH ||
+          t === cmpCfg ||
+          t.startsWith(cmpCfg + ".") ||
+          t === cmpLogs ||
+          t.startsWith(cmpLogs + path.sep)
+        ) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) break;
+    }
+    if (!blocked) {
+      for (const ud of userDataDirs) {
+        const cmpU = cmp(ud);
+        const cmpUdLogs = cmp(path.join(ud, "logs"));
+        for (const t of normTargets) {
+          if (t === cmpU || t === cmpUdLogs || t.startsWith(cmpUdLogs + path.sep)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) break;
       }
     }
   }

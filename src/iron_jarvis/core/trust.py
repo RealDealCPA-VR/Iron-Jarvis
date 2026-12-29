@@ -392,6 +392,49 @@ LOW_TRUST_MUTATION_DENY: frozenset[str] = frozenset(
     }
 )
 
+#: C17-C6 (P0): Real browser acting/site-permission tools, desktop replay,
+#: coding-handoff spawn, and paid external media generation are kept away from
+#: every low-trust or tainted run. Kept apart from ``LOW_TRUST_DENY``,
+#: ``CODE_DENY``, ``OUTBOUND_LOW_TRUST_DENY``, ``LOW_TRUST_MUTATION_DENY``, and
+#: ``REMOTE_RUN_DENY`` so every pinned lockstep stays exact while
+#: ``deny_names``, ``low_trust_overrides``, and ``kept_away`` enforce them.
+LOW_TRUST_AUTOMATION_DENY: frozenset[str] = frozenset(
+    {
+        "browser_navigate",
+        "browser_create_tab",
+        "browser_click",
+        "browser_type",
+        "browser_press_key",
+        "browser_fill_form",
+        "browser_replay",
+        "jarvis_browser_open",
+        "jarvis_browser_site",
+        "desktop_replay",
+        "code_handoff_start",
+        "pixio_generate",
+    }
+)
+
+#: C17-C6 (P0): Additional browser reading, off-PC file egress, and phone
+#: coding-card tools kept away once a run is TAINTED (has read flagged
+#: content). Kept apart from ``TAINTED_DENY`` (pinned to the 6 web tools by
+#: ``test_north_star_taint_web_v1502.py``) and from ``deny_names(False)`` (so
+#: untainted phone messages keep ``phone_send`` / ``code_start`` /
+#: ``code_carry_on`` and ``REMOTE_RUN_DENY`` stays disjoint from
+#: ``deny_names(False)``).
+TAINTED_EXTENDED_DENY: frozenset[str] = frozenset(
+    {
+        "browser_read_page",
+        "browser_screenshot",
+        "browser_get_elements",
+        "browser_list_tabs",
+        "browser_get_active_tab",
+        "phone_send",
+        "code_start",
+        "code_carry_on",
+    }
+)
+
 
 #: v1.509.0 (second review F1, decision E1): the tools that READ ACROSS THIS
 #: COMPUTER — its memory, lessons, notes, memory base, past chats and runs,
@@ -559,9 +602,10 @@ def deny_names(
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
+        | LOW_TRUST_AUTOMATION_DENY
     )
     if tainted:
-        names = names | TAINTED_DENY
+        names = names | TAINTED_DENY | TAINTED_EXTENDED_DENY
     if remote:
         names = names | REMOTE_RUN_DENY
     if registry is not None:
@@ -663,6 +707,7 @@ def low_trust_overrides(
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
+        | LOW_TRUST_AUTOMATION_DENY
     ),
     *,
     registry: Any = None,
@@ -734,10 +779,12 @@ def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
     """The names in ``armed`` (order kept) that low trust keeps away."""
     blocked = (
         LOW_TRUST_DENY
+        | CODE_DENY
         | REHEARSE_LOW_TRUST_DENY
         | SWARM_LOW_TRUST_DENY
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
+        | LOW_TRUST_AUTOMATION_DENY
         | (custom_deny_names(registry) if registry is not None else frozenset())
     )
     return [str(t) for t in armed if str(t) in blocked]
