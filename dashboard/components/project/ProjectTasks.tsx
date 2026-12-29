@@ -343,7 +343,7 @@ export function ProjectTasks({
     };
   }, []);
 
-  const taskDone = taskSession !== null && TERMINAL_STATUSES.has(taskSession.status);
+  const taskDone = Boolean(taskSession?.status && TERMINAL_STATUSES.has(taskSession.status));
 
   const base = `/projects/${encodeURIComponent(projectId)}`;
   // Where the active run id is stashed so it survives a tab-switch/reload.
@@ -425,7 +425,7 @@ export function ProjectTasks({
           `/sessions/${encodeURIComponent(taskRun.id)}?transcript=0`,
         );
         if (!alive) return;
-        setTaskSession(d.session);
+        if (d?.session) setTaskSession(d.session);
         setTaskPollError(null);
       } catch (err) {
         if (!alive) return;

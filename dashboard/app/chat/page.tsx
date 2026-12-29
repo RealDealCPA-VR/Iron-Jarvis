@@ -6570,7 +6570,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     return () => window.removeEventListener(USE_MODEL_EVENT, onPick);
   }, []);
 
-  function choosePersona(value: string) {
+  function resetPersonaOp() {
+    personaGenRef.current += 1;
+    personaBusyRef.current = false;
+    setPersonaSaving(false);
+  }
+
+  function choosePersona(value: string, opts?: { keepOp?: boolean }) {
+    if (!opts?.keepOp) resetPersonaOp();
     setPersona(value);
     prevPersonaRef.current = value;
     personaTouchedRef.current = true;
@@ -6590,6 +6597,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *  choosePersona would silently hijack the global default. Only an explicit
    *  pick or a saved persona goes through choosePersona. */
   function selectPersonaLocal(value: string) {
+    resetPersonaOp();
     setPersona(value);
     prevPersonaRef.current = value;
     personaTouchedRef.current = true;
@@ -6657,6 +6665,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   /** Open the editor prefilled from the CURRENTLY selected persona. */
   function openPersonaEditor() {
+    resetPersonaOp();
     const p = personas.find((x) => x.name === persona);
     setIsNewPersona(false);
     setDraftTitle(p?.title ?? capitalize(persona));
@@ -6669,6 +6678,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   /** "+ New persona" — remember the current choice, open a blank editor. */
   function startNewPersona() {
+    resetPersonaOp();
     prevPersonaRef.current = persona === NEW_PERSONA ? prevPersonaRef.current : persona;
     setIsNewPersona(true);
     setDraftTitle("");
@@ -6682,6 +6692,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   /** Collapse the editor WITHOUT saving (reverting a throwaway new-persona pick). */
   function closePersonaEditor() {
+    resetPersonaOp();
     setPersonaEditorOpen(false);
     setPersonaError(null);
     setPersonaSaved(false);
@@ -6731,7 +6742,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       const savedName = res.persona?.name ?? targetPersona;
       await refetchPersonas();
       if (!mountedRef.current || personaGenRef.current !== mine) return;
-      choosePersona(savedName); // keep the saved persona selected
+      choosePersona(savedName, { keepOp: true }); // keep the saved persona selected
       setIsNewPersona(false); // it's a real persona now — later saves PUT
       flashSaved();
     } catch (e) {
@@ -6762,7 +6773,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // Built-in revert keeps the name (now the pristine default); a deleted
       // custom persona is gone — fall back to the first available persona.
       if (!list.some((p) => p.name === targetPersona)) {
-        choosePersona(list[0]?.name ?? "assistant");
+        choosePersona(list[0]?.name ?? "assistant", { keepOp: true });
       }
       setPersonaEditorOpen(false); // reopen with Modify to see the reverted default
       setIsNewPersona(false);

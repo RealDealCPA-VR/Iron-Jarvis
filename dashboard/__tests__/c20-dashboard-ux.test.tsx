@@ -46,7 +46,7 @@
  *       `RecordedTaskRow` mount safety, ABA/cross-schedule isolation, unmount
  *       cleanup, and `noopener noreferrer`.
  */
-import React, { useLayoutEffect, useRef } from "react";
+import React, { Activity, useEffect, useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -285,7 +285,7 @@ import FleetPage from "@/app/fleet/page";
 import { JarvisToolsChip, ProfileShareOffer } from "@/components/buildCode/JarvisTools";
 import { JarvisBrowserUse } from "@/components/browser/JarvisBrowserUse";
 import { AgentCoach } from "@/components/agents/AgentCoach";
-import { AgentInbox } from "@/components/agents/AgentInbox";
+import { AgentInbox, AssignmentRow } from "@/components/agents/AgentInbox";
 import { AgentPortrait } from "@/components/agents/AgentPortrait";
 import { TeamEditor } from "@/components/agents/world/TeamEditor";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
@@ -306,7 +306,7 @@ import { McpBaseRoles } from "@/components/memory/McpBaseRoles";
 import { useVersionCompare } from "@/components/canvas/CanvasVersionBar";
 import { DesktopTaskRow } from "@/components/schedules/DesktopTaskRow";
 import { RecordedTaskRow } from "@/components/schedules/RecordedTaskRow";
-import type { AiCli, TerminalInfo, WorkflowRun } from "@/lib/types";
+import type { AiCli, Assignment, TerminalInfo, WorkflowRun } from "@/lib/types";
 import type { CodeSession } from "@/lib/buildApp";
 import type { BatchPreview } from "@/components/chat/BatchSuggestCard";
 
@@ -344,7 +344,7 @@ function reqPath(input: RequestInfo | URL): string {
   }
 }
 
-/** Fires `action` inside `useLayoutEffect` (before React 19 passive effects flush). */
+/** Fires `onLayout` inside `useLayoutEffect` strictly BEFORE passive mount effects flush. */
 function LayoutFire({
   onLayout,
   children,
@@ -353,8 +353,51 @@ function LayoutFire({
   children: React.ReactNode;
 }) {
   const firedRef = useRef(false);
+  const passiveFlushedRef = useRef(false);
+  useEffect(() => {
+    passiveFlushedRef.current = true;
+  }, []);
   useLayoutEffect(() => {
     if (firedRef.current) return;
+    if (passiveFlushedRef.current) {
+      throw new Error("LayoutFire ran AFTER passive mount effects flushed!");
+    }
+    firedRef.current = true;
+    onLayout();
+  });
+  return <>{children}</>;
+}
+
+/**
+ * Fires `onLayout` inside `useLayoutEffect` when a React 19 `<Activity>` tree
+ * transitions back to `mode="visible"`, strictly BEFORE `<Activity>` re-flushes
+ * passive `useEffect` hooks while React state (typed text, open popover, loaded
+ * data) and `prev*Ref` guards are already populated. Throws immediately if
+ * passive effects already flushed.
+ */
+function ActivityRevealProbe({
+  armed,
+  onLayout,
+  children,
+}: {
+  armed: boolean;
+  onLayout: () => void;
+  children: React.ReactNode;
+}) {
+  const passiveFlushedRef = useRef(false);
+  const firedRef = useRef(false);
+  useEffect(() => {
+    passiveFlushedRef.current = true;
+    return () => {
+      passiveFlushedRef.current = false;
+      firedRef.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!armed || firedRef.current) return;
+    if (passiveFlushedRef.current) {
+      throw new Error("ActivityRevealProbe ran AFTER passive effects flushed!");
+    }
     firedRef.current = true;
     onLayout();
   });
@@ -879,44 +922,91 @@ describe("C20-D7: ExtensionSettings mount safety and ABA clobber protection", ()
 /* ========================================================================== */
 
 describe("C20-D8: ProjectTasks mount-effect ref preservation", () => {
-  it("does not wipe planningRef / planSeqRef on initial passive effect flush", async () => {
-    const planGate = deferred<Response>();
+  it("fires POST /task/plan before passive effects, keeps lock after flush, and unlocks on 500 for retry", async () => {
+    const planGate1 = deferred<Response>();
+    const taskGate1 = deferred<Response>();
     let planPosts = 0;
+    let planPostsBeforePassive = 0;
+    let taskPosts = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/projects/p1/task/plan" && init?.method === "POST") {
         planPosts += 1;
-        return planGate.promise;
+        if (planPosts === 1) return planGate1.promise;
+        return jsonRes({ tools: [] });
+      }
+      if (p === "/projects/p1/task" && init?.method === "POST") {
+        taskPosts += 1;
+        if (taskPosts === 1) return taskGate1.promise;
+        return jsonRes({ id: "sess-2", task: "Summarize", status: "running" });
+      }
+      if (p === "/sessions/sess-2") {
+        return jsonRes({ session: { id: "sess-2", task: "Summarize", status: "running" }, transcript: null });
       }
       return jsonRes({ assignments: [], agents: [], members: [] });
     });
 
-    render(
-      <LayoutFire
-        onLayout={() => {
-          const box = document.querySelector<HTMLTextAreaElement>("textarea");
-          if (box) {
-            fireEvent.change(box, { target: { value: "Summarize client files" } });
-          }
-          const runBtn = Array.from(document.querySelectorAll("button")).find(
-            (b) => b.textContent?.trim() === "Run",
-          );
-          runBtn?.click();
-        }}
-      >
-        <ProjectTasks projectId="p1" hasRoot={true} sessions={[]} />
-      </LayoutFire>,
+    const fireRun = () => {
+      const runBtn = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Run",
+      );
+      runBtn?.click();
+      planPostsBeforePassive = planPosts;
+    };
+
+    const view = render(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireRun}>
+          <ProjectTasks projectId="p1" hasRoot={true} sessions={[]} />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    fireEvent.change(box, { target: { value: "Summarize client files" } });
+
+    // Hide & re-reveal via React 19 <Activity>: state persists while passive
+    // effects re-run after useLayoutEffect. fireRun clicks Run BEFORE passive
+    // useEffect([projectId]) runs — reverting prevProjectIdRef wipes planningRef.
+    view.rerender(
+      <Activity mode="hidden">
+        <ActivityRevealProbe armed={false} onLayout={fireRun}>
+          <ProjectTasks projectId="p1" hasRoot={true} sessions={[]} />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    view.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={true} onLayout={fireRun}>
+          <ProjectTasks projectId="p1" hasRoot={true} sessions={[]} />
+        </ActivityRevealProbe>
+      </Activity>,
     );
 
-    const runBtn = screen.getByRole("button", { name: /^Run$/i });
-    fireEvent.click(runBtn);
-    await waitFor(() => expect(planPosts).toBe(1));
+    // Falsifiable proof: POST #1 fired strictly BEFORE passive mount effects flushed.
+    expect(planPostsBeforePassive).toBe(1);
+    const maybeRunBtn = Array.from(document.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Run",
+    );
+    if (maybeRunBtn) fireEvent.click(maybeRunBtn);
+    expect(planPosts).toBe(1);
 
+    // Let plan #1 return empty tools so startTask([]) fires, then reject with HTTP 500 -> error shown & lock released -> retry succeeds.
     await act(async () => {
-      planGate.resolve(jsonRes({ tools: [{ perm_key: "fs:write", label: "Write files" }] }));
+      planGate1.resolve(jsonRes({ tools: [] }));
       await Promise.resolve();
     });
-    expect(planPosts).toBe(1);
+    await waitFor(() => expect(taskPosts).toBe(1));
+
+    await act(async () => {
+      taskGate1.resolve(jsonRes({ detail: "Task start rejected" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Task start rejected/i)).toBeInTheDocument();
+
+    const retryBtn = screen.getByRole("button", { name: /^Run$/i });
+    expect(retryBtn).not.toBeDisabled();
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(taskPosts).toBe(2));
   });
 });
 
@@ -925,8 +1015,11 @@ describe("C20-D8: ProjectTasks mount-effect ref preservation", () => {
 /* ========================================================================== */
 
 describe("C20-D9: BuildCodeView stop lock, cross-session rejection, and team epoch recovery", () => {
-  it("dedupes stop(), isolates rejected stop on session switch, and retries /team on epoch tick", async () => {
-    const stopGate = deferred<Response>();
+  it("supersedes in-flight /team read on epoch tick, dedupes/retries stop(), and isolates rejected stop on switch", async () => {
+    const stopGate1 = deferred<Response>();
+    const stopGate2 = deferred<Response>();
+    const teamGate1 = deferred<Response>();
+    const teamGate2 = deferred<Response>();
     let interruptPosts = 0;
     let teamReads = 0;
     const streamGate = deferred<void>();
@@ -994,20 +1087,13 @@ describe("C20-D9: BuildCodeView stop lock, cross-session rejection, and team epo
       }
       if (p === "/build/app/sessions/a1/team") {
         teamReads += 1;
-        if (teamReads === 1) return jsonRes({ detail: "offline" }, 503);
-        return jsonRes({
-          run: {
-            id: "tr1",
-            status: "running",
-            stage: "workers",
-            task: "Build feature",
-            workers: [],
-          },
-        });
+        if (teamReads === 1) return teamGate1.promise;
+        return teamGate2.promise;
       }
       if (p === "/build/app/sessions/a1/interrupt" && init?.method === "POST") {
         interruptPosts += 1;
-        return stopGate.promise;
+        if (interruptPosts === 1) return stopGate1.promise;
+        return stopGate2.promise;
       }
       return jsonRes({ detail: "Not Found" }, 404);
     });
@@ -1021,7 +1107,7 @@ describe("C20-D9: BuildCodeView stop lock, cross-session rejection, and team epo
     const stopBtn = await screen.findByTestId("code-stop");
     await waitFor(() => expect(teamReads).toBe(1));
 
-    // Epoch recovery retries /team after initial cold-start failure.
+    // Advance epoch WHILE request #1 is still in-flight (not yet settled): must retry immediately.
     rerender(
       <DaemonEpochContext.Provider value={2}>
         <BuildCodeView active={true} initialSession="a1" onOpenedTerminal={() => {}} />
@@ -1029,17 +1115,51 @@ describe("C20-D9: BuildCodeView stop lock, cross-session rejection, and team epo
     );
     await waitFor(() => expect(teamReads).toBe(2));
 
+    // Stale #1 fails 503 after #2 started; #2 succeeds and latches teamHydratedRef.
+    await act(async () => {
+      teamGate1.resolve(jsonRes({ detail: "offline" }, 503));
+      teamGate2.resolve(
+        jsonRes({
+          run: {
+            id: "tr1",
+            status: "completed",
+            stage: "done",
+            task: "Build feature",
+            workers: [],
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+    // Subsequent epoch tick after successful hydration must NOT re-fetch.
+    rerender(
+      <DaemonEpochContext.Provider value={3}>
+        <BuildCodeView active={true} initialSession="a1" onOpenedTerminal={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    expect(teamReads).toBe(2);
+
     // Rapid double-click on Stop sends only 1 interrupt POST.
     fireEvent.click(stopBtn);
     fireEvent.click(stopBtn);
     await waitFor(() => expect(interruptPosts).toBe(1));
 
-    // Switch to session a2 while a1's interrupt rejects -> banner must NOT leak onto a2.
+    // Reject #1 with HTTP 500 -> error banner appears & lock releases -> retry sends #2.
+    await act(async () => {
+      stopGate1.resolve(jsonRes({ detail: "Stop timed out once" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Stop timed out once/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("code-stop"));
+    await waitFor(() => expect(interruptPosts).toBe(2));
+
+    // Switch to session a2 while a1's interrupt #2 rejects -> banner must NOT leak onto a2.
     fireEvent.click(await screen.findByText("Session a2"));
     await waitFor(() => expect(screen.queryByTestId("code-stop")).toBeNull());
 
     await act(async () => {
-      stopGate.resolve(jsonRes({ detail: "Stale a1 interrupt failed" }, 500));
+      stopGate2.resolve(jsonRes({ detail: "Stale a1 interrupt failed" }, 500));
       streamGate.resolve();
       await Promise.resolve();
     });
@@ -1052,51 +1172,62 @@ describe("C20-D9: BuildCodeView stop lock, cross-session rejection, and team epo
 /* ========================================================================== */
 
 describe("C20-D10: ModelServerEditForm mount safety & FleetPage NodeActions remove lock", () => {
-  it("ModelServerEditForm preserves pre-passive-effect saveBusyRef lock across mount effect", async () => {
-    const patchGate = deferred<Response>();
+  it("ModelServerEditForm fires PATCH before passive mount effect, keeps lock after flush, and unlocks on 500 for retry", async () => {
+    const patchGate1 = deferred<Response>();
     let patchCount = 0;
+    let patchCountBeforePassive = 0;
+    const onCancel = vi.fn();
     mockFetch(async (input, init) => {
       if (reqPath(input) === "/fleet/nodes/n1" && init?.method === "PATCH") {
         patchCount += 1;
-        return patchGate.promise;
+        if (patchCount === 1) return patchGate1.promise;
+        return jsonRes({ ok: true });
       }
       return jsonRes({});
     });
 
+    // Whitespace-padded initialBaseUrl makes urlChanged true on Commit #1 so Save
+    // fires PATCH strictly BEFORE initial mount passive effects flush.
     render(
       <LayoutFire
         onLayout={() => {
-          const urlInput = document.querySelector<HTMLInputElement>('input[value="http://127.0.0.1:11434"]');
-          if (urlInput) fireEvent.change(urlInput, { target: { value: "http://127.0.0.1:11435" } });
-          const saveBtn = Array.from(document.querySelectorAll("button")).find((b) =>
-            /^Save/i.test(b.textContent?.trim() ?? ""),
-          );
+          const saveBtn = document.querySelector<HTMLButtonElement>('[data-testid="model-server-edit-save-n1"]');
           saveBtn?.click();
+          patchCountBeforePassive = patchCount;
         }}
       >
         <ModelServerEditForm
           nodeId="n1"
           initialLabel="Local"
-          initialBaseUrl="http://127.0.0.1:11434"
+          initialBaseUrl=" http://127.0.0.1:11434 "
           onSaved={() => {}}
-          onCancel={() => {}}
+          onCancel={onCancel}
         />
       </LayoutFire>,
     );
 
-    const saveBtn = screen.getByRole("button", { name: /^Save/i });
-    fireEvent.click(saveBtn);
-    await waitFor(() => expect(patchCount).toBe(1));
+    // Falsifiable proof: PATCH #1 fired BEFORE passive mount effect ran, and onCancel was NOT called.
+    expect(patchCountBeforePassive).toBe(1);
+    expect(onCancel).not.toHaveBeenCalled();
 
+    const saveBtn = screen.getByTestId("model-server-edit-save-n1");
+    fireEvent.click(saveBtn);
+    expect(patchCount).toBe(1);
+
+    // HTTP 500 rejection displays error & releases saveBusyRef so retry succeeds.
     await act(async () => {
-      patchGate.resolve(jsonRes({ ok: true }));
+      patchGate1.resolve(jsonRes({ detail: "Bad server address" }, 500));
       await Promise.resolve();
     });
-    expect(patchCount).toBe(1);
+    expect(await screen.findByText(/Bad server address/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save/i }));
+    await waitFor(() => expect(patchCount).toBe(2));
   });
 
-  it("FleetPage NodeActions dedupes concurrent DELETE and suppresses post-unmount refresh", async () => {
-    const delGate = deferred<Response>();
+  it("FleetPage NodeActions dedupes concurrent DELETE, unlocks on 500 for retry, and suppresses post-unmount refresh", async () => {
+    const delGate1 = deferred<Response>();
+    const delGate2 = deferred<Response>();
     let delCount = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
@@ -1120,7 +1251,7 @@ describe("C20-D10: ModelServerEditForm mount safety & FleetPage NodeActions remo
       }
       if (p === "/fleet/nodes/n1" && init?.method === "DELETE") {
         delCount += 1;
-        return delGate.promise;
+        return delCount === 1 ? delGate1.promise : delGate2.promise;
       }
       return jsonRes({ peers: [], nodes: [], usage: [] });
     });
@@ -1133,9 +1264,22 @@ describe("C20-D10: ModelServerEditForm mount safety & FleetPage NodeActions remo
     fireEvent.click(confirmBtn);
     await waitFor(() => expect(delCount).toBe(1));
 
+    // HTTP 500 shows error & releases removingRef so retry works.
+    await act(async () => {
+      delGate1.resolve(jsonRes({ detail: "Node busy" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Node busy/i)).toBeInTheDocument();
+
+    const removeBtn2 = await screen.findByRole("button", { name: /^Remove$/i });
+    fireEvent.click(removeBtn2);
+    const confirmBtn2 = await screen.findByRole("button", { name: /Confirm|Remove\?/i });
+    fireEvent.click(confirmBtn2);
+    await waitFor(() => expect(delCount).toBe(2));
+
     unmount();
     await act(async () => {
-      delGate.resolve(jsonRes({ ok: true, replaced_default: { from: "fleet-n1", to: "local" } }));
+      delGate2.resolve(jsonRes({ ok: true, replaced_default: { from: "fleet-n1", to: "local" } }));
       await Promise.resolve();
     });
     expect(daemonState.refresh).not.toHaveBeenCalled();
@@ -1147,39 +1291,48 @@ describe("C20-D10: ModelServerEditForm mount safety & FleetPage NodeActions remo
 /* ========================================================================== */
 
 describe("C20-D11: JarvisToolsChip, ProfileShareOffer epoch recovery, and JarvisBrowserUse", () => {
-  it("JarvisBrowserUse preserves pre-passive-effect lock across mount effect", async () => {
-    const postGate = deferred<Response>();
+  it("JarvisBrowserUse preserves pre-passive-effect lock across mount effect and unlocks on 500 for retry", async () => {
+    const postGate1 = deferred<Response>();
     let posts = 0;
+    let postsBeforePassive = 0;
     mockFetch(async (input, init) => {
       if (reqPath(input) === "/reflex/rules/r1/browser" && init?.method === "POST") {
         posts += 1;
-        return postGate.promise;
+        if (posts === 1) return postGate1.promise;
+        return jsonRes({ ok: true });
       }
       return jsonRes({});
     });
 
-    render(
-      <LayoutFire
-        onLayout={() => {
-          const btn = Array.from(document.querySelectorAll("button")).find((b) =>
-            b.textContent?.includes("Turn off"),
-          );
-          btn?.click();
-        }}
-      >
-        <JarvisBrowserUse kind="rule" id="r1" browser="jarvis" />
-      </LayoutFire>,
-    );
+    await act(async () => {
+      render(
+        <LayoutFire
+          onLayout={() => {
+            const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+              b.textContent?.includes("Turn off"),
+            );
+            btn?.click();
+            postsBeforePassive = posts;
+          }}
+        >
+          <JarvisBrowserUse kind="rule" id="r1" browser="jarvis" />
+        </LayoutFire>,
+      );
+    });
 
+    expect(postsBeforePassive).toBe(1);
     const btn = screen.getByRole("button", { name: /Turn off/i });
     fireEvent.click(btn);
-    await waitFor(() => expect(posts).toBe(1));
+    expect(posts).toBe(1);
 
     await act(async () => {
-      postGate.resolve(jsonRes({ ok: true }));
+      postGate1.resolve(jsonRes({ detail: "Rule busy" }, 500));
       await Promise.resolve();
     });
-    expect(posts).toBe(1);
+    expect(await screen.findByText(/Rule busy/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Turn off/i }));
+    await waitFor(() => expect(posts).toBe(2));
   });
 
   it("ProfileShareOffer retries /profile/share on daemon epoch advance after initial offline failure", async () => {
@@ -1212,13 +1365,15 @@ describe("C20-D11: JarvisToolsChip, ProfileShareOffer epoch recovery, and Jarvis
     expect(await screen.findByTestId("code-share-offer")).toBeInTheDocument();
   });
 
-  it("JarvisToolsChip preserves pre-passive-effect busyRef lock across mount effect", async () => {
-    const patchGate = deferred<Response>();
+  it("JarvisToolsChip flips before passive mount effect, unlocks on 500 for retry, and suppresses post-unmount callbacks", async () => {
+    const patchGate1 = deferred<Response>();
+    const patchGate2 = deferred<Response>();
     let patches = 0;
+    let patchesBeforePassive = 0;
     mockFetch(async (input, init) => {
       if (reqPath(input) === "/build/app/sessions/s1" && init?.method === "PATCH") {
         patches += 1;
-        return patchGate.promise;
+        return patches === 1 ? patchGate1.promise : patchGate2.promise;
       }
       return jsonRes({ mcp_passthrough: false });
     });
@@ -1230,27 +1385,75 @@ describe("C20-D11: JarvisToolsChip, ProfileShareOffer epoch recovery, and Jarvis
       title: "T",
       jarvisTools: { memory: false, browser: false, handoff: false, delegate: false },
     } as unknown as CodeSession;
+    const onChanged = vi.fn();
+    const onInfo = vi.fn();
 
-    render(
-      <LayoutFire
-        onLayout={() => {
-          document.querySelector<HTMLButtonElement>('[data-testid="code-jarvis-tools"]')?.click();
-        }}
-      >
-        <JarvisToolsChip session={session} toolName="Claude Code" onChanged={() => {}} onInfo={() => {}} />
-      </LayoutFire>,
+    const fireFlip = () => {
+      document.querySelector<HTMLInputElement>('[data-testid="code-jarvis-tool-memory"]')?.click();
+      patchesBeforePassive = patches;
+    };
+
+    const view = render(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireFlip}>
+          <JarvisToolsChip session={session} toolName="Claude Code" onChanged={onChanged} onInfo={onInfo} />
+        </ActivityRevealProbe>
+      </Activity>,
     );
+    fireEvent.click(screen.getByTestId("code-jarvis-tools"));
+    expect(screen.getByTestId("code-jarvis-tool-memory")).toBeInTheDocument();
 
-    const memBox = await screen.findByTestId("code-jarvis-tool-memory");
-    fireEvent.click(memBox);
-    fireEvent.click(memBox);
-    await waitFor(() => expect(patches).toBe(1));
+    view.rerender(
+      <Activity mode="hidden">
+        <ActivityRevealProbe armed={false} onLayout={fireFlip}>
+          <JarvisToolsChip session={session} toolName="Claude Code" onChanged={onChanged} onInfo={onInfo} />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    view.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={true} onLayout={fireFlip}>
+          <JarvisToolsChip session={session} toolName="Claude Code" onChanged={onChanged} onInfo={onInfo} />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    const { unmount } = view;
 
+    // Falsifiable proof: PATCH #1 fired BEFORE passive mount effect ran.
+    expect(patchesBeforePassive).toBe(1);
+    const memBox = screen.getByTestId("code-jarvis-tool-memory");
+    fireEvent.click(memBox);
+    expect(patches).toBe(1);
+
+    // HTTP 500 shows error & releases lock -> retry fires PATCH #2.
     await act(async () => {
-      patchGate.resolve(jsonRes({}));
+      patchGate1.resolve(jsonRes({ detail: "Patch failed" }, 500));
       await Promise.resolve();
     });
-    expect(patches).toBe(1);
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("code-jarvis-tool-memory"));
+    await waitFor(() => expect(patches).toBe(2));
+
+    // Unmount while PATCH #2 is pending -> resolving must NOT fire onChanged or onInfo.
+    unmount();
+    await act(async () => {
+      patchGate2.resolve(
+        jsonRes({
+          session: {
+            id: "s1",
+            harness: "claude-code",
+            folder: "C:\\work",
+            title: "T",
+            capabilities: { memory: true, browser: false, handoff: false, delegate: false },
+          },
+          applied_next: "Applies from your next message.",
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(onInfo).not.toHaveBeenCalled();
   });
 });
 
@@ -1328,11 +1531,48 @@ describe("C20-D12: AgentCoach, AgentInbox, AgentPortrait, and TeamEditor", () =>
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it("AgentCoach and AgentInbox preserve pre-passive-effect locks across mount effect", async () => {
+  it("AgentCoach (ask/ProposalCard/TeamNoteCard), AgentInbox (AssignBox), and AssignmentRow guard mount, unmount, and 500 retry", async () => {
     const coachGate = deferred<Response>();
-    const assignGate = deferred<Response>();
+    const propGate1 = deferred<Response>();
+    const propGate2 = deferred<Response>();
+    const noteGate = deferred<Response>();
+    const assignGate1 = deferred<Response>();
+    const rowGate1 = deferred<Response>();
+    const rowGate2 = deferred<Response>();
     let coachPosts = 0;
+    let coachPostsBeforePassive = 0;
+    let coachGets = 0;
+    let propPosts = 0;
+    let notePosts = 0;
     let assignPosts = 0;
+    let assignPostsBeforePassive = 0;
+    let rowPosts = 0;
+
+    const coachPayload = {
+      report: { runs: [], clusters: [] },
+      proposals: [
+        {
+          id: "p1",
+          kind: "prompt",
+          target: "instructions.md",
+          rationale: "Tighten output",
+          before: "old",
+          after: "new",
+          status: "pending",
+        },
+        {
+          id: "p2",
+          kind: "team_note",
+          target: "TEAM-NOTES.md",
+          rationale: "Keep diffs small",
+          before: "",
+          after: "Split large changes.",
+          evidence: [],
+          status: "pending",
+        },
+      ],
+    };
+
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/agents/analyst/coach" && init?.method === "POST") {
@@ -1340,30 +1580,83 @@ describe("C20-D12: AgentCoach, AgentInbox, AgentPortrait, and TeamEditor", () =>
         return coachGate.promise;
       }
       if (p === "/agents/analyst/coach") {
-        return jsonRes({ report: { runs: [], clusters: [] }, proposals: [] });
+        coachGets += 1;
+        return jsonRes(coachPayload);
+      }
+      if (p === "/coach/proposals/p1/accept" && init?.method === "POST") {
+        propPosts += 1;
+        return propPosts === 1 ? propGate1.promise : propGate2.promise;
+      }
+      if (p === "/coach/proposals/p2/accept" && init?.method === "POST") {
+        notePosts += 1;
+        return noteGate.promise;
       }
       if (p === "/agents/analyst/inbox") {
         return jsonRes({ assignee: "analyst", running: [], queued: [], blocked: [], recent: [] });
       }
       if (p === "/assignments" && init?.method === "POST") {
         assignPosts += 1;
-        return assignGate.promise;
+        if (assignPosts === 1) return assignGate1.promise;
+        return jsonRes({ assignment: { id: "as2" }, created: true });
+      }
+      if (p === "/assignments/as-1/retry" && init?.method === "POST") {
+        rowPosts += 1;
+        return rowPosts === 1 ? rowGate1.promise : rowGate2.promise;
       }
       return jsonRes({ assignments: [], projects: [], peers: [] });
     });
 
-    const coachView = render(<AgentCoach name="analyst" />);
-    const askBtn = await screen.findByTestId("coach-ask-analyst");
-    fireEvent.click(askBtn);
-    fireEvent.click(askBtn);
-    await waitFor(() => expect(coachPosts).toBe(1));
-    coachView.unmount();
+    // Pre-seed cache so AgentCoach renders button on initial commit before passive effects.
+    cacheSet("/agents/analyst/coach", coachPayload);
+    const { unmount: unmountCoach } = render(
+      <LayoutFire
+        onLayout={() => {
+          document.querySelector<HTMLButtonElement>('[data-testid="coach-ask-analyst"]')?.click();
+          coachPostsBeforePassive = coachPosts;
+        }}
+      >
+        <AgentCoach name="analyst" />
+      </LayoutFire>,
+    );
+    expect(coachPostsBeforePassive).toBe(1);
+    fireEvent.click(screen.getByTestId("coach-ask-analyst"));
+    expect(coachPosts).toBe(1);
 
+    const getsBeforeUnmount = coachGets;
+    unmountCoach();
+    // Resolving with { proposal } would trigger reload() (extra GET) if mountedRef were missing.
     await act(async () => {
-      coachGate.resolve(jsonRes({ reason: "No changes" }));
+      coachGate.resolve(jsonRes({ proposal: { id: "p-new" } }));
       await Promise.resolve();
     });
+    expect(coachGets).toBe(getsBeforeUnmount);
 
+    // ProposalCard + TeamNoteCard: 500 rejection unlocks for retry; unmount suppresses reload().
+    cacheSet("/agents/analyst/coach", coachPayload);
+    const coachView2 = render(<AgentCoach name="analyst" />);
+    const acceptP1 = await screen.findByTestId("coach-accept-p1");
+    fireEvent.click(acceptP1);
+    await waitFor(() => expect(propPosts).toBe(1));
+    await act(async () => {
+      propGate1.resolve(jsonRes({ detail: "Proposal conflict" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Proposal conflict/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("coach-accept-p1"));
+    fireEvent.click(screen.getByTestId("coach-accept-p2"));
+    await waitFor(() => expect(propPosts).toBe(2));
+    await waitFor(() => expect(notePosts).toBe(1));
+    const getsBeforeProposalUnmount = coachGets;
+    coachView2.unmount();
+    await act(async () => {
+      propGate2.resolve(jsonRes({ proposal: { id: "p1", status: "accepted" } }));
+      noteGate.resolve(jsonRes({ proposal: { id: "p2", status: "accepted" }, note: "Saved" }));
+      await Promise.resolve();
+    });
+    expect(coachGets).toBe(getsBeforeProposalUnmount);
+
+    // AssignBox: LayoutSequence fires POST /assignments strictly BEFORE passive mount effect!
     cacheSet("/agents/analyst/inbox", {
       assignee: "analyst",
       running: [],
@@ -1371,27 +1664,79 @@ describe("C20-D12: AgentCoach, AgentInbox, AgentPortrait, and TeamEditor", () =>
       blocked: [],
       recent: [],
     });
-    render(
-      <LayoutFire
-        onLayout={() => {
-          const box = document.querySelector<HTMLTextAreaElement>('textarea[id="inbox-analyst-task"]');
-          if (box) fireEvent.change(box, { target: { value: "Review ledger" } });
-          const form = document.querySelector<HTMLFormElement>('[data-testid="inbox-assign-analyst"]');
-          if (form) fireEvent.submit(form);
-        }}
-      >
-        <AgentInbox name="analyst" />
-      </LayoutFire>,
+    const fireAssign = () => {
+      const form = document.querySelector<HTMLFormElement>('[data-testid="inbox-assign-analyst"]');
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      assignPostsBeforePassive = assignPosts;
+    };
+    const inboxView = render(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireAssign}>
+          <AgentInbox name="analyst" />
+        </ActivityRevealProbe>
+      </Activity>,
     );
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[id="inbox-analyst-task"]')!;
+    fireEvent.change(box, { target: { value: "Review ledger" } });
 
-    const form = screen.getByTestId("inbox-assign-analyst");
-    fireEvent.submit(form);
-    await waitFor(() => expect(assignPosts).toBe(1));
+    inboxView.rerender(
+      <Activity mode="hidden">
+        <ActivityRevealProbe armed={false} onLayout={fireAssign}>
+          <AgentInbox name="analyst" />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    inboxView.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={true} onLayout={fireAssign}>
+          <AgentInbox name="analyst" />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    expect(assignPostsBeforePassive).toBe(1);
+    fireEvent.submit(screen.getByTestId("inbox-assign-analyst"));
+    expect(assignPosts).toBe(1);
+
     await act(async () => {
-      assignGate.resolve(jsonRes({ assignment: { id: "as1" }, created: true }));
+      assignGate1.resolve(jsonRes({ detail: "Queue full" }, 500));
       await Promise.resolve();
     });
-    expect(assignPosts).toBe(1);
+    expect(await screen.findByText(/Queue full/i)).toBeInTheDocument();
+    fireEvent.submit(screen.getByTestId("inbox-assign-analyst"));
+    await waitFor(() => expect(assignPosts).toBe(2));
+
+    // AssignmentRow: 500 rejection unlocks retry; unmount suppresses onChanged().
+    const onRowChanged = vi.fn();
+    const assignment = {
+      id: "as-1",
+      assignee: "analyst",
+      task: "Check tax return",
+      status: "failed",
+      priority: 0,
+      coalesced_count: 0,
+      created_at: "2026-11-01T00:00:00Z",
+    } as unknown as Assignment;
+    const rowView = render(
+      <ul>
+        <AssignmentRow assignment={assignment} onChanged={onRowChanged} />
+      </ul>,
+    );
+    fireEvent.click(screen.getByTestId("inbox-retry-as-1"));
+    await waitFor(() => expect(rowPosts).toBe(1));
+    await act(async () => {
+      rowGate1.resolve(jsonRes({ detail: "Retry refused" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Retry refused/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("inbox-retry-as-1"));
+    await waitFor(() => expect(rowPosts).toBe(2));
+    rowView.unmount();
+    await act(async () => {
+      rowGate2.resolve(jsonRes({ ok: true }));
+      await Promise.resolve();
+    });
+    expect(onRowChanged).not.toHaveBeenCalled();
   });
 });
 
@@ -1400,13 +1745,15 @@ describe("C20-D12: AgentCoach, AgentInbox, AgentPortrait, and TeamEditor", () =>
 /* ========================================================================== */
 
 describe("C20-D13: usePaneCheck, ReplyPictures, ArchiveSummaryCard, SessionRail, and PaneChat", () => {
-  it("usePaneCheck preserves pre-passive-effect press() lock across mount effect", async () => {
-    const checkGate = deferred<Response>();
+  it("usePaneCheck fires before passive mount effect, keeps lock, and unlocks on 500 for retry", async () => {
+    const checkGate1 = deferred<Response>();
     let posts = 0;
+    let postsBeforePassive = 0;
     mockFetch(async (input, init) => {
       if (reqPath(input) === "/terminals/p1/check" && init?.method === "POST") {
         posts += 1;
-        return checkGate.promise;
+        if (posts === 1) return checkGate1.promise;
+        return jsonRes({ check: { state: "passed", line: "Tests passed" } });
       }
       return jsonRes({});
     });
@@ -1418,96 +1765,171 @@ describe("C20-D13: usePaneCheck, ReplyPictures, ArchiveSummaryCard, SessionRail,
         if (fired.current) return;
         fired.current = true;
         void hook.press();
+        postsBeforePassive = posts;
       });
       return hook;
     });
 
+    expect(postsBeforePassive).toBe(1);
     act(() => {
       void result.current.press();
     });
-    await waitFor(() => expect(posts).toBe(1));
+    expect(posts).toBe(1);
 
     await act(async () => {
-      checkGate.resolve(jsonRes({ check: { state: "passed", line: "Tests passed" } }));
+      checkGate1.resolve(jsonRes({ detail: "Check runner busy" }, 500));
       await Promise.resolve();
     });
-    expect(posts).toBe(1);
+    expect(result.current.error).toContain("Check runner busy");
+
+    await act(async () => {
+      await result.current.press();
+    });
+    expect(posts).toBe(2);
   });
 
-  it("ReplyPictures and ArchiveSummaryCard preserve pre-passive-effect locks across mount effect", async () => {
-    const showGate = deferred<Response>();
-    const openGate = deferred<Response>();
+  it("ReplyPictures and ArchiveSummaryCard guard mount, cross-session errors, and 500 retry", async () => {
+    const showGate1 = deferred<Response>();
+    const openGate1 = deferred<Response>();
+    const openGate2 = deferred<Response>();
     let showPosts = 0;
+    let showPostsBeforePassive = 0;
     let openPosts = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/build/sessions/t1/evidence" && init?.method === "POST") {
         showPosts += 1;
-        return showGate.promise;
+        if (showPosts === 1) return showGate1.promise;
+        return jsonRes({ evidence: { kind: "pictures", screen: true, items: [] } });
       }
-      if (p === "/build/app/sessions/s1/summary") {
+      if (p.endsWith("/summary")) {
         return jsonRes({ text: "Done", path: "C:\\work\\summary.md", at: "2026-11-01T10:00:00Z" });
       }
       if (p === "/build/app/sessions/s1/summary/open" && init?.method === "POST") {
         openPosts += 1;
-        return openGate.promise;
+        return openPosts === 1 ? openGate1.promise : openGate2.promise;
       }
       return jsonRes({});
     });
 
-    const picView = render(
-      <LayoutFire
-        onLayout={() => {
-          document.querySelector<HTMLButtonElement>('[data-testid="reply-pictures-show-me"]')?.click();
-        }}
-      >
-        <ReplyPictures
-          raw={{ kind: "pictures", screen: true, items: [] }}
-          threadId="t1"
-          turnId="u1"
-          busy={false}
-          archived={false}
-          newest={true}
-        />
-      </LayoutFire>,
-    );
+    let unmountPic!: () => void;
+    await act(async () => {
+      const rendered = render(
+        <LayoutFire
+          onLayout={() => {
+            document.querySelector<HTMLButtonElement>('[data-testid="reply-pictures-show-me"]')?.click();
+            showPostsBeforePassive = showPosts;
+          }}
+        >
+          <ReplyPictures
+            raw={{ kind: "pictures", screen: true, items: [] }}
+            threadId="t1"
+            turnId="u1"
+            busy={false}
+            archived={false}
+            newest={true}
+          />
+        </LayoutFire>,
+      );
+      unmountPic = rendered.unmount;
+    });
+    expect(showPostsBeforePassive).toBe(1);
     fireEvent.click(screen.getByTestId("reply-pictures-show-me"));
-    await waitFor(() => expect(showPosts).toBe(1));
-    picView.unmount();
+    expect(showPosts).toBe(1);
 
     await act(async () => {
-      showGate.resolve(jsonRes({ evidence: { items: [] } }));
+      showGate1.resolve(jsonRes({ detail: "Screenshot busy" }, 500));
       await Promise.resolve();
     });
+    expect(await screen.findByText(/Screenshot busy/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("reply-pictures-show-me"));
+    await waitFor(() => expect(showPosts).toBe(2));
+    unmountPic();
 
+    let openPostsBeforePassive = 0;
+    const fireOpen = () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="code-archive-summary-open"]')?.click();
+      openPostsBeforePassive = openPosts;
+    };
     const archView = render(
-      <ArchiveSummaryCard
-        sessionId="s1"
-        facts={{ at: "2026-11-01T10:00:00Z", path: "C:\\work\\summary.md" }}
-        archived={true}
-      />,
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireOpen}>
+          <ArchiveSummaryCard
+            sessionId="s1"
+            facts={{ at: "2026-11-01T10:00:00Z", path: "C:\\work\\summary.md" }}
+            archived={true}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
     );
-    const openBtn = await screen.findByTestId("code-archive-summary-open");
-    fireEvent.click(openBtn);
-    fireEvent.click(openBtn);
-    await waitFor(() => expect(openPosts).toBe(1));
-    archView.unmount();
+    await screen.findByTestId("code-archive-summary-open");
 
+    archView.rerender(
+      <Activity mode="hidden">
+        <ActivityRevealProbe armed={false} onLayout={fireOpen}>
+          <ArchiveSummaryCard
+            sessionId="s1"
+            facts={{ at: "2026-11-01T10:00:00Z", path: "C:\\work\\summary.md" }}
+            archived={true}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    archView.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={true} onLayout={fireOpen}>
+          <ArchiveSummaryCard
+            sessionId="s1"
+            facts={{ at: "2026-11-01T10:00:00Z", path: "C:\\work\\summary.md" }}
+            archived={true}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    expect(openPostsBeforePassive).toBe(1);
+    fireEvent.click(screen.getByTestId("code-archive-summary-open"));
+    expect(openPosts).toBe(1);
+
+    // HTTP 500 rejection displays error & releases openRef -> retry fires POST #2.
     await act(async () => {
-      openGate.resolve(jsonRes({ ok: true }));
+      openGate1.resolve(jsonRes({ detail: "Editor unavailable" }, 500));
       await Promise.resolve();
     });
-    expect(openPosts).toBe(1);
+    expect(await screen.findByTestId("code-archive-summary-note")).toHaveTextContent("Editor unavailable");
+
+    fireEvent.click(screen.getByTestId("code-archive-summary-open"));
+    await waitFor(() => expect(openPosts).toBe(2));
+    // Switching sessionId while openGate2 rejects must drop the stale error.
+    archView.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireOpen}>
+          <ArchiveSummaryCard
+            sessionId="s2"
+            facts={{ at: "2026-11-01T10:00:00Z", path: "C:\\work\\summary2.md" }}
+            archived={true}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    await act(async () => {
+      openGate2.resolve(jsonRes({ detail: "Stale s1 open failed" }, 500));
+      await Promise.resolve();
+    });
+    expect(document.body.textContent ?? "").not.toContain("Stale s1 open failed");
+    archView.unmount();
   });
 
-  it("SessionRail Background and PaneChat preserve locks and guard unmount", async () => {
+  it("SessionRail Background suppresses post-unmount reload and PaneChat preserves pre-passive-effect lock", async () => {
     const stopGate = deferred<Response>();
     const makeProjGate = deferred<Response>();
+    let programGets = 0;
     let stopPosts = 0;
     let projPosts = 0;
+    let projPostsBeforePassive = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/build/sessions/s1/programs") {
+        programGets += 1;
         return jsonRes({
           programs: [{ id: "bg1", command: "npm run dev", running: true }],
           others: 0,
@@ -1532,44 +1954,94 @@ describe("C20-D13: usePaneCheck, ReplyPictures, ArchiveSummaryCard, SessionRail,
       folder: "C:\\work\\app",
       messages: [],
     })!;
+    let stopPostsBeforePassive = 0;
+    const fireStopProg = () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="session-rail-program-stop"]')?.click();
+      stopPostsBeforePassive = stopPosts;
+    };
     const rail = render(
-      <SessionRail
-        view={view}
-        messages={[]}
-        modelWords="Claude"
-        helpers={[]}
-        busy={false}
-        refreshKey={0}
-        onOpenChanges={() => {}}
-      />,
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={false} onLayout={fireStopProg}>
+          <SessionRail
+            view={view}
+            messages={[]}
+            modelWords="Claude"
+            helpers={[]}
+            busy={false}
+            refreshKey={0}
+            onOpenChanges={() => {}}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
     );
-    const stopProgBtn = await screen.findByTestId("session-rail-program-stop");
-    fireEvent.click(stopProgBtn);
-    fireEvent.click(stopProgBtn);
-    await waitFor(() => expect(stopPosts).toBe(1));
+    await screen.findByTestId("session-rail-program-stop");
+
+    rail.rerender(
+      <Activity mode="hidden">
+        <ActivityRevealProbe armed={false} onLayout={fireStopProg}>
+          <SessionRail
+            view={view}
+            messages={[]}
+            modelWords="Claude"
+            helpers={[]}
+            busy={false}
+            refreshKey={0}
+            onOpenChanges={() => {}}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    rail.rerender(
+      <Activity mode="visible">
+        <ActivityRevealProbe armed={true} onLayout={fireStopProg}>
+          <SessionRail
+            view={view}
+            messages={[]}
+            modelWords="Claude"
+            helpers={[]}
+            busy={false}
+            refreshKey={0}
+            onOpenChanges={() => {}}
+          />
+        </ActivityRevealProbe>
+      </Activity>,
+    );
+    expect(stopPostsBeforePassive).toBe(1);
+    fireEvent.click(screen.getByTestId("session-rail-program-stop"));
+    expect(stopPosts).toBe(1);
+
+    const getsBeforeUnmount = programGets;
     rail.unmount();
+    // Returning { program: null } triggers fallback `else read()` (extra GET) if mountedRef is reverted.
     await act(async () => {
-      stopGate.resolve(jsonRes({ program: { id: "bg1", command: "npm run dev", running: false } }));
+      stopGate.resolve(jsonRes({ program: null }));
       await Promise.resolve();
     });
+    expect(programGets).toBe(getsBeforeUnmount);
 
-    const paneView = render(
-      <LayoutFire
-        onLayout={() => {
-          const btn = Array.from(document.querySelectorAll("button")).find((b) =>
-            /Make this a project/i.test(b.textContent ?? ""),
-          );
-          btn?.click();
-        }}
-      >
-        <PaneChat paneId="term-1" cwd="C:\\work\\app" />
-      </LayoutFire>,
-    );
+    let unmountPane!: () => void;
+    await act(async () => {
+      const rendered = render(
+        <LayoutFire
+          onLayout={() => {
+            const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+              /Make this a project/i.test(b.textContent ?? ""),
+            );
+            btn?.click();
+            projPostsBeforePassive = projPosts;
+          }}
+        >
+          <PaneChat paneId="term-1" cwd="C:\\work\\app" />
+        </LayoutFire>,
+      );
+      unmountPane = rendered.unmount;
+    });
+    expect(projPostsBeforePassive).toBe(1);
     const mkBtn = await screen.findByTestId("pane-chat-make-project");
     expect(mkBtn).toBeDisabled();
     fireEvent.click(mkBtn);
-    await waitFor(() => expect(projPosts).toBe(1));
-    paneView.unmount();
+    expect(projPosts).toBe(1);
+    unmountPane();
     await act(async () => {
       makeProjGate.resolve(jsonRes({ id: "pr1", name: "app", root: "C:\\work\\app" }));
       await Promise.resolve();
@@ -1583,17 +2055,23 @@ describe("C20-D13: usePaneCheck, ReplyPictures, ArchiveSummaryCard, SessionRail,
 /*          Templates double-submit & unmount guards                          */
 /* ========================================================================== */
 
-describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutations", () => {
-  it("ChatPage dedupes rapid Save and Delete persona actions", async () => {
-    const saveGate = deferred<Response>();
+describe("C20-D14: Double-submit, cross-persona clobber, and post-unmount guards on high-stakes mutations", () => {
+  it("ChatPage dedupes rapid Save/Delete, rejects stale cross-persona Save after switch, and unlocks on 500 for retry", async () => {
+    const saveGate1 = deferred<Response>();
+    const saveGate2 = deferred<Response>();
     const delGate = deferred<Response>();
     let personaPosts = 0;
+    let personaPuts = 0;
     let personaDels = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/chat/personas" && init?.method === "POST") {
         personaPosts += 1;
-        return saveGate.promise;
+        return personaPosts === 1 ? saveGate1.promise : saveGate2.promise;
+      }
+      if (p === "/chat/personas/assistant" && init?.method === "PUT") {
+        personaPuts += 1;
+        return jsonRes({ persona: { name: "assistant", title: "Assistant", prompt: "Updated", builtin: true } });
       }
       if (p === "/chat/personas/taxpro" && init?.method === "DELETE") {
         personaDels += 1;
@@ -1623,23 +2101,43 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
 
     render(<ChatPage />);
     await screen.findByPlaceholderText(/Message Iron Jarvis/);
-    const moreBtn = screen.getByRole("button", { name: /More options|Chat options|Settings/i });
-    fireEvent.click(moreBtn);
-    const select = await screen.findByLabelText("Persona");
-    fireEvent.change(select, { target: { value: "__new__" } });
+    const openMenu = () => fireEvent.click(screen.getByRole("button", { name: /More options|Chat options|Settings/i }));
 
-    const promptBox = await screen.findByLabelText("Persona prompt");
-    fireEvent.change(promptBox, { target: { value: "Concise tax reviewer" } });
-    const saveBtn = screen.getByRole("button", { name: /^Save$/i });
-    fireEvent.click(saveBtn);
-    fireEvent.click(saveBtn);
+    // 1. Cross-persona switch while POST /chat/personas is in-flight must NOT hijack back to "taxpro".
+    openMenu();
+    fireEvent.change(await screen.findByLabelText("Persona"), { target: { value: "__new__" } });
+    fireEvent.change(await screen.findByLabelText("Persona prompt"), { target: { value: "Concise tax reviewer" } });
+    const saveBtn1 = screen.getByRole("button", { name: /^Save$/i });
+    fireEvent.click(saveBtn1);
+    fireEvent.click(saveBtn1);
     await waitFor(() => expect(personaPosts).toBe(1));
 
+    openMenu();
+    const selSwitch = (await screen.findByLabelText("Persona")) as HTMLSelectElement;
+    fireEvent.change(selSwitch, { target: { value: "assistant" } });
+
     await act(async () => {
-      saveGate.resolve(jsonRes({ persona: { name: "taxpro", title: "Tax Pro", prompt: "Concise tax reviewer" } }));
+      saveGate1.resolve(jsonRes({ persona: { name: "taxpro", title: "Tax Pro", prompt: "Concise tax reviewer" } }));
       await Promise.resolve();
     });
+    expect(selSwitch.value).toBe("assistant");
 
+    // 2. Switching personas also unlocked personaBusyRef/personaSaving, so saving a new persona + 500 retry works.
+    fireEvent.change(selSwitch, { target: { value: "__new__" } });
+    fireEvent.change(await screen.findByLabelText("Persona prompt"), { target: { value: "Second draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => expect(personaPosts).toBe(2));
+
+    await act(async () => {
+      saveGate2.resolve(jsonRes({ detail: "Name taken" }, 500));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Name taken/i)).toBeInTheDocument();
+
+    // Switch to existing custom persona and test Delete dedupe.
+    openMenu();
+    fireEvent.change(await screen.findByLabelText("Persona"), { target: { value: "taxpro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Modify persona" }));
     const delBtn = await screen.findByRole("button", { name: /^Delete$/i });
     fireEvent.click(delBtn);
     fireEvent.click(delBtn);
@@ -1650,14 +2148,19 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       await Promise.resolve();
     });
     expect(personaDels).toBe(1);
+    expect(personaPuts).toBe(0);
   });
 
-  it("PluginsList dedupes export bundle submit and guards kit update unmount", async () => {
-    const exportGate = deferred<Response>();
+  it("PluginsList dedupes/retries export bundle and suppresses post-unmount GET /plugins reload on applyKitUpdate", async () => {
+    const exportGate1 = deferred<Response>();
+    const updateGate = deferred<Response>();
+    let pluginGets = 0;
     let exportPosts = 0;
+    let updatePosts = 0;
     mockFetch(async (input, init) => {
       const p = reqPath(input);
       if (p === "/plugins") {
+        pluginGets += 1;
         return jsonRes({
           plugins: [],
           kinds: [],
@@ -1682,7 +2185,15 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       }
       if (p === "/plugins/export" && init?.method === "POST") {
         exportPosts += 1;
-        return exportGate.promise;
+        if (exportPosts === 1) return exportGate1.promise;
+        return jsonRes({ folder: "C:\\out", units: 1 });
+      }
+      if (p === "/plugins/k1/check-update" && init?.method === "POST") {
+        return jsonRes({ has_update: true, available_version: "2.0.0", changed_count: 1 });
+      }
+      if (p === "/plugins/k1/update" && init?.method === "POST") {
+        updatePosts += 1;
+        return updateGate.promise;
       }
       return jsonRes({});
     });
@@ -1697,15 +2208,31 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
     fireEvent.submit(form);
     await waitFor(() => expect(exportPosts).toBe(1));
 
-    unmount();
+    // HTTP 500 displays error & releases exportBusyRef -> retry succeeds.
     await act(async () => {
-      exportGate.resolve(jsonRes({ folder: "C:\\out", units: 1 }));
+      exportGate1.resolve(jsonRes({ detail: "Disk full" }, 500));
       await Promise.resolve();
     });
-    expect(exportPosts).toBe(1);
+    expect(await screen.findByTestId("plugins-export-error")).toHaveTextContent("Disk full");
+    fireEvent.submit(screen.getByTestId("plugins-export-submit").closest("form")!);
+    await waitFor(() => expect(exportPosts).toBe(2));
+
+    // Kit update unmount: resolving POST /plugins/k1/update after unmount must NOT trigger GET /plugins reload.
+    fireEvent.click(await screen.findByTestId("plugin-check-update-k1"));
+    const applyBtn = await screen.findByTestId("plugin-apply-update-k1");
+    fireEvent.click(applyBtn);
+    await waitFor(() => expect(updatePosts).toBe(1));
+
+    const getsBeforeUnmount = pluginGets;
+    unmount();
+    await act(async () => {
+      updateGate.resolve(jsonRes({ version: "2.0.0" }));
+      await Promise.resolve();
+    });
+    expect(pluginGets).toBe(getsBeforeUnmount);
   });
 
-  it("SecretsPage, NotificationsPage, BrainProfiles, and TemplatesPage lock concurrent DELETE per id", async () => {
+  it("SecretsPage, NotificationsPage, BrainProfiles, and TemplatesPage lock concurrent DELETE per id and unlock on 500 for retry", async () => {
     const secGate = deferred<Response>();
     const chGate = deferred<Response>();
     const profGate = deferred<Response>();
@@ -1724,7 +2251,7 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       }
       if (p === "/secrets/custom_cred" && init?.method === "DELETE") {
         secDels += 1;
-        return secGate.promise;
+        return secDels === 1 ? secGate.promise : jsonRes({ ok: true });
       }
       if (p === "/comm/channels") {
         return jsonRes({
@@ -1733,7 +2260,7 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       }
       if (p === "/comm/channels/ops" && init?.method === "DELETE") {
         chDels += 1;
-        return chGate.promise;
+        return chDels === 1 ? chGate.promise : jsonRes({ ok: true });
       }
       if (p === "/brain") {
         return jsonRes({
@@ -1744,7 +2271,7 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       }
       if (p === "/brain/profiles/prof1" && init?.method === "DELETE") {
         profDels += 1;
-        return profGate.promise;
+        return profDels === 1 ? profGate.promise : jsonRes({ ok: true });
       }
       if (p === "/templates") {
         return jsonRes({
@@ -1762,7 +2289,7 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
       }
       if (p === "/templates/tpl1" && init?.method === "DELETE") {
         tplDels += 1;
-        return tplGate.promise;
+        return tplDels === 1 ? tplGate.promise : jsonRes({ ok: true });
       }
       return jsonRes({ connectors: [], types: [], starters: [], suggestions: [], builtin: [], dynamic: [], models: [] });
     });
@@ -1774,11 +2301,15 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
     fireEvent.click(secConfirm);
     fireEvent.click(secConfirm);
     await waitFor(() => expect(secDels).toBe(1));
-    sec.unmount();
     await act(async () => {
-      secGate.resolve(jsonRes({ ok: true }));
+      secGate.resolve(jsonRes({ detail: "Vault locked" }, 500));
       await Promise.resolve();
     });
+    expect(await screen.findByText(/Vault locked/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$|^Remove$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm|Delete\?|Remove\?/i }));
+    await waitFor(() => expect(secDels).toBe(2));
+    sec.unmount();
 
     const notif = render(<NotificationsPage />);
     const chRm = await screen.findByRole("button", { name: /^Delete$|^Remove$/i });
@@ -1787,11 +2318,15 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
     fireEvent.click(chConfirm);
     fireEvent.click(chConfirm);
     await waitFor(() => expect(chDels).toBe(1));
-    notif.unmount();
     await act(async () => {
-      chGate.resolve(jsonRes({ ok: true }));
+      chGate.resolve(jsonRes({ detail: "Channel busy" }, 500));
       await Promise.resolve();
     });
+    expect(await screen.findByText(/Channel busy/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$|^Remove$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm|Delete\?|Remove\?/i }));
+    await waitFor(() => expect(chDels).toBe(2));
+    notif.unmount();
 
     const prof = render(<BrainProfiles />);
     const profRm = await screen.findByRole("button", { name: /^Delete$/i });
@@ -1800,11 +2335,15 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
     fireEvent.click(profConfirm);
     fireEvent.click(profConfirm);
     await waitFor(() => expect(profDels).toBe(1));
-    prof.unmount();
     await act(async () => {
-      profGate.resolve(jsonRes({ ok: true }));
+      profGate.resolve(jsonRes({ detail: "Profile in use" }, 500));
       await Promise.resolve();
     });
+    expect(await screen.findByText(/Profile in use/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Delete this profile\?/i }));
+    await waitFor(() => expect(profDels).toBe(2));
+    prof.unmount();
 
     const tpl = render(<TemplatesPage />);
     const tplRm = await screen.findByRole("button", { name: /^Delete$/i });
@@ -1813,11 +2352,15 @@ describe("C20-D14: Double-submit and post-unmount guards on high-stakes mutation
     fireEvent.click(tplConfirm);
     fireEvent.click(tplConfirm);
     await waitFor(() => expect(tplDels).toBe(1));
-    tpl.unmount();
     await act(async () => {
-      tplGate.resolve(jsonRes({ ok: true }));
+      tplGate.resolve(jsonRes({ detail: "Template locked" }, 500));
       await Promise.resolve();
     });
+    expect(await screen.findByText(/Template locked/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm|Delete\?/i }));
+    await waitFor(() => expect(tplDels).toBe(2));
+    tpl.unmount();
   });
 });
 

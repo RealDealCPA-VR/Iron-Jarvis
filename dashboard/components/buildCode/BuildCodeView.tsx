@@ -2107,21 +2107,27 @@ function SessionPane({
   useEffect(() => {
     if (!active || !sessionHasSwarm) return;
     if (teamHydratedRef.current === sessionId) return;
-    teamHydratedRef.current = sessionId;
+    let live = true;
+    const ac = new AbortController();
     const targetSessionId = sessionId;
     const seq = ++teamPollSeqRef.current;
-    get<unknown>(teamStatusPath(targetSessionId))
+    get<unknown>(teamStatusPath(targetSessionId), { signal: ac.signal })
       .then((raw) => {
-        if (!sessionMountedRef.current || seq !== teamPollSeqRef.current || sessionIdRef.current !== targetSessionId) return;
+        if (!live || !sessionMountedRef.current || seq !== teamPollSeqRef.current || sessionIdRef.current !== targetSessionId) return;
+        teamHydratedRef.current = targetSessionId;
         const st = decodeTeamStatus(raw);
         if (st.run) setTeamRun(st.run);
       })
       .catch(() => {
         // Clear hydration mark on failure so a daemon reconnect (sessionEpoch tick) retries cleanly.
-        if (seq === teamPollSeqRef.current && teamHydratedRef.current === targetSessionId) {
+        if (live && seq === teamPollSeqRef.current && teamHydratedRef.current === targetSessionId) {
           teamHydratedRef.current = null;
         }
       });
+    return () => {
+      live = false;
+      ac.abort();
+    };
   }, [active, sessionHasSwarm, sessionId, sessionEpoch]);
 
   // v1.800.0: poll active team run ONLY while a run is actively running and
