@@ -12,6 +12,28 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { SourceLink } from "@/components/SourceLink";
 import { allowedHref, linkPieces, type DocLink } from "@/lib/docLinks";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+const DOC_CTRL_RE = /[\u0000-\u001f\u007f]/;
+const DOC_ENCODED_UNSAFE_RE = /%(?:5[cC]|0[0-9a-fA-F]|1[0-9a-fA-F]|7[fF])/;
+
+function classifyDocHref(raw: string | undefined): { href: string; external: boolean } | null {
+  if (!raw || DOC_CTRL_RE.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("#")) {
+    return trimmed.includes("\\") || DOC_ENCODED_UNSAFE_RE.test(trimmed)
+      ? null
+      : { href: trimmed, external: false };
+  }
+  if (trimmed.startsWith("/")) {
+    return trimmed.startsWith("//") || trimmed.includes("\\") || DOC_ENCODED_UNSAFE_RE.test(trimmed)
+      ? null
+      : { href: trimmed, external: false };
+  }
+  const safe = safeExternalUrl(trimmed);
+  return safe ? { href: safe, external: true } : null;
+}
 
 function stop(e: SyntheticEvent) {
   e.stopPropagation();
@@ -62,8 +84,18 @@ export function docMarkdownLink(allowed: Set<string>) {
   return function DocMarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
     const place = allowedHref(href, allowed);
     if (place && !place.none) return <DocFigure ids={place.ids}>{children}</DocFigure>;
-    if (href && (href.startsWith("#source/") || href.startsWith("#excel/"))) return <>{children}</>;
-    return <a href={href}>{children}</a>;
+    const trimmed = typeof href === "string" ? href.trim() : "";
+    if (trimmed.startsWith("#source/") || trimmed.startsWith("#excel/")) return <>{children}</>;
+    const resolved = classifyDocHref(href);
+    if (!resolved) return <>{children}</>;
+    if (resolved.external) {
+      return (
+        <a href={resolved.href} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      );
+    }
+    return <a href={resolved.href}>{children}</a>;
   };
 }
 

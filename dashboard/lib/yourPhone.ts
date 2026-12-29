@@ -8,6 +8,23 @@
  */
 
 import { API_BASE, ijToken } from "./api";
+import { safeExternalUrl } from "./safeExternalUrl";
+
+function safeHttpsAddress(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  const safe = safeExternalUrl(trimmed);
+  if (!safe || !safe.startsWith("https://")) return "";
+  try {
+    const u = new URL(safe);
+    if (!trimmed.endsWith("/") && u.pathname === "/" && !u.search && !u.hash) {
+      return safe.slice(0, -1);
+    }
+  } catch {
+    return "";
+  }
+  return safe;
+}
 
 /** The section this card is (SettingsHome, the doors, the loop row). */
 export const YOUR_PHONE_SECTION = "connections-phone";
@@ -92,13 +109,12 @@ export interface SecureView {
  *  as nothing to offer. */
 export function decodeSecure(raw: unknown): SecureView {
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const address = str(r.address);
   return {
     program: r.program === true,
     running: r.running === true,
     name: str(r.name),
     https: r.https === true,
-    address: address.startsWith("https://") ? address : "",
+    address: safeHttpsAddress(r.address),
     words: str(r.words),
     ask: str(r.ask),
     stale: r.stale === true,
@@ -173,7 +189,7 @@ export function decodeView(raw: unknown): PhoneView {
     error: str(r.error),
     addresses: strs(r.addresses),
     pairUrls: strs(r.pair_urls),
-    secureAddress: str(r.secure_address).startsWith("https://") ? str(r.secure_address) : "",
+    secureAddress: safeHttpsAddress(r.secure_address),
     code: c && str(c.shown) ? { shown: str(c.shown), expiresAt: str(c.expires_at) } : null,
     phones: phones
       .filter((p): p is Record<string, unknown> => !!p && typeof p === "object" && typeof (p as { id?: unknown }).id === "string")

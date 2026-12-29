@@ -373,15 +373,29 @@ export function MemoryUsed({
   }, [open]);
 
   const pendingRef = useRef(false);
-  const contextKeyRef = useRef(`${turnId ?? ""}\0${sessionId ?? ""}`);
-  contextKeyRef.current = `${turnId ?? ""}\0${sessionId ?? ""}`;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const contextKey = `${turnId ?? ""}\0${sessionId ?? ""}`;
+  const prevContextKeyRef = useRef(contextKey);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevContextKeyRef.current === contextKey) return;
+    prevContextKeyRef.current = contextKey;
+    genRef.current += 1;
     pendingRef.current = false;
     setPending(null);
     setFixing(null);
     setDone({});
     setError(null);
-  }, [turnId, sessionId]);
+  }, [contextKey]);
 
   async function fix(it: MemoryUsedItem, how: MemoryFix) {
     const key = itemKey(it);
@@ -390,7 +404,7 @@ export function MemoryUsed({
     const line = fixing?.key === key ? fixing.line : "";
     if (how === "correct" && !text) return;
     if (needsLine(it, line)) return;
-    const startContext = contextKeyRef.current;
+    const mine = genRef.current;
     pendingRef.current = true;
     setPending(key);
     setError(null);
@@ -408,7 +422,7 @@ export function MemoryUsed({
       } else {
         res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text, line, sessionId));
       }
-      if (contextKeyRef.current !== startContext) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The owner's right words are kept as a preference wherever the item's
       // own store cannot hold them (everything but a memory entry).
       const kept = !ownRoute(it) && it.kind !== "memory" && how === "correct";
@@ -418,12 +432,12 @@ export function MemoryUsed({
       }));
       setFixing(null);
     } catch (e) {
-      if (contextKeyRef.current !== startContext) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError({ key, text: messageOf(e) });
     } finally {
-      if (contextKeyRef.current === startContext) {
+      if (genRef.current === mine) {
         pendingRef.current = false;
-        setPending(null);
+        if (mountedRef.current) setPending(null);
       }
     }
   }
@@ -432,21 +446,21 @@ export function MemoryUsed({
     const key = itemKey(it);
     const d = done[key];
     if (!d?.actionId || pendingRef.current) return;
-    const startContext = contextKeyRef.current;
+    const mine = genRef.current;
     pendingRef.current = true;
     setPending(key);
     setError(null);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(d.actionId)}`, {});
-      if (contextKeyRef.current !== startContext) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setDone((all) => ({ ...all, [key]: { state: "undone", actionId: "" } }));
     } catch (e) {
-      if (contextKeyRef.current !== startContext) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError({ key, text: messageOf(e) });
     } finally {
-      if (contextKeyRef.current === startContext) {
+      if (genRef.current === mine) {
         pendingRef.current = false;
-        setPending(null);
+        if (mountedRef.current) setPending(null);
       }
     }
   }

@@ -19,6 +19,14 @@
 
 import { get, post } from "@/lib/api";
 import { decodeBranchStatus, type BranchStatus, type GhState } from "@/lib/buildGit";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+function safeHttpsUrl(raw: unknown, max = 2000): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
 
 function rec(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -142,9 +150,9 @@ export function decodeAppGit(raw: unknown): AppGit | null {
     // A branch session can open one once it has commits its base lacks.
     canPr: kind === "branch" ? num(r.ahead) > 0 && !!base : r.can_pr === true,
     prNote: str(r.pr_note, 400),
-    prUrl: /^https:\/\//.test(prUrl) ? prUrl : "",
+    prUrl: safeHttpsUrl(prUrl, 1000),
     prDraft: { title: str(draft.title, 250), body: str(draft.body, 20_000) },
-    compareUrl: /^https:\/\/[^/\s]+\//.test(compare) ? compare : "",
+    compareUrl: safeHttpsUrl(compare, 2000),
     gh: gh
       ? {
           installed: gh.installed === true,
@@ -183,8 +191,7 @@ export async function commitAppGit(
 
 export async function openAppPr(id: string, title: string, body: string): Promise<{ url: string; number: number | null }> {
   const r = rec(await post<unknown>(`${base(id)}/pr`, { title, body })) ?? {};
-  const url = str(r.url, 1000);
-  return { url: /^https:\/\//.test(url) ? url : "", number: typeof r.number === "number" ? r.number : null };
+  return { url: safeHttpsUrl(r.url, 1000), number: typeof r.number === "number" ? r.number : null };
 }
 
 /** Can Commit go: something ticked (a branch session commits everything). */

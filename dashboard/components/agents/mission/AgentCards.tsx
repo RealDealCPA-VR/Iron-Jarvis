@@ -134,8 +134,20 @@ function StopTeammate({ m, onChanged }: { m: MissionMember; onChanged: () => voi
   const [note, setNote] = useState<{ text: string; isError: boolean } | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(m.session_id);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === m.session_id) return;
+    prevSessionIdRef.current = m.session_id;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
@@ -152,11 +164,11 @@ function StopTeammate({ m, onChanged }: { m: MissionMember; onChanged: () => voi
     setNote(null);
     try {
       await post(`/sessions/${encodeURIComponent(sid)}/cancel`, {});
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setNote({ text: "Stopping. Jarvis carries on with the rest of the team.", isError: false });
       onChanged();
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setNote({
         text: e instanceof Error && e.message ? e.message : "Could not stop it.",
         isError: true,
@@ -164,7 +176,7 @@ function StopTeammate({ m, onChanged }: { m: MissionMember; onChanged: () => voi
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   };

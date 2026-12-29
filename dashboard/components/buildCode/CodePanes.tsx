@@ -145,6 +145,8 @@ function CodeSessionTerminal({
   const mountedRef = useRef(true);
   const info = termId && api ? api.find(termId) : null;
 
+  const prevSessionIdRef = useRef(session.id);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -154,6 +156,8 @@ function CodeSessionTerminal({
   }, []);
 
   useEffect(() => {
+    if (prevSessionIdRef.current === session.id) return;
+    prevSessionIdRef.current = session.id;
     openGenRef.current += 1;
     openingRef.current = false;
     setTermId(readCodeTerminal(session.id));
@@ -590,11 +594,23 @@ function ChangesPane({
   const [revertNote, setRevertNote] = useState<{ ok: boolean; text: string } | null>(null);
   const revertBusyRef = useRef(false);
   const revertGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const changeKey = `${scope}\0${sessionId}`;
+  const prevKeyRef = useRef(changeKey);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      revertGenRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevKeyRef.current === changeKey) return;
+    prevKeyRef.current = changeKey;
     revertGenRef.current += 1;
     revertBusyRef.current = false;
     setRevertNote(null);
-  }, [scope, sessionId]);
+  }, [changeKey]);
   async function revert(c: CodeChange) {
     if (!data || revertBusyRef.current) return;
     const startSessionId = sessionId;
@@ -605,12 +621,12 @@ function ChangesPane({
         `/build/app/sessions/${encodeURIComponent(startSessionId)}/changes/revert`,
         revertBody(c, data),
       )) as { words?: unknown } | null;
-      if (gen !== revertGenRef.current) return;
+      if (!mountedRef.current || gen !== revertGenRef.current) return;
       const words = res && typeof res.words === "string" ? res.words : "";
       setRevertNote({ ok: true, text: words || `${c.name || c.rel || c.path} was put back.` });
       again();
     } catch (e) {
-      if (gen !== revertGenRef.current) return;
+      if (!mountedRef.current || gen !== revertGenRef.current) return;
       setRevertNote({ ok: false, text: errText(e) });
       again();
     } finally {
@@ -940,7 +956,18 @@ function SessionPaneTab({
   const [openError, setOpenError] = useState<string | null>(null);
   const openPathBusyRef = useRef(false);
   const openPathGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(session.id);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openPathGenRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevSessionIdRef.current === session.id) return;
+    prevSessionIdRef.current = session.id;
     openPathGenRef.current += 1;
     openPathBusyRef.current = false;
     setOpening(null);
@@ -958,11 +985,11 @@ function SessionPaneTab({
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      if (gen === openPathGenRef.current) setOpenError(errText(e));
+      if (mountedRef.current && gen === openPathGenRef.current) setOpenError(errText(e));
     } finally {
       if (gen === openPathGenRef.current) {
         openPathBusyRef.current = false;
-        setOpening(null);
+        if (mountedRef.current) setOpening(null);
       }
     }
   }

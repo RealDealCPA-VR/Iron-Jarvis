@@ -19,10 +19,22 @@ export function ReviewPanel({
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
-  const activeSessionRef = useRef(sessionId);
-  activeSessionRef.current = sessionId;
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevSessionIdRef = useRef(sessionId);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
     setResult(null);
@@ -32,23 +44,24 @@ export function ReviewPanel({
   async function act(kind: "approve" | "reject") {
     if (busyRef.current || busy !== null) return;
     const startedSession = sessionId;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
       const res = await post<Record<string, unknown>>(`/reviews/${encodeURIComponent(startedSession)}/${kind}`);
-      if (activeSessionRef.current !== startedSession) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setResult(
         kind === "approve" ? `Approved: merged ${res?.merged ?? ""}`.trim() : "Rejected.",
       );
       onAction?.();
     } catch (err) {
-      if (activeSessionRef.current !== startedSession) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (activeSessionRef.current === startedSession) {
+      if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(null);
+        if (mountedRef.current) setBusy(null);
       }
     }
   }

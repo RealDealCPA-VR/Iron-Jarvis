@@ -365,8 +365,9 @@ export function PaneRail({
         if (!mountedRef.current || termsSeqRef.current !== termsSeq || capsOpenRef.current !== id) return;
         const row = (r?.terminals || []).find((t) => t?.id === id);
         if (!row) return;
+        const merged = fullCapabilities(row.capabilities);
         setOverlay((o) => {
-          const next = { ...o, [id]: fullCapabilities(row.capabilities) };
+          const next = { ...o, [id]: merged };
           overlayRef.current = next;
           return next;
         });
@@ -408,6 +409,7 @@ export function PaneRail({
   const toggleCap = useCallback(async (p: RailPane, key: RailCapabilityKey) => {
     const busyKey = `${p.id}:${key}`;
     if (capBusyRef.current.has(busyKey)) return;
+    const capsSeq = capsSeqRef.current;
     termsSeqRef.current += 1;
     const before = fullCapabilities(p.capabilities, overlayRef.current[p.id]);
     const prevVal = before[key];
@@ -433,7 +435,7 @@ export function PaneRail({
         `/terminals/${encodeURIComponent(p.id)}`,
         { capabilities: { [key]: nextVal } },
       );
-      if (!mountedRef.current || capsOpenRef.current !== p.id) return;
+      if (!mountedRef.current || capsSeqRef.current !== capsSeq || capsOpenRef.current !== p.id) return;
       // The daemon answers with the pane's whole merged map. Adopt it: it is
       // the truth, and it is how a value changed by another surface between
       // the read and the write stops being wrong on screen.
@@ -456,7 +458,7 @@ export function PaneRail({
         });
       }
     } catch {
-      if (!mountedRef.current || capsOpenRef.current !== p.id) return;
+      if (!mountedRef.current || capsSeqRef.current !== capsSeq || capsOpenRef.current !== p.id) return;
       setOverlay((o) => {
         const base = fullCapabilities(p.capabilities, o[p.id]);
         const next = { ...o, [p.id]: { ...base, [key]: prevVal } };

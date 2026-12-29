@@ -10937,10 +10937,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const pid = projectIdRef.current;
     if (!pid) throw new Error("bind this chat to a project first");
     const tok = ijToken();
-    const url = `${API_BASE}/documents/file?path=${encodeURIComponent(path)}${
-      tok ? `&token=${encodeURIComponent(tok)}` : ""
-    }`;
-    const res = await fetch(url);
+    const url = `${API_BASE}/documents/file?path=${encodeURIComponent(path)}`;
+    const res = await fetch(url, {
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+    });
     if (!res.ok) throw new Error(`could not read the file (HTTP ${res.status})`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     let bin = "";

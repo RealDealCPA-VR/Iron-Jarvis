@@ -70,6 +70,9 @@ export function CodeCouncilAsk({
   const toolsRead = useRef(false);
   const toolsLoading = useRef(false);
   const aliveAsk = useRef(true);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const prevSessionIdRef = useRef(sessionId);
   const [plan, setPlan] = useState<CouncilPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState("");
@@ -78,8 +81,19 @@ export function CodeCouncilAsk({
     aliveAsk.current = true;
     return () => {
       aliveAsk.current = false;
+      genRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setPlan(null);
+    setRefused("");
+  }, [sessionId]);
 
   const loadTools = useCallback(() => {
     if (toolsRead.current || toolsLoading.current) return;
@@ -104,27 +118,53 @@ export function CodeCouncilAsk({
   }, []);
 
   async function showCard() {
-    if (busy || !picks.length) return;
+    if (busyRef.current || busy || !picks.length) return;
+    const mine = genRef.current;
+    busyRef.current = true;
     setBusy(true);
     setRefused("");
-    const got = await planCodeCouncil(sessionId, task.trim(), picks);
-    setBusy(false);
-    if (got.plan) setPlan(got.plan);
-    else setRefused(got.refused);
+    try {
+      const got = await planCodeCouncil(sessionId, task.trim(), picks);
+      if (!aliveAsk.current || genRef.current !== mine) return;
+      if (got.plan) setPlan(got.plan);
+      else setRefused(got.refused);
+    } catch (e) {
+      if (!aliveAsk.current || genRef.current !== mine) return;
+      setRefused(e instanceof Error && e.message ? e.message : "The council could not be planned.");
+    } finally {
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (aliveAsk.current) setBusy(false);
+      }
+    }
   }
 
   async function start(planId: string) {
-    if (busy || !plan) return;
+    if (busyRef.current || busy || !plan) return;
+    const mine = genRef.current;
+    const startedTask = plan.task;
+    busyRef.current = true;
     setBusy(true);
     setRefused("");
-    const got = await startCodeCouncil(sessionId, planId);
-    setBusy(false);
-    if (!got.refused) {
-      onStarted({ thread: got.thread, turn: got.turn, task: plan.task });
-      return;
+    try {
+      const got = await startCodeCouncil(sessionId, planId);
+      if (!aliveAsk.current || genRef.current !== mine) return;
+      if (!got.refused) {
+        onStarted({ thread: got.thread, turn: got.turn, task: startedTask });
+        return;
+      }
+      setPlan(null);
+      setRefused(got.refused);
+    } catch (e) {
+      if (!aliveAsk.current || genRef.current !== mine) return;
+      setPlan(null);
+      setRefused(e instanceof Error && e.message ? e.message : "The council could not be started.");
+    } finally {
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (aliveAsk.current) setBusy(false);
+      }
     }
-    setPlan(null);
-    setRefused(got.refused);
   }
 
   return (
@@ -220,10 +260,38 @@ export function CodeCouncilCard({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState("");
   const alive = useRef(true);
+  const readSeqRef = useRef(0);
+  const stopBusyRef = useRef(false);
+  const genRef = useRef(0);
+  const cardKey = `${sessionId}\0${thread}\0${turn}`;
+  const prevKeyRef = useRef(cardKey);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      readSeqRef.current += 1;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === cardKey) return;
+    prevKeyRef.current = cardKey;
+    genRef.current += 1;
+    readSeqRef.current += 1;
+    stopBusyRef.current = false;
+    setView(null);
+    setUnread(false);
+    setStopping(false);
+    setStopError("");
+  }, [cardKey]);
 
   const read = useCallback(async () => {
+    const seq = ++readSeqRef.current;
+    const myGen = genRef.current;
     const got = await readCodeCouncil(sessionId, thread, turn);
-    if (!alive.current) return;
+    if (!alive.current || seq !== readSeqRef.current || myGen !== genRef.current) return;
     if (got) {
       setView(got);
       setUnread(false);
@@ -233,11 +301,7 @@ export function CodeCouncilCard({
   }, [sessionId, thread, turn]);
 
   useEffect(() => {
-    alive.current = true;
     void read();
-    return () => {
-      alive.current = false;
-    };
   }, [read]);
 
   // While it works: read again now and then, only while the page is in front.
@@ -258,26 +322,31 @@ export function CodeCouncilCard({
   }, [epoch, unread, view, read]);
 
   async function stop() {
-    if (stopping) return;
+    if (stopBusyRef.current || stopping) return;
+    const myGen = genRef.current;
+    stopBusyRef.current = true;
     setStopping(true);
     setStopError("");
     try {
       const ok = await stopCodeCouncil(turn);
-      if (alive.current && !ok) {
+      if (!alive.current || myGen !== genRef.current) return;
+      if (!ok) {
         setStopError("The council could not be stopped just now. Try again.");
       }
     } catch (e) {
-      if (alive.current) {
-        setStopError(
-          e instanceof Error && e.message
-            ? e.message
-            : "The council could not be stopped just now. Try again.",
-        );
-      }
+      if (!alive.current || myGen !== genRef.current) return;
+      setStopError(
+        e instanceof Error && e.message
+          ? e.message
+          : "The council could not be stopped just now. Try again.",
+      );
     } finally {
-      if (alive.current) setStopping(false);
+      if (myGen === genRef.current) {
+        stopBusyRef.current = false;
+        if (alive.current) setStopping(false);
+      }
     }
-    if (alive.current) void read();
+    if (alive.current && myGen === genRef.current) void read();
   }
 
   return (

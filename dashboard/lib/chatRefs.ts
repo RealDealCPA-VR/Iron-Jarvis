@@ -20,6 +20,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 
 /** At most this many chats go with one message (the daemon's THREAD_REFS_MAX). */
 export const CHAT_REFS_MAX = 3;
@@ -143,22 +144,28 @@ export function useChatRefSearch(
   query: string,
   exclude: string | null,
 ): ChatRefPick[] | null {
+  const epoch = useDaemonEpoch();
   const [rows, setRows] = useState<ChatRefPick[] | null>(null);
   const seqRef = useRef(0);
   const wasOpenRef = useRef(false);
+  const seenEpochRef = useRef(epoch);
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
+      seenEpochRef.current = epoch;
       seqRef.current += 1; // an answer still on its way is for a closed menu
       setRows(null);
       return;
     }
     const opening = !wasOpenRef.current;
+    const epochChanged = seenEpochRef.current !== epoch;
     wasOpenRef.current = true;
+    seenEpochRef.current = epoch;
     const seq = ++seqRef.current;
+    const ac = new AbortController();
     const timer = setTimeout(
       () => {
-        get<unknown>(chatRefSearchPath(query, exclude))
+        get<unknown>(chatRefSearchPath(query, exclude), { signal: ac.signal })
           .then((d) => {
             if (seq === seqRef.current) setRows(decodeChatRefRows(d));
           })
@@ -166,9 +173,13 @@ export function useChatRefSearch(
             if (seq === seqRef.current) setRows([]);
           });
       },
-      opening ? 0 : CHAT_REF_SEARCH_DEBOUNCE_MS,
+      opening || epochChanged ? 0 : CHAT_REF_SEARCH_DEBOUNCE_MS,
     );
-    return () => clearTimeout(timer);
-  }, [open, query, exclude]);
+    return () => {
+      clearTimeout(timer);
+      seqRef.current += 1;
+      ac.abort();
+    };
+  }, [open, query, exclude, epoch]);
   return rows;
 }

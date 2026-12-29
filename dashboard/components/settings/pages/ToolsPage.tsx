@@ -730,10 +730,14 @@ export default function ToolsPage() {
   const removingServersRef = useRef<Set<string>>(new Set());
   const [removingServers, setRemovingServers] = useState<Set<string>>(() => new Set());
   const sugBusyRef = useRef(false);
+  const confirmBusyRef = useRef(false);
+  const confirmGenRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      confirmGenRef.current += 1;
+      confirmBusyRef.current = false;
       removingToolsRef.current.clear();
       removingServersRef.current.clear();
       sugBusyRef.current = false;
@@ -1504,6 +1508,8 @@ export default function ToolsPage() {
               title={`Review and enable "${entry.name}"`}
               testId={`pack-add-${entry.id}`}
               onClick={() => {
+                if (confirmBusyRef.current) return;
+                confirmGenRef.current += 1;
                 setPendingError(null);
                 setPending(planForPack(entry));
               }}
@@ -1673,12 +1679,14 @@ export default function ToolsPage() {
     | { kind: "pack"; entry: McpCatalogEntry; plan: EnablePlan };
   const [pending, setPending] = useState<Pending | null>(null);
   const [pendingError, setPendingError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const pendingBusy =
-    pending?.kind === "suite"
+    confirming ||
+    (pending?.kind === "suite"
       ? adding === pending.tool.name
       : pending?.kind === "pack"
         ? mcpBusy === pending.entry.id
-        : false;
+        : false);
 
   function planForSuite(t: SuiteTool, replacing: boolean): Pending {
     const caps = suiteCaps(t.name);
@@ -1750,63 +1758,79 @@ export default function ToolsPage() {
 
   /** The dialog's one primary button. */
   async function confirmEnable(values: Record<string, string>, auto: boolean) {
-    if (!pending) return;
+    if (!pending || confirmBusyRef.current) return;
+    const target = pending;
+    const mine = ++confirmGenRef.current;
+    confirmBusyRef.current = true;
+    setConfirming(true);
     setPendingError(null);
-    if (pending.kind === "suite") {
-      await addFromSuite(pending.tool, pending.replacing);
-      setPending(null);
-      return;
-    }
-    const entry = pending.entry;
-    const phValues: Record<string, string> = {};
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(values)) {
-      if (k.startsWith("ph:")) phValues[k.slice(3)] = v;
-      else if (k.startsWith("env:")) env[k.slice(4)] = v;
-    }
-    // v1.355.0 (G44): a remote row (GitHub's own server) posts its address
-    // and sends its one key as the bearer token; every other row is a command.
-    const ok = isRemoteEntry(entry)
-      ? await addMcpServer(entry.id, "", [], {}, entry.id, undefined, {
-          transport: entry.transport === "sse" ? "sse" : "http",
-          url: entry.url ?? "",
-          token: entry.auth_field ? (env[entry.auth_field] ?? "") : "",
-        })
-      : await addMcpServer(
-          entry.id,
-          entry.command,
-          substituteArgs(entry.args, phValues),
-          env,
-          entry.id,
-        );
-    if (!ok) {
-      setPendingError("The extension could not be connected — see the note above.");
-      return;
-    }
-    // THE PER-EXTENSION GRANT, applied after the connect rather than stamped
-    // into it. `addMcpServer` deliberately sends no auto_approve (a stamp used
-    // to survive the user later clearing the global box); this is a separate,
-    // scoped write that the Permissions panel shows by name and can revoke.
-    if (auto) {
-      try {
-        await patch(`/mcp/servers/${encodeURIComponent(entry.id)}`, {
-          auto_approve: true,
-        });
-        reloadServers();
-      } catch (e) {
-        // v1.226.0: the server IS connected, but the grant the user just
-        // ticked did not land — closing as success would leave them believing
-        // it did. Keep the dialog open and say exactly what happened.
-        reloadServers();
-        setPendingError(
-          `Connected, but run without asking could not be saved: ${
-            e instanceof ApiError ? e.message : String(e)
-          }`,
-        );
+    try {
+      if (target.kind === "suite") {
+        await addFromSuite(target.tool, target.replacing);
+        if (!mountedRef.current || confirmGenRef.current !== mine) return;
+        setPending(null);
         return;
       }
+      const entry = target.entry;
+      const phValues: Record<string, string> = {};
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(values)) {
+        if (k.startsWith("ph:")) phValues[k.slice(3)] = v;
+        else if (k.startsWith("env:")) env[k.slice(4)] = v;
+      }
+      // v1.355.0 (G44): a remote row (GitHub's own server) posts its address
+      // and sends its one key as the bearer token; every other row is a command.
+      const ok = isRemoteEntry(entry)
+        ? await addMcpServer(entry.id, "", [], {}, entry.id, undefined, {
+            transport: entry.transport === "sse" ? "sse" : "http",
+            url: entry.url ?? "",
+            token: entry.auth_field ? (env[entry.auth_field] ?? "") : "",
+          })
+        : await addMcpServer(
+            entry.id,
+            entry.command,
+            substituteArgs(entry.args, phValues),
+            env,
+            entry.id,
+          );
+      if (!mountedRef.current || confirmGenRef.current !== mine) return;
+      if (!ok) {
+        setPendingError("The extension could not be connected — see the note above.");
+        return;
+      }
+      // THE PER-EXTENSION GRANT, applied after the connect rather than stamped
+      // into it. `addMcpServer` deliberately sends no auto_approve (a stamp used
+      // to survive the user later clearing the global box); this is a separate,
+      // scoped write that the Permissions panel shows by name and can revoke.
+      if (auto) {
+        try {
+          await patch(`/mcp/servers/${encodeURIComponent(entry.id)}`, {
+            auto_approve: true,
+          });
+          if (!mountedRef.current || confirmGenRef.current !== mine) return;
+          reloadServers();
+        } catch (e) {
+          if (!mountedRef.current || confirmGenRef.current !== mine) return;
+          // v1.226.0: the server IS connected, but the grant the user just
+          // ticked did not land — closing as success would leave them believing
+          // it did. Keep the dialog open and say exactly what happened.
+          reloadServers();
+          setPendingError(
+            `Connected, but run without asking could not be saved: ${
+              e instanceof ApiError ? e.message : String(e)
+            }`,
+          );
+          return;
+        }
+      }
+      if (!mountedRef.current || confirmGenRef.current !== mine) return;
+      setPending(null);
+    } finally {
+      if (confirmGenRef.current === mine) {
+        confirmBusyRef.current = false;
+        if (mountedRef.current) setConfirming(false);
+      }
     }
-    setPending(null);
   }
 
   return (
@@ -2025,6 +2049,8 @@ export default function ToolsPage() {
                             }
                             testId={`suite-add-${t.name}`}
                             onClick={() => {
+                              if (confirmBusyRef.current) return;
+                              confirmGenRef.current += 1;
                               setPendingError(null);
                               setPending(planForSuite(t, stale));
                             }}
@@ -2172,6 +2198,8 @@ export default function ToolsPage() {
                       void removeServer(probe.id);
                       return;
                     }
+                    if (confirmBusyRef.current) return;
+                    confirmGenRef.current += 1;
                     setPendingError(null);
                     setPending(planForPack(probe));
                   }}
@@ -3376,6 +3404,8 @@ export default function ToolsPage() {
           busy={pendingBusy}
           error={pendingError}
           onCancel={() => {
+            if (confirmBusyRef.current) return;
+            confirmGenRef.current += 1;
             setPending(null);
             setPendingError(null);
           }}

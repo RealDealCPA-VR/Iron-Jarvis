@@ -33,6 +33,21 @@
 
 import { clientPrefPath, isClientPrefId } from "@/lib/clients";
 import { decodeMinutes } from "@/lib/meetingMinutes";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
+
+const CTRL_RE = /[\u0000-\u001f\u007f]/;
+
+function safeRelativeHref(raw: string): string {
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || CTRL_RE.test(raw)) return "";
+  return raw;
+}
+
+function safeHttpsUrl(raw: unknown, max = 300): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
 
 /** How long the pop-up stays when nothing holds it (about eight seconds). */
 export const SHOW_MS = 8000;
@@ -196,13 +211,13 @@ export function decodeMemoryUsed(raw: unknown): MemoryUsedItem[] {
       id,
       label,
       when: str(o.when, 40),
-      href: href.startsWith("/") && !href.startsWith("//") ? href : "",
+      href: safeRelativeHref(href),
       fix: Array.from(new Set(fix)),
       shaped: o.shaped === true,
     };
     // 15-b: only a note carries where it lives, and only an https address.
-    const where = str(o.where, 300);
-    if (kind === "note" && /^https:\/\/[^\s]+$/.test(where)) item.where = where;
+    const where = safeHttpsUrl(o.where, 300);
+    if (kind === "note" && where) item.where = where;
     // 15-b: only a recap carries its lines (at most RECAP_LINES).
     if (kind === "recap" && Array.isArray(o.lines)) {
       const lines = o.lines

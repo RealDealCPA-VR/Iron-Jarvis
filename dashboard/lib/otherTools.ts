@@ -19,6 +19,15 @@
  * No imports from lib/api: tests mock that module wholesale.
  */
 
+import { safeExternalUrl } from "./safeExternalUrl";
+
+function safeHttpsUrl(raw: unknown, max = 500): string {
+  if (typeof raw !== "string") return "";
+  const safe = safeExternalUrl(raw);
+  if (!safe || safe.length > max) return "";
+  return safe.startsWith("https://") ? safe : "";
+}
+
 export interface OtherChat {
   id: string;
   title: string;
@@ -238,7 +247,7 @@ export function decodeOtherTools(raw: unknown): OtherTool[] {
         const id = text(co?.id, 200).trim();
         const title = text(co?.title, 300).trim();
         if (!co || !id || !title) continue;
-        const link = text(co.link, 500).trim();
+        const link = safeHttpsUrl(co.link, 500);
         chats.push({
           id,
           title,
@@ -246,8 +255,8 @@ export function decodeOtherTools(raw: unknown): OtherTool[] {
           started: text(co.started, 60),
           ended: text(co.ended, 60),
           summary: text(co.summary, 1200).trim(),
-          // Only a web address is ever drawn as a link.
-          link: /^https:\/\/\S+$/.test(link) ? link : "",
+          // Only a validated https address is ever drawn as a link.
+          link,
           working: co.working === true,
           quietS: typeof co.quiet_s === "number" && Number.isFinite(co.quiet_s) ? co.quiet_s : -1,
           doing: text(co.doing, 300).trim(),

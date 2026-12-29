@@ -207,17 +207,26 @@ export function YourPhone() {
   const [qr, setQr] = useState<Record<string, string>>({});
   const epoch = useDaemonEpoch();
   const seq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seq.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
       const raw = await get<unknown>("/phone");
-      if (mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current) return;
       setView(decodeView(raw));
       setFailure(null);
       setSupported(true);
     } catch (err) {
-      if (mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current) return;
       // An older Iron Jarvis has no paired phones: show nothing broken.
       if (err instanceof ApiError && err.status === 404) {
         setSupported(false);
@@ -319,15 +328,16 @@ export function YourPhone() {
     setNote("");
     try {
       const raw = await fn();
+      if (!mountedRef.current) return false;
       if (after) after(raw);
       else void load();
       return true;
     } catch (err) {
-      setNote(failureWords(err, fallback));
+      if (mountedRef.current) setNote(failureWords(err, fallback));
       return false;
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
