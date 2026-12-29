@@ -134,9 +134,15 @@ export function PortraitCropper({
   // Decode the pick. The object URL is revoked on unmount — a cropper opened
   // and cancelled a dozen times must not leak a dozen decoded bitmaps.
   useEffect(() => {
+    let cancelled = false;
+    setNatural(null);
+    setZoom(1);
+    setOffset({ x: 0, y: 0 });
+    setError(null);
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      if (cancelled) return;
       imgRef.current = img;
       const w = img.naturalWidth || img.width;
       const h = img.naturalHeight || img.height;
@@ -147,10 +153,15 @@ export function PortraitCropper({
       const s = coverScale(w, h);
       setOffset({ x: (VIEW_PX - w * s) / 2, y: (VIEW_PX - h * s) / 2 });
     };
-    img.onerror = () =>
+    img.onerror = () => {
+      if (cancelled) return;
       setError("That file could not be decoded as an image. Try a PNG, JPEG or WebP.");
+    };
     img.src = url;
     return () => {
+      cancelled = true;
+      img.onload = null;
+      img.onerror = null;
       URL.revokeObjectURL(url);
       imgRef.current = null;
     };

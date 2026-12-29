@@ -17,6 +17,7 @@
 import { useEffect, useState } from "react";
 import { Mic } from "lucide-react";
 import { isDesktopShell } from "@/lib/desktopShell";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
@@ -46,6 +47,7 @@ export function WakeWordLine() {
   const [words, setWords] = useState<string | null>(null);
   const [on, setOn] = useState(false);
   const [beat, setBeat] = useState(0);
+  const epoch = useDaemonEpoch();
   const { events } = useEvents(5, CONFIG_EVENTS);
   const newest = events.length ? events[0] : null; // the window is newest first
   const changeId = newest && namesWakeWord(newest.payload) ? newest.id : "";
@@ -71,7 +73,7 @@ export function WakeWordLine() {
     return () => {
       live = false;
     };
-  }, [changeId, beat]);
+  }, [changeId, beat, epoch]);
 
   // Paced: only while it is on, only while this line is on screen and the
   // page is visible.

@@ -6,7 +6,7 @@
 // and sends it (product rule 4). The daemon scans the text first: a `flagged`
 // result had something blocked and the form says so.
 
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button, LoaderInline } from "@/components/ui";
 import { errorStatus, getPackPrompt, type PackPrompt } from "@/lib/mcpInteract";
 
@@ -34,15 +34,41 @@ export function PackPromptForm({
   prompt: PackPrompt;
   onInsert: (text: string) => void;
 }) {
+  const promptKey = `${prompt.pack}\0${prompt.name}`;
   const [values, setValues] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [flagged, setFlagged] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevPromptKeyRef = useRef(promptKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevPromptKeyRef.current === promptKey) return;
+    prevPromptKeyRef.current = promptKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setValues({});
+    setMissing(new Set());
+    setError(null);
+    setFlagged(false);
+  }, [promptKey]);
 
   async function use(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busyRef.current || busy) return;
     const need = new Set(
       prompt.arguments.filter((a) => a.required && !(values[a.name] ?? "").trim()).map((a) => a.name),
     );
@@ -53,11 +79,14 @@ export function PackPromptForm({
       const v = values[a.name] ?? "";
       if (v.trim()) args[a.name] = v;
     }
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError(null);
     setFlagged(false);
     try {
       const res = await getPackPrompt(prompt.pack, prompt.name, args);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (!res.text.trim()) {
         setError(`${prompt.pack || "The app"} sent back an empty prompt.`);
         return;
@@ -65,9 +94,13 @@ export function PackPromptForm({
       setFlagged(res.flagged);
       onInsert(res.text);
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(promptErrorWords(err, prompt.pack));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

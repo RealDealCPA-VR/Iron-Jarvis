@@ -14,7 +14,7 @@
  * its page door; the answer is the folder's, kept for its night tasks too).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
 import {
   ASK_RISK,
@@ -44,23 +44,53 @@ export function SealedRoomCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevFolderRef = useRef(ask.folder);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevFolderRef.current === ask.folder) return;
+    prevFolderRef.current = ask.folder;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+  }, [ask.folder]);
 
   async function answer(which: "yes" | "no") {
+    if (busyRef.current) return;
     // 29-b: from a session, the quiet press only closes the card (the folder's
     // night tasks keep whatever they had: nothing is saved for them).
     if (forSession && which === "no") {
       onAnswered("no");
       return;
     }
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError("");
     try {
       await answerRoom(ask.folder, which, ask);
+      if (!mountedRef.current || genRef.current !== gen) return;
       onAnswered(which);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

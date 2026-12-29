@@ -12,7 +12,7 @@
  * Drawn once per line (the line arrives whole).
  */
 
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { GitPullRequest } from "lucide-react";
 import { Button } from "@/components/ui";
 import {
@@ -26,18 +26,50 @@ import {
   type CiMark,
 } from "@/lib/buildCodeCi";
 
-function AskCard({ actions }: { actions: CiActions }) {
+function AskCard({ actions, askKey = "" }: { actions: CiActions; askKey?: string }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevAskKeyRef = useRef(askKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAskKeyRef.current === askKey) return;
+    prevAskKeyRef.current = askKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setSaid("");
+  }, [askKey]);
+
   const answer = async (yes: boolean) => {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setSaid("");
     try {
       const problem = await actions.onAnswer(yes);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (problem) setSaid(problem);
+    } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setSaid(e instanceof Error && e.message ? e.message : "Iron Jarvis could not keep that answer.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   return (
@@ -104,7 +136,7 @@ export const CiLine = memo(function CiLine({
           {CI_FIX_IT}
         </button>
       ) : null}
-      {offer && mark.ask && offer.unset ? <AskCard actions={offer} /> : null}
+      {offer && mark.ask && offer.unset ? <AskCard actions={offer} askKey={mark.offer} /> : null}
     </div>
   );
 });

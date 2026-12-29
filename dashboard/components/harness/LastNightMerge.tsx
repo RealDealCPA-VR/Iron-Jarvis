@@ -26,6 +26,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GitMerge, Loader2 } from "lucide-react";
 import { Button, ConfirmButton } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   MERGE_POLL_MS,
@@ -75,6 +76,7 @@ export interface MergeLook {
 export function useMergeLook(night: string, land: NightLand | null, active: boolean): MergeLook {
   const [look, setLook] = useState<LandPreview | null>(null);
   const [state, setState] = useState<LookState>("");
+  const epoch = useDaemonEpoch();
   const wanted = active && !!land && land.green > 0;
   const key = lookKey(land);
   useEffect(() => {
@@ -94,7 +96,7 @@ export function useMergeLook(night: string, land: NightLand | null, active: bool
     return () => {
       gone = true;
     };
-  }, [night, wanted, key]);
+  }, [night, wanted, key, epoch]);
   const took = useCallback((p: LandPreview) => {
     setLook(p);
     setState("read");

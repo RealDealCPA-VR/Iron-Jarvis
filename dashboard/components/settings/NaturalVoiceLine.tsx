@@ -244,7 +244,7 @@ export function NaturalVoiceLine() {
         data-testid="natural-voice-line"
         className="flex flex-wrap items-center gap-2 px-3 pt-1 text-[12px] text-zinc-500"
       >
-        <span>The natural voice could not be read: {error}</span>
+        <span role="alert">The natural voice could not be read: {error}</span>
         <button
           type="button"
           data-testid="natural-voice-retry"

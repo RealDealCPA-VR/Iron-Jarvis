@@ -10,26 +10,32 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { brainApplies, decodeBrainEffective, effectiveWords, type BrainEffective } from "@/lib/brainProfiles";
 
 export function ChatBrainLine({ projectId }: { projectId: string }) {
-  const [effective, setEffective] = useState<BrainEffective | null>(null);
+  const [state, setState] = useState<{ forProject: string; effective: BrainEffective | null }>({
+    forProject: projectId,
+    effective: null,
+  });
+  const epoch = useDaemonEpoch();
 
   useEffect(() => {
     let live = true;
-    setEffective(null);
+    setState((cur) => (cur.forProject === projectId ? cur : { forProject: projectId, effective: null }));
     get<unknown>(`/brain/effective?project_id=${encodeURIComponent(projectId)}`)
       .then((raw) => {
-        if (live) setEffective(decodeBrainEffective(raw));
+        if (live) setState({ forProject: projectId, effective: decodeBrainEffective(raw) });
       })
       .catch(() => {
-        if (live) setEffective(null);
+        if (live) setState({ forProject: projectId, effective: null });
       });
     return () => {
       live = false;
     };
-  }, [projectId]);
+  }, [projectId, epoch]);
 
+  const effective = state.forProject === projectId ? state.effective : null;
   if (!brainApplies(effective)) return null;
   return (
     <p data-testid="chat-brain-line" className="mt-1 text-[12px] leading-relaxed text-zinc-500">

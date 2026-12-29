@@ -217,7 +217,7 @@ export function ReplyChangeLine({
         </div>
       )}
       {failed && (
-        <p data-testid="reply-change-failed" className="mt-1 text-tone-danger [overflow-wrap:anywhere]">
+        <p role="alert" data-testid="reply-change-failed" className="mt-1 text-tone-danger [overflow-wrap:anywhere]">
           Nothing was undone: {failed}
         </p>
       )}

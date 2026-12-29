@@ -19,6 +19,7 @@
 import { useEffect, useState } from "react";
 import { Mic } from "lucide-react";
 import { isDesktopShell } from "@/lib/desktopShell";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { readTalkKey, refreshTalkKey, TALK_SHORTCUT_SETTING, talkKeyWords, type TalkKeyState } from "@/lib/talkKey";
 import { holdWords, readVoiceSwitches, refreshVoiceSwitches, TALK_HOLD_SETTING, type HoldState } from "@/lib/voiceSwitches";
@@ -45,6 +46,7 @@ export function namesTalkHold(payload: unknown): boolean {
 export function TalkKeyLine() {
   const [state, setState] = useState<TalkKeyState | null | "browser" | "reading">("reading");
   const [hold, setHold] = useState<HoldState | null>(null);
+  const epoch = useDaemonEpoch();
   const { events } = useEvents(5, CONFIG_EVENTS);
   const newest = events.length ? events[0] : null; // the window is newest first
   const changeId = newest && namesTalkKey(newest.payload) ? newest.id : "";
@@ -62,7 +64,7 @@ export function TalkKeyLine() {
     return () => {
       live = false;
     };
-  }, [changeId]);
+  }, [changeId, epoch]);
 
   // 37-c: Hold to talk, read with the key (a fresh read when either row changed).
   useEffect(() => {
@@ -74,7 +76,7 @@ export function TalkKeyLine() {
     return () => {
       live = false;
     };
-  }, [changeId, holdChangeId]);
+  }, [changeId, holdChangeId, epoch]);
 
   if (state === "reading" || state === null) return null;
   const words = state === "browser" ? TALK_KEY_BROWSER_WORDS : talkKeyWords(state);

@@ -35,7 +35,7 @@
  * basis-full`), so the row of buttons stays one row.
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bug } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
 import { REPLY_ACTION_BTN } from "@/components/chat/replyActions";
@@ -92,17 +92,45 @@ function olderIronJarvis(err: unknown): boolean {
 type Said = { tone: "quiet" | "warn"; text: string } | null;
 
 export function ReplyFixRequest({ threadId, turnId }: { threadId: string; turnId: string }) {
+  const entityKey = `${threadId}\0${turnId}`;
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<Said>(null);
   const [fallback, setFallback] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setSaid(null);
+    setFallback(null);
+  }, [entityKey]);
 
   const press = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setSaid(null);
     setFallback(null);
     try {
       const report = decode(await get<unknown>(replyFixRequestPath(threadId, turnId)));
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (!report) {
         setSaid({ tone: "warn", text: "Iron Jarvis answered with something that is not a report." });
         return;
@@ -117,7 +145,9 @@ export function ReplyFixRequest({ threadId, turnId }: { threadId: string; turnId
       // The app's own copy path (the desktop bridge first, then the browser),
       // loaded on the press so this button adds nothing to the chat page.
       const { copyPlain } = await import("@/components/settings/MaintenanceTools");
+      if (!mountedRef.current || genRef.current !== gen) return;
       const outcome = await copyPlain(report.text);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (outcome === "copied") {
         setSaid({ tone: "quiet", text: copiedSaid(report) });
       } else {
@@ -125,6 +155,7 @@ export function ReplyFixRequest({ threadId, turnId }: { threadId: string; turnId
         setSaid({ tone: "warn", text: REPLY_FIX_UNAVAILABLE });
       }
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (olderIronJarvis(err)) {
         setHidden(true);
         return;
@@ -132,7 +163,10 @@ export function ReplyFixRequest({ threadId, turnId }: { threadId: string; turnId
       const words = err instanceof Error ? err.message : String(err);
       setSaid({ tone: "warn", text: `The fix request could not be made: ${words}` });
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }, [threadId, turnId]);
 

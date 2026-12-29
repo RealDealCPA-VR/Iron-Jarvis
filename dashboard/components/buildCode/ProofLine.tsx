@@ -14,7 +14,7 @@
  * Drawn once per record (no redraw per word: the record arrives whole).
  */
 
-import { memo, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, CircleDashed, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui";
 import {
@@ -58,17 +58,50 @@ export function withCode(text: string): ReactNode[] {
 }
 
 function CheckCard({ proof, actions }: { proof: ProofMark; actions?: ProofActions | null }) {
+  const entityKey = `${proof.forTurn}\0${proof.command}`;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setSaid("");
+  }, [entityKey]);
+
   const answer = async (run: boolean) => {
-    if (!actions || busy) return;
+    if (!actions || busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setSaid("");
     try {
       const problem = await actions.onAnswer(proof.command, run, proof.forTurn);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (problem) setSaid(problem);
+    } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setSaid(e instanceof Error && e.message ? e.message : "Iron Jarvis could not keep that answer.");
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   return (

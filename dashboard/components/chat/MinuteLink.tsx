@@ -10,7 +10,7 @@
  * reads as one; it is a button because it opens no page.
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { get } from "@/lib/api";
 import { clockOf, decodeRecordingCard, playElsewhereWords, playFromWords } from "@/lib/recording";
 import { openPlace } from "@/lib/sourceLink";
@@ -26,25 +26,55 @@ export function MinuteLink({
   seconds: number;
   children?: ReactNode;
 }) {
+  const entityKey = `${recording}\0${seconds}`;
   const [busy, setBusy] = useState(false);
-  const [words, setWords] = useState("");
+  const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setNotice(null);
+  }, [entityKey]);
 
   async function press() {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
-    setWords("");
+    setNotice(null);
     try {
       const card = decodeRecordingCard(await get<unknown>(`/documents/recording/${encodeURIComponent(recording)}`));
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (!card || !card.source) {
-        setWords(MINUTE_FAILED);
+        setNotice({ text: MINUTE_FAILED, isError: true });
         return;
       }
       const shown = openPlace(card.source, { time: seconds, recording });
-      if (!shown) setWords(playElsewhereWords(card.source_name));
+      if (!shown) setNotice({ text: playElsewhereWords(card.source_name), isError: false });
     } catch (e) {
-      setWords(e instanceof Error && e.message ? e.message : MINUTE_FAILED);
+      if (!mountedRef.current || genRef.current !== gen) return;
+      setNotice({ text: e instanceof Error && e.message ? e.message : MINUTE_FAILED, isError: true });
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -52,17 +82,24 @@ export function MinuteLink({
     <>
       <button
         type="button"
-        onClick={press}
+        onClick={() => void press()}
+        disabled={busy}
         data-testid="minute-link"
         title={playFromWords("the recording", clockOf(seconds))}
-        className="inline text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent"
+        className="inline text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:decoration-accent disabled:opacity-50"
       >
         {children}
       </button>
       {/* No gap while it says nothing: "[23:05], and" keeps its comma close. */}
-      <span role="status" className={words ? "ml-1 text-[12px] text-zinc-400" : "text-[12px] text-zinc-400"}>
-        {words}
-      </span>
+      {notice?.isError ? (
+        <span role="alert" className="ml-1 text-[12px] text-tone-danger">
+          {notice.text}
+        </span>
+      ) : (
+        <span role="status" className={notice?.text ? "ml-1 text-[12px] text-zinc-400" : "text-[12px] text-zinc-400"}>
+          {notice?.text ?? ""}
+        </span>
+      )}
     </>
   );
 }

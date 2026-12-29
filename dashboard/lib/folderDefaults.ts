@@ -18,7 +18,7 @@
  * An older Iron Jarvis (a 404) reads as "no defaults", quietly.
  */
 
-import { get, put } from "@/lib/api";
+import { ApiError, get, put } from "@/lib/api";
 import { PERMISSION_LEVELS, PERMISSION_MODES, type PermissionMode } from "@/lib/permissionLevels";
 
 export interface CodeDefaults {
@@ -92,7 +92,7 @@ export function decodeFolderDefaults(raw: unknown): FolderDefaults {
 // ── the one cache ───────────────────────────────────────────────────────────
 
 const cache = new Map<string, FolderDefaults>();
-const inFlight = new Map<string, Promise<FolderDefaults>>();
+const inFlight = new Map<string, Promise<FolderDefaults | null>>();
 /** v1.426.0 review (lane B): every reader in this window hears a save. A
  *  start composer and the folder heading's panel are on screen TOGETHER (the
  *  empty view and the list beside it): a Clear pressed in the panel left the
@@ -122,9 +122,15 @@ export function cachedFolderDefaults(folder: string): FolderDefaults | undefined
   return cache.get(folderDefaultsKey(folder));
 }
 
-/** Read `folder`'s defaults (once; joined while a read is out). Never throws:
- *  a refusal or an older Iron Jarvis reads as none. */
-export function readFolderDefaults(folder: string): Promise<FolderDefaults> {
+function isNotFoundError(e: unknown): boolean {
+  if (e instanceof ApiError && e.status === 404) return true;
+  return typeof e === "object" && e !== null && "status" in e && (e as { status?: unknown }).status === 404;
+}
+
+/** Read `folder`'s defaults, distinguishing a transient failure (`null`) from
+ *  confirmed empty defaults (`NO_DEFAULTS`, including an older daemon's 404).
+ *  Failed reads are never cached so a reconnect can retry cleanly. */
+export function readFolderDefaultsOrNull(folder: string): Promise<FolderDefaults | null> {
   const key = folderDefaultsKey(folder);
   if (!key) return Promise.resolve(NO_DEFAULTS);
   const hit = cache.get(key);
@@ -140,10 +146,16 @@ export function readFolderDefaults(folder: string): Promise<FolderDefaults> {
       cache.set(key, got);
       return got;
     })
-    .catch(() => NO_DEFAULTS)
+    .catch((e) => (isNotFoundError(e) ? NO_DEFAULTS : null))
     .finally(() => inFlight.delete(key));
   inFlight.set(key, p);
   return p;
+}
+
+/** Read `folder`'s defaults (once; joined while a read is out). Never throws:
+ *  a refusal or an older Iron Jarvis reads as none. */
+export function readFolderDefaults(folder: string): Promise<FolderDefaults> {
+  return readFolderDefaultsOrNull(folder).then((got) => got ?? NO_DEFAULTS);
 }
 
 /** Save (null: clear) one view's defaults for `folder`; resolves to the

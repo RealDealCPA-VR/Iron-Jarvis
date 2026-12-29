@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, PanelRightOpen, Presentation, RefreshCw, Sheet } from "lucide-react";
 import { get } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   BESIDE_NAMES,
   besideAppOfShell,
@@ -83,8 +84,21 @@ export function InFrontStrip() {
   const [canBeside, setCanBeside] = useState(false);
   const inFlight = useRef(false);
   const lastAt = useRef(0);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   const running = useRef({ excel: excelRunning, word: wordRunning, slides: slidesRunning });
   running.current = { excel: excelRunning, word: wordRunning, slides: slidesRunning };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+      inFlight.current = false;
+    };
+  }, []);
 
   const take = useCallback((xl: ExcelNow, wd: WordNow, dk: SlidesNow) => {
     noteExcelNow(xl);
@@ -100,23 +114,30 @@ export function InFrontStrip() {
     if (!force && Date.now() - lastAt.current < EXCEL_NOW_MIN_GAP_MS) return;
     inFlight.current = true;
     lastAt.current = Date.now();
+    const seq = ++seqRef.current;
     const { excel, word: wordOn, slides } = running.current;
     try {
       if (wordOn || slides) {
         // One helper answers all three apps (names only).
         const raw = (await get("/office/live/now")) as Record<string, unknown> | null;
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        const live = running.current;
         take(
-          excel ? decodeExcelNow(raw?.excel) : decodeExcelNow(null),
-          wordOn ? decodeWordNow(raw?.word) : decodeWordNow(null),
-          slides ? decodeSlidesNow(raw?.powerpoint) : decodeSlidesNow(null),
+          live.excel ? decodeExcelNow(raw?.excel) : decodeExcelNow(null),
+          live.word ? decodeWordNow(raw?.word) : decodeWordNow(null),
+          live.slides ? decodeSlidesNow(raw?.powerpoint) : decodeSlidesNow(null),
         );
       } else {
-        take(decodeExcelNow(await get("/excel/live/now")), decodeWordNow(null), decodeSlidesNow(null));
+        const raw = await get("/excel/live/now");
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        const live = running.current;
+        take(live.excel ? decodeExcelNow(raw) : decodeExcelNow(null), decodeWordNow(null), decodeSlidesNow(null));
       }
     } catch {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       take(decodeExcelNow(null), decodeWordNow(null), decodeSlidesNow(null));
     } finally {
-      inFlight.current = false;
+      if (seq === seqRef.current) inFlight.current = false;
     }
   }, [take]);
 
@@ -151,14 +172,36 @@ export function InFrontStrip() {
     return shell.onBeside(besideNow);
   }, []);
 
-  // A program started or stopped (/health): read once, or forget what was read.
+  // A program started or stopped (/health): invalidate any in-flight read so a
+  // closed document is never written back to the global stores, then read or clear.
   useEffect(() => {
+    seqRef.current += 1;
+    inFlight.current = false;
+    if (!excelRunning) {
+      noteExcelNow(decodeExcelNow(null));
+      setNow(decodeExcelNow(null));
+    }
+    if (!wordRunning) {
+      noteWordNow(decodeWordNow(null));
+      setWord(decodeWordNow(null));
+    }
+    if (!slidesRunning) {
+      noteSlidesNow(decodeSlidesNow(null));
+      setDeck(decodeSlidesNow(null));
+    }
     if (excelRunning || wordRunning || slidesRunning) {
       void read(true);
-    } else {
-      take(decodeExcelNow(null), decodeWordNow(null), decodeSlidesNow(null));
     }
-  }, [excelRunning, wordRunning, slidesRunning, read, take]);
+  }, [excelRunning, wordRunning, slidesRunning, read]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (epoch > 0 && (running.current.excel || running.current.word || running.current.slides)) {
+      inFlight.current = false;
+      void read(true);
+    }
+  }, [epoch, read]);
 
   // The user came back from a program to this window: the selection has moved.
   useEffect(() => {
@@ -291,7 +334,7 @@ export function InFrontStrip() {
           data-testid="excel-now-beside"
           data-beside-app={besideApp}
           title={EXCEL_BESIDE_TITLE}
-          onClick={() => void excelShellBridge()?.openBeside(besideApp)}
+          onClick={() => void Promise.resolve(excelShellBridge()?.openBeside(besideApp)).catch(() => {})}
           className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
         >
           <PanelRightOpen size={11} aria-hidden />

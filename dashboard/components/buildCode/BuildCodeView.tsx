@@ -90,6 +90,7 @@ import { ConfirmButton } from "@/components/ui";
 import { streamSSE } from "@/lib/useChatStream";
 import { mintTurnId } from "@/lib/turnRejoin";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { StartComposer, lastPick } from "@/components/buildCode/StartComposer";
 import { PiConfigModal } from "@/components/buildCode/PiConfigModal";
 import { MultiHarnessTeamModal } from "@/components/buildCode/MultiHarnessTeamModal";
@@ -889,6 +890,14 @@ function SessionPane({
    *  Iron Jarvis: nothing offered). */
   const [branch, setBranch] = useState<BranchFacts | null>(() => initialCache?.branch ?? null);
   const [branching, setBranching] = useState(false);
+  const branchingRef = useRef(false);
+  const continuingRef = useRef(false);
+  const rewindPreviewSeqRef = useRef(0);
+  const prevSessionIdRef = useRef(sessionId);
+  const sessionEpoch = useDaemonEpoch();
+  const prevSessionEpochRef = useRef(sessionEpoch);
+  const loadErrorRef = useRef<string | null>(loadError);
+  loadErrorRef.current = loadError;
   /** The reader scrolled up while something new arrived. */
   const [jump, setJump] = useState(false);
   /** The reader is away from the end of the conversation (the "working"
@@ -1337,6 +1346,15 @@ function SessionPane({
     markLost(false);
     optimisticRef.current = null;
     answeredRef.current = new Set();
+    if (prevSessionIdRef.current !== sessionId) {
+      prevSessionIdRef.current = sessionId;
+      branchingRef.current = false;
+      setBranching(false);
+      continuingRef.current = false;
+      setContinuing(false);
+      rewindPreviewSeqRef.current += 1;
+      setRewindAsk(null);
+    }
     if (sessionRef.current?.id !== sessionId) {
       setSession(null);
       setEvents([]);
@@ -1382,6 +1400,9 @@ function SessionPane({
         });
       }
       genRef.current += 1;
+      rewindPreviewSeqRef.current += 1;
+      branchingRef.current = false;
+      continuingRef.current = false;
       abortRef.current?.abort();
       cancelFrameRef.current?.();
       cancelFrameRef.current = null;
@@ -1389,6 +1410,15 @@ function SessionPane({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
+
+  useEffect(() => {
+    if (sessionEpoch === prevSessionEpochRef.current) return;
+    prevSessionEpochRef.current = sessionEpoch;
+    if (sessionEpoch <= 0) return;
+    if (loadErrorRef.current || sessionRef.current?.id !== sessionId) {
+      void loadRef.current({ follow: true });
+    }
+  }, [sessionEpoch, sessionId]);
 
   // A turn that runs but was not named (an older daemon): read again.
   useVisibleInterval(() => void load({ follow: true }), CODE_RUNNING_REREAD_MS, running && !following && !lost);
@@ -2305,21 +2335,28 @@ function SessionPane({
   const sessionSource = session?.source ?? "";
   const branchFrom = useCallback(
     async (at: string) => {
-      if (!sessionIdNow || branching) return;
+      if (!sessionIdNow || branchingRef.current) return;
+      branchingRef.current = true;
+      const gen = genRef.current;
       setBranching(true);
       setNote(null);
       try {
         const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(sessionIdNow)}/fork`, { at });
+        if (gen !== genRef.current) return;
         const a = decodeBranchAnswer(raw);
         if (!a) throw new Error("The branch could not be made.");
         onBranched?.(a);
       } catch (e) {
+        if (gen !== genRef.current) return;
         setNote(errorWords(e, "The branch could not be made."));
       } finally {
-        setBranching(false);
+        if (gen === genRef.current) {
+          branchingRef.current = false;
+          setBranching(false);
+        }
       }
     },
-    [sessionIdNow, branching, onBranched],
+    [sessionIdNow, onBranched],
   );
 
   /** v1.441.0: Rewind to here — the conversation drops that message and
@@ -2327,13 +2364,16 @@ function SessionPane({
    *  `expect` (the preview's id) means "and put the folder's files back". */
   const rewindTo = useCallback(
     async (at: string, expect?: string) => {
-      if (!sessionIdNow || branching) return;
+      if (!sessionIdNow || branchingRef.current) return;
+      branchingRef.current = true;
+      const gen = genRef.current;
       setBranching(true);
       setNote(null);
       setInfo(null);
       try {
         const body = expect === undefined ? { to: at } : { to: at, files: true, expect };
         const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(sessionIdNow)}/rewind`, body);
+        if (gen !== genRef.current) return;
         const a = decodeBranchAnswer(raw);
         if (!a) throw new Error("The conversation could not be rewound.");
         if (a.text) restoreComposer({ text: a.text, mode: "ifEmpty" });
@@ -2342,34 +2382,45 @@ function SessionPane({
         setInfo(a.note);
         await load({ follow: true });
       } catch (e) {
+        if (gen !== genRef.current) return;
         setNote(errorWords(e, "The conversation could not be rewound."));
         if (expect !== undefined) await load({ follow: true }).catch(() => {});
       } finally {
-        setBranching(false);
+        if (gen === genRef.current) {
+          branchingRef.current = false;
+          setBranching(false);
+        }
       }
     },
-    [sessionIdNow, branching, load],
+    [sessionIdNow, load],
   );
 
   /** v1.543.0: the rewind preview for one message (what its files would do). */
   const [rewindAsk, setRewindAsk] = useState<{ at: string; plan: RewindPlan | null; error: string | null } | null>(
     null,
   );
+  const closeRewindAsk = useCallback(() => {
+    rewindPreviewSeqRef.current += 1;
+    setRewindAsk(null);
+  }, []);
   const askRewind = useCallback(
     async (at: string) => {
       if (!sessionIdNow) return;
+      const gen = genRef.current;
+      const seq = ++rewindPreviewSeqRef.current;
       setRewindAsk({ at, plan: null, error: null });
-      const mine = (cur: { at: string } | null) => cur !== null && cur.at === at;
       try {
         const raw = await get<unknown>(
           `${SESSIONS}/${encodeURIComponent(sessionIdNow)}/rewind/preview?to=${encodeURIComponent(at)}`,
         );
+        if (gen !== genRef.current || seq !== rewindPreviewSeqRef.current) return;
         const plan = decodeRewindPlan(raw);
         if (!plan) throw new Error("The folder could not be read.");
-        setRewindAsk((cur) => (mine(cur) ? { at, plan, error: null } : cur));
+        setRewindAsk({ at, plan, error: null });
       } catch (e) {
+        if (gen !== genRef.current || seq !== rewindPreviewSeqRef.current) return;
         const words = errorWords(e, "The folder could not be read.");
-        setRewindAsk((cur) => (mine(cur) ? { at, plan: null, error: words } : cur));
+        setRewindAsk({ at, plan: null, error: words });
       }
     },
     [sessionIdNow],
@@ -2379,22 +2430,31 @@ function SessionPane({
    *  of the newest rewind's file changes. */
   const filesPress = useCallback(
     async (url: string, body: Record<string, unknown>, fallback: string) => {
-      if (!sessionIdNow || branching) return;
+      if (!sessionIdNow || branchingRef.current) return;
+      branchingRef.current = true;
+      const gen = genRef.current;
       setBranching(true);
       setNote(null);
       setInfo(null);
       try {
         const raw = await post<{ note?: unknown }>(url, body);
+        if (gen !== genRef.current) return;
         const said = raw && typeof raw.note === "string" ? raw.note.slice(0, 1000) : "";
         if (said) setInfo(said);
       } catch (e) {
+        if (gen !== genRef.current) return;
         setNote(errorWords(e, fallback));
       } finally {
-        await load({ follow: true }).catch(() => {});
-        setBranching(false);
+        if (gen === genRef.current) {
+          await load({ follow: true }).catch(() => {});
+          if (gen === genRef.current) {
+            branchingRef.current = false;
+            setBranching(false);
+          }
+        }
       }
     },
-    [sessionIdNow, branching, load],
+    [sessionIdNow, load],
   );
   const undoRewind = useCallback(
     () =>
@@ -2490,7 +2550,9 @@ function SessionPane({
   /** v1.427.3: `account` + `force` = the user's "Try X anyway" (an account
    *  Iron-Proxy has parked for a limit); none = the daemon picks. */
   const moveAccount = useCallback(async (account = "", force = false) => {
-    if (!session || continuing) return;
+    if (!session || continuingRef.current) return;
+    continuingRef.current = true;
+    const gen = genRef.current;
     setContinuing(true);
     setNote(null);
     setInfo(null);
@@ -2499,6 +2561,7 @@ function SessionPane({
         `${SESSIONS}/${encodeURIComponent(session.id)}/continue-on`,
         account ? { account, force } : {},
       );
+      if (gen !== genRef.current) return;
       setTryChoices([]);
       const next = decodeCodeSession(raw);
       if (next) {
@@ -2510,13 +2573,17 @@ function SessionPane({
       const extraWords = typeof o.note === "string" && o.note.trim() ? ` ${o.note.trim()}` : "";
       setInfo(`${name ? `Now on ${name}.` : "Moved to another account."}${extraWords} Send your message again to carry on.`);
     } catch (e) {
+      if (gen !== genRef.current) return;
       setNote(errorWords(e, "The session could not move to another account."));
       // Kept when a "Try X anyway" itself was refused: the others stay offered.
       if (!account) setTryChoices(decodeTryChoices(e instanceof ApiError ? e.body : null));
     } finally {
-      setContinuing(false);
+      if (gen === genRef.current) {
+        continuingRef.current = false;
+        setContinuing(false);
+      }
     }
-  }, [session, continuing, onChanged, tools]);
+  }, [session, onChanged, tools]);
   const continueOn = useCallback(() => moveAccount(), [moveAccount]);
   const tryAccount = useCallback((id: string) => moveAccount(id, true), [moveAccount]);
 
@@ -3421,21 +3488,21 @@ function SessionPane({
               error={rewindAsk.error}
               busy={branching}
               conversation={Boolean(branch?.rewind && branch.at.has(rewindAsk.at))}
-              onClose={() => setRewindAsk(null)}
+              onClose={closeRewindAsk}
               onReadAgain={() => void askRewind(rewindAsk.at)}
               onBoth={(expect) => {
                 const at = rewindAsk.at;
-                setRewindAsk(null);
+                closeRewindAsk();
                 void rewindTo(at, expect);
               }}
               onConversation={() => {
                 const at = rewindAsk.at;
-                setRewindAsk(null);
+                closeRewindAsk();
                 void rewindTo(at);
               }}
               onFiles={(expect) => {
                 const at = rewindAsk.at;
-                setRewindAsk(null);
+                closeRewindAsk();
                 void filesPress(
                   `${SESSIONS}/${encodeURIComponent(sessionIdNow)}/rewind/files`,
                   { to: at, expect },
@@ -3870,7 +3937,24 @@ export function BuildCodeView({
   const [disk, setDisk] = useState<Record<string, DiskState>>({});
   const [diskOpen, setDiskOpen] = useState<Set<string>>(() => new Set());
   const diskAsked = useRef<Set<string>>(new Set());
+  const diskInFlightRef = useRef<Set<string>>(new Set());
+  const diskSeqRef = useRef<Map<string, number>>(new Map());
+  const listSeqRef = useRef(0);
+  const toolsSeqRef = useRef(0);
+  const archivedSeqRef = useRef(0);
+  const archivingIdsRef = useRef<Set<string>>(new Set());
+  const openingTerminalIdsRef = useRef<Set<string>>(new Set());
+  const unarchivingIdsRef = useRef<Set<string>>(new Set());
+  const openingSavedIdsRef = useRef<Set<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const branchingIdsRef = useRef<Set<string>>(new Set());
+  const viewEpoch = useDaemonEpoch();
+  const prevViewEpochRef = useRef(viewEpoch);
   const [openSessionFolder, setOpenSessionFolder] = useState<string | null>(null);
+  const openSessionFolderRef = useRef<string | null>(openSessionFolder);
+  openSessionFolderRef.current = openSessionFolder;
+  const showArchivedRef = useRef(showArchived);
+  showArchivedRef.current = showArchived;
   /** v1.412.0: the folder a start is on — a folder heading's "+"; New session
    *  starts with NO folder (the user's choice, "Choose…" on the composer). */
   const [newOn, setNewOn] = useState<{ folder: string | null; n: number }>({ folder: null, n: 0 });
@@ -3910,15 +3994,20 @@ export function BuildCodeView({
   }, [handoffFolder, handoffSeq, onSessionChange]);
 
   const readList = useCallback(() => {
+    const seq = ++listSeqRef.current;
     get<unknown>(SESSIONS)
       .then((raw) => {
+        if (!viewAliveRef.current || seq !== listSeqRef.current) return;
         const decoded = decodeCodeSessions(raw);
         setSessions((prev) => (sameCodeSessions(prev, decoded) ? prev : decoded));
         const root = (raw as { work_root?: unknown } | null)?.work_root;
         if (typeof root === "string") setWorkRoot(root);
         setListError(null);
       })
-      .catch((e) => setListError(errorWords(e, "The sessions could not be read.")));
+      .catch((e) => {
+        if (!viewAliveRef.current || seq !== listSeqRef.current) return;
+        setListError(errorWords(e, "The sessions could not be read."));
+      });
   }, []);
   // v1.429.0: a tool whose model list is still being read (Pi, the first
   // time) is looked at again a few times, a moment apart — never polled.
@@ -3926,28 +4015,51 @@ export function BuildCodeView({
   // STILL being read, the start box says it couldn't read it, with Try again
   // (`rereadModels`), which arms the same few re-reads once more.
   const [modelsGaveUp, setModelsGaveUp] = useState(false);
-  const toolsReadRef = useRef<{ tries: number; timer: ReturnType<typeof setTimeout> | null; gone: boolean }>({
+  const toolsReadRef = useRef<{
+    tries: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    gone: boolean;
+    waitingVisible: boolean;
+  }>({
     tries: 0,
     timer: null,
     gone: false,
+    waitingVisible: false,
   });
   const readTools = useCallback(() => {
     const st = toolsReadRef.current;
+    if (st.timer) {
+      clearTimeout(st.timer);
+      st.timer = null;
+    }
+    st.waitingVisible = false;
+    const seq = ++toolsSeqRef.current;
     get<unknown>(TOOLS)
       .then((raw) => {
-        if (st.gone) return;
+        if (st.gone || !viewAliveRef.current || seq !== toolsSeqRef.current) return;
         const got = decodeCodingTools(raw);
         setTools(got);
+        setToolsError(null);
         const reading = got.some((t) => t.modelsReading);
         if (reading && st.tries < TOOLS_REREAD_TRIES) {
           st.tries += 1;
-          st.timer = setTimeout(readTools, TOOLS_REREAD_MS);
+          if (typeof document !== "undefined" && document.hidden) {
+            st.waitingVisible = true;
+          } else {
+            if (st.timer) clearTimeout(st.timer);
+            st.timer = setTimeout(() => {
+              st.timer = null;
+              if (!st.gone && viewAliveRef.current) readTools();
+            }, TOOLS_REREAD_MS);
+          }
         } else {
           setModelsGaveUp(reading);
         }
       })
       .catch((e) => {
-        if (!st.gone) setToolsError(errorWords(e, "The coding tools could not be looked for."));
+        if (!st.gone && viewAliveRef.current && seq === toolsSeqRef.current) {
+          setToolsError(errorWords(e, "The coding tools could not be looked for."));
+        }
       });
   }, []);
   const pickerReadAt = useRef(Date.now());
@@ -3958,8 +4070,12 @@ export function BuildCodeView({
   }, [readTools]);
   const rereadModels = useCallback(() => {
     const st = toolsReadRef.current;
-    if (st.timer) clearTimeout(st.timer);
+    if (st.timer) {
+      clearTimeout(st.timer);
+      st.timer = null;
+    }
     st.tries = 0;
+    st.waitingVisible = false;
     setModelsGaveUp(false);
     readTools();
   }, [readTools]);
@@ -3994,18 +4110,47 @@ export function BuildCodeView({
     const st = toolsReadRef.current;
     st.gone = false;
     st.tries = 0;
+    st.waitingVisible = false;
     readTools();
+    const onVisibilityChange = () => {
+      if (st.gone || !viewAliveRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        if (st.timer) {
+          clearTimeout(st.timer);
+          st.timer = null;
+          st.waitingVisible = true;
+        }
+      } else if (st.waitingVisible) {
+        st.waitingVisible = false;
+        readTools();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     return () => {
       st.gone = true;
-      if (st.timer) clearTimeout(st.timer);
+      st.waitingVisible = false;
+      if (st.timer) {
+        clearTimeout(st.timer);
+        st.timer = null;
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [readList, readTools]);
   useVisibleInterval(readList, CODE_LIST_REREAD_MS, active);
 
   const readArchived = useCallback(() => {
+    const seq = ++archivedSeqRef.current;
     get<unknown>(`${SESSIONS}?archived=1`)
-      .then((raw) => setArchivedRows(decodeCodeSessions(raw).filter((s) => isArchived(s))))
+      .then((raw) => {
+        if (!viewAliveRef.current || seq !== archivedSeqRef.current) return;
+        setArchivedRows(decodeCodeSessions(raw).filter((s) => isArchived(s)));
+      })
       .catch((e) => {
+        if (!viewAliveRef.current || seq !== archivedSeqRef.current) return;
         setArchivedRows([]);
         setRowNote(errorWords(e, "The archived sessions could not be read."));
       });
@@ -4017,15 +4162,44 @@ export function BuildCodeView({
   /** Read one folder's saved conversations (once, unless `again`). */
   const readDisk = useCallback((folder: string, again = false) => {
     const k = folderKey(folder);
-    if (!folder || (!again && diskAsked.current.has(k))) return;
-    diskAsked.current.add(k);
+    if (!folder || (!again && (diskAsked.current.has(k) || diskInFlightRef.current.has(k)))) return;
+    diskInFlightRef.current.add(k);
+    const seq = (diskSeqRef.current.get(k) ?? 0) + 1;
+    diskSeqRef.current.set(k, seq);
     setDisk((prev) => ({ ...prev, [k]: { state: "loading" } }));
     get<unknown>(diskListPath(folder))
-      .then((raw) => setDisk((prev) => ({ ...prev, [k]: { state: "ok", rows: decodeDiskSessions(raw) } })))
-      .catch((e) =>
-        setDisk((prev) => ({ ...prev, [k]: { state: "error", words: errorWords(e, "The saved conversations could not be read.") } })),
-      );
+      .then((raw) => {
+        if (diskSeqRef.current.get(k) === seq) diskInFlightRef.current.delete(k);
+        if (!viewAliveRef.current || diskSeqRef.current.get(k) !== seq) return;
+        diskAsked.current.add(k);
+        setDisk((prev) => ({ ...prev, [k]: { state: "ok", rows: decodeDiskSessions(raw) } }));
+      })
+      .catch((e) => {
+        if (diskSeqRef.current.get(k) === seq) diskInFlightRef.current.delete(k);
+        if (!viewAliveRef.current || diskSeqRef.current.get(k) !== seq) return;
+        diskAsked.current.delete(k);
+        setDisk((prev) => ({ ...prev, [k]: { state: "error", words: errorWords(e, "The saved conversations could not be read.") } }));
+      });
   }, []);
+  // Cold-start / daemon-reconnect recovery: re-read list, tools, archived (if shown) and open folder disk sessions.
+  useEffect(() => {
+    if (viewEpoch === prevViewEpochRef.current) return;
+    prevViewEpochRef.current = viewEpoch;
+    if (viewEpoch <= 0) return;
+    readList();
+    const st = toolsReadRef.current;
+    if (st.timer) {
+      clearTimeout(st.timer);
+      st.timer = null;
+    }
+    st.tries = 0;
+    st.waitingVisible = false;
+    setModelsGaveUp(false);
+    setToolsError(null);
+    readTools();
+    if (showArchivedRef.current) readArchived();
+    if (openSessionFolderRef.current) readDisk(openSessionFolderRef.current, true);
+  }, [viewEpoch, readList, readTools, readArchived, readDisk]);
   // The folder in front: its saved conversations are listed without a press.
   useEffect(() => {
     if (openSessionFolder) readDisk(openSessionFolder);
@@ -4106,32 +4280,41 @@ export function BuildCodeView({
     async (rows: ArchiveRow[], bulk: boolean) => {
       setRowMenu(null);
       setRowNote(null);
-      if (!rows.length) return;
+      const todo = rows.filter((r) => !archivingIdsRef.current.has(r.id));
+      if (!todo.length) return;
+      for (const r of todo) archivingIdsRef.current.add(r.id);
       const done: ArchiveRow[] = [];
       const refused: string[] = [];
       const summaryNotes: string[] = [];
-      for (const r of rows) {
-        try {
-          const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(r.id)}/archive`);
-          archived(r.id);
-          const said = archiveSummaryError(raw);
-          if (said) summaryNotes.push(said);
-          done.push(r);
-        } catch (e) {
-          const words = errorWords(e, ARCHIVE_FAILED);
-          refused.push(bulk ? `${r.title}: ${words}` : words);
+      try {
+        for (const r of todo) {
+          try {
+            const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(r.id)}/archive`);
+            if (!viewAliveRef.current) return;
+            archived(r.id);
+            const said = archiveSummaryError(raw);
+            if (said) summaryNotes.push(said);
+            done.push(r);
+          } catch (e) {
+            if (!viewAliveRef.current) return;
+            const words = errorWords(e, ARCHIVE_FAILED);
+            refused.push(bulk ? `${r.title}: ${words}` : words);
+          }
         }
+        if (!viewAliveRef.current) return;
+        if (done.length) {
+          setLanded((k) => k + 1);
+          showArchNote(done);
+        }
+        const said: string[] = [];
+        if (refused.length) {
+          said.push(bulk ? `Archived ${done.length} of ${todo.length}. Not archived: ${refused.join(" ")}` : refused[0]);
+        }
+        said.push(...summaryNotes);
+        if (said.length) setRowNote(said.join(" "));
+      } finally {
+        for (const r of todo) archivingIdsRef.current.delete(r.id);
       }
-      if (done.length) {
-        setLanded((k) => k + 1);
-        showArchNote(done);
-      }
-      const said: string[] = [];
-      if (refused.length) {
-        said.push(bulk ? `Archived ${done.length} of ${rows.length}. Not archived: ${refused.join(" ")}` : refused[0]);
-      }
-      said.push(...summaryNotes);
-      if (said.length) setRowNote(said.join(" "));
     },
     [archived, showArchNote],
   );
@@ -4139,6 +4322,8 @@ export function BuildCodeView({
   const rowOpenTerminal = useCallback(
     async (id: string) => {
       setRowMenu(null);
+      if (openingTerminalIdsRef.current.has(id)) return;
+      openingTerminalIdsRef.current.add(id);
       setRowNote(null);
       try {
         const size = measureOpenTerminalSize();
@@ -4146,6 +4331,7 @@ export function BuildCodeView({
         const res = await (size
           ? post<{ terminal_id?: string; pane?: TerminalInfo }>(path, size)
           : post<{ terminal_id?: string; pane?: TerminalInfo }>(path));
+        if (!viewAliveRef.current) return;
         const tid = typeof res?.terminal_id === "string" ? res.terminal_id : "";
         const pane = res?.pane && typeof res.pane === "object" && res.pane.id === tid ? res.pane : undefined;
         if (tid) {
@@ -4155,7 +4341,10 @@ export function BuildCodeView({
           setRowNote("The terminal did not open.");
         }
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowNote(errorWords(e, "The terminal did not open."));
+      } finally {
+        openingTerminalIdsRef.current.delete(id);
       }
     },
     [onOpenedTerminal],
@@ -4164,15 +4353,21 @@ export function BuildCodeView({
   const unarchive = useCallback(
     async (id: string) => {
       setRowMenu(null);
+      if (unarchivingIdsRef.current.has(id)) return;
+      unarchivingIdsRef.current.add(id);
       setRowNote(null);
       try {
         const raw = await post<unknown>(`${SESSIONS}/${encodeURIComponent(id)}/unarchive`);
+        if (!viewAliveRef.current) return;
         setArchivedRows((prev) => (prev ? prev.filter((s) => s.id !== id) : prev));
         const back = decodeCodeSession(raw);
         if (back) noteChanged({ ...back, archivedAt: "" });
         readList();
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowNote(errorWords(e, "The session was not brought back."));
+      } finally {
+        unarchivingIdsRef.current.delete(id);
       }
     },
     [noteChanged, readList],
@@ -4181,6 +4376,9 @@ export function BuildCodeView({
   /** Open a conversation the tool saved by itself: a new session on it. */
   const openSaved = useCallback(
     async (d: DiskSession) => {
+      const lockKey = `${d.tool}:${folderKey(d.folder)}:${d.toolSessionId}`;
+      if (openingSavedIdsRef.current.has(lockKey)) return;
+      openingSavedIdsRef.current.add(lockKey);
       setRowNote(null);
       try {
         const raw = await post<unknown>(SESSIONS, {
@@ -4188,6 +4386,7 @@ export function BuildCodeView({
           folder: d.folder,
           harness_session_id: d.toolSessionId,
         });
+        if (!viewAliveRef.current) return;
         const made = decodeCodeSession(raw);
         if (!made) throw new Error("The saved conversation could not be opened.");
         const k = folderKey(d.folder);
@@ -4199,7 +4398,10 @@ export function BuildCodeView({
         noteChanged(made);
         open(made.id);
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowNote(errorWords(e, "The saved conversation could not be opened."));
+      } finally {
+        openingSavedIdsRef.current.delete(lockKey);
       }
     },
     [noteChanged, open],
@@ -4217,12 +4419,14 @@ export function BuildCodeView({
       setRowNote(null);
       try {
         const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(id)}`, { title });
+        if (!viewAliveRef.current) return;
         const next = decodeCodeSession(raw);
         if (next) {
           noteChanged(next);
           setArchivedRows((prev) => (prev ? prev.map((x) => (x.id === id ? { ...x, ...next } : x)) : prev));
         } else readList();
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowNote(errorWords(e, "The new name did not save."));
       }
     },
@@ -4234,6 +4438,8 @@ export function BuildCodeView({
    *  (409) and its words are said here; nothing leaves the list then. */
   const deleteSession = useCallback(
     async (id: string) => {
+      if (deletingIdsRef.current.has(id)) return;
+      deletingIdsRef.current.add(id);
       setRowNote(null);
       try {
         await del<unknown>(`${SESSIONS}/${encodeURIComponent(id)}`);
@@ -4244,13 +4450,17 @@ export function BuildCodeView({
         draftsRef.current.delete(id);
         cancelCodeDraftTimer(id);
         clearDraft(`code:${id}`);
+        if (!viewAliveRef.current) return;
         setRowMenu(null);
         setSessions((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
         setArchivedRows((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
         if (openId === id) open(null);
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowMenu(null);
         setRowNote(errorWords(e, "The session was not deleted."));
+      } finally {
+        deletingIdsRef.current.delete(id);
       }
     },
     [openId, open],
@@ -4274,13 +4484,19 @@ export function BuildCodeView({
   const rowBranch = useCallback(
     async (id: string) => {
       setRowMenu(null);
+      if (branchingIdsRef.current.has(id)) return;
+      branchingIdsRef.current.add(id);
       setRowNote(null);
       try {
         const a = decodeBranchAnswer(await post<unknown>(`${SESSIONS}/${encodeURIComponent(id)}/fork`, {}));
+        if (!viewAliveRef.current) return;
         if (!a) throw new Error("The branch could not be made.");
         branched(a);
       } catch (e) {
+        if (!viewAliveRef.current) return;
         setRowNote(errorWords(e, "The branch could not be made."));
+      } finally {
+        branchingIdsRef.current.delete(id);
       }
     },
     [branched],

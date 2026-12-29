@@ -19,6 +19,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Lightbulb } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { diffLines } from "@/lib/diff";
 import {
   LIBRARY_REREAD_MS,
@@ -70,12 +72,38 @@ function LibraryCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevIdRef = useRef(item.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === item.id) return;
+    prevIdRef.current = item.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError(null);
+  }, [item.id]);
 
   async function decide(accept: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError(null);
     try {
       const refused = accept ? await acceptLibraryItem(item.id) : await declineLibraryItem(item.id);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (refused) {
         setError(refused);
         return;
@@ -89,9 +117,13 @@ function LibraryCard({
             : `Written to ${item.path}.`,
       );
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -155,6 +187,14 @@ function LibraryCard({
 /** The lessons KEPT for the folder, folded: each can be forgotten (two presses). */
 function KeptLessons({ lessons, onForgotten }: { lessons: LibraryItem[]; onForgotten: () => void }) {
   const [error, setError] = useState<string | null>(null);
+  const busyIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   return (
     <details data-testid="library-kept" className="rounded-2xl px-1 text-[12px] text-zinc-400">
       <summary className="cursor-pointer select-none py-1 hover:text-zinc-200">
@@ -172,13 +212,19 @@ function KeptLessons({ lessons, onForgotten }: { lessons: LibraryItem[]; onForgo
               confirmLabel="Forget it?"
               title="Later sessions in this folder will no longer read this lesson"
               onConfirm={async () => {
+                if (busyIdsRef.current.has(l.id)) return;
+                busyIdsRef.current.add(l.id);
                 setError(null);
                 try {
                   const refused = await forgetLesson(l.id);
+                  if (!mountedRef.current) return;
                   if (refused) setError(refused);
                   else onForgotten();
                 } catch (e) {
+                  if (!mountedRef.current) return;
                   setError(e instanceof Error ? e.message : String(e));
+                } finally {
+                  busyIdsRef.current.delete(l.id);
                 }
               }}
             />
@@ -202,11 +248,17 @@ export function LibraryCards({ threadId, refreshKey }: { threadId: string; refre
   /** When to read again (ms from the last read), per the daemon's answer. */
   const [next, setNext] = useState<{ inMs: number; at: number } | null>(null);
   const liveRef = useRef(true);
+  const seqRef = useRef(0);
+  const pendingVisibleReadRef = useRef(false);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
+  const visible = useDocumentVisible();
 
   const read = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const v = await fetchSessionLibrary(threadId);
-      if (!liveRef.current) return;
+      if (!liveRef.current || seq !== seqRef.current) return;
       setItems(v ? v.proposals : []);
       setKept(v ? v.lessons : []);
       if (v) setFolderName(v.folderName);
@@ -219,12 +271,15 @@ export function LibraryCards({ threadId, refreshKey }: { threadId: string; refre
 
   useEffect(() => {
     liveRef.current = true;
+    seqRef.current += 1;
+    pendingVisibleReadRef.current = false;
     setItems([]);
     setKept([]);
     setNote(null);
     setNext(null);
     return () => {
       liveRef.current = false;
+      seqRef.current += 1;
     };
   }, [threadId]);
 
@@ -233,17 +288,50 @@ export function LibraryCards({ threadId, refreshKey }: { threadId: string; refre
   useEffect(() => {
     void read();
     if (refreshKey === 0) return;
-    const timers = LIBRARY_REREAD_MS.map((ms) => setTimeout(() => void read(), ms));
+    const timers = LIBRARY_REREAD_MS.map((ms) =>
+      setTimeout(() => {
+        if (typeof document !== "undefined" && document.hidden) {
+          pendingVisibleReadRef.current = true;
+          return;
+        }
+        void read();
+      }, ms),
+    );
     return () => timers.forEach(clearTimeout);
   }, [read, refreshKey]);
 
+  // Cold-start / daemon-reconnect recovery.
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (epoch > 0) void read();
+  }, [epoch, read]);
+
   // Then only when the daemon said a suggestion is due (its idle wait ends)
-  // or being made — one read each time, never a fixed poll.
+  // or being made — one read each time, paused while hidden, never a fixed poll.
   useEffect(() => {
     if (!next) return;
-    const timer = setTimeout(() => void read(), next.inMs);
+    if (!visible) {
+      pendingVisibleReadRef.current = true;
+      return;
+    }
+    const delay = Math.max(0, next.inMs - (Date.now() - next.at));
+    const timer = setTimeout(() => {
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingVisibleReadRef.current = true;
+        return;
+      }
+      void read();
+    }, delay);
     return () => clearTimeout(timer);
-  }, [next, read]);
+  }, [next, read, visible]);
+
+  useEffect(() => {
+    if (visible && pendingVisibleReadRef.current) {
+      pendingVisibleReadRef.current = false;
+      void read();
+    }
+  }, [visible, read]);
 
   if (!items.length && !note && !kept.length) return null;
   return (

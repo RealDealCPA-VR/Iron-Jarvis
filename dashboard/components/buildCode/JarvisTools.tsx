@@ -23,6 +23,7 @@
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { get, patch, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { hasOpenModal } from "@/components/Modal";
 import { PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
 import { getMcpPassthroughSetting } from "@/lib/v1806Client";
@@ -59,7 +60,9 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [passthrough, setPassthrough] = useState<"idle" | "on" | "off" | "err">("idle");
+  const epoch = useDaemonEpoch();
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
   const id = useId();
@@ -73,7 +76,8 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
     setError(null);
   }, [session.id]);
 
-  // Lazy-read extension passthrough status only when the popover opens.
+  // Lazy-read extension passthrough status only when the popover opens,
+  // and recover on daemon reconnect.
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -87,7 +91,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
     return () => {
       alive = false;
     };
-  }, [open]);
+  }, [open, epoch]);
 
   useEffect(() => {
     if (!open) return;
@@ -95,9 +99,11 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         if (hasOpenModal()) return;
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
     document.addEventListener("mousedown", onDown);
@@ -143,6 +149,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   return (
     <div className="relative" ref={boxRef}>
       <button
+        ref={triggerRef}
         type="button"
         data-testid="code-jarvis-tools"
         data-on={on ? "true" : "false"}

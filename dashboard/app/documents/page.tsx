@@ -217,17 +217,35 @@ function SavedFileActions({ path }: { path: string }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const openingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openingRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   async function open() {
-    if (opening) return;
+    if (openingRef.current || opening) return;
+    openingRef.current = true;
     setOpening(true);
     setError(null);
     try {
       await post("/documents/open", { path });
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setOpening(false);
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }
 
@@ -236,8 +254,13 @@ function SavedFileActions({ path }: { path: string }) {
       const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
       if (!clip?.writeText) return;
       await clip.writeText(path);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1400);
     } catch {
       // A denied clipboard is not an error worth a banner; the path is on
       // screen and selectable.
@@ -432,6 +455,7 @@ export default function DocumentsPage() {
   /* ---- Drop zone (upload → read) ----------------------------------------- */
   const [dragOver, setDragOver] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
+  const uploadBusyRef = useRef(false);
   const dropFileRef = useRef<HTMLInputElement>(null);
 
   /* ---- Create document -------------------------------------------------- */
@@ -642,30 +666,35 @@ export default function DocumentsPage() {
 
   function extract(e: React.FormEvent) {
     e.preventDefault();
-    if (readBusy || readBusyRef.current || uploadBusy) return;
+    if (readBusy || readBusyRef.current || uploadBusy || uploadBusyRef.current) return;
     if (!readPath.trim()) return;
     void runExtract(readPath.trim());
   }
 
   /** Drop-zone flow: upload the local file, then read it straight away. */
   async function uploadAndRead(file: File) {
-    if (uploadBusy || readBusy || readBusyRef.current) return;
+    if (uploadBusyRef.current || uploadBusy || readBusy || readBusyRef.current) return;
+    uploadBusyRef.current = true;
     setUploadBusy(true);
     setReadError(null);
     setReadOffline(false);
     try {
       const content_b64 = await readAsBase64(file);
+      if (!mountedRef.current) return;
       const res = await post<UploadResult>("/documents/upload", {
         filename: file.name,
         content_b64,
       });
+      if (!mountedRef.current) return;
       setReadPath(res.path);
       await runExtract(res.path);
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setReadOffline(true);
       else setReadError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setUploadBusy(false);
+      uploadBusyRef.current = false;
+      if (mountedRef.current) setUploadBusy(false);
     }
   }
 

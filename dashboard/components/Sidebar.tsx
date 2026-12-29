@@ -52,6 +52,7 @@ export function NavDrawer() {
       (drawerTabbables(drawer)[0] ?? drawer).focus();
     }
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       if (e.key === "Escape") {
         setOpen(false);

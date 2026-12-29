@@ -38,7 +38,7 @@
  * coding session) and in a coding session's Session tab (that session only).
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ClipboardCopy } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
 
@@ -146,17 +146,45 @@ export function FixRequestButton({
   days?: number;
   className?: string;
 }) {
+  const entityKey = `${session ?? ""}\0${days}`;
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<Said>(null);
   const [fallback, setFallback] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setSaid(null);
+    setFallback(null);
+  }, [entityKey]);
 
   const press = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setSaid(null);
     setFallback(null);
     try {
       const report = decode(await get<unknown>(fixRequestPath(session, days)));
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (!report) {
         setSaid({ tone: "warn", text: "Iron Jarvis answered with something that is not a report." });
         return;
@@ -171,7 +199,9 @@ export function FixRequestButton({
       // The app's own copy path (the desktop bridge first, then the browser),
       // loaded on the press so this button adds nothing to the page it sits on.
       const { copyPlain } = await import("@/components/settings/MaintenanceTools");
+      if (!mountedRef.current || genRef.current !== gen) return;
       const outcome = await copyPlain(report.text);
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (outcome === "copied") {
         setSaid({ tone: "quiet", text: copiedWords(report.problems, days, report.listed) });
       } else {
@@ -179,6 +209,7 @@ export function FixRequestButton({
         setSaid({ tone: "warn", text: CLIPBOARD_UNAVAILABLE });
       }
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (olderIronJarvis(err)) {
         setHidden(true);
         return;
@@ -186,7 +217,10 @@ export function FixRequestButton({
       const words = err instanceof ApiError || err instanceof Error ? err.message : String(err);
       setSaid({ tone: "warn", text: `The report could not be made: ${words}` });
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }, [session, days]);
 

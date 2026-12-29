@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { formatTokens } from "@/lib/format";
 
 export type ChatUsage = {
@@ -40,15 +41,20 @@ export function usageWords(u: ChatUsage | null | undefined): string {
 }
 
 export function ChatUsageLine({ threadId }: { threadId: string }) {
-  const [usage, setUsage] = useState<ChatUsage | null>(null);
+  const [state, setState] = useState<{ forThread: string; usage: ChatUsage | null }>({
+    forThread: threadId,
+    usage: null,
+  });
+  const epoch = useDaemonEpoch();
   useEffect(() => {
     let live = true;
+    setState((cur) => (cur.forThread === threadId ? cur : { forThread: threadId, usage: null }));
     // Through a resolved promise, so a `get` that returns nothing (a bare
     // mock) is a missing line, never a crash in the page that opened the menu.
     Promise.resolve()
       .then(() => get<ChatUsage>(`/chat/threads/${encodeURIComponent(threadId)}/usage`))
       .then((u) => {
-        if (live) setUsage(u);
+        if (live) setState({ forThread: threadId, usage: u });
       })
       .catch(() => {
         /* an older daemon, or nothing to read: no line */
@@ -56,7 +62,8 @@ export function ChatUsageLine({ threadId }: { threadId: string }) {
     return () => {
       live = false;
     };
-  }, [threadId]);
+  }, [threadId, epoch]);
+  const usage = state.forThread === threadId ? state.usage : null;
   const words = usageWords(usage);
   if (!words) return null;
   return (

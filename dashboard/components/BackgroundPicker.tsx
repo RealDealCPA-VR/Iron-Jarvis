@@ -11,9 +11,10 @@
  * that used it simply shows its plain colours).
  */
 
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, Download } from "lucide-react";
 import { ConfirmButton } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { BACKGROUNDS, backgroundEntry, sizeWords } from "@/lib/backgroundCatalog";
 import {
   BACKGROUNDS_EVENT,
@@ -27,19 +28,34 @@ import type { BackgroundMotion, PaletteBackground, ThemeVars } from "@/lib/theme
 export const STILL_WHEN =
   "It holds still on battery power, when Windows is set to show less motion, and whenever the window is hidden or minimised.";
 
-/** The daemon's list, re-read on every change; null while unknown or unreachable. */
+/** The daemon's list, re-read on every change and daemon reconnect; null while unknown or unreachable. */
 export function useBackgroundList(): { list: BackgroundList | null; refresh: () => void } {
   const [list, setList] = useState<BackgroundList | null>(null);
+  const epoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
   const refresh = useCallback(() => {
+    const seq = ++seqRef.current;
     listBackgrounds()
-      .then(setList)
-      .catch(() => setList(null));
+      .then((next) => {
+        if (mountedRef.current && seq === seqRef.current) setList(next);
+      })
+      .catch(() => {
+        if (mountedRef.current && seq === seqRef.current) setList(null);
+      });
   }, []);
   useEffect(() => {
     refresh();
     window.addEventListener(BACKGROUNDS_EVENT, refresh);
     return () => window.removeEventListener(BACKGROUNDS_EVENT, refresh);
-  }, [refresh]);
+  }, [refresh, epoch]);
   return { list, refresh };
 }
 
@@ -67,22 +83,46 @@ export function BackgroundPicker({
   const { list } = useBackgroundList();
   const [busy, setBusy] = useState<string>("");
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const pickGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pickGenRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
   const stateOf = (id: string) => list?.backgrounds.find((b) => b.id === id)?.state ?? "absent";
 
   const pick = async (id: string | null) => {
     setError("");
-    if (id === null) return onChange(null);
+    if (id === null) {
+      pickGenRef.current += 1;
+      return onChange(null);
+    }
     const motion = value?.motion ?? "animated";
-    if (stateOf(id) === "ready") return onChange({ id, motion });
+    if (stateOf(id) === "ready") {
+      if (busyRef.current) return;
+      pickGenRef.current += 1;
+      return onChange({ id, motion });
+    }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = ++pickGenRef.current;
     setBusy(id);
     try {
       await downloadBackground(id);
+      if (!mountedRef.current || pickGenRef.current !== gen) return;
       onChange({ id, motion });
     } catch (e) {
+      if (!mountedRef.current || pickGenRef.current !== gen) return;
       const words = e instanceof Error && e.message ? e.message : "The download did not finish.";
       setError(`${backgroundEntry(id)?.name ?? "That background"} could not be downloaded: ${words}`);
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   };
 
@@ -183,6 +223,14 @@ export function BackgroundPicker({
 export function DownloadedBackgrounds() {
   const { list } = useBackgroundList();
   const [error, setError] = useState("");
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const kept = (list?.backgrounds ?? []).filter((b) => b.state !== "absent");
   if (!list || kept.length === 0) return null;
   return (
@@ -207,11 +255,18 @@ export function DownloadedBackgrounds() {
             <ConfirmButton
               label="Delete"
               title={`Delete the ${backgroundEntry(b.id)?.name ?? b.name} background from this PC`}
-              onConfirm={() => {
+              onConfirm={async () => {
+                if (deletingIdsRef.current.has(b.id)) return;
+                deletingIdsRef.current.add(b.id);
                 setError("");
-                deleteBackground(b.id).catch((e) =>
-                  setError(e instanceof Error && e.message ? e.message : "It could not be deleted."),
-                );
+                try {
+                  await deleteBackground(b.id);
+                } catch (e) {
+                  if (!mountedRef.current) return;
+                  setError(e instanceof Error && e.message ? e.message : "It could not be deleted.");
+                } finally {
+                  deletingIdsRef.current.delete(b.id);
+                }
               }}
             />
           </li>

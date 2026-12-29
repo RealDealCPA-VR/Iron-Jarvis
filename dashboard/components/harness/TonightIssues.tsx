@@ -18,7 +18,7 @@
  * At 390 px each row wraps; nothing pans sideways.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleDot, ExternalLink } from "lucide-react";
 import {
   COMMENTS_SWITCH_HINT,
@@ -49,17 +49,47 @@ function errorWords(e: unknown): string {
 function OfferRow({ offer, onAnswered }: { offer: IssueOffer; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevOfferIdRef = useRef(offer.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevOfferIdRef.current === offer.id) return;
+    prevOfferIdRef.current = offer.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+  }, [offer.id]);
 
   async function answer(queue: boolean) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const gen = genRef.current;
     setBusy(true);
     setError("");
     try {
       await answerIssueOffer(offer.id, queue);
+      if (!mountedRef.current || genRef.current !== gen) return;
       onAnswered();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(errorWords(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -155,22 +185,36 @@ export function TonightIssues({
   folders: readonly string[];
   onChanged: () => void;
 }) {
-  const [busy, setBusy] = useState("");
+  const [busyFolders, setBusyFolders] = useState<Set<string>>(() => new Set());
+  const busyFoldersRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const [error, setError] = useState<{ folder: string; words: string } | null>(null);
   const rows = switchFolders(part, folders);
   const anyOn = rows.some((r) => r.on || r.comments);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function press(folder: string, on: boolean, which: "issues" | "comments" = "issues") {
-    setBusy(folder);
-    setError(null);
+    if (busyFoldersRef.current.has(folder)) return;
+    busyFoldersRef.current.add(folder);
+    setBusyFolders(new Set(busyFoldersRef.current));
+    setError((cur) => (cur?.folder === folder ? null : cur));
     try {
       if (which === "comments") await setCommentsSwitch(folder, on);
       else await setIssueSwitch(folder, on);
+      if (!mountedRef.current) return;
       onChanged();
     } catch (e) {
+      if (!mountedRef.current) return;
       setError({ folder, words: errorWords(e) });
     } finally {
-      setBusy("");
+      busyFoldersRef.current.delete(folder);
+      if (mountedRef.current) setBusyFolders(new Set(busyFoldersRef.current));
     }
   }
 
@@ -198,7 +242,7 @@ export function TonightIssues({
                     on={r.on}
                     label={`${ISSUE_SWITCH_WORDS} in ${folderLabel(r.folder)}`}
                     testId={`tonight-issue-switch-${folderLabel(r.folder)}`}
-                    disabled={busy === r.folder}
+                    disabled={busyFolders.has(r.folder)}
                     onPress={() => void press(r.folder, !r.on)}
                   />
                   <span className="min-w-0">
@@ -218,7 +262,7 @@ export function TonightIssues({
                     on={r.comments}
                     label={`${COMMENTS_SWITCH_WORDS} in ${folderLabel(r.folder)}`}
                     testId={`tonight-comments-switch-${folderLabel(r.folder)}`}
-                    disabled={busy === r.folder}
+                    disabled={busyFolders.has(r.folder)}
                     onPress={() => void press(r.folder, !r.comments, "comments")}
                   />
                   <span className="block min-w-0 break-words text-[13px] text-zinc-200">

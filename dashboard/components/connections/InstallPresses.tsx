@@ -17,7 +17,7 @@
  * the press; the Build terminal shows every step.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Download as DownloadIcon, Loader2, RefreshCw, TerminalSquare } from "lucide-react";
 import { post } from "@/lib/api";
@@ -62,24 +62,59 @@ export function CliInstallPress({
 }) {
   const { refresh } = useDaemon();
   const { install, start } = useCliInstall();
+  const entityKey = `${provider}\0${cli}`;
   const [checking, setChecking] = useState(false);
   const [still, setStill] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const checkingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevEntityRef = useRef(entityKey);
   const state = install[cli] ?? {};
   const launched = state.paneId !== undefined;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      checkingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevEntityRef.current === entityKey) return;
+    prevEntityRef.current = entityKey;
+    genRef.current += 1;
+    checkingRef.current = false;
+    setChecking(false);
+    setStill(false);
+    setCheckError(null);
+  }, [entityKey]);
+
   async function check() {
+    if (checkingRef.current || checking) return;
+    checkingRef.current = true;
+    const gen = genRef.current;
     setChecking(true);
     setStill(false);
+    setCheckError(null);
     try {
       // The doors' own reading: the rescan lists a subscription CLI only
       // when its program is on this PC (ConnectDoors' `rescan(c, "installed")`).
       const res = await post<{ detected?: Array<{ provider?: string }> }>("/providers/rescan");
+      if (!mountedRef.current || genRef.current !== gen) return;
       refresh();
       setStill(!(res?.detected ?? []).some((r) => r?.provider === provider));
-    } catch {
+    } catch (e) {
+      if (!mountedRef.current || genRef.current !== gen) return;
       refresh();
+      setCheckError(e instanceof Error && e.message ? e.message : `Could not check whether ${name} is installed.`);
     } finally {
-      setChecking(false);
+      if (genRef.current === gen) {
+        checkingRef.current = false;
+        if (mountedRef.current) setChecking(false);
+      }
     }
   }
 
@@ -135,6 +170,11 @@ export function CliInstallPress({
               {installUrlLabel || "Read the vendor's install page"}
             </a>
           )}
+        </span>
+      )}
+      {checkError && (
+        <span role="alert" data-testid={`cli-check-error-${cli}`} className="mt-0.5 block text-tone-danger">
+          {checkError}
         </span>
       )}
       {state.error && (
