@@ -231,9 +231,16 @@ class MarkdownDirConnector(LTMConnector):
     # -- helpers ----------------------------------------------------------
     def _scan_files(self) -> list[tuple[str, Path, int, int]]:
         """Fast ``os.scandir`` pass returning sorted ``(path_str, Path, mtime_ns, size)``
-        for every ``.md`` note, pruning ``.trash`` in place."""
+        for every ``.md`` note inside ``self.dir``, pruning ``.trash`` and
+        skipping symlinks and Windows NTFS junctions that escape ``self.dir``
+        (C17-B14)."""
         if not self.dir.is_dir():
             return []
+        try:
+            base = self.dir.resolve()
+        except OSError:
+            return []
+        is_junction_path = getattr(os.path, "isjunction", None)
         found: list[tuple[str, Path, int, int]] = []
         stack: list[Path] = [self.dir]
         while stack:
@@ -246,12 +253,32 @@ class MarkdownDirConnector(LTMConnector):
                 for entry in it:
                     name = entry.name
                     try:
+                        entry_is_junc = getattr(entry, "is_junction", None)
+                        is_junc = (
+                            bool(entry_is_junc())
+                            if callable(entry_is_junc)
+                            else bool(is_junction_path is not None and is_junction_path(entry.path))
+                        )
                         if entry.is_dir(follow_symlinks=False):
+                            if is_junc:
+                                continue
                             if self.recursive and name != ".trash":
-                                stack.append(Path(entry.path))
+                                p = Path(entry.path)
+                                try:
+                                    p.resolve().relative_to(base)
+                                except (OSError, ValueError):
+                                    continue
+                                stack.append(p)
                         elif name.lower().endswith(".md") and entry.is_file():
+                            if is_junc:
+                                continue
+                            p = Path(entry.path)
+                            try:
+                                p.resolve().relative_to(base)
+                            except (OSError, ValueError):
+                                continue
                             st = entry.stat()
-                            found.append((entry.path, Path(entry.path), st.st_mtime_ns, st.st_size))
+                            found.append((entry.path, p, st.st_mtime_ns, st.st_size))
                     except OSError:
                         continue
         found.sort(key=lambda item: item[1])
@@ -442,6 +469,15 @@ class MarkdownDirConnector(LTMConnector):
         title = _mask_ltm_text(str(title or ""))
         content = _mask_ltm_text(str(content or ""))
         path = self.dir / f"{slugify(title)}.md"
+        # C17-B14 (P1): Refuse symlinks escaping self.dir before reading or
+        # replacing the target (matching _note_path containment).
+        try:
+            base = self.dir.resolve()
+            path.resolve().relative_to(base)
+        except (OSError, ValueError) as exc:
+            raise LTMWriteRefused(
+                f"{self.name}: {path.name} is not a note inside {self.dir}"
+            ) from exc
         if path.exists():
             # AN APPEND-ONLY TOOL MUST NEVER DELETE. This rewrites the WHOLE
             # file, so the prior text has to be read in full first — and `_read`

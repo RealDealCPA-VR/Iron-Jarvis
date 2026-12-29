@@ -37,9 +37,19 @@ def register(app: FastAPI, d) -> None:
                 {"timeout": 0, "limit": 20},
             )
         except Exception as exc:  # noqa: BLE001 — offline is an answer, not a 500
+            # C17-B5 (P0): Scrub the live bot token from the exception text
+            # before handing it to plain_failure() so it never reaches logs.
+            safe_msg = str(exc).replace(token, "***")
+            if ":" in token:
+                tail = token.split(":", 1)[1]
+                if tail:
+                    safe_msg = safe_msg.replace(tail, "***")
             raise HTTPException(
                 status_code=502,
-                detail=plain_failure("Telegram could not be reached. Check the connection and try again.", exc),
+                detail=plain_failure(
+                    "Telegram could not be reached. Check the connection and try again.",
+                    RuntimeError(safe_msg),
+                ),
             )
         data: Any = resp if isinstance(resp, dict) else {}
         if hasattr(resp, "json"):

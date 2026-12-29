@@ -77,7 +77,7 @@ class RecallTool(Tool):
             from ..providers import egress as _egress
 
             fabric = self.fabric
-            if _egress.current_scope().on:
+            if _egress.local_only_now():
                 import copy as _copy
 
                 fabric = _copy.copy(self.fabric)

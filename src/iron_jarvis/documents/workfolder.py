@@ -37,13 +37,16 @@ from typing import Any
 #: Windows refuses these as a whole file or folder name, whatever the extension.
 _RESERVED = {
     "con", "prn", "aux", "nul",
-    *(f"com{i}" for i in range(1, 10)),
-    *(f"lpt{i}" for i in range(1, 10)),
+    *(f"com{i}" for i in range(0, 10)),
+    *(f"lpt{i}" for i in range(0, 10)),
 }
 
 #: Longest folder title kept — long enough to recognise, short enough that the
 #: whole path stays far from MAX_PATH once the files inside are named.
 _TITLE_MAX = 60
+#: Longest stored upload filename (preserves extension, leaves room for -999
+#: collision suffix and stays well below Windows MAX_PATH; C17-B9).
+_UPLOAD_NAME_MAX = 120
 
 
 def folder_title(raw: str) -> str:
@@ -76,7 +79,21 @@ def _unique(path: Path) -> Path:
     raise OSError(f"no free name for {path.name} in {path.parent}")
 
 
+def _network_spelling(raw: str) -> bool:
+    """True for UNC / network / Windows device spellings (``\\\\host\\share``,
+    ``//host/share``, ``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``) checked
+    purely by text BEFORE any ``Path.is_absolute()`` or ``Path.resolve()``
+    call (C17-B9, cross-OS Linux+Windows)."""
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    norm = s.replace("/", "\\")
+    return norm.startswith("\\\\") or norm.startswith("\\??\\")
+
+
 def _inside(child: Path, parent: Path) -> bool:
+    if _network_spelling(str(child)) or _network_spelling(str(parent)):
+        return False
     try:
         child.resolve().relative_to(parent.resolve())
         return True
@@ -91,8 +108,33 @@ MAX_UPLOAD_NAMES = 1000
 def upload_name(raw: str) -> str:
     """The name an upload is stored under: the upload route's rule (letters,
     digits, ``.``, ``_`` and ``-``; anything else becomes ``_``), ``upload``
-    when nothing is left."""
-    return re.sub(r"[^A-Za-z0-9._-]", "_", str(raw or "")).strip("._") or "upload"
+    when nothing is left, capped in length so paths stay safely below MAX_PATH,
+    and rewritten (AFTER truncation) whenever the final stem or first dot
+    segment matches a Windows reserved device name (``NUL``, ``CON.pdf``,
+    ``COM1.tar.gz``, or padded ``NUL___...___x``; C17-B9)."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(raw or "")).strip("._") or "upload"
+    p = Path(cleaned)
+    stem, suffix = p.stem, p.suffix
+    if len(cleaned) > _UPLOAD_NAME_MAX:
+        if suffix and len(suffix) <= 16 and len(suffix) < _UPLOAD_NAME_MAX:
+            stem = stem[: _UPLOAD_NAME_MAX - len(suffix)].rstrip("._") or "upload"
+            cleaned = f"{stem}{suffix}"
+        else:
+            cleaned = cleaned[:_UPLOAD_NAME_MAX].rstrip("._") or "upload"
+            p = Path(cleaned)
+            stem, suffix = p.stem, p.suffix
+    first_seg = cleaned.split(".", 1)[0].lower()
+    if stem.lower() in _RESERVED or first_seg in _RESERVED:
+        prefix = "upload_"
+        if suffix and len(suffix) <= 16 and len(prefix) + len(suffix) < _UPLOAD_NAME_MAX:
+            max_stem = _UPLOAD_NAME_MAX - len(prefix) - len(suffix)
+            safe_stem = stem[:max_stem].rstrip("._") or "file"
+            cleaned = f"{prefix}{safe_stem}{suffix}"
+        else:
+            max_body = _UPLOAD_NAME_MAX - len(prefix)
+            safe_body = cleaned[:max_body].rstrip("._") or "file"
+            cleaned = f"{prefix}{safe_body}"
+    return cleaned
 
 
 def store_upload(uploads: Path, name: str, data: bytes) -> Path:
@@ -110,6 +152,7 @@ def store_upload(uploads: Path, name: str, data: bytes) -> Path:
     when no name is free.
     """
     uploads.mkdir(parents=True, exist_ok=True)
+    name = upload_name(name)
     stem, ext = Path(name).stem or "upload", Path(name).suffix
     for n in range(1, MAX_UPLOAD_NAMES + 1):
         candidate = uploads / (name if n == 1 else f"{stem}-{n}{ext}")
@@ -148,8 +191,12 @@ def copy_uploads_into(
     copied: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for raw in files or []:
-        src = Path(str(raw or "").strip())
-        if not str(src) or not src.is_absolute():
+        raw_text = str(raw or "").strip()
+        if _network_spelling(raw_text):
+            skipped.append({"source": raw_text, "reason": "not an attached upload"})
+            continue
+        src = Path(raw_text)
+        if not raw_text or not src.is_absolute():
             skipped.append({"source": str(raw), "reason": "not an absolute path"})
             continue
         if not _inside(src, uploads_dir):

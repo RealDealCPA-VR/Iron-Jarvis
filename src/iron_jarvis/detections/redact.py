@@ -128,6 +128,24 @@ _URL_MULTI_AT_RX = re.compile(
     r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://[^/\s:?#"<>]*:)[^\s/?#"<>]+(@)""",
     re.IGNORECASE,
 )
+# C17-B5 (P0): Mask Telegram Bot API URLs, Slack incoming webhook URLs, and
+# Discord webhook URLs in O(N) time without altering `_RULES` (which stays in
+# exact lockstep with `dashboard/lib/stepDetail.ts`).
+_TG_BOT_URL_RX = re.compile(
+    r"""(/bot)(?![*]{3})[0-9]{1,20}:[A-Za-z0-9_-]{3,}""",
+    re.IGNORECASE,
+)
+_SLACK_HOOK_URL_RX = re.compile(
+    r"""(/services/T[A-Z0-9]{1,31}/B[A-Z0-9]{1,31}/)(?![*]{3})[A-Za-z0-9_-]{4,}""",
+)
+_SLACK_DOMAIN_HOOK_RX = re.compile(
+    r"""(hooks\.slack(?:-gov)?\.com/services/[A-Za-z0-9_-]{1,32}/[A-Za-z0-9_-]{1,32}/)(?![*]{3})[A-Za-z0-9_-]{4,}""",
+    re.IGNORECASE,
+)
+_DISCORD_HOOK_URL_RX = re.compile(
+    r"""(/api(?:/v\d{1,2})?/webhooks/[0-9]{1,30}/)(?![*]{3})[A-Za-z0-9._-]{4,}""",
+    re.IGNORECASE,
+)
 
 
 def mask(value):
@@ -137,6 +155,16 @@ def mask(value):
         return value
     if "://" in value and "@" in value:
         value = _URL_MULTI_AT_RX.sub(r"\1" + MASK + r"\2", value)
+    if "/" in value:
+        low = value.lower()
+        if "/bot" in low:
+            value = _TG_BOT_URL_RX.sub(r"\1" + MASK, value)
+        if "/services/" in low:
+            value = _SLACK_HOOK_URL_RX.sub(r"\1" + MASK, value)
+            if "slack" in low:
+                value = _SLACK_DOMAIN_HOOK_RX.sub(r"\1" + MASK, value)
+        if "/webhooks/" in low:
+            value = _DISCORD_HOOK_URL_RX.sub(r"\1" + MASK, value)
     for pattern, repl in _RULES:
         value = pattern.sub(repl, value)
     return value

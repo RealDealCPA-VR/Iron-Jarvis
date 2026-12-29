@@ -167,7 +167,11 @@ def pdf_text_with_pages(path: "str | Path") -> str:
     page numbers. Raises like the normal reader on unreadable files."""
     from pypdf import PdfReader
 
-    reader = PdfReader(str(path))
+    from .readers import _check_size
+
+    p = Path(path)
+    _check_size(p, "PDF")
+    reader = PdfReader(str(p))
     if reader.is_encrypted:
         try:
             unlocked = reader.decrypt("")

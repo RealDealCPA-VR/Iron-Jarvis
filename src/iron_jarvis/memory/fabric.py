@@ -222,7 +222,11 @@ def _session_is_local_only(session_row: Any) -> bool:
         return True
     if not isinstance(opts, dict):
         return True
-    return opts.get("local_only") is True
+    return (
+        "local_only" in opts
+        and opts["local_only"] is not False
+        and opts["local_only"] is not None
+    )
 
 
 def _may_recall_local_only() -> bool:
@@ -301,7 +305,12 @@ def _lesson_marked_local_only(lesson: Any) -> bool:
     if not isinstance(data, list):
         return True
     for item in data:
-        if isinstance(item, dict) and item.get("local_only") is True:
+        if (
+            isinstance(item, dict)
+            and "local_only" in item
+            and item["local_only"] is not False
+            and item["local_only"] is not None
+        ):
             return True
     return False
 
@@ -849,7 +858,7 @@ class MemoryFabric:
         # connectors even when MemoryFabric.recall() is invoked directly.
         from ..providers import egress as _egress
 
-        if _egress.current_scope().on:
+        if _egress.local_only_now():
             ltm = _egress.local_ltm(ltm)
             if ltm is None:
                 return []

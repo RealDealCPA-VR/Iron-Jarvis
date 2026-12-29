@@ -86,10 +86,10 @@ async def test_inbound_webhook_fails_closed_when_secret_unresolvable(platform):
         fired.append(body)
         return {"ok": True}
 
-    # A secret was configured (secret_name="k") but the resolver can't resolve it
+    # A secret was configured (secret_name="webhook_k") but the resolver can't resolve it
     # (vault outage, or a legacy row that stored the slug instead of the key).
     wh = InboundWebhooks(platform.engine, secret_resolver=lambda name: None)
-    wh.register("gh", handler, secret="topsecret", secret_name="k")
+    wh.register("gh", handler, secret="topsecret", secret_name="webhook_k")
     res = await wh.dispatch("gh", {"x": 1}, raw=b'{"x":1}')  # unsigned
     assert res.get("ok") is False and "unavailable" in res.get("error", "")
     assert fired == []  # handler must NOT run on an unverified request

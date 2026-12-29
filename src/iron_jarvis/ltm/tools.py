@@ -262,11 +262,16 @@ class LTMSearchTool(Tool):
         manager = self.manager
         from ..providers import egress as _egress
 
-        if _egress.current_scope().on:
+        if _egress.local_only_now():
             conn = manager.get(source) if source else None
             if conn is not None and not _egress.ltm_connector_is_local(conn):
                 return ToolResult(ok=False, error=_local_only_refusal(source, "searched in"))
             manager = _egress.local_ltm(manager)
+            if manager is None:
+                return ToolResult(
+                    ok=False,
+                    error=_local_only_refusal(source or "that memory base", "searched in"),
+                )
         try:
             # OFF THE EVENT LOOP (v1.173.0): a remote base is a network call,
             # and the multi-term fallback can spend several passes. This tool
@@ -491,7 +496,7 @@ class LTMAppendTool(Tool):
         from ..providers import egress as _egress
 
         conn = self.manager.get(source)
-        if _egress.current_scope().on:
+        if _egress.local_only_now():
             if conn is not None and not _egress.ltm_connector_is_local(conn):
                 return ToolResult(ok=False, error=_local_only_refusal(source, "written to"))
         # v1.499.3: the SAME masked text capture_undo predicted from, so the

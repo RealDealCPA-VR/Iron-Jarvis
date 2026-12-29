@@ -85,10 +85,32 @@ class InboundWebhooks:
         injected. The persisted ``secret_name`` is the real vault key, never the
         slug.
         """
-        # Persist the caller's real vault key. Fall back to the slug only for
-        # legacy callers that supply a secret value but no key (so the old
-        # in-memory path keeps a non-empty marker).
-        persisted_secret_name = secret_name or (slug if secret else "")
+        # C17-B3 (P0): Scope vault secret_name to webhook-prefixed keys
+        # (matching OutboundWebhooks.register / C16-B2), preserving an
+        # already-persisted inbound secret_name on update of the same slug.
+        if secret_name is not None and secret_name != "":
+            from .validate import (
+                WEBHOOK_SECRET_NAME_REFUSED,
+                is_allowed_webhook_secret_name,
+            )
+
+            existing_secret = ""
+            with session_scope(self.engine) as db:
+                existing_row = db.exec(
+                    select(WebhookRecord).where(WebhookRecord.slug == slug)
+                ).first()
+                if existing_row is not None and existing_row.direction == "inbound":
+                    existing_secret = str(existing_row.secret_name or "").strip()
+            if not is_allowed_webhook_secret_name(
+                secret_name, existing=existing_secret
+            ):
+                raise ValueError(WEBHOOK_SECRET_NAME_REFUSED)
+
+        # Persist ONLY the caller's validated vault key. Never fall back to
+        # persisting an arbitrary slug as a vault secret_name (C17-B3): legacy
+        # in-memory callers passing `secret="..."` without `secret_name` stay
+        # in `self._secrets[slug]`.
+        persisted_secret_name = secret_name or ""
 
         from sqlalchemy.exc import IntegrityError
 
@@ -205,6 +227,8 @@ class InboundWebhooks:
             ).first()
             secret_name = rec.secret_name if rec else ""
         if not secret_name:
+            if slug in self._secrets:
+                return (True, self._secrets[slug])
             return (False, None)
         try:
             return (True, self._secret_resolver(secret_name))
@@ -229,6 +253,8 @@ class InboundWebhooks:
             secret = self._secrets.get(slug)
             return (True, secret is not None, secret)
         if not secret_name:
+            if slug in self._secrets:
+                return (True, True, self._secrets[slug])
             return (True, False, None)
         try:
             return (True, True, self._secret_resolver(secret_name))

@@ -11,13 +11,16 @@ list; discovery must never break the picker.
 from __future__ import annotations
 
 import contextvars
+import ipaddress
 import json
 import logging
 import math
+import re
+import socket
 import threading
 import time
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -65,6 +68,122 @@ _TIMEOUT = httpx.Timeout(4.0, connect=1.5)
 
 _DISCOVERY_MAX_BYTES = 4 * 1024 * 1024
 
+#: C17-B4 (P0): Non-canonical IPv4 and always-blocked IMDS/link-local guard for
+#: model discovery URLs (mirrors ``fleet/probes.py`` without adding cross-pkg imports).
+_DISCOVERY_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+
+
+def _discovery_is_noncanonical_ipv4(host: str) -> bool:
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _discovery_dns_guard_active() -> bool:
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod.endswith(".no_network") or mod == "no_network"
+
+
+def _discovery_dns_is_custom_stub() -> bool:
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod not in ("socket", "_socket") and not _discovery_dns_guard_active()
+
+
+def _discovery_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, egress_mod: Any) -> bool:
+    if egress_mod._is_imds_ip(ip):
+        return True
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in egress_mod._IPV4_COMPAT_NET and ip not in (egress_mod._UNSPEC_V6, egress_mod._LOOPBACK_V6))
+            or ip in egress_mod._SIIT_NET
+            or ip in egress_mod._NAT64_WK_NET
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for cand in candidates:
+        if (
+            cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in _DISCOVERY_THIS_NET_V4)
+        ):
+            return True
+    return False
+
+
+def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) -> None:
+    """C17-B4 (P0): Refuse IMDS, link-local, non-canonical IPv4, control-char,
+    and DNS-rebound IMDS targets before sending model-discovery requests or
+    credentials."""
+    raw_in = str(url or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_in):
+        raise ValueError("model discovery URL contains control characters")
+    raw = raw_in.strip()
+    if not raw or "\\" in raw or any(ch.isspace() for ch in raw):
+        raise ValueError("model discovery URL is invalid")
+    parsed = urlsplit(raw)
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        raise ValueError("model discovery URL scheme is not allowed")
+    try:
+        host = (parsed.hostname or "").strip().rstrip(".").lower()
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("model discovery URL host or port is invalid") from exc
+    if not host:
+        raise ValueError("model discovery URL has no host")
+    if (
+        host in egress_mod._IMDS_HOSTS
+        or host == "ipv6-literal.net"
+        or host.endswith(egress_mod._IMDS_SUFFIXES)
+        or _discovery_is_noncanonical_ipv4(host)
+    ):
+        raise ValueError("model discovery URL targets a blocked metadata or link-local address")
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        return
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        literal = ipaddress.ip_address(bare)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _discovery_blocked_ip(literal, egress_mod):
+            raise ValueError("model discovery URL targets a blocked metadata or link-local address")
+        return
+    if not resolve_dns or _discovery_dns_guard_active():
+        return
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise ValueError("model discovery host resolved to an invalid address") from exc
+        if _discovery_blocked_ip(ip, egress_mod):
+            raise ValueError("model discovery host resolves to a blocked metadata or link-local address")
+
 
 def _is_local_target(provider: str, base_url: str) -> bool:
     """True only when *provider*/*base_url* targets a server on this network (C9-B11)."""
@@ -79,6 +198,16 @@ def _get_json(url: str, headers: dict[str, str]) -> Any:
     from ..core import http as _http
     from . import egress as _egress
 
+    real_get = (
+        getattr(_http.get, "__module__", "") == "iron_jarvis.core.http"
+        and getattr(httpx.get, "__module__", "").startswith("httpx")
+    )
+    _assert_safe_discovery_url(
+        url,
+        resolve_dns=(real_get or _discovery_dns_is_custom_stub()),
+        egress_mod=_egress,
+    )
+
     local_only = _egress.local_only_now()
     is_private = _egress.private_host(url)
     if local_only and not is_private:
@@ -88,10 +217,6 @@ def _get_json(url: str, headers: dict[str, str]) -> Any:
     # discovery probes through ambient HTTP_PROXY/HTTPS_PROXY, and cap response
     # payloads to _DISCOVERY_MAX_BYTES (4 MB).
     no_proxy = local_only or is_private
-    real_get = (
-        getattr(_http.get, "__module__", "") == "iron_jarvis.core.http"
-        and getattr(httpx.get, "__module__", "").startswith("httpx")
-    )
     if real_get:
         client_kw: dict[str, Any] = {"timeout": _TIMEOUT}
         if no_proxy:

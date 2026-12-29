@@ -27,10 +27,13 @@
 from __future__ import annotations
 
 import asyncio
+import getpass
+import hashlib
 import json
 import logging
 import os
 import queue
+import stat
 import subprocess
 import tempfile
 import threading
@@ -38,6 +41,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ....core import procs
@@ -141,16 +145,82 @@ def _parse_line(raw: bytes) -> Any:
     return obj if isinstance(obj, dict) else Bad(line[:300])
 
 
-def stable_workdir() -> str:
-    """One private working directory for every app-server of this OS user.
-    The thread has no environment, so nothing is read or written there; Codex
-    only needs an absolute path that exists."""
-    path = os.path.join(tempfile.gettempdir(), "ironjarvis-codex-cwd")
+_WORKDIR_LOCK = threading.Lock()
+_FALLBACK_WORKDIR: str | None = None
+
+
+def _private_dir(path: str | Path) -> bool:
+    """Our own real directory, closed to others (POSIX); on Windows a real
+    directory that is not a symlink/junction/reparse point (C17-B10, mirroring
+    ``claude_native/transport.py:_private_dir``)."""
     try:
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        return path
+        info = os.lstat(path)
     except OSError:
-        return tempfile.mkdtemp(prefix="ironjarvis-codex-cwd-")
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if hasattr(os, "getuid"):
+        return info.st_uid == os.getuid() and not (info.st_mode & 0o077)  # type: ignore[attr-defined]
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return False
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    if getattr(info, "st_file_attributes", 0) & reparse_flag:
+        return False
+    return True
+
+
+def _shared_candidate() -> Path | None:
+    """Per-user candidate cwd under temp (never the bare predictable
+    ``ironjarvis-codex-cwd`` name; C17-B10)."""
+    base = Path(tempfile.gettempdir())
+    if hasattr(os, "getuid"):
+        try:
+            parent = base.stat().st_mode
+        except OSError:
+            return None
+        if parent & 0o022 and not (parent & stat.S_ISVTX):
+            return None  # others could rename our directory out from under us
+        return base / f"ironjarvis-codex-cwd-{os.getuid()}"  # type: ignore[attr-defined]
+    try:
+        user = os.environ.get("USERNAME") or getpass.getuser() or ""
+    except Exception:  # noqa: BLE001
+        user = ""
+    if not user:
+        return None
+    tag = hashlib.sha256(user.lower().encode("utf-8", errors="replace")).hexdigest()[:12]
+    return base / f"ironjarvis-codex-cwd-{tag}"
+
+
+def stable_workdir() -> str:
+    """One private working directory for every app-server of this OS user
+    (C17-B10). Scoped per-user, verified via ``lstat`` for ownership/mode and
+    non-symlink/non-reparse status, falling back to ``tempfile.mkdtemp`` on any
+    mismatch."""
+    global _FALLBACK_WORKDIR
+    with _WORKDIR_LOCK:
+        shared = _shared_candidate()
+        if shared is not None:
+            try:
+                shared.mkdir(mode=0o700, exist_ok=True)
+                if _private_dir(shared):
+                    os.utime(shared)
+                    return str(shared)
+            except OSError:
+                pass
+        if _FALLBACK_WORKDIR is not None:
+            try:
+                base_resolved = Path(tempfile.gettempdir()).resolve()
+                fb_path = Path(_FALLBACK_WORKDIR)
+                if fb_path.parent.resolve() == base_resolved:
+                    os.makedirs(_FALLBACK_WORKDIR, mode=0o700, exist_ok=True)
+                    if _private_dir(_FALLBACK_WORKDIR):
+                        os.utime(_FALLBACK_WORKDIR)
+                        return _FALLBACK_WORKDIR
+            except OSError:
+                pass
+        _FALLBACK_WORKDIR = tempfile.mkdtemp(prefix="ironjarvis-codex-cwd-")
+        return _FALLBACK_WORKDIR
 
 
 # --------------------------------------------------------------------------- #
