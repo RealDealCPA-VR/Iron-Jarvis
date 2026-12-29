@@ -250,7 +250,7 @@ def register(
         url = (raw or "").strip()
         if not url:
             raise HTTPException(status_code=400, detail=empty_detail)
-        if "\\" in url or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        if "\\" in url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
             raise HTTPException(
                 status_code=400,
                 detail="base_url must be a valid http:// or https:// address",
@@ -262,7 +262,11 @@ def register(
                 status_code=400,
                 detail="base_url must be a valid http:// or https:// address",
             ) from None
-        if parts.scheme.lower() not in ("http", "https") or not (parts.hostname or "").strip():
+        if (
+            parts.scheme.lower() not in ("http", "https")
+            or not (parts.hostname or "").strip()
+            or parts.netloc.count("@") > 1
+        ):
             raise HTTPException(
                 status_code=400,
                 detail="base_url must start with http:// or https:// and include a host",

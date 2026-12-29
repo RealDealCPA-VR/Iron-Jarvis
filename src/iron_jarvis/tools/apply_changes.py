@@ -157,6 +157,9 @@ def guarded_target(change: Any, workspace: Any) -> str:
     agent, as ``<path>: <why>``; "" for none. BLOCKING (the path is resolved):
     call off the event loop. Raises when a path cannot be read (the caller
     fails closed)."""
+    import os
+    import re
+
     from ..core import auto_approve as _auto
     from .base import _network_spelling
 
@@ -172,6 +175,8 @@ def guarded_target(change: Any, workspace: Any) -> str:
         shown = _one_line(raw.replace("\\", "/"), 120)
         if _network_spelling(raw):
             return f"{shown}: {_auto.GUARD_WHY['unknown']}"
+        if len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":" and (len(raw) < 3 or raw[2] not in ("\\", "/")):
+            return f"{shown}: {_auto.GUARD_WHY['unknown']}"
         kind = ""
         inside_workspace = False
         if folder is not None:
@@ -180,15 +185,30 @@ def guarded_target(change: Any, workspace: Any) -> str:
         if not kind and not inside_workspace:
             p = Path(raw)
             if p.is_absolute():
-                resolved = p.resolve()
-                anchor = Path(resolved.anchor) if resolved.anchor else Path(p.anchor)
-                kind = _auto.sensitive_kind(str(resolved), anchor)
-                if not kind and p.anchor:
-                    written_kind = _auto.sensitive_kind(raw, Path(p.anchor))
-                    if written_kind and written_kind != "unknown":
-                        kind = written_kind
-            elif folder is None:
+                candidate = p
+            elif folder is not None:
+                # Resolve root-relative (`\...` / `/...`) and parent-traversal
+                # (`../proj/.git/config`) paths against the workspace root so
+                # outside-workspace sensitive targets never slip past the guard.
+                folder_res = folder.resolve()
+                if os.name == "nt" and raw.startswith(("\\", "/")) and folder_res.anchor:
+                    candidate = Path(folder_res.anchor) / raw.lstrip("\\/")
+                else:
+                    candidate = folder_res / p
+            else:
                 return f"{shown}: {_auto.GUARD_WHY['unknown']}"
+            resolved = candidate.resolve()
+            anchor = Path(resolved.anchor) if resolved.anchor else Path(candidate.anchor)
+            kind = _auto.sensitive_kind(str(resolved), anchor)
+            if not kind and candidate.anchor:
+                written_kind = _auto.sensitive_kind(str(candidate), Path(candidate.anchor))
+                if written_kind and written_kind != "unknown":
+                    kind = written_kind
+            if not kind:
+                raw_parts = [_auto._clean_part(seg) for seg in re.split(r"[\\/]", raw) if seg]
+                raw_kind = _auto._parts_kind(raw_parts)
+                if raw_kind and raw_kind != "unknown":
+                    kind = raw_kind
         if kind:
             return f"{shown}: {_auto.GUARD_WHY.get(kind, _auto.GUARD_WHY['unknown'])}"
     return ""

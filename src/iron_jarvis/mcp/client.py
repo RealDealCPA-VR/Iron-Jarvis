@@ -2563,6 +2563,7 @@ class HttpTransport:
         if callable(iter_bytes):
             total = 0
             pending = bytearray()
+            saw_cr = False
             for chunk in iter_bytes():
                 if not chunk:
                     continue
@@ -2570,16 +2571,33 @@ class HttpTransport:
                 total += len(raw)
                 if total > limit:
                     raise MCPError(f"{self.label} sent an event stream larger than {limit} bytes")
+                if saw_cr:
+                    saw_cr = False
+                    if raw.startswith(b"\n"):
+                        raw = raw[1:]
+                        if not raw:
+                            continue
                 pending.extend(raw)
-                while True:
+                while pending:
                     nl = pending.find(b"\n")
-                    if nl == -1:
+                    cr = pending.find(b"\r")
+                    if nl == -1 and cr == -1:
                         break
-                    line = bytes(pending[:nl]).rstrip(b"\r")
-                    del pending[: nl + 1]
-                    yield line.decode("utf-8", "replace")
+                    if cr != -1 and (nl == -1 or cr < nl):
+                        yield bytes(pending[:cr]).decode("utf-8", "replace")
+                        if cr + 1 < len(pending):
+                            if pending[cr + 1] == 10:
+                                del pending[: cr + 2]
+                            else:
+                                del pending[: cr + 1]
+                        else:
+                            del pending[: cr + 1]
+                            saw_cr = True
+                    else:
+                        yield bytes(pending[:nl]).decode("utf-8", "replace")
+                        del pending[: nl + 1]
             if pending:
-                yield bytes(pending).rstrip(b"\r").decode("utf-8", "replace")
+                yield bytes(pending).decode("utf-8", "replace")
             return
         total = 0
         for raw in response.iter_lines():
@@ -2607,7 +2625,7 @@ class HttpTransport:
                 buf.extend(raw)
                 if len(buf) > limit:
                     raise MCPError(f"{self.label} sent a response larger than {limit} bytes")
-            body = json.loads(bytes(buf).decode("utf-8"))
+            body = json.loads(bytes(buf))
             if isinstance(body, list):
                 msg = HttpTransport._pick(body, request_id, on_request, on_notification)
                 if msg is None:

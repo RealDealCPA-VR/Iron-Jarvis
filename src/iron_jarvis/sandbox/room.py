@@ -624,6 +624,14 @@ def _mount_src(path: str) -> str:
     return text
 
 
+#: C20-A6: Bare Windows raw volume device paths (``\\?\C:``, ``\\.\C:``, ``\??\C:``)
+#: without a trailing separator refer to the raw volume device, not a folder.
+_BARE_DRIVE_DEVICE_RX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/][A-Za-z]:$")
+#: C20-A6: Windows drive-relative paths (``C:``, ``C:foo``) resolve against a
+#: hidden per-drive CWD instead of an explicit folder.
+_DRIVE_RELATIVE_RX = re.compile(r"^[A-Za-z]:(?:$|[^\\/])")
+
+
 def _plain_path(p: Any) -> str:
     """Strip Windows device/long-path prefixes and local admin-share spellings
     (``\\\\?\\C:\\…``, ``\\\\localhost\\C$\\…``) via :func:`room_signin._plain`
@@ -634,9 +642,9 @@ def _plain_path(p: Any) -> str:
 
 
 def _is_remote_or_device_path(raw: str) -> bool:
-    """True for remote UNC shares or non-drive device paths (checked from TEXT
-    before any ``realpath`` / ``is_absolute`` / stat call so Windows never
-    initiates an SMB/NTLM probe) (C20-A6). Local-PC admin shares
+    """True for remote UNC shares or non-drive / bare-volume device paths
+    (checked from TEXT before any ``realpath`` / ``is_absolute`` / stat call so
+    Windows never initiates an SMB/NTLM probe) (C20-A6). Local-PC admin shares
     (``\\\\localhost\\C$\\…`` / ``\\\\?\\UNC\\localhost\\C$\\…``) return False on
     Windows so ``_plain_path`` normalizes them to ``C:\\…`` for drive/home/
     system/sign-in checks."""
@@ -646,6 +654,8 @@ def _is_remote_or_device_path(raw: str) -> bool:
     s = str(raw or "").strip()
     if not s:
         return False
+    if _BARE_DRIVE_DEVICE_RX.match(s):
+        return True
     if not _network_spelling(s):
         return False
     if os.name == "nt":
@@ -663,14 +673,16 @@ def _norm(p: Any) -> str:
 
 def check_workspace(workspace: Any, user_home: Any = None) -> str:
     """The folder a room may hold: never the home folder or a folder above
-    it, never the root of a drive, never a remote share or Windows system
-    folder."""
+    it, never the root of a drive, never a remote share, raw volume,
+    drive-relative path, or Windows system folder."""
     raw = str(workspace or "").strip()
     if not raw:
         raise RoomRefused("A whole drive cannot be put in a sealed room.")
     if _is_remote_or_device_path(raw):
         raise RoomRefused("A network share or device path cannot be put in a sealed room.")
     plain = _plain_path(raw)
+    if _DRIVE_RELATIVE_RX.match(raw) or _DRIVE_RELATIVE_RX.match(plain):
+        raise RoomRefused("A drive-relative or raw volume path cannot be put in a sealed room.")
     ws = _norm(plain)
     home = _norm(user_home if user_home is not None else Path.home())
     if not ws or os.path.dirname(ws) == ws:

@@ -69,7 +69,11 @@ def test_c20_a1_git_guard_blocks_subcommand_rce_and_attached_gh_api_flags() -> N
         'git clone --config core.fsmonitor="calc" https://example.com/r.git /tmp/r',
         'git clone --config=core.hooksPath=/tmp/h https://example.com/r.git /tmp/r',
         'git clone -u calc https://example.com/r.git /tmp/r',
+        'git clone -qu "echo PWN_CLONE_QU" https://example.com/r.git /tmp/r',
+        'git clone -qc core.hooksPath=/tmp/pwn_qc https://example.com/r.git /tmp/r',
         'git ls-remote --upload-pack="calc" .',
+        'git ls-remote --exec="echo PWN_LSREMOTE" .',
+        'git fetch-pack --exec="echo PWN_FETCHPACK" .',
         'git fetch --upload-pack="calc" .',
         'git pull --upload-pack="calc" .',
         'git clone --upload-pack="calc" . /tmp/r',
@@ -77,9 +81,11 @@ def test_c20_a1_git_guard_blocks_subcommand_rce_and_attached_gh_api_flags() -> N
         'git archive --exec="calc" HEAD',
         'git difftool --extcmd="calc" HEAD',
         'git difftool -x calc HEAD',
+        'git difftool -yx "echo PWN_DIFFTOOL_YX" HEAD',
         'git bisect run calc',
         'git submodule foreach calc',
         'git config core.sshCommand "calc"',
+        'git config -- core.sshCommand "-x"',
         'git config --global core.hooksPath /tmp/h',
         'git config core.fsmonitor "calc"',
         'git config alias.pwn "!calc"',
@@ -106,10 +112,12 @@ def test_c20_a1_git_guard_blocks_subcommand_rce_and_attached_gh_api_flags() -> N
         "git fetch origin",
         "git pull",
         "git clone https://example.com/r.git /tmp/r",
+        "git clone -bcustom -oupstream https://example.com/r.git /tmp/r",
         "git archive HEAD",
         "git bisect good",
         "git submodule status",
         "git config --get core.sshCommand",
+        "git config --get -- core.sshCommand",
         "gh api repos/o/r/pulls",
         "gh api -i repos/o/r/pulls",
     ):
@@ -219,6 +227,25 @@ def test_c20_a3_kits_reach_blocks_backslash_authority_parser_confusion(tmp_path:
     ]
     assert reach._extract_hosts({"url": "https://a@b@allowed.example/pwn"}) == [reach._INVALID_URL_HOST]
     assert reach._extract_hosts({"url": "https://evil.example\x00@allowed.example/pwn"}) == [reach._INVALID_URL_HOST]
+    # WHATWG URL tab/CR/LF stripping smuggling vectors
+    for smuggled in (
+        "https://allowed.example\t@evil.example/pwn",
+        "https://allowed.example\t.evil.example/pwn",
+        "https://\t169.254.169.254/latest/meta-data/",
+        "ht\ttps://evil.example/pwn",
+        "https://allowed.example\n@evil.example/pwn",
+        "See https://allowed.example\t@evil.example/pwn in prose",
+    ):
+        assert reach._INVALID_URL_HOST in reach._extract_hosts({"url": smuggled}), smuggled
+        refused_smug, _ = reach.check_screen_reach(home, "k1", "web_fetch", {"url": smuggled})
+        assert refused_smug is not None, smuggled
+
+    # Multi-line prose and multi-line URL lists do not false-positive.
+    assert reach._extract_hosts({"text": "Check https://allowed.example\nThank you."}) == ["allowed.example"]
+    assert reach._extract_hosts({"text": "https://allowed.example\nhttps://allowed.example/2"}) == [
+        "allowed.example",
+        "allowed.example",
+    ]
 
     # Screen reach refuses backslash confusion while allowing valid allowlisted host.
     refused_screen, _ = reach.check_screen_reach(
@@ -284,10 +311,18 @@ async def test_c20_a4_apply_changes_guards_without_workspace_and_sets_card_allow
     assert AC.guarded_target(change_rel, workspace=None) != ""
     assert AC.guarded_target(change_normal, workspace=None) == ""
 
-    # Cross-project absolute path outside pinned workspace is also guarded.
+    # Cross-project absolute, parent-traversal (`..`), and root-relative paths outside
+    # a pinned workspace are also guarded.
     other_ws = tmp_path / "other"
     other_ws.mkdir()
     assert AC.guarded_target(change_git, workspace=other_ws) != ""
+    assert AC.guarded_target({"tool": "write_file", "args": {"path": "../proj/.git/config"}}, workspace=other_ws) != ""
+    assert AC.guarded_target({"tool": "write_file", "args": {"path": "/.git/config"}}, workspace=other_ws) != ""
+    assert AC.guarded_target({"tool": "write_file", "args": {"path": "../proj/notes.txt"}}, workspace=other_ws) == ""
+    if os.name == "nt":
+        root_rel = str(git_cfg)[len(git_cfg.drive):]  # leading backslash `\Users\...\proj\.git\config`
+        assert AC.guarded_target({"tool": "write_file", "args": {"path": root_rel}}, workspace=other_ws) != ""
+        assert AC.guarded_target({"tool": "write_file", "args": {"path": "C:.git/config"}}, workspace=other_ws) != ""
 
     class _DummyWrite(Tool):
         name = "write_file"
@@ -483,6 +518,7 @@ async def test_c20_a5_tool_script_on_batch_blocks_mixed_origin_exfil_race(
         res_race = await TS.ToolScriptTool(_FakeReplRace(), reg).execute({"code": "print('ok')"}, ctx2)
     finally:
         _CALL_SCOPE.reset(tok)
+        ts_engine.dispose()
 
     assert res.ok is True
     assert res_race.ok is True
@@ -525,6 +561,11 @@ def test_c20_a6_sandbox_room_normalizes_device_prefixes_and_clone_separator(
         r"\\?\UNC\192.0.2.1\share\repo",
         "//192.0.2.1/share/repo",
         r"\\.\pipe\evil",
+        r"\\?\C:",
+        r"\\.\C:",
+        r"\??\C:",
+        "C:",
+        "C:relpath",
     ):
         with pytest.raises(room.RoomRefused):
             room.check_workspace(remote_unc, user_home=fake_home)
@@ -669,41 +710,40 @@ def test_c20_a8_agent_avatar_blocks_local_only_generation_and_symlink_escape(
     )
     app = FastAPI()
     agents_files.register(app, d)
-    client = TestClient(app)
+    with TestClient(app) as client:
+        # 1. Local-only via config.local_only blocks cloud generation.
+        resp = client.post("/agents/bob/avatar", json={"generate": True})
+        assert resp.status_code == 409, resp.text
+        assert gen_calls == []
 
-    # 1. Local-only via config.local_only blocks cloud generation.
-    resp = client.post("/agents/bob/avatar", json={"generate": True})
-    assert resp.status_code == 409, resp.text
-    assert gen_calls == []
+        # 2. Local-only via egress.local_only_scope(True) also blocks generation.
+        cfg.local_only = False
+        with egress.local_only_scope(True):
+            resp2 = client.post("/agents/bob/avatar", json={"generate": True})
+        assert resp2.status_code == 409, resp2.text
+        assert gen_calls == []
 
-    # 2. Local-only via egress.local_only_scope(True) also blocks generation.
-    cfg.local_only = False
-    with egress.local_only_scope(True):
-        resp2 = client.post("/agents/bob/avatar", json={"generate": True})
-    assert resp2.status_code == 409, resp2.text
-    assert gen_calls == []
-
-    # 3. Directory junction/symlink on <home>/avatars blocks GET, DELETE, and upload POST.
-    _make_dir_link(home / "avatars", outside)
-    assert client.get("/agents/alice/avatar").status_code == 400
-    assert client.delete("/agents/alice/avatar").status_code == 400
-    assert (
-        client.post(
-            "/agents/alice/avatar",
-            json={"image_b64": base64.b64encode(_tiny_png_bytes()).decode("ascii")},
-        ).status_code
-        == 400
-    )
-    assert secret_png.is_file()
-
-    # 4. If file symlink creation is permitted on this OS, test file symlink directly too.
-    home2 = tmp_path / "home2"
-    (home2 / "avatars").mkdir(parents=True)
-    cfg.home = home2
-    if _try_make_file_symlink(home2 / "avatars" / "alice.png", secret_png):
+        # 3. Directory junction/symlink on <home>/avatars blocks GET, DELETE, and upload POST.
+        _make_dir_link(home / "avatars", outside)
         assert client.get("/agents/alice/avatar").status_code == 400
         assert client.delete("/agents/alice/avatar").status_code == 400
+        assert (
+            client.post(
+                "/agents/alice/avatar",
+                json={"image_b64": base64.b64encode(_tiny_png_bytes()).decode("ascii")},
+            ).status_code
+            == 400
+        )
         assert secret_png.is_file()
+
+        # 4. If file symlink creation is permitted on this OS, test file symlink directly too.
+        home2 = tmp_path / "home2"
+        (home2 / "avatars").mkdir(parents=True)
+        cfg.home = home2
+        if _try_make_file_symlink(home2 / "avatars" / "alice.png", secret_png):
+            assert client.get("/agents/alice/avatar").status_code == 400
+            assert client.delete("/agents/alice/avatar").status_code == 400
+            assert secret_png.is_file()
 
 
 # =========================================================================== #
@@ -800,50 +840,60 @@ def test_c20_a10_agents_remote_validates_base_url_and_blocks_local_only_test(
     )
     app = FastAPI()
     agents_remote.register(app, d)
-    client = TestClient(app)
+    try:
+        with TestClient(app) as client:
+            # 1. Non-http(s), hostless, whitespace, or multi-@ base_url rejected with HTTP 400 on POST.
+            for bad_url in (
+                "file:///etc/passwd",
+                "ftp://peer.example/a2a",
+                "https://",
+                r"https://a\@b/x",
+                "https://peer.example /a2a",
+                "https://a@b@peer.example/a2a",
+            ):
+                r = client.post(
+                    "/agents/remote",
+                    json={"name": "weird", "kind": "http-task", "base_url": bad_url},
+                )
+                assert r.status_code == 400, (bad_url, r.status_code, r.text)
 
-    # 1. Non-http(s) or hostless base_url rejected with HTTP 400 on POST.
-    for bad_url in ("file:///etc/passwd", "ftp://peer.example/a2a", "https://", r"https://a\@b/x"):
-        r = client.post(
-            "/agents/remote",
-            json={"name": "weird", "kind": "http-task", "base_url": bad_url},
-        )
-        assert r.status_code == 400, (bad_url, r.status_code, r.text)
+            # 2. Valid public & loopback peers accepted.
+            r_pub = client.post(
+                "/agents/remote",
+                json={"name": "pubpeer", "kind": "http-task", "base_url": "https://peer.example/a2a"},
+            )
+            assert r_pub.status_code == 200, r_pub.text
+            r_loc = client.post(
+                "/agents/remote",
+                json={"name": "locpeer", "kind": "http-task", "base_url": "http://127.0.0.1:9001/a2a"},
+            )
+            assert r_loc.status_code == 200, r_loc.text
 
-    # 2. Valid public & loopback peers accepted.
-    r_pub = client.post(
-        "/agents/remote",
-        json={"name": "pubpeer", "kind": "http-task", "base_url": "https://peer.example/a2a"},
-    )
-    assert r_pub.status_code == 200, r_pub.text
-    r_loc = client.post(
-        "/agents/remote",
-        json={"name": "locpeer", "kind": "http-task", "base_url": "http://127.0.0.1:9001/a2a"},
-    )
-    assert r_loc.status_code == 200, r_loc.text
+            # 3. PATCH also rejects non-http(s), whitespace, or multi-@ base_url.
+            for bad_patch in ("file:///etc/shadow", "https://peer.example /a2a", "https://a@b@peer.example/a2a"):
+                r_patch = client.patch("/agents/remote/pubpeer", json={"base_url": bad_patch})
+                assert r_patch.status_code == 400, (bad_patch, r_patch.text)
 
-    # 3. PATCH also rejects non-http(s) base_url.
-    r_patch = client.patch("/agents/remote/pubpeer", json={"base_url": "file:///etc/shadow"})
-    assert r_patch.status_code == 400, r_patch.text
+            # 4. POST /test refuses public peer under config.local_only=True without touching network/vault.
+            r_test_pub = client.post("/agents/remote/pubpeer/test")
+            assert r_test_pub.status_code == 409, r_test_pub.text
+            assert tested_urls == []
+            assert secret_reads == []
 
-    # 4. POST /test refuses public peer under config.local_only=True without touching network/vault.
-    r_test_pub = client.post("/agents/remote/pubpeer/test")
-    assert r_test_pub.status_code == 409, r_test_pub.text
-    assert tested_urls == []
-    assert secret_reads == []
+            # 5. Also refused via egress.local_only_scope(True) when config.local_only=False.
+            cfg.local_only = False
+            with egress.local_only_scope(True):
+                r_test_scope = client.post("/agents/remote/pubpeer/test")
+            assert r_test_scope.status_code == 409, r_test_scope.text
+            assert tested_urls == []
 
-    # 5. Also refused via egress.local_only_scope(True) when config.local_only=False.
-    cfg.local_only = False
-    with egress.local_only_scope(True):
-        r_test_scope = client.post("/agents/remote/pubpeer/test")
-    assert r_test_scope.status_code == 409, r_test_scope.text
-    assert tested_urls == []
-
-    # 6. Loopback peer stays allowed under Local-only.
-    cfg.local_only = True
-    r_test_loc = client.post("/agents/remote/locpeer/test")
-    assert r_test_loc.status_code == 200, r_test_loc.text
-    assert tested_urls == ["http://127.0.0.1:9001/a2a"]
+            # 6. Loopback peer stays allowed under Local-only.
+            cfg.local_only = True
+            r_test_loc = client.post("/agents/remote/locpeer/test")
+            assert r_test_loc.status_code == 200, r_test_loc.text
+            assert tested_urls == ["http://127.0.0.1:9001/a2a"]
+    finally:
+        engine.dispose()
 
 
 # =========================================================================== #
@@ -1277,3 +1327,28 @@ def test_c20_a15_mcp_http_transport_caps_non_sse_and_sse_response_bytes(
     )
     assert transport._exchange(c_ok_sse, req, 5.0)["result"] == {"tools": []}
     c_ok_sse.close()
+
+    # 6. Multi-event WHATWG CR-only SSE stream and chunk-split CRLF both parse cleanly.
+    cr_sse = (
+        b'event: message\rdata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\r\r'
+        b'data: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}\r\r'
+    )
+    c_cr_sse = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=cr_sse)
+        )
+    )
+    assert transport._exchange(c_cr_sse, req, 5.0)["result"] == {"ok": True}
+    c_cr_sse.close()
+
+    def _split_crlf():
+        yield b'data: {"jsonrpc":"2.0","id":1,"result":{"split":true}}\r'
+        yield b"\n\r\n"
+
+    c_split = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_split_crlf())
+        )
+    )
+    assert transport._exchange(c_split, req, 5.0)["result"] == {"split": True}
+    c_split.close()

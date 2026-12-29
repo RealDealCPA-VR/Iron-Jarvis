@@ -875,14 +875,22 @@ def _config_writes(args: list[str]) -> bool:
     """``git config`` that WRITES a setting (``<name> <value>``, ``set``,
     ``--unset``, …) rather than reading one. A worktree's repository config
     is the one the user's own checkout reads (their name, their remotes)."""
-    low = [a.lower() for a in args]
-    if any(a in _CONFIG_WRITES for a in low):
+    opt_end = args.index("--") if "--" in args else len(args)
+    opt_low = [a.lower() for a in args[:opt_end]]
+    if any(a in _CONFIG_WRITES for a in opt_low):
         return True
-    if any(a in _CONFIG_READS for a in low):
+    if any(a in _CONFIG_READS for a in opt_low):
         return False
     words: list[str] = []
     skip = False
+    after_dd = False
     for a in args:
+        if after_dd:
+            words.append(a)
+            continue
+        if a == "--":
+            after_dd = True
+            continue
         if skip:
             skip = False
             continue
@@ -899,6 +907,10 @@ def _config_writes(args: list[str]) -> bool:
 
 
 _CONFIG_UNSET = frozenset({"--unset", "--unset-all", "--rename-section", "--remove-section"})
+#: Value-taking short flags on ``git clone`` / ``git submodule`` (other than ``-c`` / ``-u``).
+_CLONE_SHORT_VALUED = frozenset({"o", "b", "j"})
+#: Value-taking short flags on ``git difftool`` (other than ``-x``).
+_DIFFTOOL_SHORT_VALUED = frozenset({"t", "O", "S", "G", "U", "l", "M", "C"})
 
 
 def _config_exec_write(args: list[str]) -> bool:
@@ -907,16 +919,22 @@ def _config_exec_write(args: list[str]) -> bool:
     (``alias.<x> "!…"``) (C20-A1)."""
     if not _config_writes(args):
         return False
-    low = [a.lower() for a in args]
-    if any(a in _CONFIG_UNSET for a in low):
+    opt_end = args.index("--") if "--" in args else len(args)
+    opt_low = [a.lower() for a in args[:opt_end]]
+    if any(a in _CONFIG_UNSET for a in opt_low):
         return False
     words: list[str] = []
     skip = False
+    after_dd = False
     for a in args:
-        if skip:
-            skip = False
+        if after_dd:
+            words.append(a)
             continue
         if a == "--":
+            after_dd = True
+            continue
+        if skip:
+            skip = False
             continue
         if a.lower() in _CONFIG_VALUED:
             skip = True
@@ -939,9 +957,11 @@ def _config_exec_write(args: list[str]) -> bool:
 
 def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
     """C20-A1 (P0): Detect code-executing subcommand flags and subcommands:
-    ``clone`` / ``submodule`` ``-c`` / ``--config`` overrides, ``--upload-pack``
-    / ``--receive-pack`` / ``archive --exec`` / ``difftool --extcmd`` /
-    ``bisect run`` / ``submodule foreach``."""
+    ``clone`` / ``submodule`` ``-c`` / ``--config`` overrides (including
+    clustered short flags like ``-qc`` / ``-qu``), ``--upload-pack`` /
+    ``--receive-pack`` / ``--exec`` (on ``archive``, ``fetch-pack``,
+    ``ls-remote``, ``push``, ``send-pack``), ``difftool --extcmd`` / ``-x``
+    (including clustered ``-yx``), ``bisect run``, and ``submodule foreach``."""
     acts: list[GitAct] = []
     if sub == "bisect":
         first = next((a.lower() for a in args if a and not a.startswith("-")), "")
@@ -958,16 +978,6 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
         if tok == "--":
             break
         if sub in ("clone", "submodule"):
-            if tok == "-c" and i + 1 < len(args):
-                if _is_dangerous_c_spec(args[i + 1]):
-                    acts.append(GitAct("config_exec", careful=True))
-                i += 2
-                continue
-            if tok.startswith("-c") and len(tok) > 2:
-                if _is_dangerous_c_spec(tok[2:]):
-                    acts.append(GitAct("config_exec", careful=True))
-                i += 1
-                continue
             if low == "--config" and i + 1 < len(args):
                 if _is_dangerous_c_spec(args[i + 1]):
                     acts.append(GitAct("config_exec", careful=True))
@@ -978,21 +988,42 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
                     acts.append(GitAct("config_exec", careful=True))
                 i += 1
                 continue
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                step = 1
+                for j in range(1, len(tok)):
+                    ch = tok[j]
+                    if ch == "c":
+                        rest = tok[j + 1 :]
+                        if rest:
+                            spec = rest
+                        elif i + 1 < len(args):
+                            spec = args[i + 1]
+                            step = 2
+                        else:
+                            spec = ""
+                        if _is_dangerous_c_spec(spec):
+                            acts.append(GitAct("config_exec", careful=True))
+                        break
+                    if sub == "clone" and ch == "u":
+                        acts.append(GitAct("config_exec", careful=True))
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                    if ch in _CLONE_SHORT_VALUED:
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                i += step
+                continue
         if sub in ("clone", "fetch", "pull", "ls-remote", "fetch-pack", "archive", "submodule"):
             if low == "--upload-pack" or low.startswith("--upload-pack="):
                 acts.append(GitAct("config_exec", careful=True))
                 i += 2 if low == "--upload-pack" else 1
-                continue
-            if sub == "clone" and (tok == "-u" or (tok.startswith("-u") and len(tok) > 2)):
-                acts.append(GitAct("config_exec", careful=True))
-                i += 2 if tok == "-u" else 1
                 continue
         if sub in ("push", "send-pack"):
             if low in ("--receive-pack", "--exec") or low.startswith(("--receive-pack=", "--exec=")):
                 acts.append(GitAct("config_exec", careful=True))
                 i += 2 if low in ("--receive-pack", "--exec") else 1
                 continue
-        if sub == "archive":
+        if sub in ("archive", "fetch-pack", "ls-remote"):
             if low == "--exec" or low.startswith("--exec="):
                 acts.append(GitAct("config_exec", careful=True))
                 i += 2 if low == "--exec" else 1
@@ -1002,9 +1033,18 @@ def _subcommand_exec_acts(sub: str, args: list[str]) -> list[GitAct]:
                 acts.append(GitAct("config_exec", careful=True))
                 i += 2 if low == "--extcmd" else 1
                 continue
-            if sub == "difftool" and (tok == "-x" or (tok.startswith("-x") and len(tok) > 2)):
-                acts.append(GitAct("config_exec", careful=True))
-                i += 2 if tok == "-x" else 1
+            if sub == "difftool" and tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                step = 1
+                for j in range(1, len(tok)):
+                    ch = tok[j]
+                    if ch == "x":
+                        acts.append(GitAct("config_exec", careful=True))
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                    if ch in _DIFFTOOL_SHORT_VALUED:
+                        step = 1 if j + 1 < len(tok) else 2
+                        break
+                i += step
                 continue
         i += 1
     return acts
