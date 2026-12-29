@@ -151,16 +151,25 @@ export function useMission(id: string | null): UseMission {
   // keeps the SAME view object, so memoised cards stay put.
   const lastRawRef = useRef("");
   const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const idRef = useRef(id);
   idRef.current = id;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   const load = useCallback(async () => {
     const want = idRef.current;
-    if (!want) return;
+    if (!want || !mountedRef.current) return;
     const seq = ++loadSeqRef.current;
     try {
       const raw = await get<unknown>(`/sessions/${encodeURIComponent(want)}/mission`);
-      if (idRef.current !== want || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || idRef.current !== want || seq !== loadSeqRef.current) return;
       let key = "";
       try {
         key = JSON.stringify(raw);
@@ -186,7 +195,7 @@ export function useMission(id: string | null): UseMission {
       setApiError(null);
       setError(null);
     } catch (e) {
-      if (idRef.current !== want || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || idRef.current !== want || seq !== loadSeqRef.current) return;
       const rawStatus = (e as { status?: unknown } | null)?.status;
       const errObj =
         e instanceof ApiError
@@ -199,7 +208,9 @@ export function useMission(id: string | null): UseMission {
       setApiError(errObj);
       setError(errObj.message);
     } finally {
-      if (idRef.current === want && seq === loadSeqRef.current) setLoading(false);
+      if (mountedRef.current && idRef.current === want && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -218,6 +229,9 @@ export function useMission(id: string | null): UseMission {
     dirtyRef.current = false;
     store.publish(EMPTY_LIVE);
     if (id) void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [id, load, store]);
 
   // C6-D5: recover automatically when the daemon returns (status 0) or when

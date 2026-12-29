@@ -6,9 +6,12 @@
 // Anything that is not that route is never linked: "".
 
 import { API_BASE, ijToken } from "./api";
+import { safeDaemonMediaPath } from "./safeExternalUrl";
 
 export function pictureHref(url: string | undefined | null): string {
-  if (!url || !url.startsWith("/creative/file/")) return "";
+  if (typeof url !== "string" || url.includes("?") || url.includes("#")) return "";
+  const safe = safeDaemonMediaPath(url, ["/creative/file/"]);
+  if (!safe || safe === "/creative/file/") return "";
   const t = ijToken();
-  return `${API_BASE}${url}${t ? `?token=${encodeURIComponent(t)}` : ""}`;
+  return `${API_BASE}${safe}${t ? `?token=${encodeURIComponent(t)}` : ""}`;
 }

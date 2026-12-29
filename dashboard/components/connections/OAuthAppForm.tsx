@@ -199,7 +199,7 @@ export function OAuthAppForm({
           <a
             href={console_.url}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
           >
             Open {console_.name}&apos;s console <ExternalLink size={11} aria-hidden />

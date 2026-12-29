@@ -168,14 +168,23 @@ export function WorklistPanel({
   const mountedRef = useRef(true);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  const prevSessionIdRef = useRef(sessionId);
   const rerunRef = useRef(false);
   const rerunSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      rerunSeqRef.current += 1;
+      rerunRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    rerunRef.current = false;
+    rerunSeqRef.current += 1;
+  }, [sessionId]);
 
   if (shownFor !== sessionId) {
     // Drop the previous session's board AS THE PROP CHANGES (React's
@@ -192,8 +201,6 @@ export function WorklistPanel({
     setRerun("");
     setRerunNote(null);
     setRerunError(null);
-    rerunRef.current = false;
-    rerunSeqRef.current += 1;
   }
 
   async function rerunFailed() {
@@ -308,7 +315,7 @@ export function WorklistPanel({
   const total = summary?.total ?? 0;
   if (!summary || total === 0) return null;
 
-  const items = board?.items ?? [];
+  const items = Array.isArray(board?.items) ? board.items : [];
   const failed = items.filter((i) => i.status === "failed");
   const outstanding = items.filter(
     (i) => i.status === "pending" || i.status === "doing",

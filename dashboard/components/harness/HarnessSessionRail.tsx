@@ -448,8 +448,20 @@ function Instructions({ view, messages }: { view: BuildSessionView; messages: re
   const [readError, setReadError] = useState<string | null>(null);
   const panelId = useId();
   const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevViewIdRef = useRef(view.id);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevViewIdRef.current === view.id) return;
+    prevViewIdRef.current = view.id;
     seqRef.current += 1;
     setOpen(false);
     setShown(null);
@@ -472,16 +484,16 @@ function Instructions({ view, messages }: { view: BuildSessionView; messages: re
     setReadError(null);
     fetchSessionInstructions(view.id)
       .then((got) => {
-        if (seq !== seqRef.current) return;
+        if (!mountedRef.current || seq !== seqRef.current) return;
         setShown(got);
       })
       .catch((e: unknown) => {
-        if (seq !== seqRef.current) return;
+        if (!mountedRef.current || seq !== seqRef.current) return;
         setShown(null);
         setReadError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (seq === seqRef.current) setReading(false);
+        if (mountedRef.current && seq === seqRef.current) setReading(false);
       });
   }
 

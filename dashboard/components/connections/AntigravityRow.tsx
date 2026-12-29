@@ -195,7 +195,7 @@ export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
           {state === "missing" ? (
             <div data-testid="agy-get" className="mt-1 text-[11px] leading-relaxed text-zinc-500">
               Not on this PC yet.{" "}
-              <a href={ANTIGRAVITY_INSTALL_URL} target="_blank" rel="noreferrer" className={ROW_LINK}>
+              <a href={ANTIGRAVITY_INSTALL_URL} target="_blank" rel="noopener noreferrer" className={ROW_LINK}>
                 Get Antigravity
               </a>
             </div>

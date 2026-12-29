@@ -29,6 +29,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow } from "lucide-react";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
+import { safeRasterDataUrl } from "@/lib/safeExternalUrl";
 import { useApi } from "@/lib/useApi";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button, Card, ConfirmButton } from "@/components/ui";
@@ -164,6 +165,7 @@ export function JarvisBrowserCard() {
     try {
       const got = await get<JarvisView>("/browser/jarvis/view");
       if (!aliveRef.current || !watchingRef.current) return;
+      if (!got || typeof got !== "object") return;
       setView(got);
       // Edge started or stopped, or the user closed the window in Edge:
       // read the whole card again (its sites and tab count too).
@@ -202,7 +204,8 @@ export function JarvisBrowserCard() {
     }
   }
 
-  const sites = data?.sites ?? [];
+  const sites = Array.isArray(data?.sites) ? data.sites : [];
+  const safePicture = running ? safeRasterDataUrl(view?.picture) : "";
 
   return (
     <Card title="Jarvis browser" icon={<AppWindow className="h-4 w-4" />}>
@@ -370,14 +373,14 @@ export function JarvisBrowserCard() {
               )}
             </div>
             <div ref={viewRef} data-testid="jarvis-browser-view" className="space-y-1">
-              {running && view?.picture ? (
+              {safePicture ? (
                 <>
                   <img
-                    src={view.picture}
-                    alt={view.site ? `The Jarvis browser on ${view.site}` : "The Jarvis browser"}
+                    src={safePicture}
+                    alt={view?.site ? `The Jarvis browser on ${view.site}` : "The Jarvis browser"}
                     className="w-full max-w-full rounded border border-white/10"
                   />
-                  {view.site && <p className="text-[12px] text-zinc-500">On {view.site}</p>}
+                  {view?.site && <p className="text-[12px] text-zinc-500">On {view.site}</p>}
                 </>
               ) : (
                 <p className="text-[12px] text-zinc-500">

@@ -600,10 +600,13 @@ export function OtherComputers() {
   const [busy, setBusy] = useState<"" | "network" | "code" | "cancel" | "restart" | "join">("");
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const seq = useRef(0);
+  const checked = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      seq.current += 1;
     };
   }, []);
   const [joining, setJoining] = useState(false);
@@ -613,21 +616,20 @@ export function OtherComputers() {
   const [thisName, setThisName] = useState<string | null>(null);
   const [manualTunnelOpen, setManualTunnelOpen] = useState(false);
   const epoch = useDaemonEpoch();
-  const seq = useRef(0);
-  const checked = useRef(false);
 
   const load = useCallback(async () => {
+    if (!mountedRef.current) return null;
     const mine = ++seq.current;
     try {
       const raw = await get<unknown>("/peers");
-      if (mine !== seq.current) return null;
+      if (!mountedRef.current || mine !== seq.current) return null;
       const next = decodePeers(raw);
       setView(next);
       setFailure(null);
       setSupported(true);
       return next;
     } catch (err) {
-      if (mine !== seq.current) return null;
+      if (!mountedRef.current || mine !== seq.current) return null;
       // An older Iron Jarvis has no pairing: show nothing, never a broken control.
       if (err instanceof ApiError && err.status === 404) {
         setSupported(false);
@@ -640,6 +642,7 @@ export function OtherComputers() {
 
   /** Take a view an answer returned (it is the same shape as GET /peers). */
   const take = useCallback((raw: unknown) => {
+    if (!mountedRef.current) return;
     const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     // A per-peer check answers {ok, peer}; everything else answers the view.
     if ("peers" in r) {
@@ -661,19 +664,27 @@ export function OtherComputers() {
 
   // Mount, and the daemon coming back (after the restart this card asked for).
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       const first = await load();
+      if (cancelled || !mountedRef.current) return;
       // Once per mount: ask every paired computer whether it still answers,
       // so "Last heard from" is true when the page opens.
       if (first && first.peers.length && !checked.current) {
         checked.current = true;
+        const checkSeq = seq.current;
         try {
-          take(await post<unknown>("/peers/check", {}));
+          const res = await post<unknown>("/peers/check", {});
+          if (cancelled || !mountedRef.current || seq.current !== checkSeq) return;
+          take(res);
         } catch {
           // The list is still right; each row keeps its last answer.
         }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [load, take, epoch]);
 
   // The other computer typed this one's code, or a pairing ended.

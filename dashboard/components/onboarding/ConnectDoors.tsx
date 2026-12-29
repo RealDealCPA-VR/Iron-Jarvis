@@ -907,7 +907,7 @@ export function ConnectDoors({
                               <a
                                 href={c.installUrl}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="text-zinc-400 underline decoration-zinc-700 underline-offset-2 transition-colors hover:text-zinc-200"
                               >
                                 read the vendor&apos;s install page
@@ -1086,7 +1086,7 @@ export function ConnectDoors({
               <a
                 href="https://ollama.com/download"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="font-medium text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:text-accent"
               >
                 Download Ollama
@@ -1446,7 +1446,7 @@ export function ConnectDoors({
               <a
                 href={keyPick.keyUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-zinc-400 underline decoration-zinc-700 underline-offset-2 transition-colors hover:text-zinc-200"
               >
                 {keyPick.keyLabel}

@@ -28,6 +28,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2, Upload, Wand2 } from "lucide-react";
 import { API_BASE, ApiError, del, ijToken, post } from "@/lib/api";
+import { safeDaemonAvatarPath } from "@/lib/safeExternalUrl";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import AgentFace, { type FaceOverride } from "./AgentFace";
 import { PortraitCropper } from "./PortraitCropper";
@@ -41,8 +42,10 @@ export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
  *  the pattern every media surface in the app uses. `rev` busts the browser
  *  cache after a write, since the URL itself never changes. */
 export function avatarSrc(rel: string, rev: number | string): string {
+  const safe = safeDaemonAvatarPath(rel);
+  if (!safe) return "";
   const token = ijToken();
-  return `${API_BASE}${rel}?v=${encodeURIComponent(String(rev))}${
+  return `${API_BASE}${safe}?v=${encodeURIComponent(String(rev))}${
     token ? `&token=${encodeURIComponent(token)}` : ""
   }`;
 }
@@ -79,7 +82,7 @@ export function AgentPortrait({
   const [error, setError] = useState<string | null>(null);
   /** The picked file, waiting on the crop. Null = no cropper on screen. */
   const [pending, setPending] = useState<File | null>(null);
-  const avatarUrl = avatar ? avatarSrc(avatar, rev) : undefined;
+  const avatarUrl = (avatar ? avatarSrc(avatar, rev) : "") || undefined;
 
   useEffect(() => {
     mountedRef.current = true;

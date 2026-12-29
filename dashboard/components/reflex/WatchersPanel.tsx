@@ -72,8 +72,9 @@ const FALLBACK_AGENTS = ["builder", "planner", "researcher", "reviewer", "superv
 const RISKS = ["low", "med"];
 
 function watchSummary(s: Sentinel): string {
-  const path = typeof s.config.path === "string" ? s.config.path : "";
-  const glob = typeof s.config.glob === "string" ? s.config.glob : "";
+  const cfg = s?.config && typeof s.config === "object" ? s.config : null;
+  const path = typeof cfg?.path === "string" ? cfg.path : "";
+  const glob = typeof cfg?.glob === "string" ? cfg.glob : "";
   if (!path) return "—";
   return glob ? `${path} · ${glob}` : path;
 }
@@ -91,7 +92,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
   // Next leaps 38-a: a change from Chat beside reads the rows again at once.
   useRecordChanged(RECORD_KEY_PREFIXES.watchers, reload);
   const offline = error && error.status === 0;
-  const sentinels = data?.sentinels ?? [];
+  const sentinels = Array.isArray(data?.sentinels) ? data.sentinels : [];
   const featureEnabled = data?.enabled ?? false;
   // Leap 05-a: a rule's own watcher is checked whatever the switch says.
   const ruleWatching = sentinels.some((s) => s.mode === "rule" && s.enabled !== false);
@@ -113,6 +114,19 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
   const pollingRef = useRef(false);
   const submitRef = useRef(false);
   const removingRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const editGenRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      editGenRef.current += 1;
+      enablingRef.current = false;
+      pollingRef.current = false;
+      submitRef.current = false;
+      removingRef.current.clear();
+    };
+  }, []);
   const [statusOk, setStatusOk] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -128,6 +142,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     el.focus();
   }, [focusForm]);
   const openFromEmpty = () => {
+    editGenRef.current += 1;
     resetForm();
     setOpen(true);
     setFocusForm((n) => n + 1);
@@ -161,11 +176,14 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
   }
 
   function startEdit(s: Sentinel) {
+    if (submitRef.current || busy) return;
+    editGenRef.current += 1;
+    const cfg = s?.config && typeof s.config === "object" ? s.config : null;
     setEditingName(s.name);
     setName(s.name);
     setKind(s.kind);
-    setPath(typeof s.config.path === "string" ? s.config.path : "");
-    setGlob(typeof s.config.glob === "string" ? s.config.glob : "");
+    setPath(typeof cfg?.path === "string" ? cfg.path : "");
+    setGlob(typeof cfg?.glob === "string" ? cfg.glob : "");
     setTask(s.task);
     setAgentType(s.agent_type);
     setRisk(s.risk);
@@ -183,16 +201,18 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     setStatusError(null);
     try {
       await put("/settings", { values: { sentinels_enabled: true } });
+      if (!mountedRef.current) return;
       setStatusOk(
         "Watchers are on. The first check runs in about half a minute, then every few " +
           "minutes. “Check now” works right away too.",
       );
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusError(err instanceof ApiError ? err.message : String(err));
     } finally {
       enablingRef.current = false;
-      setEnabling(false);
+      if (mountedRef.current) setEnabling(false);
     }
   }
 
@@ -204,7 +224,9 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     setStatusError(null);
     try {
       const r = await post<PollResult>("/sentinels/poll");
-      if (!r.ran) {
+      if (!mountedRef.current) return;
+      const proposals = Array.isArray(r?.proposals) ? r.proposals : [];
+      if (!r?.ran) {
         setStatusOk(
           "Nothing was checked — watchers are off. Turn them on first, then check again.",
         );
@@ -212,20 +234,21 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
         const rulesToo = ruleWatching
           ? " The folders your rules watch are checked on their own every few minutes."
           : "";
-        if (r.proposals.length === 0) {
+        if (proposals.length === 0) {
           setStatusOk(`Checked — no changes noticed, nothing to suggest.${rulesToo}`);
         } else {
           setStatusOk(
-            `Checked — ${r.proposals.length} suggestion${r.proposals.length === 1 ? "" : "s"} waiting for you. Review them in Autonomy → Suggestions.${rulesToo}`,
+            `Checked — ${proposals.length} suggestion${proposals.length === 1 ? "" : "s"} waiting for you. Review them in Autonomy → Suggestions.${rulesToo}`,
           );
         }
       }
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusError(err instanceof ApiError ? err.message : String(err));
     } finally {
       pollingRef.current = false;
-      setPolling(false);
+      if (mountedRef.current) setPolling(false);
     }
   }
 
@@ -233,6 +256,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     e.preventDefault();
     if (submitRef.current || busy) return;
     if (!name.trim() || !path.trim()) return;
+    const mine = ++editGenRef.current;
     submitRef.current = true;
     setBusy(true);
     setFormError(null);
@@ -255,28 +279,35 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
           agent_type: agentType,
           risk,
         });
-        setOk(`Watcher "${editingName}" saved.`);
-        resetForm();
-        setOpen(false);
+        if (!mountedRef.current) return;
+        if (editGenRef.current === mine) {
+          setOk(`Watcher "${editingName}" saved.`);
+          resetForm();
+          setOpen(false);
+        }
         reload();
         return;
       }
       await post("/sentinels", body);
-      setOk(
-        `Watcher "${name.trim()}" added. Its first check records a baseline, so pre-existing files never fire.`,
-      );
-      setName("");
-      setPath("");
-      setGlob("");
-      setTask("");
-      setAgentType("builder");
-      setRisk("low");
+      if (!mountedRef.current) return;
+      if (editGenRef.current === mine) {
+        setOk(
+          `Watcher "${name.trim()}" added. Its first check records a baseline, so pre-existing files never fire.`,
+        );
+        setName("");
+        setPath("");
+        setGlob("");
+        setTask("");
+        setAgentType("builder");
+        setRisk("low");
+      }
       reload();
     } catch (err) {
+      if (!mountedRef.current || editGenRef.current !== mine) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       submitRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -286,8 +317,10 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     setDeleteError(null);
     try {
       await del(`/sentinels/${encodeURIComponent(sentinelName)}`);
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setDeleteError(err instanceof ApiError ? err.message : String(err));
     } finally {
       removingRef.current.delete(sentinelName);
@@ -751,10 +784,11 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
                             <button
                               type="button"
                               onClick={() => startEdit(s)}
+                              disabled={busy}
                               data-testid={`sentinel-edit-${s.id}`}
                               title={`Edit watcher "${s.name}"`}
                               aria-label={`Edit watcher ${s.name}`}
-                              className="mr-1.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+                              className="mr-1.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-40"
                             >
                               <Pencil size={13} /> Edit
                             </button>

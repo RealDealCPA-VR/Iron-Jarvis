@@ -55,11 +55,26 @@ export function RepeatLine({ line, onSettle }: RepeatLineProps) {
   const [pending, setPending] = useState<"no" | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pendingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
   const idRef = useRef(line.id);
   idRef.current = line.id;
+  const prevIdRef = useRef(line.id);
   const n = local && local.id === line.id ? local : line;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      pendingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === line.id) return;
+    prevIdRef.current = line.id;
+    genRef.current += 1;
     pendingRef.current = false;
     setLocal(null);
     setPending(null);
@@ -76,21 +91,24 @@ export function RepeatLine({ line, onSettle }: RepeatLineProps) {
     if (pendingRef.current) return;
     const base = n;
     const startId = base.id;
+    const gen = ++genRef.current;
+    const isCurrent = () =>
+      mountedRef.current && genRef.current === gen && idRef.current === startId;
     pendingRef.current = true;
     setPending(kind);
     setError(null);
     try {
       if (kind === "no") {
         const res = await post<unknown>(repeatLineNotForThisPath(startId), {});
-        if (idRef.current !== startId) return;
+        if (!isCurrent()) return;
         settle(base, "no", answerNote(res) || REPEAT_LINE_AFTER_NO);
       } else {
         const res = await post<unknown>(REPEAT_LINE_STOP_PATH, {});
-        if (idRef.current !== startId) return;
+        if (!isCurrent()) return;
         settle(base, "stop", answerNote(res) || REPEAT_LINE_AFTER_STOP);
       }
     } catch (e) {
-      if (idRef.current !== startId) return;
+      if (!isCurrent()) return;
       const f = failureOf(e);
       if (f.status === 404 || f.status === 409) {
         settle(base, "gone", REPEAT_LINE_GONE);
@@ -98,7 +116,7 @@ export function RepeatLine({ line, onSettle }: RepeatLineProps) {
       }
       setError((f.message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      if (idRef.current === startId) {
+      if (isCurrent()) {
         pendingRef.current = false;
         setPending(null);
       }

@@ -54,8 +54,11 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
   const key = listKey(goal);
   const loadedFor = useRef<string | null>(null);
   const prevEpochRef = useRef(epoch);
+  const prevGoalIdRef = useRef(goal.id);
 
   useEffect(() => {
+    if (prevGoalIdRef.current === goal.id) return;
+    prevGoalIdRef.current = goal.id;
     setItems(null);
     setFailed(false);
     loadedFor.current = null;
@@ -82,7 +85,8 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
       .then((r) => {
         settled = true;
         if (!live) return;
-        setItems(r?.goal?.worklist?.items ?? {});
+        const nextItems = r?.goal?.worklist?.items;
+        setItems(nextItems && typeof nextItems === "object" ? nextItems : {});
         setFailed(false);
       })
       .catch(() => {
@@ -145,7 +149,10 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
               <p className="text-zinc-600">Reading the list…</p>
             ) : (
               GOAL_LIST_GROUPS.map(({ key: k, title }) => {
-                const rows: GoalListItem[] = (items?.[k] ?? []).slice(0, GOAL_LIST_SHOWN);
+                const rawRows = items?.[k];
+                const rows: GoalListItem[] = Array.isArray(rawRows)
+                  ? rawRows.slice(0, GOAL_LIST_SHOWN)
+                  : [];
                 if (rows.length === 0) return null;
                 const more = Math.max(0, totals[k] - rows.length);
                 return (

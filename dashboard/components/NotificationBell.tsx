@@ -2698,6 +2698,7 @@ export function ActivityRow({
   read?: boolean;
 }) {
   const Icon = item.icon;
+  const picHref = pictureHref(item.picture);
   return (
     <li
       data-testid={testId}
@@ -2725,11 +2726,11 @@ export function ActivityRow({
         </span>
         <ArrowRight size={13} className="shrink-0 text-zinc-600" />
       </Link>
-      {item.picture ? (
+      {picHref ? (
         <a
-          href={pictureHref(item.picture)}
+          href={picHref}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="block px-4 pb-2 pl-15 text-[11px] text-zinc-400 underline"
           data-testid={testId ? `${testId}-picture` : undefined}
         >

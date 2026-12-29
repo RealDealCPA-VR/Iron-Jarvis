@@ -64,6 +64,8 @@ export function PluginAddBox({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      inspectSeqRef.current += 1;
+      addingRef.current = false;
     };
   }, []);
 
@@ -141,7 +143,7 @@ export function PluginAddBox({
       notifyCustomToolsReloaded();
       setReport(null);
       setTarget("");
-      await onAdded();
+      if (mountedRef.current) await onAdded();
     } catch (caught) {
       if (!mountedRef.current) return;
       setError(caught instanceof ApiError ? caught.message : "Could not add this plug-in.");
@@ -151,8 +153,15 @@ export function PluginAddBox({
     }
   }
 
-  const reachLevel = report?.reach?.level ?? "sealed";
-  const reachHosts = report?.reach?.hosts ?? [];
+  const reachLevel = typeof report?.reach?.level === "string" ? report.reach.level : "sealed";
+  const reachHosts = Array.isArray(report?.reach?.hosts) ? report.reach.hosts : [];
+  const reportGives = Array.isArray(report?.gives) ? report.gives : [];
+  const reportNeeds = Array.isArray(report?.needs) ? report.needs : [];
+  const reportWarnings = Array.isArray(report?.warnings) ? report.warnings : [];
+  const installsPackages =
+    typeof report?.installs_packages === "number" && Number.isFinite(report.installs_packages)
+      ? report.installs_packages
+      : 0;
 
   return (
     <div className="space-y-3" data-testid="plugin-add-box">
@@ -264,24 +273,24 @@ export function PluginAddBox({
             </button>
           </div>
 
-          {report.gives.length > 0 && (
+          {reportGives.length > 0 && (
             <div className="text-xs text-zinc-400">
               <span className="font-medium text-zinc-200">Gives Jarvis: </span>
-              {report.gives.join(" · ")}
+              {reportGives.join(" · ")}
             </div>
           )}
 
-          {report.needs.length > 0 && (
+          {reportNeeds.length > 0 && (
             <div className="text-xs text-zinc-400">
               <span className="font-medium text-zinc-200">Needs: </span>
-              {report.needs.join(" · ")}
-              {report.installs_packages > 0 ? ` · Installs ${report.installs_packages} packages` : ""}
+              {reportNeeds.join(" · ")}
+              {installsPackages > 0 ? ` · Installs ${installsPackages} packages` : ""}
             </div>
           )}
 
-          {report.warnings.length > 0 && (
+          {reportWarnings.length > 0 && (
             <ul className="space-y-1">
-              {report.warnings.map((w, idx) => (
+              {reportWarnings.map((w, idx) => (
                 <li
                   key={idx}
                   className="flex items-start gap-1.5 text-xs text-amber-300/90"

@@ -118,6 +118,10 @@ function firstServerFragment(raw: string): { name?: string; json?: string } {
   return {};
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+
 export function parseMcpPaste(raw: string): ParsedMcp {
   const text = raw.trim();
   if (!text) return {};
@@ -126,16 +130,17 @@ export function parseMcpPaste(raw: string): ParsedMcp {
   let entry: Record<string, unknown> | null = null;
   let name: string | undefined;
   try {
-    const parsed = JSON.parse(text) as Record<string, unknown>;
-    const servers =
-      (parsed.mcpServers as Record<string, unknown> | undefined) ?? parsed;
-    if (typeof servers.command === "string" || typeof servers.url === "string") {
-      entry = servers; // a single server object was pasted
-    } else {
-      const key = Object.keys(servers)[0];
-      if (key && typeof servers[key] === "object") {
-        name = key;
-        entry = servers[key] as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(text);
+    if (isPlainObject(parsed)) {
+      const servers = isPlainObject(parsed.mcpServers) ? parsed.mcpServers : parsed;
+      if (typeof servers.command === "string" || typeof servers.url === "string") {
+        entry = servers; // a single server object was pasted
+      } else {
+        const key = Object.keys(servers)[0];
+        if (key && isPlainObject(servers[key])) {
+          name = key;
+          entry = servers[key] as Record<string, unknown>;
+        }
       }
     }
   } catch {
@@ -144,8 +149,11 @@ export function parseMcpPaste(raw: string): ParsedMcp {
     const frag = firstServerFragment(text);
     if (frag.json) {
       try {
-        entry = JSON.parse(frag.json) as Record<string, unknown>;
-        name = frag.name;
+        const parsedFrag: unknown = JSON.parse(frag.json);
+        if (isPlainObject(parsedFrag)) {
+          entry = parsedFrag;
+          name = frag.name;
+        }
       } catch {
         return { error: "Couldn't read that setup block. Paste the full { … } block for one memory app." };
       }
@@ -154,9 +162,13 @@ export function parseMcpPaste(raw: string): ParsedMcp {
   if (!entry) return { error: "No memory app found in the paste." };
   const out: ParsedMcp = { name };
   const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
-  const headers: Record<string, string> = {
-    ...((entry.headers as Record<string, string>) ?? {}),
-  };
+  const headers: Record<string, string> = {};
+  if (isPlainObject(entry.headers)) {
+    for (const [hk, hv] of Object.entries(entry.headers)) {
+      if (typeof hv === "string") headers[hk] = hv;
+      else if (typeof hv === "number" || typeof hv === "boolean") headers[hk] = String(hv);
+    }
+  }
   // mcp-remote is a stdio→HTTP bridge: flatten to the DIRECT HTTP connection
   // (no npx/node needed — the daemon speaks streamable HTTP itself).
   if (args.some((a) => a.includes("mcp-remote")) || typeof entry.url === "string") {
@@ -173,15 +185,21 @@ export function parseMcpPaste(raw: string): ParsedMcp {
   } else if (typeof entry.command === "string") {
     out.command = entry.command;
     out.args = args;
-    if (entry.env && typeof entry.env === "object")
-      out.env = entry.env as Record<string, string>;
+    if (isPlainObject(entry.env)) {
+      const env: Record<string, string> = {};
+      for (const [ek, ev] of Object.entries(entry.env)) {
+        if (typeof ev === "string") env[ek] = ev;
+        else if (typeof ev === "number" || typeof ev === "boolean") env[ek] = String(ev);
+      }
+      if (Object.keys(env).length) out.env = env;
+    }
     // A `cmd /c npx …` wrapper is noise the daemon doesn't need on Windows —
     // keep as-is; StdioTransport runs it verbatim.
   }
   // Pull a Bearer token OUT of the headers into the vault-bound field.
-  const auth = headers["Authorization"] ?? headers["authorization"];
-  if (auth) {
-    const mtok = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  const rawAuth = headers["Authorization"] ?? headers["authorization"];
+  if (typeof rawAuth === "string") {
+    const mtok = /^Bearer\s+(.+)$/i.exec(rawAuth.trim());
     if (mtok) {
       out.token = mtok[1];
       delete headers["Authorization"];
@@ -225,18 +243,20 @@ export function LongTerm() {
     active: string[];
     bases?: { name: string; tools_set_up?: unknown }[];
   }>("/ltm/sources");
-  const customSources = sourcesData?.sources ?? [];
+  const customSources = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
   // v1.408.0 review: an MCP base's "Tools set up" badge is the listing's own
   // word (no live tool listing per row per visit); undefined = not said.
   const toolsSetUp = (base: string): boolean | undefined => {
-    const v = sourcesData?.bases?.find((b) => b?.name === base)?.tools_set_up;
+    const bases = Array.isArray(sourcesData?.bases) ? sourcesData.bases : [];
+    const v = bases.find((b) => b?.name === base)?.tools_set_up;
     return typeof v === "boolean" ? v : undefined;
   };
   // The active source names power the filter/append dropdowns; fall back to the
   // built-in defaults when the daemon is unreachable.
-  const sourceOptions = sourcesData?.active?.length
-    ? sourcesData.active
-    : DEFAULT_SOURCES;
+  const sourceOptions =
+    Array.isArray(sourcesData?.active) && sourcesData.active.length
+      ? sourcesData.active
+      : DEFAULT_SOURCES;
 
   const [q, setQ] = useState("");
   const [source, setSource] = useState("");
@@ -291,6 +311,20 @@ export function LongTerm() {
   const ingestRef = useRef(false);
   const removingSetRef = useRef<Set<string>>(new Set());
   const [removingNames, setRemovingNames] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      browseSeqRef.current += 1;
+      searchSeqRef.current += 1;
+      appendRef.current = false;
+      srcRef.current = false;
+      ingestRef.current = false;
+      removingSetRef.current.clear();
+    };
+  }, []);
 
   async function loadBrowse(src?: string) {
     const name = (src ?? browseSource).trim();
@@ -303,15 +337,15 @@ export function LongTerm() {
         items: { title: string; snippet: string; ref: string }[];
         note?: string;
       }>(`/ltm/browse?source=${encodeURIComponent(name)}&limit=30`);
-      if (seq !== browseSeqRef.current) return;
-      setBrowseItems(d.items ?? []);
-      setBrowseNote(d.note ?? "");
+      if (!mountedRef.current || seq !== browseSeqRef.current) return;
+      setBrowseItems(Array.isArray(d?.items) ? d.items : []);
+      setBrowseNote(typeof d?.note === "string" ? d.note : "");
     } catch (e) {
-      if (seq !== browseSeqRef.current) return;
+      if (!mountedRef.current || seq !== browseSeqRef.current) return;
       setBrowseItems([]);
       setBrowseNote(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (seq === browseSeqRef.current) setBrowseBusy(false);
+      if (mountedRef.current && seq === browseSeqRef.current) setBrowseBusy(false);
     }
   }
 
@@ -375,15 +409,15 @@ export function LongTerm() {
       const params = new URLSearchParams({ q: q.trim(), k: String(k) });
       if (source) params.set("source", source);
       const data = await get<{ results: LtmResult[] }>(`/ltm/search?${params.toString()}`);
-      if (seq !== searchSeqRef.current) return;
-      setResults(data.results);
+      if (!mountedRef.current || seq !== searchSeqRef.current) return;
+      setResults(Array.isArray(data?.results) ? data.results : []);
     } catch (err) {
-      if (seq !== searchSeqRef.current) return;
+      if (!mountedRef.current || seq !== searchSeqRef.current) return;
       if (err instanceof ApiError && err.status === 0) setOffline(true);
       else setError(err instanceof ApiError ? err.message : String(err));
       setResults(null);
     } finally {
-      if (seq === searchSeqRef.current) setBusy(false);
+      if (mountedRef.current && seq === searchSeqRef.current) setBusy(false);
     }
   }
 
@@ -400,14 +434,16 @@ export function LongTerm() {
         content: content.trim(),
         source: appendSource,
       });
+      if (!mountedRef.current) return;
       setAppendOk(`Saved to ${res.source} → ${res.ref}`);
       setTitle("");
       setContent("");
     } catch (err) {
+      if (!mountedRef.current) return;
       setAppendError(err instanceof ApiError ? err.message : String(err));
     } finally {
       appendRef.current = false;
-      setAppendBusy(false);
+      if (mountedRef.current) setAppendBusy(false);
     }
   }
 
@@ -505,6 +541,7 @@ export function LongTerm() {
         "/ltm/sources",
         body,
       );
+      if (!mountedRef.current) return;
       const words = typeof added?.words === "string" && added.words.trim() ? added.words.trim() : "";
       setSrcOk(words ? `${srcName.trim()}: ${words}` : `Memory base "${srcName.trim()}" added.`);
       setSrcAnswering(added?.answering === false ? false : true);
@@ -532,10 +569,11 @@ export function LongTerm() {
       setSrcKind("markdown");
       reloadSources();
     } catch (err) {
+      if (!mountedRef.current) return;
       setSrcError(err instanceof ApiError ? err.message : String(err));
     } finally {
       srcRef.current = false;
-      setSrcBusy(false);
+      if (mountedRef.current) setSrcBusy(false);
     }
   }
 
@@ -557,19 +595,25 @@ export function LongTerm() {
         };
         reader.readAsDataURL(file);
       });
+      if (!mountedRef.current) return;
       const res = await post<{ ref: string; source: string; title: string; chars: number }>(
         "/ltm/ingest-document",
         { filename: file.name, content_b64 },
       );
-      setIngestOk(
-        `Added "${res.title}" to memory (${res.chars.toLocaleString()} chars)`,
-      );
+      if (!mountedRef.current) return;
+      const chars =
+        typeof res?.chars === "number" && Number.isFinite(res.chars)
+          ? res.chars
+          : Number(res?.chars ?? 0) || 0;
+      const titleText = typeof res?.title === "string" && res.title ? res.title : file.name;
+      setIngestOk(`Added "${titleText}" to memory (${chars.toLocaleString()} chars)`);
       reloadSources();
     } catch (err) {
+      if (!mountedRef.current) return;
       setIngestError(err instanceof ApiError ? err.message : String(err));
     } finally {
       ingestRef.current = false;
-      setIngestBusy(false);
+      if (mountedRef.current) setIngestBusy(false);
     }
   }
 
@@ -587,12 +631,14 @@ export function LongTerm() {
     setSrcError(null);
     try {
       await del(`/ltm/sources/${encodeURIComponent(nm)}`);
+      if (!mountedRef.current) return;
       reloadSources();
     } catch (err) {
+      if (!mountedRef.current) return;
       setSrcError(err instanceof ApiError ? err.message : String(err));
     } finally {
       removingSetRef.current.delete(nm);
-      setRemovingNames(new Set(removingSetRef.current));
+      if (mountedRef.current) setRemovingNames(new Set(removingSetRef.current));
     }
   }
 
