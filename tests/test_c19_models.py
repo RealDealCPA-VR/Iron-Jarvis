@@ -312,6 +312,28 @@ def test_c19_b2_integrations_secret_scope_ssrf_trust_env_and_url_redaction(tmp_p
         assert ssrf_integ.call("GET", "/x")["ok"] is False, ssrf_url
     assert ssrf_hits == []
 
+    # Under NetworkGuard (IJ_TEST_NO_NETWORK=1), allow_internal=True on a LAN hostname
+    # must NOT trigger a DNS lookup attempt.
+    from tests._fakes.no_network import NetworkGuard
+
+    scoped_mp = pytest.MonkeyPatch()
+    guard = NetworkGuard()
+    guard.install(scoped_mp)
+    try:
+        lan_integ = RestApiIntegration(
+            config={
+                "base_url": "http://mybox.internal/api",
+                "allow_internal": True,
+                "auth_secret": "integration_box_tok",
+                "http_get": lambda u, headers=None: {"ok": True, "status_code": 200},
+            },
+            secret_resolver=_vault_get,
+        )
+        assert lan_integ.test_connection()["ok"] is True
+        assert guard.attempts == []
+    finally:
+        scoped_mp.undo()
+
     seen_client_kw: dict = {}
 
     class _FakeResp:

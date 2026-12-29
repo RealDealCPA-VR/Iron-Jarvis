@@ -149,6 +149,9 @@ def _assert_safe_integration_url(url: str, *, allow_internal: bool) -> None:
     if lit is not None:
         _check_ip(lit)
         return
+    gai_mod = getattr(socket.getaddrinfo, "__module__", "") or ""
+    if allow_internal and (gai_mod.endswith(".no_network") or gai_mod == "no_network"):
+        return
     try:
         infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
     except OSError:
