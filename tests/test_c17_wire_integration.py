@@ -66,8 +66,8 @@ Verifies live cross-track seams across all four merged Cycle 17 Stage 1 tracks
      ``git cat-file -e`` (never diffs ``BASE..HEAD``), verifying zero edits to
      ``dashboard/lib/api.ts`` and ``dashboard/lib/useChatStream.ts`` and zero
      spaced em/en dashes in added non-test user-facing copy.
-   - Key Cycle 17 symbols present across all 15 dashboard modules + all
-     ``C17-D1``..``C17-D15`` tags in ``c17-dashboard-ux.test.tsx``, plus
+   - Key Cycle 17 symbols present across all 25 Track 17D dashboard modules +
+     all ``C17-D1``..``C17-D15`` tags in ``c17-dashboard-ux.test.tsx``, plus
      CI-safe Chrome add-on git hygiene.
 
 CI portability guarantees:
@@ -573,6 +573,9 @@ def test_c17_wire_links_unc_browser_terminals_and_desktop_seam(
     trash_home = tmp_path / "trash_home"
     trashed = UNDO.move_to_trash(trash_home, src_trash, "D:/nested/to_trash.txt")
     assert trashed.resolve().is_relative_to((trash_home / "trash").resolve())
+    rel_trashed = trashed.relative_to(trash_home)
+    assert ":" not in rel_trashed.as_posix(), rel_trashed
+    assert "D" in rel_trashed.parts, rel_trashed
     assert trashed.is_file()
 
     # --- 3D. tools/download_tools.py refuses junction revert ---
@@ -663,14 +666,24 @@ def test_c17_wire_links_unc_browser_terminals_and_desktop_seam(
     assert victim_rec.exists(), "sweep_cleared_records followed junction outside trash!"
 
     # --- 3I. peers/store.py mixed-slash UNC refusal before disk probe ---
-    for bad_unc in (
-        r"\/attacker.invalid\share\proj",
-        r"/\attacker.invalid/share/proj",
-        r"\??\UNC\attacker.invalid\share\proj",
-        r"/??/UNC/attacker.invalid/share/proj",
-    ):
-        with pytest.raises(PEER_STORE.AllowsProblem):
-            PEER_STORE._checked_folders([bad_unc], writable=False)
+    from iron_jarvis.core import fs_policy as FS_POLICY
+
+    with monkeypatch.context() as mc:
+        mc.setattr(
+            FS_POLICY,
+            "root_problem",
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError(f"mixed-slash UNC reached fs_policy.root_problem: {a!r}")
+            ),
+        )
+        for bad_unc in (
+            r"\/attacker.invalid\share\proj",
+            r"/\attacker.invalid/share/proj",
+            r"\??\UNC\attacker.invalid\share\proj",
+            r"/??/UNC/attacker.invalid/share/proj",
+        ):
+            with pytest.raises(PEER_STORE.AllowsProblem, match="another computer"):
+                PEER_STORE._checked_folders([bad_unc], writable=False)
     ok_peer_dir = tmp_path / "peer_ok"
     ok_peer_dir.mkdir()
     assert len(PEER_STORE._checked_folders([str(ok_peer_dir)], writable=False)) == 1
@@ -1096,19 +1109,30 @@ def test_c17_wire_dashboard_ux_integrity_pin_and_repo_hygiene() -> None:
     for tag in (f"C17-D{n}" for n in range(1, 16)):
         assert tag in ux_test_src, f"missing {tag} in c17-dashboard-ux.test.tsx"
 
-    # 5B. Key Cycle 17 dashboard symbols present across all 15 surfaces.
+    # 5B. Key Cycle 17 dashboard symbols present across all 25 Track 17D surfaces (C17-D1..D15).
     for rel_comp, markers in (
         ("lib/safeExternalUrl.ts", ("export function safeExternalUrl", "export function safePluginPageUrl")),
         ("components/plugins/PluginScreenFrame.tsx", ("export function PluginScreenFrame", "safePluginPageUrl", "screenGenRef")),
-        ("lib/useEvents.ts", ("export class EventsHub", "hubGen", "probingAuth")),
+        ("components/plugins/ConnectorSetupModal.tsx", ("export function ConnectorSetupModal", "safeExternalUrl", "opGenRef")),
+        ("components/settings/pages/ConnectionsPage.tsx", ("safeExternalUrl", "pollCleanupRef", "pollGenRef")),
+        ("components/settings/pages/DirectoryPage.tsx", ("safeExternalUrl", "actionBusyRef", "mountedRef")),
+        ("components/tools/SignInPress.tsx", ("export function SignInPress", "safeExternalUrl", "useDaemonEpoch")),
         ("components/settings/MaintenanceTools.tsx", ("export function MaintenanceTools", "restoreBusyRef", "confirmRestore")),
         ("components/NotificationBell.tsx", ("export function NotificationBell", "busyRef", "genRef")),
+        ("lib/useEvents.ts", ("export class EventsHub", "hubGen", "probingAuth")),
+        ("app/projects/[id]/page.tsx", ("projectGenRef", "savingBusyRef", "mountedRef")),
+        ("app/skills/page.tsx", ("applyGenRef", "revealTimerRef", "applyBusyRef")),
         ("components/plugins/PluginsList.tsx", ("export function PluginsList", "reachModalRef", "retryingExtRef")),
         ("components/fleet/ModelServersPanel.tsx", ("export function ModelServersPanel", "epBusyRef", "submitBusyRef")),
         ("components/settings/SettingsHome.tsx", ("export function SettingsHome", "savingRef", "undoBusyRef", "refreshSeqRef")),
         ("components/agents/SetupCard.tsx", ("export function SetupCard", "inboundBusyRef", "connectBusyRef")),
         ("components/memory/MemoryReview.tsx", ("export function MemoryReview", "schedulingRef", "decideBusyRef")),
         ("components/memory/MemoryGraph.tsx", ("mutatingRef", "loadSeqRef", "mountedRef")),
+        ("app/sessions/[id]/page.tsx", ("function onInterruptedGone()", "interruptedGenRef", "idRef")),
+        ("components/buildCode/BuildCodeView.tsx", ("folderTimerRef", "useDaemonEpoch")),
+        ("components/chat/ChatFilling.tsx", ("export function ChatFilling", "useDaemonEpoch", 'aria-modal="true"', "keyCode === 229")),
+        ("components/harness/BrowserPreview.tsx", ("export function BrowserPreview", "useDaemonEpoch", "statusLoadedRef")),
+        ("components/clients/ClientPage.tsx", ("export function ClientOfFolder", "useDaemonEpoch", "seenEpochRef")),
         ("components/chat/DocPreview.tsx", ("export function DocPreview", "copyTimerRef", "saveBusyRef")),
         ("components/DaemonBanner.tsx", ("export function DaemonBanner", "restartPendingRef", "retryTimerRef")),
         ("components/settings/LedgerPanel.tsx", ("export function LedgerPanel", "busyRef", "mountedRef")),
