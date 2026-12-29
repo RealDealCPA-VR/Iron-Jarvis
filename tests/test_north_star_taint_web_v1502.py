@@ -47,12 +47,14 @@ from tests.test_trust_posture_v1298 import (
     _stub_execute,
 )
 
-WEB = ("web_fetch", "web_search", "browse", "web_action")
+WEB = ("web_fetch", "web_search", "browse", "web_action", "web_extract", "web_look")
 _ARGS = {
     "web_fetch": {"url": "https://example.com/page"},
     "web_search": {"query": "weather tomorrow"},
     "browse": {"url": "https://example.com/page"},
     "web_action": {"kind": "click", "text": "Next"},
+    "web_extract": {"css": "main"},
+    "web_look": {"question": "What is on the page?"},
 }
 
 

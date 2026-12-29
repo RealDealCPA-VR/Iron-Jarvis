@@ -44,7 +44,11 @@ def test_an_untouched_restored_shell_starts_again_at_the_panes_size(tmp_path):
         s.kill()
 
 
-def test_the_new_shell_gets_the_same_environment(tmp_path):
+def test_the_new_shell_gets_the_same_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [{"name": "sh", "argv": ["sh"], "label": "sh"}],
+    )
     s = _restored(tmp_path)
     seen = {}
 

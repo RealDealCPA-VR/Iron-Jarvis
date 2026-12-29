@@ -3050,6 +3050,13 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
             "internal fail-closed privacy gate for improvement reflection; skips "
             "Local-only and client sessions when not local, never words or refusal"
         ),
+        # C16-C12: internal fail-closed privacy gate for sibling terminal context
+        # injection in daemon/routes/terminals.py; conservatively skips Local-only
+        # sibling scrollback if not local, never produces user-visible words or refusal.
+        ("daemon/routes/terminals.py", "register._sibling_terminal_allowed._check"): (
+            "internal fail-closed privacy gate for sibling terminal context; skips "
+            "Local-only sibling scrollback if not local, never words or refusal"
+        ),
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

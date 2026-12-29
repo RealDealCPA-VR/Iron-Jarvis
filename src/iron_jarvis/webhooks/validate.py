@@ -225,7 +225,7 @@ def assert_safe_webhook_url(url: str, *, allow_internal: bool = False) -> None:
 
     if _is_always_blocked_hostname(host):
         raise ValueError(
-            f"webhook url host ({host}) is a blocked metadata or non-canonical host; "
+            f"webhook url host ({host}) is a blocked non-public metadata or non-canonical host; "
             "refusing to deliver"
         )
 

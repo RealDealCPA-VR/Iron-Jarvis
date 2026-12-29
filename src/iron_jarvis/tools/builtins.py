@@ -664,13 +664,15 @@ def same_name_elsewhere(
         if not asked or not base.is_dir():
             return ""
         name = asked[-1].lower()
-        files, _ = _walk_files(
-            base,
-            limit=_ELSEWHERE_FILES,
-            deadline_s=_ELSEWHERE_DEADLINE_S,
-            prune_dir=prune_dir,
-            allow_file=allow_file,
-        )
+        walk_kw: dict[str, Any] = {
+            "limit": _ELSEWHERE_FILES,
+            "deadline_s": _ELSEWHERE_DEADLINE_S,
+        }
+        if prune_dir is not None:
+            walk_kw["prune_dir"] = prune_dir
+        if allow_file is not None:
+            walk_kw["allow_file"] = allow_file
+        files, _ = _walk_files(base, **walk_kw)
         hits: list[tuple[int, int, str]] = []
         for f in files:
             if f.name.lower() != name:

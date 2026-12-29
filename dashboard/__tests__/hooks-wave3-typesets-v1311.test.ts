@@ -105,7 +105,7 @@ describe("each filtered subscriber lists every event type it reads", () => {
   it("the Overview passes its list to useEvents, and a run starting or ending is in it (v1.334.0: it re-reads the map)", () => {
     const page = src("components/overview/StatusOverview.tsx");
     expect(page).toMatch(/useEvents\(40,\s*\{\s*types:\s*OVERVIEW_EVENT_TYPES\s*\}\)/);
-    expect(page).toMatch(/setTimeout\(reloadMap/);
+    expect(page).toMatch(/setTimeout\([\s\S]{0,240}reloadMap/);
     for (const t of OVERVIEW_LIVE_TYPES) expect(OVERVIEW_EVENT_TYPES).toContain(t);
   });
 
