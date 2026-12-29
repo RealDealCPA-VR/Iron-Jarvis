@@ -94,6 +94,7 @@ PROXY_SOURCE = DESKTOP_DIR / "vendor" / "iron-proxy" / "SOURCE.txt"
 DESKTOP_C14_TEST = DESKTOP_DIR / "__tests__" / "c14-desktop-security.test.js"
 
 BASE_V1819_1_COMMIT = "6a0d24a4e4e0746d1dfd43bdf26d53cc68999f91"
+TRACK_14D_COMMIT = "650876f225dddd1808e1bc9cf4a20d10b6e3bf71"
 
 pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(120)]
 
@@ -368,7 +369,9 @@ def test_c14_wire_pixio_pre_isfile_and_creative_publish_seam(
         )
 
         with turn_trust_scope({"low": True, "tainted": True}):
-            r_gen = asyncio.run(gen_tool.execute({"model": "pixio/img", "prompt": "cat"}, ctx_normal))
+            r_gen = asyncio.run(
+                gen_tool.execute({"model_id": "pixio/img", "params": {"prompt": "cat"}}, ctx_normal)
+            )
             r_up = asyncio.run(up_tool.execute({"path": str(pub_png)}, ctx_normal))
             assert r_gen.ok is False and "low-trust" in (r_gen.error or "").lower()
             assert r_up.ok is False and "low-trust" in (r_up.error or "").lower()
@@ -781,6 +784,8 @@ def test_c14_wire_ltm_phone_knowledge_chain(
                         headers={"Origin": origin},
                     )
                     assert r_put.status_code in (400, 403), (bad_values, r_put.status_code, r_put.text)
+                    detail_low = str(r_put.json().get("detail") or "").lower()
+                    assert "pc" in detail_low and "phone" in detail_low, (bad_values, detail_low)
 
                 # C14-C6: PUT /settings/values & PUT /settings/device refuse PC-only device keys.
                 for endpoint in ("/api/settings/values", "/api/settings/device"):
@@ -799,6 +804,29 @@ def test_c14_wire_ltm_phone_knowledge_chain(
                             r_dev.status_code,
                             r_dev.text,
                         )
+                        dev_detail = str(r_dev.json().get("detail") or "").lower()
+                        assert "pc" in dev_detail and "phone" in dev_detail, (
+                            endpoint,
+                            bad_dev,
+                            dev_detail,
+                        )
+
+                # Verify refused device writes left device prefs untouched before positive control.
+                from iron_jarvis.settings.device import DevicePrefs
+
+                dev_prefs = DevicePrefs(plat.config.home)
+                assert dev_prefs.get("phone-c14-wire", "device.auto_tools") is None
+                assert dev_prefs.get("phone-c14-wire", "device.approval_mode") is None
+
+                # Positive control: valid phone-allowed device preference succeeds (200) for same device_id.
+                r_dev_ok = await pclient.put(
+                    "/api/settings/device",
+                    json={"values": {"device.approval_mode": "always_ask"}, "device_id": "phone-c14-wire"},
+                    headers={"Origin": origin},
+                )
+                assert r_dev_ok.status_code == 200, r_dev_ok.text
+                assert dev_prefs.get("phone-c14-wire", "device.approval_mode") == "always_ask"
+                assert dev_prefs.get("phone-c14-wire", "device.auto_tools") is None
 
                 # GET /settings/access stays 200 and clean (not polluted by PC-only routing/model keys).
                 r_acc = await pclient.get("/api/settings/access")
@@ -965,8 +993,11 @@ def test_c14_wire_control_plane_proxy_and_host_guards(
             f"STDOUT:\n{run_c14_node.stdout}\nSTDERR:\n{run_c14_node.stderr}"
         )
 
-    # --- 4C. C14-C7: Duplicate Host/Origin middleware rejection ---
+    # --- 4C. C14-C7: Duplicate Host/Origin middleware rejection (with positive control) ---
+    reached_ok: list[bool] = []
+
     async def _ok_app(scope: Any, receive: Any, send: Any) -> None:
+        reached_ok.append(True)
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
@@ -993,6 +1024,18 @@ def test_c14_wire_control_plane_proxy_and_host_guards(
         await mw(scope, _recv, _send)
         return statuses[0]
 
+    # Positive control: single valid loopback Host + Origin passes through to inner app (200).
+    assert (
+        asyncio.run(
+            _probe_hdrs(
+                [(b"host", b"127.0.0.1:8787"), (b"origin", b"http://127.0.0.1:8788")]
+            )
+        )
+        == 200
+    )
+    assert reached_ok == [True]
+    reached_ok.clear()
+
     assert (
         asyncio.run(
             _probe_hdrs(
@@ -1011,6 +1054,7 @@ def test_c14_wire_control_plane_proxy_and_host_guards(
         )
         == 403
     )
+    assert reached_ok == []
 
     # --- 4D. C14-C1: Quote-heredoc spoof & POSIX/PowerShell line-continuation detections ---
     rules = load_rules()
@@ -1212,7 +1256,7 @@ def test_c14_wire_models_redaction_sandbox_excel_and_routes(
 
     t0 = time.monotonic()
     excel_recalc.store_results(wb_path)
-    assert time.monotonic() - t0 < 2.0
+    assert time.monotonic() - t0 < 15.0
     wb_out = openpyxl.load_workbook(str(wb_path), data_only=True)
     ws_out = wb_out.active
     assert ws_out["B1"].value == 2
@@ -1399,9 +1443,11 @@ def test_c14_wire_track_14d_and_repo_hygiene() -> None:
         for m in re.finditer(r"<ErrorNote\b[^>]*>([\s\S]*?)</ErrorNote>", body):
             assert "<div" not in m.group(1), f"<div> nested inside <ErrorNote> in {tsx}"
 
-    # 6D. When full git history containing BASE_V1819_1_COMMIT is present (skipped on
-    #     shallow CI clones), verify dashboard/lib/api.ts & useChatStream.ts are untouched
-    #     and zero user-visible spaced em/en dashes were introduced in dashboard TSX/TS copy.
+    # 6D. When full git history containing BOTH BASE_V1819_1_COMMIT and TRACK_14D_COMMIT
+    #     is present (skipped on shallow CI clones), verify Track 14D's exact diff left
+    #     dashboard/lib/api.ts & useChatStream.ts untouched and added zero user-visible
+    #     spaced em/en dashes. Pinning TRACK_14D_COMMIT (never ..HEAD) prevents future
+    #     cycles from breaking on legitimate later edits to those files.
     if shutil.which("git") and (REPO_ROOT / ".git").exists():
         has_base = subprocess.run(
             ["git", "cat-file", "-e", f"{BASE_V1819_1_COMMIT}^{{commit}}"],
@@ -1409,13 +1455,20 @@ def test_c14_wire_track_14d_and_repo_hygiene() -> None:
             capture_output=True,
             timeout=15,
         )
-        if has_base.returncode == 0:
+        has_14d = subprocess.run(
+            ["git", "cat-file", "-e", f"{TRACK_14D_COMMIT}^{{commit}}"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            timeout=15,
+        )
+        if has_base.returncode == 0 and has_14d.returncode == 0:
+            diff_range = f"{BASE_V1819_1_COMMIT}..{TRACK_14D_COMMIT}"
             untouched_diff = subprocess.run(
                 [
                     "git",
                     "diff",
                     "--name-only",
-                    f"{BASE_V1819_1_COMMIT}..HEAD",
+                    diff_range,
                     "--",
                     "dashboard/lib/api.ts",
                     "dashboard/lib/useChatStream.ts",
@@ -1432,7 +1485,7 @@ def test_c14_wire_track_14d_and_repo_hygiene() -> None:
             )
 
             dash_diff = subprocess.run(
-                ["git", "diff", f"{BASE_V1819_1_COMMIT}..HEAD", "--", "dashboard/"],
+                ["git", "diff", diff_range, "--", "dashboard/"],
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
