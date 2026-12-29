@@ -245,11 +245,61 @@ def test_c16_wire_trust_swarm_kits_seam(
         finally:
             SR.reset_swarm(sw_tok)
 
-        # Live cross-track seam: Swarm reviewer receives office_audit containing a
-        # prompt injection -> office_audit is scanned BEFORE _worker_allowed_tools,
-        # flipping tainted=True & low_trust=True and firing on_taint so BOTH
-        # TAINTED_DENY (web_extract/web_look) AND LOW_TRUST_MUTATION_DENY are
-        # stripped from the tools offered to the LLM.
+        # Live cross-track seam: same runner shares swarm_taint_state["tainted"].
+        # 1) Untainted doer baseline receives all 7 tools.
+        # 2) Reviewer receives injected office_audit -> flips swarm taint BEFORE
+        #    _worker_allowed_tools and fires on_taint("office_audit", ...).
+        # 3) Subsequent doer step on the SAME runner retains read_file while all
+        #    6 denied tools (TAINTED_DENY web_extract/web_look +
+        #    LOW_TRUST_MUTATION_DENY) are stripped.
+        # 4) Direct _worker_allowed_tools pin distinguishes door-only low_trust
+        #    (drops LOW_TRUST_MUTATION_DENY, keeps web_extract/web_look) from
+        #    tainted=True (drops both).
+        probe_tools = (
+            "read_file",
+            "web_extract",
+            "web_look",
+            "coding_session_start",
+            "mission_start",
+            "coding_session_steer",
+            "assignment_manage",
+        )
+        denied_on_taint = (
+            "web_extract",
+            "web_look",
+            "coding_session_start",
+            "mission_start",
+            "coding_session_steer",
+            "assignment_manage",
+        )
+        lt_allowed, _ = SR._worker_allowed_tools(
+            plat,
+            swarm_role="doer",
+            worker_tools=probe_tools,
+            overrides={},
+            local_only=False,
+            low_trust=True,
+            stream_lane=False,
+            office_mode=False,
+            tainted=False,
+        )
+        assert {"read_file", "web_extract", "web_look"} <= set(lt_allowed)
+        assert expected_mutation_deny.isdisjoint(set(lt_allowed))
+
+        tainted_allowed, _ = SR._worker_allowed_tools(
+            plat,
+            swarm_role="doer",
+            worker_tools=probe_tools,
+            overrides={},
+            local_only=False,
+            low_trust=True,
+            stream_lane=False,
+            office_mode=False,
+            tainted=True,
+        )
+        assert "read_file" in set(tainted_allowed)
+        assert set(denied_on_taint).isdisjoint(set(tainted_allowed))
+
         captured_tools: list[list[str]] = []
         taint_events: list[tuple[str, dict[str, Any]]] = []
 
@@ -263,6 +313,22 @@ def test_c16_wire_trust_swarm_kits_seam(
 
         ws_rev = tmp_path / "ws_office"
         ws_rev.mkdir()
+        doer_seat = SR.ModelSeat(
+            seat_id="doer-1",
+            role_kind="worker",
+            member_name="doer-office",
+            provider="ollama",
+            model="qwen3:8b",
+            label="Ollama",
+        )
+        rev_seat = SR.ModelSeat(
+            seat_id="rev-1",
+            role_kind="reviewer",
+            member_name="rev-office",
+            provider="ollama",
+            model="qwen3:8b",
+            label="Ollama",
+        )
         with monkeypatch.context() as mc:
             mc.setattr(plat.router, "complete", _fake_complete)
             mc.setattr(
@@ -275,13 +341,7 @@ def test_c16_wire_trust_swarm_kits_seam(
                 thread_id="t_c16_wire",
                 turn_id="turn_1",
                 parent_ctx=ctx_sw,
-                worker_tools=(
-                    "read_file",
-                    "web_extract",
-                    "web_look",
-                    "coding_session_start",
-                    "mission_start",
-                ),
+                worker_tools=probe_tools,
                 overrides={},
                 armed_grant=set(),
                 card_grants=set(),
@@ -292,17 +352,24 @@ def test_c16_wire_trust_swarm_kits_seam(
                 office_mode=True,
                 on_taint=lambda src, info: taint_events.append((src, dict(info))),
             )
-            req = SR.WorkerStepRequest(
+            doer_before_req = SR.WorkerStepRequest(
+                worker_name="doer-office",
+                swarm_role="doer",
+                seat=doer_seat,
+                workspace=ws_rev,
+                worktree_branch="",
+                brief="Prepare the workbook.",
+                inbox=[],
+                history=[],
+                step_index=1,
+                session_id="s_doer_wire",
+                board=board,
+                swarm=fake_swarm,
+            )
+            rev_req = SR.WorkerStepRequest(
                 worker_name="rev-office",
                 swarm_role="reviewer",
-                seat=SR.ModelSeat(
-                    seat_id="rev-1",
-                    role_kind="reviewer",
-                    member_name="rev-office",
-                    provider="ollama",
-                    model="qwen3:8b",
-                    label="Ollama",
-                ),
+                seat=rev_seat,
                 workspace=ws_rev,
                 worktree_branch="",
                 brief="Audit the workbook.",
@@ -313,13 +380,32 @@ def test_c16_wire_trust_swarm_kits_seam(
                 board=board,
                 swarm=fake_swarm,
             )
-            asyncio.run(runner(req))
+            doer_after_req = SR.WorkerStepRequest(
+                worker_name="doer-office",
+                swarm_role="doer",
+                seat=doer_seat,
+                workspace=ws_rev,
+                worktree_branch="",
+                brief="Follow up on audit.",
+                inbox=[],
+                history=[],
+                step_index=2,
+                session_id="s_doer_wire",
+                board=board,
+                swarm=fake_swarm,
+            )
+            asyncio.run(runner(doer_before_req))
+            asyncio.run(runner(rev_req))
+            asyncio.run(runner(doer_after_req))
 
+        assert len(captured_tools) == 3, len(captured_tools)
+        before_offered = set(captured_tools[0])
+        after_offered = set(captured_tools[2])
+        assert set(probe_tools) <= before_offered, (set(probe_tools) - before_offered)
         assert taint_events and taint_events[0][0] == "office_audit"
-        assert captured_tools, "worker step did not invoke router.complete"
-        offered_set = set(captured_tools[0])
-        for denied_tool in ("web_extract", "web_look", "coding_session_start", "mission_start"):
-            assert denied_tool not in offered_set, (denied_tool, offered_set)
+        assert "read_file" in after_offered
+        for denied_tool in denied_on_taint:
+            assert denied_tool not in after_offered, (denied_tool, after_offered)
     finally:
         plat.engine.dispose()
 
@@ -1000,13 +1086,19 @@ def test_c16_wire_local_only_phone_pc_only_client_wall_seam(
         acme_turn = wall.turn_wall(plat.engine, str(acme_dir), "")
         with wall.turn_scope(acme_turn):
             af.append_notes("shared-agent", "ACME_CANARY_NOTE_DO_NOT_EVICT", engine=plat.engine)
+        rot_count = (NOTES_CAP_BYTES // 2000) + 3
         with wall.turn_scope(beta_turn):
             filler = "BETA_ROTATION_LINE_" + ("x" * 2400)
-            for idx in range((NOTES_CAP_BYTES // 2000) + 3):
+            for idx in range(rot_count):
                 af.append_notes("shared-agent", f"{filler}_{idx}", engine=plat.engine)
+            beta_notes = af.told_notes("shared-agent", engine=plat.engine)
+        assert "ACME_CANARY_NOTE_DO_NOT_EVICT" not in beta_notes
+        assert f"{filler}_0" not in beta_notes
+        assert f"{filler}_{rot_count - 1}" in beta_notes
         with wall.turn_scope(acme_turn):
-            acme_notes = af.read_notes("shared-agent")
+            acme_notes = af.told_notes("shared-agent", engine=plat.engine)
         assert "ACME_CANARY_NOTE_DO_NOT_EVICT" in acme_notes
+        assert f"{filler}_{rot_count - 1}" not in acme_notes
     finally:
         wall.forget_real_folders()
         plat.engine.dispose()
