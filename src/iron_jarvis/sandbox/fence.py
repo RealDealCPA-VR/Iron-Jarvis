@@ -161,6 +161,33 @@ def _system32(name: str) -> str:
 _FENCE_POSIX_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
+def _is_unc_or_device(raw: Any) -> bool:
+    """C21-A3: True if *raw* uses a UNC/network share, Windows device prefix,
+    drive-relative spelling, NUL byte, or ``..`` traversal segment."""
+    text = str(raw or "")
+    if not text or "\x00" in text:
+        return True
+    if text.startswith(("\\\\", "//")):
+        return True
+    low = text.lower()
+    if low.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
+        return True
+    if len(text) >= 2 and text[0].isalpha() and text[1] == ":" and (len(text) == 2 or text[2] not in ("\\", "/")):
+        return True
+    if any(seg == ".." for seg in text.replace("\\", "/").split("/")):
+        return True
+    return False
+
+
+def _is_fence_tmp_shape(raw: str) -> bool:
+    """C21-A3: True only when *raw* is an absolute, non-UNC path shaped like
+    ``<...>/fence/tmp/<session>``."""
+    if _is_unc_or_device(raw) or not os.path.isabs(raw):
+        return False
+    p = Path(raw)
+    return p.name not in ("", ".", "..") and p.parent.name == "tmp" and p.parent.parent.name == FENCE_DIR
+
+
 def _is_link_or_junction(path: Path) -> bool:
     """C18-A8: True if *path* is a symlink or Windows NTFS junction (fail closed)."""
     try:
@@ -206,7 +233,7 @@ def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:
     if not _windows():
         raise FenceRefused(ONLY_WINDOWS)
     target = str(path or "")
-    if not target:
+    if not target or _is_unc_or_device(target):
         raise FenceRefused("its copy of the folder could not be found")
     target_p = Path(target)
     if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
@@ -258,19 +285,48 @@ _FENCED: dict[str, "dict[str, Any] | None"] = {}
 _MAX_REMEMBERED = 4096
 
 
-def clean_spec(raw: Any) -> "dict[str, Any] | None":
-    """A stored fence, checked: ``{tmp, copy, at}`` with both folders given."""
+def clean_spec(raw: Any, *, require_tmp_layout: bool = False) -> "dict[str, Any] | None":
+    """A stored fence, checked: ``{tmp, copy, at}`` with both folders given,
+    no UNC/device/traversal spellings, no symlinks/junctions, and no
+    arbitrary ``.../tmp/<name>`` outside ``fence/tmp/`` (C21-A3).
+
+    When *require_tmp_layout* is True (all live execution / cleanup paths:
+    :func:`fence_session`, :func:`fenced_spec`), *tmp* must strictly match
+    ``<...>/fence/tmp/<session>``."""
     if not isinstance(raw, dict):
         return None
     tmp, copy = str(raw.get("tmp") or ""), str(raw.get("copy") or "")
-    if not tmp or not copy or not os.path.isabs(tmp) or not os.path.isabs(copy):
+    if (
+        not tmp
+        or not copy
+        or _is_unc_or_device(tmp)
+        or _is_unc_or_device(copy)
+        or not os.path.isabs(tmp)
+        or not os.path.isabs(copy)
+    ):
+        return None
+    tp = Path(tmp)
+    cp = Path(copy)
+    if tp.name in ("", ".", "..") or cp.name in ("", ".", ".."):
+        return None
+    if require_tmp_layout:
+        if not _is_fence_tmp_shape(tmp):
+            return None
+    elif tp.parent.name.lower() == "tmp" and tp.parent.parent.name.lower() != FENCE_DIR:
+        return None
+    if (
+        _is_link_or_junction(tp)
+        or _has_link_or_junction_ancestor(tp)
+        or _is_link_or_junction(cp)
+        or _has_link_or_junction_ancestor(cp)
+    ):
         return None
     return {"tmp": tmp, "copy": copy, "at": str(raw.get("at") or "")[:40]}
 
 
 def fence_session(thread_id: str, spec: dict[str, Any]) -> None:
     """Mark a session fenced in memory (its setup holds the same spec)."""
-    clean = clean_spec(spec)
+    clean = clean_spec(spec, require_tmp_layout=True)
     if clean is None:
         raise FenceRefused("the fence's settings for this session are not ones it can use")
     with _LOCK:
@@ -305,7 +361,7 @@ def fenced_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
         from ..harness import sessions as S
 
         row = S.get_row(engine, thread)
-        spec = clean_spec(S._setup(row).get(SETUP_KEY)) if row is not None else None
+        spec = clean_spec(S._setup(row).get(SETUP_KEY), require_tmp_layout=True) if row is not None else None
     except Exception:  # noqa: BLE001 — unread is not remembered, and nothing runs plainly
         log.warning("whether session %s is fenced could not be read", thread, exc_info=True)
         raise FenceRefused(UNREAD) from None
@@ -363,7 +419,14 @@ def prepare_session(home: Any, thread_id: str, copy: Any) -> dict[str, Any]:
     from ..core.ids import utcnow
 
     copy_path = str(copy or "")
-    if not copy_path or not os.path.isdir(copy_path):
+    if not copy_path or _is_unc_or_device(copy_path):
+        raise FenceRefused("its copy of the folder could not be found")
+    if _is_unc_or_device(str(home or "")):
+        raise FenceRefused("the session's temporary folder cannot use a network or device path")
+    copy_p = Path(copy_path)
+    if _is_link_or_junction(copy_p) or _has_link_or_junction_ancestor(copy_p):
+        raise FenceRefused("its copy of the folder cannot be a link or junction")
+    if not os.path.isdir(copy_path):
         raise FenceRefused("its copy of the folder could not be found")
     tmp = tmp_for(home, thread_id)
     tmp.mkdir(parents=True, exist_ok=True)
@@ -382,7 +445,7 @@ def unlabel_quietly(path: Any) -> bool:
     """Put a copy's label back to Windows' ordinary level (its folder was
     labelled for a trial that did not let it be fenced): no fenced program
     can write it any more. Never raises; True when it took."""
-    if not _windows() or not path:
+    if not _windows() or not path or _is_unc_or_device(str(path)):
         return False
     target_p = Path(str(path))
     if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
@@ -405,7 +468,7 @@ def forget_tmp(spec: "dict[str, Any] | None") -> None:
     fence's own scratch, never the user's files; made again if a command
     comes after). Never raises."""
     tmp = str((spec or {}).get("tmp") or "")
-    if not tmp:
+    if not tmp or not _is_fence_tmp_shape(tmp):
         return
     p = Path(tmp)
     if (
@@ -416,7 +479,7 @@ def forget_tmp(spec: "dict[str, Any] | None") -> None:
         or _has_link_or_junction_ancestor(p)
     ):
         return
-    if os.path.basename(os.path.dirname(tmp)) == "tmp":
+    if p.parent.name == "tmp" and p.parent.parent.name == FENCE_DIR:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -456,8 +519,11 @@ def run_args(spec: dict[str, Any], env: "dict[str, str] | None") -> dict[str, An
     command: ``low_integrity`` and the session's environment. Its temporary
     folder is made again when it is missing (labelled Low). BLOCKING."""
     tmp = str(spec.get("tmp") or "")
-    if not tmp:
+    if not tmp or not _is_fence_tmp_shape(tmp):
         raise FenceRefused("its temporary folder is not known")
+    tp = Path(tmp)
+    if _is_link_or_junction(tp) or _has_link_or_junction_ancestor(tp):
+        raise FenceRefused("its temporary folder cannot be or traverse a link or junction")
     if not os.path.isdir(tmp):
         os.makedirs(tmp, exist_ok=True)
         label_low(tmp)

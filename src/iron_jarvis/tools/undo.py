@@ -71,12 +71,79 @@ def sha256_target(path: str | Path, mode: str = "raw") -> str | None:
 
 # --- blob store ------------------------------------------------------------
 
+_WINDOWS_RESERVED_PREIMAGE: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """C21-A11: True if *path* or any ancestor up to *stop_at* is a link/junction."""
+    import os
+
+    try:
+        cur = Path(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return True
+    if _is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    while True:
+        if stop_abs is not None and cur == stop_abs:
+            return False
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if os.name != "nt" and stop_abs is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def _safe_preimage_path(home: str | Path, ref: str) -> Path:
+    """C21-A11: Confine pre-image blob *ref* strictly to a single safe filename
+    inside ``<home>/undo/``, rejecting traversal, separators, colons, Windows
+    reserved device names, and symlinks/junctions."""
+    import re
+
+    from ..core import pathcase
+
+    raw = str(ref or "").strip()
+    if (
+        not raw
+        or raw in (".", "..")
+        or ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or ":" in raw
+        or not re.fullmatch(r"[A-Za-z0-9_.-]{1,180}", raw)
+        or raw.split(".", 1)[0].lower() in _WINDOWS_RESERVED_PREIMAGE
+    ):
+        raise ValueError(f"invalid pre-image ref: {ref!r}")
+    udir = undo_dir(home)
+    if _is_link_or_junction(udir) or _has_link_or_junction_ancestor(udir):
+        raise ValueError("undo directory cannot be or traverse a symbolic link or junction")
+    p = udir / raw
+    if _is_link_or_junction(p):
+        raise ValueError(f"pre-image path cannot be a symbolic link or junction: {raw!r}")
+    udir_res = udir.resolve()
+    p_res = p.resolve()
+    if p_res == udir_res or not pathcase.within(p_res, udir_res):
+        raise ValueError(f"pre-image path escaped undo directory: {ref!r}")
+    return p
+
+
 def undo_dir(home: str | Path) -> Path:
     """The pre-image blob directory (``<home>/undo/``), created on demand.
 
     The platform registers this as a PROTECTED fs root so an agent file tool can
     never read a stored pre-image (a snapshot can contain prior file content)."""
     d = Path(home) / "undo"
+    if _is_link_or_junction(d) or _has_link_or_junction_ancestor(d):
+        raise ValueError("undo directory cannot be or traverse a symbolic link or junction")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -86,13 +153,21 @@ def save_preimage(home: str | Path, action_id: str, data: bytes) -> str:
 
     ``action_id`` only namespaces the file — the ref is content-addressed by a
     short sha so two captures of the same action never collide."""
-    ref = f"{action_id}-{sha256_bytes(data)[:16]}.bin"
-    (undo_dir(home) / ref).write_bytes(data)
+    import re
+
+    raw_id = str(action_id or "").strip()
+    if not raw_id or "/" in raw_id or "\\" in raw_id or ":" in raw_id or ".." in raw_id or "\x00" in raw_id:
+        raise ValueError(f"invalid action_id for pre-image: {action_id!r}")
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_id).strip("._")[:80]
+    if not safe_id or safe_id.split(".", 1)[0].lower() in _WINDOWS_RESERVED_PREIMAGE:
+        raise ValueError(f"invalid action_id for pre-image: {action_id!r}")
+    ref = f"{safe_id}-{sha256_bytes(data)[:16]}.bin"
+    _safe_preimage_path(home, ref).write_bytes(data)
     return ref
 
 
 def load_preimage(home: str | Path, ref: str) -> bytes:
-    return (undo_dir(home) / ref).read_bytes()
+    return _safe_preimage_path(home, ref).read_bytes()
 
 
 def delete_preimage(home: str | Path, ref: str | None) -> bool:
@@ -100,9 +175,9 @@ def delete_preimage(home: str | Path, ref: str | None) -> bool:
     if not ref:
         return False
     try:
-        (undo_dir(home) / ref).unlink()
+        _safe_preimage_path(home, ref).unlink()
         return True
-    except (FileNotFoundError, OSError):
+    except (ValueError, FileNotFoundError, OSError):
         return False
 
 
@@ -643,7 +718,16 @@ def move_to_trash(home: str | Path, target: Path, rel: str) -> Path:
     from datetime import datetime, timezone
 
     from ..core import pathcase
+    from .base import _network_spelling
 
+    target_p = Path(target)
+    if _network_spelling(str(target_p)) or _network_spelling(str(home)):
+        raise OSError("network or device path cannot be moved to trash")
+    if _is_link_or_junction(target_p) or _has_link_or_junction_ancestor(target_p):
+        raise OSError(f"cannot move symbolic link or junction to trash: {target_p.name}")
+    trash_root = Path(home) / "trash"
+    if _is_link_or_junction(trash_root) or _has_link_or_junction_ancestor(trash_root):
+        raise OSError("trash root cannot be or traverse a symbolic link or junction")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     raw_parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".", "..")]
     parts: list[str] = []
@@ -657,20 +741,25 @@ def move_to_trash(home: str | Path, target: Path, rel: str) -> Path:
         clean_p = p.replace(":", "_")
         if clean_p and clean_p not in (".", ".."):
             parts.append(clean_p)
-    trash_root = Path(home) / "trash"
-    dest = trash_root / stamp / "undo" / Path(*(parts or [target.name]))
+    dest = trash_root / stamp / "undo" / Path(*(parts or [target_p.name]))
+    if _is_link_or_junction(dest) or _has_link_or_junction_ancestor(dest.parent, stop_at=trash_root):
+        raise OSError("trash destination cannot be or traverse a symbolic link or junction")
     trash_root_res = trash_root.resolve()
     dest_res = dest.resolve()
     if dest_res == trash_root_res or not pathcase.within(dest_res, trash_root_res):
-        safe_name = Path(target.name).name.replace(":", "_") or "file"
+        safe_name = Path(target_p.name).name.replace(":", "_") or "file"
         dest = trash_root / stamp / "undo" / safe_name
         dest_res = dest.resolve()
         if dest_res == trash_root_res or not pathcase.within(dest_res, trash_root_res):
             raise OSError(f"trash destination escaped trash root: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if _is_link_or_junction(dest.parent) or _has_link_or_junction_ancestor(dest.parent, stop_at=trash_root):
+        raise OSError("trash destination parent cannot be or traverse a symbolic link or junction")
     if os.path.lexists(dest):
         dest = dest.with_name(f"{dest.name}.{os.getpid()}-{new_id('t')[-6:]}")
-    shutil.move(str(target), str(dest))
+    if _is_link_or_junction(dest):
+        raise OSError("trash destination cannot be a symbolic link or junction")
+    shutil.move(str(target_p), str(dest))
     return dest
 
 

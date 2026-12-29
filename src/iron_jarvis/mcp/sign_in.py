@@ -68,6 +68,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import os
 import re
 import secrets as _secrets
 import threading
@@ -466,6 +467,37 @@ def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
         return None
 
 
+_DEFAULT_RESERVED_LOCAL_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
+_RESERVED_LOCAL_PORT_ENVS: tuple[str, ...] = (
+    "IRONJARVIS_PORT",
+    "IRONJARVIS_DASHBOARD_PORT",
+    "IRON_PROXY_PORT",
+)
+
+
+def _reserved_local_ports() -> frozenset[int]:
+    """Loopback ports belonging to Iron Jarvis's own control plane (daemon,
+    dashboard, iron-proxy) plus valid integer environment overrides (C21-A2)."""
+    ports = set(_DEFAULT_RESERVED_LOCAL_PORTS)
+    for var in _RESERVED_LOCAL_PORT_ENVS:
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        try:
+            val = int(raw)
+        except ValueError:
+            continue
+        if 1 <= val <= 65535:
+            ports.add(val)
+    return frozenset(ports)
+
+
+def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
+
+
 def _check_url(url: str, *, allow_http: bool) -> str:
     """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
@@ -474,12 +506,13 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     RFC1918, CGNAT, multicast, reserved, unspecified, cloud metadata /
     ``ipv6-literal.net``, or non-canonical numeric IPv4 literal (even when
     ``allow_http=True``, C5-A7 / C16-A5); loopback hosts/IPs are exempt ONLY
-    when ``allow_http=True``; else :class:`SignInError`."""
+    when ``allow_http=True`` and never on Iron Jarvis's reserved local
+    control-plane ports (C21-A2); else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
         has_userinfo = bool(p.username or p.password)
-        _ = p.port  # a port out of range raises here, not in the library
+        parsed_port = p.port  # a port out of range raises here, not in the library
     except ValueError:
         raise SignInError(UNREADABLE_ADDRESS) from None
     if has_userinfo or not host:
@@ -491,9 +524,9 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     low_host = host.strip("[]").lower().rstrip(".")
     if low_host in _BLOCKED_HOSTNAMES or low_host.endswith(_BLOCKED_HOST_SUFFIXES):
         raise SignInError(NOT_SAFE.format(host=host))
-    if not allow_http:
-        if _is_loopback_host(low_host) or low_host.endswith(".localhost"):
-            raise SignInError(NOT_SAFE.format(host=host))
+    is_loopback_name = _is_loopback_host(low_host) or low_host.endswith(".localhost")
+    if not allow_http and is_loopback_name:
+        raise SignInError(NOT_SAFE.format(host=host))
     try:
         ip = ipaddress.ip_address(low_host)
     except ValueError:
@@ -506,15 +539,16 @@ def _check_url(url: str, *, allow_http: bool) -> str:
             raise SignInError(NOT_SAFE.format(host=host))
     elif _is_blocked_ip(ip, allow_loopback=allow_http):
         raise SignInError(NOT_SAFE.format(host=host))
+    eff_port = parsed_port if parsed_port is not None else (443 if p.scheme == "https" else 80)
+    if (is_loopback_name or (ip is not None and _is_loopback_ip(ip))) and eff_port in _reserved_local_ports():
+        raise SignInError(NOT_SAFE.format(host=host))
     return str(url)
 
 
-def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
-    """Validate resolved DNS IPs for *url* before connecting so OAuth metadata
-    on either a remote OR loopback MCP server cannot steer server-side fetches
-    to LAN, CGNAT, multicast, reserved, unspecified, or cloud metadata IPs
-    (C4-A8 + C5-A7 SSRF defense). When ``allow_http=True``, ONLY loopback
-    hosts resolving to loopback IPs are exempt."""
+def _resolve_and_check_ips(url: str, *, allow_http: bool) -> list[str]:
+    """Validate all resolved DNS IPs for *url* and return the validated unique
+    IP strings for connection pinning (C4-A8 + C5-A7 + C21-A2 SSRF & DNS
+    rebinding defense)."""
     import socket
 
     p = urlparse(str(url))
@@ -526,12 +560,15 @@ def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
         allow_http and (_is_loopback_host(low_host) or low_host.endswith(".localhost"))
     )
     port = p.port or (443 if p.scheme == "https" else 80)
+    reserved_ports = _reserved_local_ports()
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, OSError):
         # Unresolvable host cannot reach an internal IP; let httpx report plain
         # UNREACHABLE words on connect.
-        return
+        return []
+    validated: list[str] = []
+    seen: set[str] = set()
     for info in infos:
         raw_ip = str(info[4][0]).split("%", 1)[0]
         try:
@@ -540,6 +577,18 @@ def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
             raise SignInError(NOT_SAFE.format(host=host)) from None
         if _is_blocked_ip(ip, allow_loopback=allow_lb):
             raise SignInError(NOT_SAFE.format(host=host))
+        if _is_loopback_ip(ip) and port in reserved_ports:
+            raise SignInError(NOT_SAFE.format(host=host))
+        ip_str = str(ip)
+        if ip_str not in seen:
+            seen.add(ip_str)
+            validated.append(ip_str)
+    return validated
+
+
+def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
+    """Validate resolved DNS IPs for *url* before connecting (C4-A8 + C5-A7 + C21-A2)."""
+    _resolve_and_check_ips(url, allow_http=allow_http)
 
 
 def resource_of(url: str) -> str:
@@ -682,7 +731,7 @@ def _fetch(
     current = _check_url(url, allow_http=allow_http)
     send_headers = {"Accept": "application/json", **dict(headers or {})}
     for _hop in range(REDIRECTS_MAX + 1):
-        _check_resolved_ips(current, allow_http=allow_http)
+        pinned_ips = _resolve_and_check_ips(current, allow_http=allow_http)
         left = _remaining(deadline)
         if left <= 0:
             raise SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
@@ -718,41 +767,83 @@ def _fetch(
         timer.daemon = True
         timer.start()
         too_long = SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
+        # C21-A2: Pin each validated IP on the outbound connection (Host header
+        # + TLS sni_hostname) so DNS cannot rebind between validation and connect.
+        parsed_cur = httpx.URL(current)
+        cur_literal = parsed_cur.host.strip("[]")
+        targets: list[tuple[Any, dict[str, str], dict[str, Any]]] = []
+        if pinned_ips:
+            for ip in pinned_ips:
+                if ip != cur_literal:
+                    hdrs = dict(send_headers)
+                    hdrs["Host"] = parsed_cur.netloc.decode("ascii")
+                    exts: dict[str, Any] = {}
+                    if parsed_cur.scheme == "https":
+                        exts["sni_hostname"] = parsed_cur.raw_host.decode("ascii")
+                    targets.append((parsed_cur.copy_with(host=ip), hdrs, exts))
+                else:
+                    targets.append((current, dict(send_headers), {}))
+        else:
+            targets.append((current, dict(send_headers), {}))
+        redirected = False
         try:
             with client:
-                kwargs: dict[str, Any] = {"headers": send_headers}
-                if form is not None:
-                    kwargs["data"] = form
-                if body is not None:
-                    kwargs["json"] = body
-                with client.stream(method, current, **kwargs) as response:
-                    status = int(response.status_code)
-                    if 300 <= status < 400:
-                        location = response.headers.get("location") or ""
-                        nxt = urljoin(current, location) if location else ""
-                        if method.upper() != "GET" or not nxt or not _same_origin(nxt, current):
-                            raise SignInError(
-                                OTHER_HOST.format(host=_host_of(nxt) or "an unnamed address"), status=502
-                            )
-                        _check_local_only(nxt)
-                        current = _check_url(nxt, allow_http=allow_http)
-                        continue
-                    if challenge_out is not None:
-                        # Only its header is wanted: an open event stream
-                        # is never read (it would hold the fetch to its end).
-                        if status == 401:
-                            challenge_out.append(str(response.headers.get("www-authenticate") or "")[:2000])
-                        return status, {}
-                    raw = bytearray()
-                    for chunk in response.iter_bytes():
-                        if time.monotonic() > hop_end:
-                            raise too_long
-                        raw.extend(chunk)
-                        if len(raw) > BODY_MAX:
-                            raise SignInError(
-                                UNREACHABLE.format(host=_host_of(current), why="its answer was too large"),
-                                status=502,
-                            )
+                last_connect_err: BaseException | None = None
+                for idx, (req_url, hop_headers, exts) in enumerate(targets):
+                    kwargs: dict[str, Any] = {"headers": hop_headers}
+                    if form is not None:
+                        kwargs["data"] = form
+                    if body is not None:
+                        kwargs["json"] = body
+                    if exts:
+                        kwargs["extensions"] = exts
+                    try:
+                        try:
+                            stream_cm = client.stream(method, req_url, **kwargs)
+                        except TypeError:
+                            if "extensions" in kwargs:
+                                kwargs.pop("extensions", None)
+                                stream_cm = client.stream(method, req_url, **kwargs)
+                            else:
+                                raise
+                        with stream_cm as response:
+                            status = int(response.status_code)
+                            if 300 <= status < 400:
+                                location = response.headers.get("location") or ""
+                                nxt = urljoin(current, location) if location else ""
+                                if method.upper() != "GET" or not nxt or not _same_origin(nxt, current):
+                                    raise SignInError(
+                                        OTHER_HOST.format(host=_host_of(nxt) or "an unnamed address"), status=502
+                                    )
+                                _check_local_only(nxt)
+                                current = _check_url(nxt, allow_http=allow_http)
+                                redirected = True
+                                break
+                            if challenge_out is not None:
+                                # Only its header is wanted: an open event stream
+                                # is never read (it would hold the fetch to its end).
+                                if status == 401:
+                                    challenge_out.append(str(response.headers.get("www-authenticate") or "")[:2000])
+                                return status, {}
+                            raw = bytearray()
+                            for chunk in response.iter_bytes():
+                                if time.monotonic() > hop_end:
+                                    raise too_long
+                                raw.extend(chunk)
+                                if len(raw) > BODY_MAX:
+                                    raise SignInError(
+                                        UNREACHABLE.format(host=_host_of(current), why="its answer was too large"),
+                                        status=502,
+                                    )
+                            last_connect_err = None
+                            break
+                    except httpx.ConnectError as cerr:
+                        last_connect_err = cerr
+                        if idx + 1 < len(targets) and not cut.is_set() and time.monotonic() <= hop_end:
+                            continue
+                        raise
+                if last_connect_err is not None:
+                    raise last_connect_err
         except SignInError:
             raise
         except Exception as exc:  # noqa: BLE001 — named below, never shown as is
@@ -773,6 +864,8 @@ def _fetch(
             ) from None
         finally:
             timer.cancel()
+        if redirected:
+            continue
         try:
             data = json.loads(bytes(raw).decode("utf-8", "replace")) if raw else {}
         except (ValueError, RecursionError):
@@ -943,6 +1036,7 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
         raise SignInError(NO_BROWSER_SIGN_IN)
     _check_local_only(issuer)
     _check_url(issuer, allow_http=allow_http)
+    _check_resolved_ips(issuer, allow_http=allow_http)
     meta: dict[str, Any] | None = None
     # RFC 8414 §3.1 and OpenID's: the path inserted, then OpenID's path
     # appended (for an issuer with no path these are the two root ones).
@@ -968,9 +1062,11 @@ def discover(server_url: str, challenge: str = "", *, deadline: float | None = N
     authorize = _check_url(_str_field(meta, "authorization_endpoint"), allow_http=allow_http)
     _check_resolved_ips(authorize, allow_http=allow_http)
     token_url = _check_url(_str_field(meta, "token_endpoint"), allow_http=allow_http)
+    _check_resolved_ips(token_url, allow_http=allow_http)
     register = _str_field(meta, "registration_endpoint")
     if register:
         register = _check_url(register, allow_http=allow_http)
+        _check_resolved_ips(register, allow_http=allow_http)
     company = company_of(authorize)
     methods = meta.get("code_challenge_methods_supported")
     if not (isinstance(methods, list) and "S256" in methods):

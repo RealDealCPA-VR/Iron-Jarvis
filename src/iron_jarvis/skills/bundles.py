@@ -32,7 +32,14 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from .loader import SKILL_FILE, read_skill_md, slugify, write_skill_md
+from .loader import (
+    SKILL_FILE,
+    _has_link_or_junction_ancestor,
+    _is_link_or_junction,
+    read_skill_md,
+    slugify,
+    write_skill_md,
+)
 
 #: ``created_by`` of a loaded starter skill (Iron Jarvis's own words: trusted).
 STARTER = "starter"
@@ -196,8 +203,28 @@ def remove_bundle(home: Path, bundle_id: str) -> dict[str, Any]:
     folder = _folder_for(bundle_id)
     removed: list[str] = []
     kept: list[dict[str, str]] = []
-    trash = Path(home) / "trash" / time.strftime("%Y%m%d-%H%M%S") / "starter-skills" / folder.name
+    skills_root = Path(home) / "skills"
+    trash_root = Path(home) / "trash"
+    trash = trash_root / time.strftime("%Y%m%d-%H%M%S") / "starter-skills" / folder.name
+    if (
+        _is_link_or_junction(skills_root)
+        or _has_link_or_junction_ancestor(skills_root)
+        or _is_link_or_junction(trash_root)
+        or _has_link_or_junction_ancestor(trash_root)
+        or _has_link_or_junction_ancestor(trash)
+    ):
+        raise ValueError(
+            "skills or trash folder cannot be or traverse a symbolic link or junction"
+        )
     for sk in _shipped(folder):
+        src = skills_root / slugify(sk["name"])
+        if (
+            _is_link_or_junction(src)
+            or _has_link_or_junction_ancestor(src, stop_at=skills_root)
+            or _is_link_or_junction(src / SKILL_FILE)
+        ):
+            kept.append({"name": sk["name"], "reason": "it is a symbolic link or junction"})
+            continue
         have = _installed(home, sk["name"])
         if have is None:
             continue
@@ -207,12 +234,19 @@ def remove_bundle(home: Path, bundle_id: str) -> dict[str, Any]:
         if state == "edited":
             kept.append({"name": sk["name"], "reason": EDITED_KEPT})
             continue
-        src = Path(home) / "skills" / slugify(sk["name"])
         try:
             trash.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(trash / src.name))
+            if _is_link_or_junction(trash) or _has_link_or_junction_ancestor(trash, stop_at=trash_root):
+                raise ValueError("trash folder cannot be or traverse a symbolic link or junction")
+            base = trash / src.name
+            dest = base
+            n = 2
+            while dest.exists() or _is_link_or_junction(dest):
+                dest = base.with_name(f"{base.name}-{n}")
+                n += 1
+            shutil.move(str(src), str(dest))
             removed.append(sk["name"])
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             kept.append({"name": sk["name"], "reason": f"it could not be moved ({exc.__class__.__name__})"})
     return {"bundle": folder.name, "removed": removed, "kept": kept,
             "trash": str(trash) if removed else ""}

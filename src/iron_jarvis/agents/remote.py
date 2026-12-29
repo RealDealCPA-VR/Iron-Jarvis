@@ -184,6 +184,157 @@ def _call_pooled_remote_client(
 if TYPE_CHECKING:  # avoid importing the heavy SQLAlchemy symbol at runtime
     from sqlalchemy import Engine
 
+#: C21-A13: Hard byte ceilings for remote HTTP response bodies so a peer cannot
+#: OOM the daemon by streaming an unbounded response.
+MAX_REMOTE_REPLY_BYTES = 16 * 1024 * 1024
+MAX_DOOR_PROBE_BYTES = 64 * 1024
+
+
+class _BoundedResponse:
+    """Bounded HTTP response materialised from a streamed ``aiter_bytes()`` read (C21-A13)."""
+
+    __slots__ = ("status_code", "_body", "headers", "truncated")
+
+    def __init__(
+        self,
+        status_code: int,
+        body: bytes,
+        headers: Any = None,
+        *,
+        truncated: bool = False,
+    ) -> None:
+        self.status_code = int(status_code or 0)
+        self._body = body
+        self.headers = headers or {}
+        self.truncated = truncated
+
+    @property
+    def content(self) -> bytes:
+        return self._body
+
+    @property
+    def text(self) -> str:
+        return self._body.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.text)
+
+
+async def _read_bounded_response(
+    client: Any,
+    method: str,
+    url: Any,
+    *,
+    max_bytes: int,
+    raise_on_overflow: bool = True,
+    headers: dict[str, str] | None = None,
+    json_body: Any = None,
+    timeout: float | None = None,
+    extensions: dict[str, Any] | None = None,
+) -> Any:
+    """Send an HTTP request and read at most *max_bytes* via ``client.stream`` +
+    ``aiter_bytes()`` (C21-A13). Falls back gracefully for non-streaming test
+    doubles while still enforcing *max_bytes*."""
+    import httpx
+
+    req_kw: dict[str, Any] = {}
+    if headers is not None:
+        req_kw["headers"] = headers
+    if json_body is not None:
+        req_kw["json"] = json_body
+    if timeout is not None:
+        req_kw["timeout"] = timeout
+    if extensions:
+        req_kw["extensions"] = extensions
+
+    real_cls = getattr(getattr(httpx, "_client", None), "AsyncClient", None)
+    method_patched = (
+        real_cls is not None
+        and isinstance(client, real_cls)
+        and getattr(getattr(type(client), method.lower(), None), "__module__", "")
+        not in ("httpx._client", "httpx")
+    )
+    stream_fn = None if method_patched else getattr(client, "stream", None)
+    if callable(stream_fn):
+        try:
+            cm = stream_fn(method, url, **req_kw)
+        except TypeError:
+            if isinstance(client, httpx.AsyncClient):
+                raise
+            req_kw.pop("extensions", None)
+            try:
+                cm = stream_fn(method, url, **req_kw)
+            except TypeError:
+                req_kw.pop("timeout", None)
+                cm = stream_fn(method, url, **req_kw)
+        async with cm as resp:
+            status = int(getattr(resp, "status_code", 0) or 0)
+            resp_headers = getattr(resp, "headers", None)
+            raw_cl = ""
+            try:
+                raw_cl = (
+                    str(resp_headers.get("content-length") or "").strip()
+                    if resp_headers is not None
+                    else ""
+                )
+            except Exception:  # noqa: BLE001
+                raw_cl = ""
+            if raise_on_overflow and raw_cl.isdigit() and int(raw_cl) > max_bytes:
+                raise ValueError(f"remote response exceeded {max_bytes} bytes")
+            buf = bytearray()
+            truncated = False
+            async for chunk in resp.aiter_bytes():
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > max_bytes:
+                    if raise_on_overflow:
+                        raise ValueError(f"remote response exceeded {max_bytes} bytes")
+                    need = max_bytes - len(buf)
+                    if need > 0:
+                        buf.extend(chunk[:need])
+                    truncated = True
+                    break
+                buf.extend(chunk)
+            return _BoundedResponse(status, bytes(buf), resp_headers, truncated=truncated)
+
+    # Non-streaming test fake fallback: still enforce max_bytes!
+    fn = getattr(client, method.lower())
+    try:
+        resp = await fn(url, **req_kw)
+    except TypeError:
+        req_kw.pop("extensions", None)
+        try:
+            resp = await fn(url, **req_kw)
+        except TypeError:
+            req_kw.pop("timeout", None)
+            resp = await fn(url, **req_kw)
+    raw_bytes: bytes | None = None
+    content_attr = getattr(resp, "content", None)
+    if isinstance(content_attr, (bytes, bytearray)):
+        raw_bytes = bytes(content_attr)
+    else:
+        text_attr = getattr(resp, "text", None)
+        if isinstance(text_attr, str) and text_attr:
+            raw_bytes = text_attr.encode("utf-8", errors="replace")
+    if raw_bytes is None:
+        json_fn = getattr(resp, "json", None)
+        if callable(json_fn):
+            try:
+                raw_bytes = json.dumps(json_fn(), ensure_ascii=False).encode("utf-8")
+            except Exception:  # noqa: BLE001
+                raw_bytes = b""
+    if raw_bytes is not None and len(raw_bytes) > max_bytes:
+        if raise_on_overflow:
+            raise ValueError(f"remote response exceeded {max_bytes} bytes")
+        return _BoundedResponse(
+            int(getattr(resp, "status_code", 0) or 0),
+            raw_bytes[:max_bytes],
+            getattr(resp, "headers", None),
+            truncated=True,
+        )
+    return resp
+
+
 #: ``secret_resolver(name) -> str | None`` — resolves a vault secret name to its
 #: plaintext value (wire ``platform.secrets.get``). Kept injectable for tests.
 SecretResolver = Callable[[str], "str | None"]
@@ -796,12 +947,29 @@ class RemoteAgentRegistry:
             async with deadline:
                 pooled = _call_pooled_remote_client(follow_redirects=False, trust_env=use_env)
                 if pooled is not None:
-                    resp = await pooled.post(url, json=payload, headers=headers, timeout=timeout)
+                    resp = await _read_bounded_response(
+                        pooled,
+                        "POST",
+                        url,
+                        max_bytes=MAX_REMOTE_REPLY_BYTES,
+                        raise_on_overflow=True,
+                        json_body=payload,
+                        headers=headers,
+                        timeout=timeout,
+                    )
                 else:
                     async with _make_async_client(
                         httpx, timeout=timeout, follow_redirects=False, trust_env=use_env
                     ) as client:
-                        resp = await client.post(url, json=payload, headers=headers)
+                        resp = await _read_bounded_response(
+                            client,
+                            "POST",
+                            url,
+                            max_bytes=MAX_REMOTE_REPLY_BYTES,
+                            raise_on_overflow=True,
+                            json_body=payload,
+                            headers=headers,
+                        )
         except TimeoutError as exc:
             if deadline.expired():
                 return {
@@ -969,12 +1137,27 @@ class RemoteAgentRegistry:
             async with asyncio.timeout(timeout):
                 pooled = _call_pooled_remote_client(follow_redirects=False, trust_env=False)
                 if pooled is not None:
-                    resp = await pooled.get(door_address(record.base_url), headers=headers, timeout=timeout)
+                    resp = await _read_bounded_response(
+                        pooled,
+                        "GET",
+                        door_address(record.base_url),
+                        max_bytes=MAX_DOOR_PROBE_BYTES,
+                        raise_on_overflow=False,
+                        headers=headers,
+                        timeout=timeout,
+                    )
                 else:
                     async with _make_async_client(
                         httpx, timeout=timeout, follow_redirects=False, trust_env=False
                     ) as client:
-                        resp = await client.get(door_address(record.base_url), headers=headers)
+                        resp = await _read_bounded_response(
+                            client,
+                            "GET",
+                            door_address(record.base_url),
+                            max_bytes=MAX_DOOR_PROBE_BYTES,
+                            raise_on_overflow=False,
+                            headers=headers,
+                        )
         except Exception:  # noqa: BLE001 — timeout / connection / DNS
             return {
                 "ok": False,

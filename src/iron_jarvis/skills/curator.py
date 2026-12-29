@@ -57,7 +57,15 @@ from ..core.ids import utcnow
 from ..core.logging import get_logger
 from .framework import ARCHIVE_DIRNAME, SkillRegistry
 from .learning_models import SkillStatRecord, SkillUseRecord
-from .loader import SKILL_FILE, Skill, load_skill, read_skill_md, update_frontmatter
+from .loader import (
+    SKILL_FILE,
+    Skill,
+    _has_link_or_junction_ancestor,
+    _is_link_or_junction,
+    load_skill,
+    read_skill_md,
+    update_frontmatter,
+)
 
 log = get_logger("skill_curator")
 
@@ -194,13 +202,14 @@ class SkillCurator:
 
     def _live_dirs(self) -> list[Path]:
         root = self.skills_root
-        if not root.is_dir():
+        if _is_link_or_junction(root) or _has_link_or_junction_ancestor(root) or not root.is_dir():
             return []
         out: list[Path] = []
         for child in sorted(root.iterdir()):
-            if child.name.startswith(".") or not child.is_dir():
-                continue  # .archive is never "live"
-            if (child / SKILL_FILE).is_file():
+            if child.name.startswith(".") or _is_link_or_junction(child) or not child.is_dir():
+                continue  # .archive and symlinks/junctions are never "live" (C21-A6)
+            md = child / SKILL_FILE
+            if not _is_link_or_junction(md) and md.is_file():
                 out.append(child)
         return out
 
@@ -480,12 +489,27 @@ class SkillCurator:
 
     def _move_to_archive(self, skill: Skill, now: datetime) -> Path:
         """Move one live skill folder under ``.archive`` and stamp it."""
+        if (
+            _is_link_or_junction(self.skills_root)
+            or _has_link_or_junction_ancestor(self.skills_root)
+            or _is_link_or_junction(self.archive_root)
+            or _is_link_or_junction(skill.dir)
+            or _has_link_or_junction_ancestor(skill.dir, stop_at=self.skills_root)
+            or _is_link_or_junction(skill.dir / SKILL_FILE)
+        ):
+            raise ValueError(
+                "skill folder or archive directory cannot be or traverse a symbolic link or junction"
+            )
         self.archive_root.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_junction(self.archive_root):
+            raise ValueError(
+                "skill archive directory cannot be a symbolic link or junction"
+            )
         dest = self.archive_root / skill.dir.name
-        if dest.exists():
+        if dest.exists() or _is_link_or_junction(dest):
             dest = self.archive_root / f"{skill.dir.name}-{_stamp(now)}"
             i = 2
-            while dest.exists():
+            while dest.exists() or _is_link_or_junction(dest):
                 dest = self.archive_root / f"{skill.dir.name}-{_stamp(now)}-{i}"
                 i += 1
         shutil.move(str(skill.dir), str(dest))
@@ -530,7 +554,7 @@ class SkillCurator:
                     backup = self.backup(now)  # BEFORE the first move, once per sweep
                 try:
                     self._move_to_archive(skill, now)
-                except OSError:
+                except (OSError, ValueError):
                     log.exception("skill curator could not archive %s", name)
                     continue
                 archived.append(name)
@@ -569,9 +593,9 @@ class SkillCurator:
             wanted = (name or "").strip()
             root = self.archive_root
             match: Path | None = None
-            if root.is_dir() and wanted:
+            if not _is_link_or_junction(root) and not _has_link_or_junction_ancestor(root) and root.is_dir() and wanted:
                 for child in sorted(root.iterdir()):
-                    if not (child / SKILL_FILE).is_file():
+                    if _is_link_or_junction(child) or _is_link_or_junction(child / SKILL_FILE) or not (child / SKILL_FILE).is_file():
                         continue
                     if child.name == wanted:
                         match = child

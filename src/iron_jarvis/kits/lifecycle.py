@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -705,33 +706,177 @@ def remove_kit(
     }
 
 
+_UNDO_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _validate_undo_id(undo_id: Any) -> str:
+    """Validate a single-segment undo identifier, rejecting ``.``, ``..``,
+    path separators, colons, and Windows reserved device names (C21-A1)."""
+    clean = str(undo_id or "").strip()
+    if (
+        not clean
+        or clean in (".", "..")
+        or "/" in clean
+        or "\\" in clean
+        or ".." in clean
+        or ":" in clean
+        or not _UNDO_ID_RX.fullmatch(clean)
+        or clean.split(".", 1)[0].lower() in RESERVED_SEGMENTS
+    ):
+        raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
+    return clean
+
+
+def _validate_kit_dir_contents(
+    kit_dir: Path,
+    kit_id: str,
+    *,
+    revalidate: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate a kit directory (installed or staged in trash) without mutating
+    disk: rejects symlinks/junctions anywhere inside *kit_dir*, validates
+    ``plugin.json`` through ``_parse_and_validate`` when *revalidate* is True,
+    and checks ``state.json`` (C21-A1)."""
+    manifest_path = kit_dir / MANIFEST_FILE
+    state_path = kit_dir / STATE_FILE
+    if _is_link_or_junction(kit_dir) or _is_link_or_junction(manifest_path):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: manifest or kit directory for {kit_id!r} is a symbolic link or junction.",
+        )
+    if not kit_dir.is_dir() or not manifest_path.is_file():
+        raise KitLifecycleError("corrupt_undo", f"Saved kit snapshot for {kit_id!r} is incomplete.")
+    kit_resolved = kit_dir.resolve()
+    if not pathcase.within(manifest_path.resolve(), kit_resolved):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: manifest for {kit_id!r} resolves outside its kit directory.",
+        )
+    # Reject any symlink or NTFS junction tucked inside the kit directory tree.
+    for dirpath, dirnames, filenames in os.walk(kit_dir, followlinks=False):
+        dp = Path(dirpath)
+        if _is_link_or_junction(dp):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused: kit directory for {kit_id!r} contains a symbolic link or junction.",
+            )
+        for name in (*dirnames, *filenames):
+            entry = dp / name
+            if _is_link_or_junction(entry):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    f"Refused: kit file '{name}' for {kit_id!r} is a symbolic link or junction.",
+                )
+    try:
+        raw_manifest = manifest_path.read_bytes()
+    except OSError as exc:
+        raise KitLifecycleError("corrupt_state", f"Could not read manifest for {kit_id!r}: {exc}") from exc
+    if revalidate:
+        manifest = _parse_and_validate(raw_manifest)
+        if manifest["id"] != kit_id:
+            raise KitLifecycleError(
+                "corrupt_state",
+                f"Stored manifest id {manifest['id']!r} does not match directory {kit_id!r}.",
+            )
+    else:
+        parsed, refusals = parse_manifest(raw_manifest)
+        if refusals or not isinstance(parsed, dict):
+            raise KitLifecycleError("corrupt_state", f"Stored manifest for {kit_id!r} is unreadable.")
+        manifest = parsed
+    state: dict[str, Any] = {"id": kit_id, "enabled": False, "installed_at": "", "updated_at": ""}
+    if _is_link_or_junction(state_path):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Refused: state file for {kit_id!r} is a symbolic link or junction.",
+        )
+    if state_path.is_file():
+        if not pathcase.within(state_path.resolve(), kit_resolved):
+            raise KitLifecycleError(
+                "path_traversal",
+                f"Refused: state file for {kit_id!r} resolves outside its kit directory.",
+            )
+        try:
+            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state.update(loaded)
+        except (OSError, ValueError) as exc:
+            raise KitLifecycleError("corrupt_state", f"Could not read state for {kit_id!r}: {exc}") from exc
+    return manifest, state
+
+
 def restore_kit(
     home: Path | str,
     undo_id: str,
     *,
     platform: Any = None,
+    cleanup_entry: bool = True,
 ) -> dict[str, Any]:
     """Undo a prior :func:`remove_kit`, moving every file back byte-for-byte
-    and restoring enabled state."""
-    clean_undo = str(undo_id or "").strip()
-    if not clean_undo or "/" in clean_undo or "\\" in clean_undo or ".." in clean_undo:
+    and restoring enabled state.
+
+    C21-A1: Strictly validates *undo_id*, rejects symlinks/junctions across
+    trash and destination paths, guards JSON parsing, and revalidates the
+    staged kit manifest BEFORE moving anything into ``<home>/kits/``."""
+    clean_undo = _validate_undo_id(undo_id)
+    kits_root = _kits_root(home)
+    raw_trash_root = kits_root / TRASH_DIR
+    raw_entry = raw_trash_root / clean_undo
+    if (
+        _is_link_or_junction(kits_root)
+        or _is_link_or_junction(raw_trash_root)
+        or _is_link_or_junction(raw_entry)
+    ):
+        raise KitLifecycleError(
+            "path_traversal",
+            "Refused: kit restore trash path cannot be a symbolic link or junction.",
+        )
+    trash_root = raw_trash_root.resolve()
+    entry_dir = raw_entry.resolve()
+    if entry_dir == trash_root or not pathcase.within(entry_dir, trash_root):
         raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
-    trash_root = (_kits_root(home) / TRASH_DIR).resolve()
-    entry_dir = (trash_root / clean_undo).resolve()
-    if not pathcase.within(entry_dir, trash_root) or not entry_dir.is_dir():
+    if not raw_entry.is_dir():
         raise KitLifecycleError("not_found", f"Nothing found to restore for '{clean_undo}'.")
-    meta_path = entry_dir / UNDO_META_FILE
-    staged_kit = entry_dir / "kit"
+    meta_path = raw_entry / UNDO_META_FILE
+    staged_kit = raw_entry / "kit"
+    if _is_link_or_junction(meta_path) or _is_link_or_junction(staged_kit):
+        raise KitLifecycleError(
+            "path_traversal",
+            "Refused: restore snapshot metadata or kit folder cannot be a symbolic link or junction.",
+        )
     if not meta_path.is_file() or not staged_kit.is_dir():
         raise KitLifecycleError("corrupt_undo", "Saved restore snapshot is incomplete.")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not pathcase.within(meta_path.resolve(), entry_dir) or not pathcase.within(
+        staged_kit.resolve(), entry_dir
+    ):
+        raise KitLifecycleError(
+            "path_traversal",
+            "Refused: restore snapshot escaped its trash entry.",
+        )
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise KitLifecycleError("invalid_undo", "Saved restore snapshot metadata is invalid.") from exc
+    if not isinstance(meta, dict):
+        raise KitLifecycleError("invalid_undo", "Saved restore snapshot metadata is invalid.")
     kit_id = _validate_kit_id(meta.get("id"))
     dest_dir = _safe_kit_dir(home, kit_id)
     if dest_dir.exists():
         raise KitLifecycleError("already_exists", f"'{kit_id}' is already installed.")
+    # Validate staged kit manifest and tree BEFORE moving into live <home>/kits/.
+    _validate_kit_dir_contents(staged_kit, kit_id, revalidate=True)
     shutil.move(str(staged_kit), str(dest_dir))
-    shutil.rmtree(entry_dir, ignore_errors=True)
-    _, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    try:
+        _, manifest, state = _read_installed(home, kit_id, revalidate=True)
+    except Exception:
+        # Roll back live install if post-move validation fails.
+        if dest_dir.exists() and not staged_kit.exists():
+            try:
+                shutil.move(str(dest_dir), str(staged_kit))
+            except OSError:
+                pass
+        raise
+    if cleanup_entry:
+        shutil.rmtree(entry_dir, ignore_errors=True)
     toggled: list[dict[str, Any]] = []
     if meta.get("was_enabled"):
         toggled = _toggle_platform_components(platform, manifest, enabled=True)

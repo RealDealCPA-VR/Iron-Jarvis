@@ -374,10 +374,110 @@ def _owner_dir(root: Path, owner: str) -> Path:
     return root / (("reply-" if owner.startswith("chat:") else "") + name)
 
 
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+_UNSET_WALL = object()
+_WALL_REFUSED = (
+    "That kept result from {where} cannot be read here because of the Client Wall."
+)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """C21-A10: True if *path* is a symlink or Windows NTFS junction (fail closed)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+        os_is_junc = getattr(os.path, "isjunction", None)
+        if callable(os_is_junc) and os_is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """C21-A10: True if *path* or any ancestor up to *stop_at* is a link/junction."""
+    try:
+        cur = Path(os.path.abspath(str(path)))
+    except (OSError, ValueError):
+        return True
+    if _is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    while True:
+        if stop_abs is not None and cur == stop_abs:
+            return False
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if os.name != "nt" and stop_abs is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def _safe_store_root(root: Path) -> bool:
+    return not _is_link_or_junction(root) and not _has_link_or_junction_ancestor(root)
+
+
+def _safe_owner_folder(root: Path, folder: Path) -> bool:
+    return _safe_store_root(root) and not _is_link_or_junction(folder)
+
+
+def _capture_wall_provenance(
+    *,
+    wall_owner: Any = _UNSET_WALL,
+    wall_folder: Any = _UNSET_WALL,
+    wall_outside: "bool | None" = None,
+    wall_ok: "bool | None" = None,
+    wall_spans: "bool | None" = None,
+) -> tuple[str | None, str, bool, bool, bool]:
+    """Capture the turn's Client Wall provenance (C21-A10); fails closed."""
+    turn = None
+    turn_failed = False
+    if (
+        wall_owner is _UNSET_WALL
+        or wall_folder is _UNSET_WALL
+        or wall_outside is None
+        or wall_ok is None
+        or wall_spans is None
+    ):
+        try:
+            from ..workmap.clients import wall as _wall
+
+            turn = _wall.current()
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
+            turn = None
+            turn_failed = True
+    if wall_owner is _UNSET_WALL:
+        wall_owner = getattr(turn, "owner", None) if turn is not None else None
+    if wall_folder is _UNSET_WALL:
+        wall_folder = str(getattr(turn, "folder_key", "") or "") if turn is not None else ""
+    if wall_outside is None:
+        wall_outside = bool(getattr(turn, "outside", False)) if turn is not None else False
+    if wall_ok is None:
+        wall_ok = False if (turn_failed or turn is None) else bool(getattr(turn, "ok", False))
+    if wall_spans is None:
+        wall_spans = bool(getattr(turn, "spans", False)) if turn is not None else False
+    return (
+        str(wall_owner) if wall_owner else None,
+        str(wall_folder or ""),
+        bool(wall_outside),
+        bool(wall_ok),
+        bool(wall_spans),
+    )
+
+
 def _metas(folder: Path) -> list[tuple[float, str, dict[str, Any]]]:
     """``(kept at, handle, meta)`` of every whole result in *folder*, oldest
     first. A file that is not ours, or is unreadable, is skipped."""
     out: list[tuple[float, str, dict[str, Any]]] = []
+    if _is_link_or_junction(folder):
+        return out
     try:
         names = sorted(os.listdir(folder))
     except OSError:
@@ -386,8 +486,11 @@ def _metas(folder: Path) -> list[tuple[float, str, dict[str, Any]]]:
         handle = name[:-5]
         if not name.endswith(".json") or not _HANDLE_RX.match(handle):
             continue
+        mpath = folder / name
+        if _is_link_or_junction(mpath):
+            continue
         try:
-            meta = json.loads((folder / name).read_text(encoding="utf-8"))
+            meta = json.loads(mpath.read_text(encoding="utf-8"))
             out.append((float(meta["created"]), handle, meta))
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -398,8 +501,12 @@ def _metas(folder: Path) -> list[tuple[float, str, dict[str, Any]]]:
 def _remove(folder: Path, handle: str) -> None:
     """Remove one result: its text, its record and anything half-written
     (under the lock). The store's running total follows."""
+    if _is_link_or_junction(folder):
+        return
     for suffix in (".json", ".txt", ".json.tmp", ".txt.tmp"):
         path = folder / (handle + suffix)
+        if _is_link_or_junction(path):
+            continue
         try:
             size = path.stat().st_size if suffix == ".txt" else 0
             path.unlink()
@@ -412,22 +519,36 @@ def _remove(folder: Path, handle: str) -> None:
 
 def _write(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
+    if _is_link_or_junction(path.parent) or _is_link_or_junction(path) or _is_link_or_junction(tmp):
+        raise ValueError("not kept: symbolic link or junction refused")
     # newline="" and surrogatepass: the text comes back character for
     # character (a "\r\n" stays two characters; a lone surrogate is kept).
     with open(tmp, "w", encoding="utf-8", errors="surrogatepass", newline="") as fh:
         fh.write(text)
+    if _is_link_or_junction(path):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise ValueError("not kept: symbolic link or junction refused")
     os.replace(tmp, path)
 
 
 def _sizes(root: Path) -> dict[tuple[str, str], int]:
     """``(folder name, handle) -> bytes`` of every kept text under *root*."""
     sizes: dict[tuple[str, str], int] = {}
+    if not _safe_store_root(root):
+        return sizes
     for folder in os.scandir(root):
-        if not folder.is_dir():
+        fp = Path(folder.path)
+        if _is_link_or_junction(fp) or not folder.is_dir(follow_symlinks=False):
             continue
         for entry in os.scandir(folder.path):
+            ep = Path(entry.path)
+            if _is_link_or_junction(ep):
+                continue
             if entry.name.endswith(".txt") and _HANDLE_RX.match(entry.name[:-4]):
-                sizes[(folder.name, entry.name[:-4])] = entry.stat().st_size
+                sizes[(folder.name, entry.name[:-4])] = entry.stat(follow_symlinks=False).st_size
     return sizes
 
 
@@ -478,7 +599,10 @@ def new_handle() -> str:
 
 
 def put(root: Path, owner: str, text: str, *, own_source: bool, local_only: bool,
-        handle: "str | None" = None, keep: Iterable[str] = ()) -> str:
+        handle: "str | None" = None, keep: Iterable[str] = (),
+        wall_owner: Any = _UNSET_WALL, wall_folder: Any = _UNSET_WALL,
+        wall_outside: "bool | None" = None, wall_ok: "bool | None" = None,
+        wall_spans: "bool | None" = None) -> str:
     """Keep *text* for *owner* under *handle*; returns the handle. Over the
     owner's bounds the oldest results go, never one of ``keep`` (the handles
     this same round saved: :class:`NoRoom` when only those are left), and
@@ -489,12 +613,23 @@ def put(root: Path, owner: str, text: str, *, own_source: bool, local_only: bool
     if not owner or len(text) > MAX_RESULT_CHARS or not _HANDLE_RX.match(handle):
         raise ValueError("not kept")
     folder = _owner_dir(root, owner)
+    w_owner, w_folder, w_outside, w_ok, w_spans = _capture_wall_provenance(
+        wall_owner=wall_owner,
+        wall_folder=wall_folder,
+        wall_outside=wall_outside,
+        wall_ok=wall_ok,
+        wall_spans=wall_spans,
+    )
     kept_now = set(keep)
     with _LOCK:
+        if not _safe_owner_folder(root, folder):
+            raise ValueError("not kept: symbolic link or junction refused")
         try:
             if _dropped(root, owner) or handle in _ABANDONED:
                 raise ValueError("not kept: its chat is gone, or nobody waits for it")
             folder.mkdir(parents=True, exist_ok=True)
+            if not _safe_owner_folder(root, folder):
+                raise ValueError("not kept: symbolic link or junction refused")
             rows = _metas(folder)
             total = sum(int(meta.get("chars") or 0) for _at, _h, meta in rows) + len(text)
             while rows and (len(rows) + 1 > MAX_PER_OWNER or total > MAX_OWNER_CHARS):
@@ -508,6 +643,8 @@ def put(root: Path, owner: str, text: str, *, own_source: bool, local_only: bool
             _write(folder / (handle + ".json"), json.dumps({
                 "v": 2, "chars": len(text), "created": _now(),
                 "local_only": bool(local_only), "own_source": bool(own_source),
+                "wall_owner": w_owner, "wall_folder": w_folder,
+                "wall_outside": w_outside, "wall_ok": w_ok, "wall_spans": w_spans,
             }))
             if str(root) in _TOTALS:
                 _TOTALS[str(root)] += (folder / (handle + ".txt")).stat().st_size
@@ -521,7 +658,8 @@ def put(root: Path, owner: str, text: str, *, own_source: bool, local_only: bool
             _remove(folder, handle)
             _TOTALS.pop(str(root), None)  # (counted afresh at the next save)
             try:
-                folder.rmdir()  # (only when this left it empty)
+                if not _is_link_or_junction(folder):
+                    folder.rmdir()  # (only when this left it empty)
             except OSError:
                 pass
             raise
@@ -548,12 +686,18 @@ def get(root: Path, owner: str, handle: str) -> "tuple[dict[str, Any], str] | No
         return None
     folder = _owner_dir(root, owner)  # (nothing is ever put under an empty owner)
     with _LOCK:
+        if not _safe_owner_folder(root, folder):
+            return None
+        meta_p = folder / (handle + ".json")
+        text_p = folder / (handle + ".txt")
+        if _is_link_or_junction(meta_p) or _is_link_or_junction(text_p):
+            return None
         try:
-            meta = json.loads((folder / (handle + ".json")).read_text(encoding="utf-8"))
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
             if _now() - float(meta["created"]) > KEEP_DAYS * 86400.0:
                 _remove(folder, handle)
                 return None
-            with open(folder / (handle + ".txt"), encoding="utf-8", errors="surrogatepass",
+            with open(text_p, encoding="utf-8", errors="surrogatepass",
                       newline="") as fh:
                 return meta, fh.read()
         except (OSError, ValueError, KeyError, TypeError):
@@ -564,9 +708,13 @@ def alive(root: Path, owner: str, handles: Iterable[str]) -> set[str]:
     """Which of *handles* the store really holds for *owner* now."""
     folder = _owner_dir(root, owner)
     with _LOCK:
+        if not _safe_owner_folder(root, folder):
+            return set()
         return {
             h for h in handles
             if isinstance(h, str) and _HANDLE_RX.match(h)
+            and not _is_link_or_junction(folder / (h + ".json"))
+            and not _is_link_or_junction(folder / (h + ".txt"))
             and (folder / (h + ".json")).is_file() and (folder / (h + ".txt")).is_file()
         }
 
@@ -620,7 +768,7 @@ def drop_owners(engine: Any, owners: Iterable[str]) -> int:
                     _DROPPED.pop(next(iter(_DROPPED)))
                 _DROPPED[(str(root), owner)] = until
                 folder = _owner_dir(root, owner)
-                if folder.is_dir():
+                if _safe_owner_folder(root, folder) and folder.is_dir():
                     for _at, handle, _meta in _metas(folder):
                         _remove(folder, handle)
                     shutil.rmtree(folder, ignore_errors=True)
@@ -641,13 +789,19 @@ def rekey(engine: Any, old: str, new: str) -> int:
             return 0
         src, dst = _owner_dir(root, old), _owner_dir(root, new)
         with _LOCK:
+            if not _safe_owner_folder(root, src) or not _safe_owner_folder(root, dst):
+                return 0
             if not src.is_dir():
                 return 0
             dst.mkdir(parents=True, exist_ok=True)
             for _at, handle, _meta in _metas(src):
+                src_txt, src_js = src / (handle + ".txt"), src / (handle + ".json")
+                dst_txt, dst_js = dst / (handle + ".txt"), dst / (handle + ".json")
+                if any(_is_link_or_junction(p) for p in (src_txt, src_js, dst_txt, dst_js)):
+                    continue
                 # The text first: a result is there only once its .json is.
-                os.replace(src / (handle + ".txt"), dst / (handle + ".txt"))
-                os.replace(src / (handle + ".json"), dst / (handle + ".json"))
+                os.replace(src_txt, dst_txt)
+                os.replace(src_js, dst_js)
                 moved += 1
             shutil.rmtree(src, ignore_errors=True)
     except Exception:  # noqa: BLE001 — the first reply's results then end with the reply
@@ -683,12 +837,12 @@ def sweep(home: Any, *, boot: bool = False) -> int:
     removed = 0
     try:
         root = Path(home) / FOLDER
-        if not root.is_dir():
+        if not _safe_store_root(root) or not root.is_dir():
             return 0
         limit = _now() - KEEP_DAYS * 86400.0
         with _LOCK:
             for folder in list(root.iterdir()):
-                if not folder.is_dir():
+                if _is_link_or_junction(folder) or not folder.is_dir():
                     continue
                 if boot and folder.name.startswith("reply-"):
                     removed += len(_metas(folder))
@@ -702,9 +856,12 @@ def sweep(home: Any, *, boot: bool = False) -> int:
                     else:
                         live.add(handle)
                 for name in os.listdir(folder):
+                    fp = folder / name
+                    if _is_link_or_junction(fp):
+                        continue
                     if name.split(".", 1)[0] not in live or name.endswith(".tmp"):
                         try:
-                            (folder / name).unlink()
+                            fp.unlink()
                         except OSError:
                             pass
             # ...and the whole store is held under its bound (walked afresh).
@@ -981,8 +1138,11 @@ async def settle(platform: Any, ctx: Any, msgs: list, arm: Callable[..., bool]) 
     try:
         from ..providers import egress as _egress
 
-        scope = _egress.current_scope()
-        if scope.on and scope.allowed_once:
+        try:
+            scope = _egress.current_scope()
+        except Exception:  # noqa: BLE001 — fail closed on unreadable egress scope
+            scope = None
+        if scope is not None and scope.on and scope.allowed_once:
             # A cloud model reads this one message: a kept result could not
             # be read back by it, so nothing is kept (the old cut's advice
             # is the one that works).
@@ -994,7 +1154,9 @@ async def settle(platform: Any, ctx: Any, msgs: list, arm: Callable[..., bool]) 
         root = root_of(getattr(ctx, "engine", None) or getattr(platform, "engine", None))
         if root is None or not _owner(ctx):
             return 0
-        local_only = bool(scope.on)
+        # C21-A10: Fail closed when Local-only status is unreadable (scope.unread).
+        local_only = True if scope is None else bool(scope.on or scope.unread)
+        w_owner, w_folder, w_outside, w_ok, w_spans = _capture_wall_provenance()
         where = _where(ctx)
         used: set[int] = set()
         plans: list[tuple[Any, str, str, str]] = []
@@ -1043,6 +1205,8 @@ async def settle(platform: Any, ctx: Any, msgs: list, arm: Callable[..., bool]) 
                     asyncio.to_thread(
                         put, root, name, split_fence(text)[1], own_source=item.own_source,
                         local_only=local_only, handle=handle, keep=earlier,
+                        wall_owner=w_owner, wall_folder=w_folder,
+                        wall_outside=w_outside, wall_ok=w_ok, wall_spans=w_spans,
                     ),
                     IO_TIMEOUT_S,
                 )
@@ -1269,16 +1433,67 @@ class KeptResultReadTool(Tool):
             return ToolResult(ok=False, error=not_found(where))
         meta, text = got
         if meta.get("local_only"):
-            from ..providers import egress as _egress
+            try:
+                from ..providers import egress as _egress
 
-            scope = _egress.current_scope()
-            if not scope.on:
+                scope = _egress.current_scope()
+            except Exception:  # noqa: BLE001 — fail closed when egress unreadable
+                return ToolResult(ok=False, error=_LOCAL_OFF.format(where=where))
+            if not scope.on or scope.unread:
                 return ToolResult(ok=False, error=_LOCAL_OFF.format(where=where))
             if scope.allowed_once:
                 name = _egress.friendly_name(
                     scope.allowed_once, getattr(self.platform, "providers", None))
                 return ToolResult(ok=False, error=_LOCAL_ONCE.format(
                     where=where, name=name[:1].upper() + name[1:]))
+        # C21-A10: Enforce fail-closed Client Wall provenance on kept results.
+        try:
+            from ..workmap.clients import wall as _wall
+
+            if not _wall.on_owner_screen():
+                turn = _wall.current()
+                cur_ok = bool(getattr(turn, "ok", False))
+                cur_owner = getattr(turn, "owner", None)
+                cur_outside = bool(getattr(turn, "outside", False))
+                cur_spans = bool(getattr(turn, "spans", False))
+                cur_folder = str(getattr(turn, "folder_key", "") or "")
+                if not cur_ok:
+                    return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                has_prov = any(
+                    k in meta for k in ("wall_ok", "wall_owner", "wall_folder", "wall_outside")
+                )
+                if not has_prov:
+                    # Legacy v2 file lacking provenance: refuse under any scoped turn.
+                    if cur_owner is not None or cur_outside or cur_spans:
+                        return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                else:
+                    if not bool(meta.get("wall_ok", False)):
+                        return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                    saved_owner = meta.get("wall_owner")
+                    saved_folder = str(meta.get("wall_folder") or "")
+                    saved_spans = bool(meta.get("wall_spans", False))
+                    if saved_owner is not None:
+                        if cur_outside or cur_owner != saved_owner:
+                            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                    if saved_spans:
+                        if cur_outside or cur_owner is not None or not cur_spans:
+                            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                        if saved_folder and cur_folder != saved_folder:
+                            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+                    if saved_folder and saved_owner is None and (
+                        cur_owner is not None or cur_outside or cur_spans
+                    ):
+                        engine = getattr(ctx, "engine", None) or getattr(self.platform, "engine", None)
+                        if engine is not None:
+                            from ..workmap.clients import store as _client_store
+
+                            cmap = await asyncio.to_thread(_client_store.load_wall_map, engine)
+                            if not isinstance(cmap, _client_store.ClientMap) or not _wall.may_tell(
+                                turn, cmap, folder=saved_folder
+                            ):
+                                return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
+        except Exception:  # noqa: BLE001 — fail closed when Client Wall unreadable
+            return ToolResult(ok=False, error=_WALL_REFUSED.format(where=where))
         n = len(text)
         if _yes(args.get("end")):
             first = max(0, n - READ_CHARS)

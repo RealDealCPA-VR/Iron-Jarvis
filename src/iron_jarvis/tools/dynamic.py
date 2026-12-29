@@ -97,6 +97,80 @@ def _which(prog: str) -> "str | None":
     return shutil.which(prog)
 
 
+def _is_network_program(prog: str) -> bool:
+    """True when *prog* is a UNC/network share or Windows device path (C21-A5)."""
+    from .base import _network_spelling
+
+    raw = str(prog or "").strip()
+    if not raw:
+        return False
+    return bool(raw.startswith(("\\\\", "//")) or _network_spelling(raw))
+
+
+def _check_command_workspace(ctx: ToolContext) -> str:
+    """Validate *ctx.workspace* against network/device spellings, fs_policy,
+    and fail-closed Client Wall before launching a custom CommandTool (C21-A5)."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+    from .base import _network_spelling
+
+    raw_ws = str(getattr(ctx, "workspace", "") or ".").strip() or "."
+    if raw_ws.startswith(("\\\\", "//")) or _network_spelling(raw_ws):
+        return "Refused: custom tool workspace cannot be a network or device path."
+    ws = Path(raw_ws)
+    if is_protected_path(ws):
+        return "Refused: custom tool cannot run in a protected folder."
+    try:
+        ws_res = ws.resolve()
+    except OSError:
+        return "Refused: custom tool workspace could not be resolved safely."
+    if is_protected_path(ws_res):
+        return "Refused: custom tool cannot run in a protected folder."
+    ok, why = fs_read_ok(ws_res)
+    if not ok:
+        return f"Refused: custom tool cannot run in this folder ({why})."
+
+    # Fail-closed Client Wall enforcement matching tools/pane_tools.py.
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if not wall.on_owner_screen():
+        inherited = wall.inherited()
+        turn = wall.current()
+        strict = bool(
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+            or not getattr(turn, "ok", True)
+        )
+        if inherited is not None or strict:
+            if not getattr(turn, "ok", True):
+                return "The Client Wall could not be verified, so the custom tool did not run."
+            engine = getattr(ctx, "engine", None)
+            try:
+                cmap = client_store.load_wall_map(engine) if engine is not None else None
+                if not isinstance(cmap, client_store.ClientMap):
+                    cmap = None
+            except Exception:  # noqa: BLE001 — fail closed when unreadable
+                cmap = None
+            if cmap is None:
+                return "The Client Wall could not be verified, so the custom tool did not run."
+            if not wall.may_tell(turn, cmap, folder=str(ws_res), title=ws_res.name):
+                return "That folder belongs to a client and the custom tool cannot run there from this turn."
+            if cmap.spans(str(ws_res)) or (
+                getattr(turn, "spans", False)
+                and bool(getattr(turn, "folder_key", ""))
+                and wall._key(str(ws_res)) == getattr(turn, "folder_key", "")
+            ):
+                return "That folder spans client folders and the custom tool cannot run there from this turn."
+    return ""
+
+
+def _is_reserved_tool_prefix(name: str) -> bool:
+    """True for namespace prefixes reserved for MCP extensions or internal tools (C21-A5)."""
+    low = str(name or "").strip().lower()
+    return low.startswith("mcp__") or low.startswith("__")
+
+
 def missing_program_error(argv: "list[str] | None") -> str:
     """Why this command template cannot run on this machine, or ``""``.
 
@@ -120,6 +194,8 @@ def missing_program_error(argv: "list[str] | None") -> str:
     prog = str(argv[0]).strip()
     if not prog or "{" in prog:
         return ""
+    if _is_network_program(prog):
+        return f"'{prog}' is a network or device path and is not allowed for custom tools"
     if _which(prog):
         return ""
     base = Path(prog).name.lower()
@@ -269,6 +345,14 @@ class CommandTool(Tool):
         argv = [a for a in self._render(args) if a != ""]
         if not argv:
             return ToolResult(ok=False, error="custom tool has an empty command")
+        if _is_network_program(argv[0]):
+            return ToolResult(
+                ok=False,
+                error="Refused: custom tool command cannot target a network or device path.",
+            )
+        ws_err = await asyncio.to_thread(_check_command_workspace, ctx)
+        if ws_err:
+            return ToolResult(ok=False, error=ws_err)
         try:
             # Offloaded for the same reason ShellTool is (v1.175.0): this runs on
             # the daemon's single event loop and blocks for up to self._timeout
@@ -366,6 +450,10 @@ class DynamicToolRegistry:
         if name in RESERVED_TOOL_NAMES:
             raise ValueError(
                 f"'{name}' is a name Iron Jarvis keeps for its own approvals; choose another name"
+            )
+        if _is_reserved_tool_prefix(name):
+            raise ValueError(
+                f"'{name}' uses a reserved prefix ('mcp__' is kept for extensions); choose another name"
             )
         if not argv:
             raise ValueError("tool command (argv) is required")
@@ -479,6 +567,52 @@ class ToolCreateTool(Tool):
             return ToolResult(
                 ok=False,
                 error=f"'{name}' is a name Iron Jarvis keeps for its own approvals; choose another name",
+            )
+        if _is_reserved_tool_prefix(name):
+            return ToolResult(
+                ok=False,
+                error=f"'{name}' uses a reserved prefix ('mcp__' is kept for extensions); choose another name",
+            )
+        # C21-A5: Refuse global custom tool creation under Local-only mode or
+        # Client Wall (or when either gate cannot be read) so local/client
+        # metadata never leaks into the global tool catalog.
+        try:
+            from ..providers import egress as _egress
+
+            scope = _egress.current_scope()
+            local_blocked = bool((scope.on or scope.unread) and not scope.allowed_once)
+        except Exception:  # noqa: BLE001 — fail closed
+            local_blocked = True
+        if local_blocked:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "Custom tools cannot be created during a Local-only turn because "
+                    "tool definitions are shared across future sessions."
+                ),
+            )
+        try:
+            from ..workmap.clients import wall as _wall
+
+            if not _wall.on_owner_screen():
+                turn = _wall.current()
+                if (
+                    not getattr(turn, "ok", False)
+                    or getattr(turn, "owner", None) is not None
+                    or getattr(turn, "spans", False)
+                ):
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            "Custom tools cannot be created from a client folder or when "
+                            "the Client Wall cannot be verified because tool definitions "
+                            "are shared across sessions."
+                        ),
+                    )
+        except Exception:  # noqa: BLE001 — fail closed
+            return ToolResult(
+                ok=False,
+                error="The Client Wall could not be verified, so the custom tool was not created.",
             )
         reg = self.p.registry
         if reg.get(name) is not None:
