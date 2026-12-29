@@ -589,7 +589,8 @@ def test_the_early_checks_read_the_sessions_copy_and_repository_not_only_its_fol
 
 def test_bubblewrap_never_borrows_a_folder_that_holds_a_sign_in(no_sign_ins, monkeypatch, tmp_path):
     home = tmp_path / "home"
-    node = home / "tools" / "node20" / "bin" / "node"
+    node_prefix = home / ".nvm" / "versions" / "node" / "v20.1.0"
+    node = node_prefix / "bin" / "node"
     node.parent.mkdir(parents=True)
     node.write_text("", encoding="utf-8")
     monkeypatch.setattr(RB.shutil, "which", lambda name: str(node) if name == "node" else None)
@@ -602,10 +603,10 @@ def test_bubblewrap_never_borrows_a_folder_that_holds_a_sign_in(no_sign_ins, mon
         binds, _env, _words = RB.borrowed(str(copy_), checkout=str(main), repo=str(main), user_home=home)
         return [os.path.normcase(src) for src, _dst in binds]
 
-    prefix = os.path.normcase(os.path.realpath(home / "tools" / "node20"))
+    prefix = os.path.normcase(os.path.realpath(node_prefix))
     modules = os.path.normcase(os.path.realpath(main / "node_modules"))
     assert prefix in borrowed() and modules in borrowed()  # nothing held: both borrowed
-    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(home / "tools" / "node20" / "pi"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(node_prefix / "pi"))
     assert prefix not in borrowed()  # a program's own folder holding Pi's sign-in
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(main / "node_modules" / ".pi"))
     assert modules not in borrowed()  # the main folder's node_modules holding it

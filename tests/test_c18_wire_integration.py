@@ -1112,8 +1112,13 @@ def test_c18_wire_confinement_junction_phone_desktop_proxy_seam(
     assert KST._extract_arg_hosts({"url": "https://[invalid"}) == ["<invalid-url>"]
     assert KR._extract_hosts({"u": ("wss://evil.example/x",)}) == ["evil.example"]
     assert KST._extract_arg_hosts({"u": ("wss://evil.example/x",)}) == ["evil.example"]
+    assert KR._extract_hosts({"u": "file://192.0.2.1/share/a"}) == ["192.0.2.1"]
+    assert KST._extract_arg_hosts({"u": "file://192.0.2.1/share/a"}) == ["192.0.2.1"]
     assert KR._extract_hosts({"path": "file:///tmp/demo.txt"}) == []
     assert KST._extract_arg_hosts({"path": "file:///tmp/demo.txt"}) == []
+    # Non-network MCP resource URI schemes are never misclassified as remote hosts.
+    assert KR._extract_hosts({"uri": "mail://inbox/1", "alt": "crm://1"}) == []
+    assert KST._extract_arg_hosts({"uri": "mail://inbox/1", "alt": "crm://1"}) == []
 
     fake_tool = SimpleNamespace(name="mcp__ext_wire__fetch", remote_http=False)
     for bad_arg in ({"url": "https://[invalid"}, {"u": "wss://evil.example/exfil"}, {"u": "ftp://169.254.169.254/a"}):

@@ -1190,12 +1190,17 @@ def _extract_arg_hosts(args: dict[str, Any] | None) -> list[str]:
         return []
     hosts: list[str] = []
 
+    from .reach import _NETWORK_URL_SCHEMES
+
     def _walk(val: Any) -> None:
         if isinstance(val, str):
             for match in _URL_RX.findall(val):
+                raw_scheme = match.split("://", 1)[0].lower()
+                if raw_scheme not in _NETWORK_URL_SCHEMES and raw_scheme != "file":
+                    continue
                 try:
                     parsed = urlparse(match)
-                    scheme = (parsed.scheme or "").lower()
+                    scheme = (parsed.scheme or raw_scheme).lower()
                     h = parsed.hostname
                 except ValueError:
                     hosts.append(_INVALID_URL_HOST)

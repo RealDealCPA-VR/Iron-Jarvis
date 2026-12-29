@@ -102,8 +102,10 @@ async def test_create_session_stores_the_safe_mapping(tmp_path):
 # the PASS rules
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("cmd", ["pytest -q", "python -m pytest tests -x", "npm test", "cd sub && pytest -q", "uv run pytest -q"])
-def test_a_known_test_command_passes(cmd):
-    v = _auto("shell", {"command": cmd})
+def test_a_known_test_command_passes(cmd, tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "sub").mkdir(parents=True)
+    v = _auto("shell", {"command": cmd}, workspace=ws)
     assert (v.kind, v.rule) == (A.PASS, "test_command"), cmd
 
 

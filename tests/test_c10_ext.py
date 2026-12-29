@@ -957,16 +957,21 @@ def test_c10_a7_onedrive_302_redirect_ssrf_and_bounded_download(monkeypatch):
     monkeypatch.setattr(cloud_base, "MAX_CLOUD_FILE_BYTES", 1024)
 
     client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
-    conn = OneDriveConnector(lambda: "test-bearer-val", client, folder="dir/1?x=2")
+    # C18-B10: slash/query characters in OneDrive folder IDs are rejected before any HTTP call.
+    with pytest.raises(ValueError):
+        OneDriveConnector(lambda: "test-bearer-val", client, folder="dir/1?x=2")._search_files("Q4", {}, 5)
+    assert seen == []
+
+    conn = OneDriveConnector(lambda: "test-bearer-val", client, folder="dir!123")
     hits = conn.search("Q4/report?a=1#frag", k=5)
 
     assert [h["title"] for h in hits] == ["Q4-302.md"]
     assert "302 CDN" in hits[0]["snippet"]
     urls = [str(r.url) for r in seen]
     assert not any("169.254.169.254" in u or "127.0.0.1" in u for u in urls), urls
-    # OData query and folder were percent-encoded safely.
+    # OData query and folder item ID were percent-encoded safely.
     search_url = urls[0]
-    assert "dir%2F1%3Fx%3D2" in search_url
+    assert "dir%21123" in search_url
     assert "Q4%2Freport%3Fa%3D1%23frag" in search_url
 
     # Direct SSRF hardening: backslash authority & non-canonical IPv4 rejected even with resolve_dns=False.

@@ -2198,7 +2198,8 @@ describe("C14-D12: encodeURIComponent across remaining dynamic route call sites"
 
     const doorsSrc = readDash("components/onboarding/ConnectDoors.tsx");
     expect(doorsSrc).not.toContain("/connections/${keyProvider}/");
-    expect(doorsSrc).toContain("encodeURIComponent(keyProvider)");
+    expect(doorsSrc).not.toContain("/connections/${startedProvider}/");
+    expect(doorsSrc).toContain("encodeURIComponent(startedProvider)");
   });
 });
 
