@@ -564,7 +564,10 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   }, [epoch, loadError, loading]);
 
   // ------------------------------------------------------ project grounding
+  const prevCwdRef = useRef(cwd);
   useEffect(() => {
+    if (prevCwdRef.current === cwd) return;
+    prevCwdRef.current = cwd;
     projectGenRef.current += 1;
     makingProjectRef.current = false;
     setMakingProject(false);

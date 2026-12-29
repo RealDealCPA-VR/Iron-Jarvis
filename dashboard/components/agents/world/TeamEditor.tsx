@@ -69,10 +69,22 @@ export function TeamEditor({
   const [draft, setDraft] = useState<WorldMember[] | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevProjectIdRef = useRef(projectId);
   const activeProjectRef = useRef(projectId);
   const prevLoadingRef = useRef(loading);
   activeProjectRef.current = projectId;
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      savingRef.current = false;
+    };
+  }, []);
 
   // Synchronously quarantine the prior project's `useApi` snapshot on projectId
   // switch so its team/suggestions never flash or mask a 500 on the new project.
@@ -85,6 +97,9 @@ export function TeamEditor({
   }
 
   useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    genRef.current += 1;
     savingRef.current = false;
   }, [projectId]);
 
@@ -134,6 +149,7 @@ export function TeamEditor({
   async function save() {
     if (savingRef.current || saving) return;
     const startedProject = projectId;
+    const mine = genRef.current;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
@@ -143,17 +159,17 @@ export function TeamEditor({
       const res = await put<Partial<TeamResponse> & { thread_id?: string | null }>(path, {
         members: teamWireNames(team),
       });
-      if (activeProjectRef.current !== startedProject) return;
+      if (!mountedRef.current || genRef.current !== mine || activeProjectRef.current !== startedProject) return;
       const saved = res && Array.isArray(res.team) ? res.team : team;
       const tid = res && typeof res.thread_id === "string" && res.thread_id ? res.thread_id : null;
       await onSaved(saved, tid);
     } catch (e) {
-      if (activeProjectRef.current !== startedProject) return;
+      if (!mountedRef.current || genRef.current !== mine || activeProjectRef.current !== startedProject) return;
       setSaveError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      if (activeProjectRef.current === startedProject) {
+      if (genRef.current === mine && activeProjectRef.current === startedProject) {
         savingRef.current = false;
-        setSaving(false);
+        if (mountedRef.current) setSaving(false);
       }
     }
   }

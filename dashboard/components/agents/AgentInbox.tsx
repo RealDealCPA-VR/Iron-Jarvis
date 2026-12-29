@@ -219,6 +219,27 @@ export function AssignmentRow({
   const [busy, setBusy] = useState<"cancel" | "unblock" | "retry" | "anyway" | "wait" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevIdRef = useRef(a.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === a.id) return;
+    prevIdRef.current = a.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [a.id]);
   const outcome = rowOutcome(a);
   const short = a.status === "done" && fellShort(outcome);
   const actions = rowActions(a.status, outcome);
@@ -238,32 +259,42 @@ export function AssignmentRow({
   async function answer(choice: "anyway" | "wait") {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(choice);
     setError(null);
     try {
       await post(`/assignments/${encodeURIComponent(a.id)}/forecast`, { choice });
+      if (!mountedRef.current || genRef.current !== mine) return;
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(errText(err));
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
   async function act(kind: "cancel" | "unblock" | "retry") {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(kind);
     setError(null);
     try {
       await post(`/assignments/${encodeURIComponent(a.id)}/${kind}`);
+      if (!mountedRef.current || genRef.current !== mine) return;
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(errText(err));
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -484,17 +515,31 @@ function AssignComposer({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const assignKey = `${name}\u0000${defaultProjectId ?? ""}`;
+  const prevAssignKeyRef = useRef(assignKey);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAssignKeyRef.current === assignKey) return;
+    prevAssignKeyRef.current = assignKey;
     genRef.current += 1;
     busyRef.current = false;
     setProjectId(defaultProjectId);
     setBusy(false);
     setNote(null);
     setError(null);
-  }, [name, defaultProjectId]);
+  }, [assignKey, defaultProjectId]);
 
   // The same live project list the job card offers (non-archived, by name).
   const { data: projData } = useApi<{ projects: Project[] }>("/projects");
@@ -536,18 +581,18 @@ function AssignComposer({
       if (reason.trim()) body.reason = reason.trim();
       if (where !== WHERE_HERE) body.where = where;
       await post<{ assignment: Assignment; created: boolean }>("/assignments", body);
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setTask("");
       setReason("");
       setNote(queuedSentence(name));
       onQueued();
     } catch (err) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(errText(err));
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

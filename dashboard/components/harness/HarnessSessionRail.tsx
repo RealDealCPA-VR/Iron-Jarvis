@@ -844,9 +844,23 @@ function Background({
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const genRef = useRef(0);
   const readSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevViewIdRef = useRef(view.id);
   const epoch = useDaemonEpoch();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      readSeqRef.current += 1;
+      stoppingRef.current = new Set();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevViewIdRef.current === view.id) return;
+    prevViewIdRef.current = view.id;
     genRef.current += 1;
     readSeqRef.current += 1;
     stoppingRef.current = new Set();
@@ -863,14 +877,14 @@ function Background({
     const mine = genRef.current;
     fetchPrograms(view.id)
       .then((got) => {
-        if (seq !== readSeqRef.current || genRef.current !== mine) return;
+        if (!mountedRef.current || seq !== readSeqRef.current || genRef.current !== mine) return;
         setPrograms(got.programs);
         setOthers(got.others);
         setRoom(got.room ?? null);
         setReadError(null);
       })
       .catch((e: unknown) => {
-        if (seq !== readSeqRef.current || genRef.current !== mine) return;
+        if (!mountedRef.current || seq !== readSeqRef.current || genRef.current !== mine) return;
         // An older Iron Jarvis has no such read (404): nothing to list. Any
         // other failure is SAID — never read as "nothing is running".
         if ((e as { status?: unknown } | null)?.status === 404) {
@@ -896,11 +910,11 @@ function Background({
     setStopError(null);
     try {
       const row = await stopProgram(view.id, id);
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (row) setPrograms((prev) => (prev ?? []).map((p) => (p.id === row.id ? row : p)));
       else read();
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // Kept apart from the read's own error: the read that follows must not
       // wipe the reason a Stop failed.
       setStopError(e instanceof Error ? e.message : String(e));
@@ -908,7 +922,7 @@ function Background({
     } finally {
       if (genRef.current === mine) {
         stoppingRef.current.delete(id);
-        setStoppingIds(new Set(stoppingRef.current));
+        if (mountedRef.current) setStoppingIds(new Set(stoppingRef.current));
       }
     }
   }

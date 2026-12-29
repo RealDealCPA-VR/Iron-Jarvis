@@ -50,6 +50,7 @@ import { resizeAllowed } from "@/components/terminal/resizeGate";
 import { PANE_TOGGLE_SLOT } from "@/components/terminal/paneViewToggle";
 import { useDaemon } from "@/lib/daemon";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import type { AiCli, BrowserStatus, ModelOption, Skill, TerminalInfo } from "@/lib/types";
 import { PANE_CAPABILITIES, capabilityStatus } from "@/components/terminal/PaneRail";
 import { PaneStateChip, type PaneState } from "@/components/terminal/PaneState";
@@ -2671,19 +2672,35 @@ export function TerminalPane({
                 Not installed
               </div>
             )}
-            {notInstalledClis.map((c) => (
-              <a
-                key={c.id}
-                href={c.url}
-                target="_blank"
-                rel="noreferrer"
-                title={`${c.label} isn't installed where this PC can find it. Get it here.`}
-                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.04]"
-              >
-                <span>{c.label}</span>
-                <ExternalLink size={11} />
-              </a>
-            ))}
+            {notInstalledClis.map((c) => {
+              const safeUrl = safeExternalUrl(c.url);
+              const trimmedUrl = typeof c.url === "string" ? c.url.trim() : "";
+              const installHref = safeUrl && safeUrl === `${trimmedUrl}/` ? trimmedUrl : safeUrl;
+              if (!installHref) {
+                return (
+                  <div
+                    key={c.id}
+                    title={`${c.label} isn't installed where this PC can find it.`}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-zinc-500"
+                  >
+                    <span>{c.label}</span>
+                  </div>
+                );
+              }
+              return (
+                <a
+                  key={c.id}
+                  href={installHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`${c.label} isn't installed where this PC can find it. Get it here.`}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.04]"
+                >
+                  <span>{c.label}</span>
+                  <ExternalLink size={11} />
+                </a>
+              );
+            })}
           </div>
         </>
       )}

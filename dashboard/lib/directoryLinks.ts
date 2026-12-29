@@ -32,14 +32,26 @@ export const RUNTIME_DOWNLOADS: Record<string, { name: string; url: string }> = 
   docker: { name: "Docker", url: "https://www.docker.com/products/docker-desktop/" },
 };
 
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
 /** True for an address a download link may open: https only — a daemon
  *  (or an extension's own manifest) that sends anything else is not followed
  *  (a plain http download of a program is a swap waiting to happen; a
- *  javascript: or file: address is not a download at all). */
+ *  javascript: or file: address is not a download at all). Rejects ASCII
+ *  control characters, extra leading slashes, authority backslashes, and
+ *  userinfo/credentials. */
 export function isDownloadAddress(url: string | null | undefined): boolean {
+  if (typeof url !== "string" || CONTROL_CHARS_RE.test(url)) return false;
+  const trimmed = url.trim();
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return false;
+  const afterScheme = trimmed.slice("https://".length);
+  if (!afterScheme || /^[/\\?#]/.test(afterScheme)) return false;
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (!authority || authority.includes("\\") || authority.includes("@")) return false;
   try {
-    const u = new URL((url ?? "").trim());
-    return u.protocol === "https:" && Boolean(u.hostname);
+    const u = new URL(trimmed);
+    return u.protocol === "https:" && !u.username && !u.password && Boolean(u.hostname);
   } catch {
     return false;
   }
@@ -54,8 +66,8 @@ export function runtimeDownload(
 ): { label: string; href: string } | null {
   const key = (needs ?? "").trim().toLowerCase();
   const known = RUNTIME_DOWNLOADS[key];
-  const sent = (url ?? "").trim();
-  const href = (isDownloadAddress(sent) ? sent : "") || known?.url || "";
+  const sent = typeof url === "string" && isDownloadAddress(url) ? url.trim() : "";
+  const href = sent || known?.url || "";
   if (!href) return null;
   const name = known?.name ?? (needs ?? "").trim();
   if (!name) return null;

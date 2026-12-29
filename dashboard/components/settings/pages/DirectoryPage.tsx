@@ -783,7 +783,7 @@ function ConnectorCard({
             <a
               href={runtimeDownload(c.runtime, c.runtime_url)!.href}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               data-testid={`connector-get-runtime-${c.id}`}
               className="inline-flex items-center gap-1 text-[11px] text-accent-soft underline-offset-2 hover:underline"
             >
@@ -1211,7 +1211,7 @@ function ConnectorCard({
               <a
                 href={runtimeLinkInError(error)!.href}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 data-testid={`connector-error-get-runtime-${c.id}`}
                 className="underline underline-offset-2"
               >

@@ -56,15 +56,29 @@ export function JarvisBrowserUse({
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const key = `${kind}:${id}`;
+  const prevKeyRef = useRef(key);
   const path = id ? jarvisBrowserUsePath(kind, id) : null;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === key) return;
+    prevKeyRef.current = key;
     genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setTurnedOff(false);
     setError(null);
-  }, [kind, id]);
+  }, [key]);
 
   async function send(value: "" | "jarvis") {
     if (busyRef.current || busy || !path) return;
@@ -74,16 +88,16 @@ export function JarvisBrowserUse({
     setError(null);
     try {
       await post<unknown>(path, { browser: value });
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setTurnedOff(value === "");
       onChanged?.();
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       if (genRef.current === mine) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

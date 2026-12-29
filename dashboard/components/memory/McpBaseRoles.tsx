@@ -62,8 +62,22 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
   const openRef = useRef(false);
   const saveRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevNameRef = useRef(name);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      openRef.current = false;
+      saveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
     genRef.current += 1;
     openRef.current = false;
     saveRef.current = false;
@@ -91,7 +105,7 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
     setLoading(true);
     try {
       const v = decodeRolesView(await get<unknown>(path));
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (!v) {
         setGone(true);
         return;
@@ -100,13 +114,13 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
       setChoice(startingChoice(v));
       setOpen(true);
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setLoadError(msg(e, "The server's tools couldn't load."));
     } finally {
       if (genRef.current === mine) {
         openRef.current = false;
-        setLoading(false);
+        if (mountedRef.current) setLoading(false);
       }
     }
   }
@@ -124,17 +138,17 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
     setSaveError("");
     try {
       const next = decodeRolesView(await put<unknown>(path, rolesBody(view, choice)));
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (next) setView(next);
       setOpen(false);
       setNote(next && !next.saved ? SAVED_NOTHING_WORDS : SAVED_WORDS);
     } catch (e) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setSaveError(msg(e, "Couldn't save the tools."));
     } finally {
       if (genRef.current === mine) {
         saveRef.current = false;
-        setSaving(false);
+        if (mountedRef.current) setSaving(false);
       }
     }
   }

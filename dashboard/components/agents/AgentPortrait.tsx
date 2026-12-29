@@ -69,6 +69,9 @@ export function AgentPortrait({
   // from the daemon via `avatar`, so a failed write can never leave this row
   // pretending one is stored (the v1.171.0 rule, kept).
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevNameRef = useRef(name);
   const nameRef = useRef(name);
   nameRef.current = name;
   const [rev, setRev] = useState(0);
@@ -79,6 +82,18 @@ export function AgentPortrait({
   const avatarUrl = avatar ? avatarSrc(avatar, rev) : undefined;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setError(null);
@@ -98,22 +113,23 @@ export function AgentPortrait({
   async function store(imageB64: string) {
     if (busyRef.current) return;
     const startName = name;
+    const mine = genRef.current;
     busyRef.current = true;
     setPending(null);
     setBusy(true);
     setError(null);
     try {
       await post(`/agents/${encodeURIComponent(startName)}/avatar`, { image_b64: imageB64 });
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (nameRef.current === startName) {
+      if (genRef.current === mine && nameRef.current === startName) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
@@ -121,23 +137,24 @@ export function AgentPortrait({
   async function generate() {
     if (busyRef.current) return;
     const startName = name;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await post(`/agents/${encodeURIComponent(startName)}/avatar`, { generate: true });
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       // The daemon's honest 409 ("no image model is connected — …") lands here
       // as plain text — shown as-is, never swapped for a placeholder.
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (nameRef.current === startName) {
+      if (genRef.current === mine && nameRef.current === startName) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
@@ -145,21 +162,22 @@ export function AgentPortrait({
   async function remove() {
     if (busyRef.current) return;
     const startName = name;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await del(`/agents/${encodeURIComponent(startName)}/avatar`);
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
-      if (nameRef.current !== startName) return;
+      if (!mountedRef.current || genRef.current !== mine || nameRef.current !== startName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      if (nameRef.current === startName) {
+      if (genRef.current === mine && nameRef.current === startName) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

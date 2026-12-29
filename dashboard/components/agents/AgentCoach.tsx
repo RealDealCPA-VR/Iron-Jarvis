@@ -98,26 +98,52 @@ function ProposalCard({
 }) {
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevIdRef = useRef(p.id);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === p.id) return;
+    prevIdRef.current = p.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [p.id]);
 
   async function decide(kind: "accept" | "decline") {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(kind);
     setError(null);
     try {
       await post<{ proposal: CoachProposal }>(
         `/coach/proposals/${encodeURIComponent(p.id)}/${kind}`,
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       // 409: the instructions moved since this was written. Say the daemon's
       // sentence AND refetch — the proposal is now stale and the list says so.
       setError(errText(err));
       if (err instanceof ApiError && err.status === 409) onChanged();
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -196,26 +222,52 @@ function TeamNoteCard({
 }) {
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevIdRef = useRef(p.id);
   const [error, setError] = useState<string | null>(null);
   const findings = citedFindings(p.evidence);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === p.id) return;
+    prevIdRef.current = p.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [p.id]);
 
   async function decide(kind: "accept" | "decline") {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(kind);
     setError(null);
     try {
       const res = await post<{ proposal: CoachProposal; note?: string }>(
         `/coach/proposals/${encodeURIComponent(p.id)}/${kind}`,
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       onNote(typeof res?.note === "string" && res.note.trim() ? res.note : null);
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(errText(err));
       if (err instanceof ApiError && err.status === 409) onChanged();
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -274,12 +326,25 @@ export function AgentCoach({ name }: { name: string }) {
   const [askBusy, setAskBusy] = useState(false);
   const askBusyRef = useRef(false);
   const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevNameRef = useRef(name);
   const [askReason, setAskReason] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   // v1.423.0: what the daemon said about an accepted working habit.
   const [habitNote, setHabitNote] = useState<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      askBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
     genRef.current += 1;
     askBusyRef.current = false;
     setAskBusy(false);
@@ -331,16 +396,16 @@ export function AgentCoach({ name }: { name: string }) {
     setAskError(null);
     try {
       const res = await post<CoachAskResult>(path);
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (res.proposal) reload();
       else setAskReason(res.reason || "The coach has nothing to suggest right now.");
     } catch (err) {
-      if (genRef.current !== mine) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       setAskError(errText(err));
     } finally {
       if (genRef.current === mine) {
         askBusyRef.current = false;
-        setAskBusy(false);
+        if (mountedRef.current) setAskBusy(false);
       }
     }
   }

@@ -198,6 +198,16 @@ export default function TemplatesPage() {
   const starterBusyRef = useRef(false);
   const sugBusyRef = useRef(false);
   const submitBusyRef = useRef(false);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deletingIdsRef.current.clear();
+    };
+  }, []);
   const [starterBusy, setStarterBusy] = useState<string | null>(null);
   // The library is folded under "Browse starters (N)" once the user has
   // templates of their own, and open for a new user with none. The default is
@@ -318,13 +328,19 @@ export default function TemplatesPage() {
   }
 
   async function remove(id: string) {
+    if (deletingIdsRef.current.has(id)) return;
+    deletingIdsRef.current.add(id);
     setOk(null);
     setFormError(null);
     try {
       await del(`/templates/${encodeURIComponent(id)}`);
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      deletingIdsRef.current.delete(id);
     }
   }
 

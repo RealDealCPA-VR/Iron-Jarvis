@@ -27,6 +27,8 @@ import { localOnlyHeldTitle } from "@/lib/localOnly";
 import { olderCount } from "@/lib/olderMessages";
 import { decodeSessionSealed, type SessionSealed } from "@/lib/sealedRoom";
 import { buildCodeHref } from "@/lib/buildApp";
+import { apiBase } from "@/lib/phoneDoor";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 
 // Where a Build session opens lives in the import-free lib/buildLinks (the
 // bell and the Activity rows read it); re-exported here for the screen.
@@ -1027,25 +1029,90 @@ const PRIVATE_V4 = [
   /^10\./,
   /^192\.168\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./,
   /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
 ];
 
+const LOOPBACK_PREVIEW_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+const BLOCKED_LOOPBACK_PORTS = new Set(["8787", "8788"]);
+
+function isLoopbackPreviewHost(host: string): boolean {
+  return LOOPBACK_PREVIEW_HOSTS.has(host) || /^127\./.test(host) || host.endsWith(".localhost");
+}
+
+function previewEffectivePort(u: URL): string {
+  if (u.port) return u.port;
+  return u.protocol === "https:" ? "443" : "80";
+}
+
+function matchesBlockedOrigin(u: URL, host: string, originRaw: string | undefined): boolean {
+  if (!originRaw) return false;
+  const safe = safeExternalUrl(originRaw);
+  if (!safe) return false;
+  try {
+    const blocked = new URL(safe);
+    if (u.origin === blocked.origin) return true;
+    const blockedHost = blocked.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      isLoopbackPreviewHost(host) &&
+      isLoopbackPreviewHost(blockedHost) &&
+      previewEffectivePort(u) === previewEffectivePort(blocked)
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export interface PreviewAddressOptions {
+  ownOrigin?: string;
+  daemonOrigin?: string;
+}
+
 /** May this address be previewed here? Only a page on this PC or the user's
- *  own network (the plan's decision): http(s), and a host that is loopback,
- *  a private address, or a local name. */
-export function isPreviewAddress(raw: string): boolean {
+ *  own network (the plan's decision): http(s) with safe external URL rules,
+ *  loopback/private/local host, excluding link-local IMDS (169.254.x.x,
+ *  fe80:), the daemon origin, and the dashboard's own origin. */
+export function isPreviewAddress(raw: string, opts?: PreviewAddressOptions): boolean {
+  const safe = safeExternalUrl(raw);
+  if (!safe) return false;
   let u: URL;
   try {
-    u = new URL(raw.trim());
+    u = new URL(safe);
   } catch {
     return false;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return false;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+
+  // Reject cloud/link-local metadata addresses (IPv4 169.254.0.0/16 and IPv6 fe80::/10).
+  if (/^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) return false;
+
+  // Reject daemon and dashboard loopback ports as well as explicit/live own & daemon origins.
+  const isLoopback = isLoopbackPreviewHost(host);
+  if (isLoopback && BLOCKED_LOOPBACK_PORTS.has(previewEffectivePort(u))) return false;
+
+  const daemonOrigin = opts?.daemonOrigin !== undefined ? opts.daemonOrigin : apiBase();
+  if (matchesBlockedOrigin(u, host, daemonOrigin)) return false;
+
+  const isJsdomDefault =
+    typeof navigator !== "undefined" &&
+    /jsdom/i.test(navigator.userAgent || "") &&
+    typeof window !== "undefined" &&
+    window.location.origin === "http://localhost:3000";
+  const ownOrigin =
+    opts?.ownOrigin !== undefined
+      ? opts.ownOrigin
+      : typeof window !== "undefined" && !isJsdomDefault
+        ? window.location.origin
+        : "";
+  if (matchesBlockedOrigin(u, host, ownOrigin)) return false;
+
   if (host === "localhost" || host === "::1" || host === "0.0.0.0") return true;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return PRIVATE_V4.some((rx) => rx.test(host));
-  if (/^(fc|fd)[0-9a-f]{2}:/.test(host) || host.startsWith("fe80:")) return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(host)) return true;
   return (
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
@@ -1071,6 +1138,7 @@ export function addressesIn(messages: readonly BuildMessage[], max = 3): string[
     const found = text.match(ADDRESS_RX) ?? [];
     for (let i = found.length - 1; i >= 0; i -= 1) {
       const url = found[i].replace("0.0.0.0", "localhost").replace(/[.,;:]+$/, "");
+      if (!isPreviewAddress(url)) continue;
       if (seen.has(url)) continue;
       seen.add(url);
       out.push(url);

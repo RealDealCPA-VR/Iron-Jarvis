@@ -68,27 +68,44 @@ export function DesktopTaskRow({
   const recorded = typeof task === "string" && task.trim() !== "";
   const last = replayProofOf(proof);
   const seqRef = useRef(0);
+  const genRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const prevNameRef = useRef(name);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      genRef.current += 1;
+      busyRef.current = false;
     };
   }, []);
 
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
+    seqRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setConsent(null);
+    setNote(null);
+    setLoadFailed(false);
+  }, [name]);
+
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
+    const mine = genRef.current;
     try {
       const next = await get<DesktopConsent>(`/desktop/replays/${encodeURIComponent(name)}`);
-      if (!mountedRef.current || seq !== seqRef.current) return;
+      if (!mountedRef.current || seq !== seqRef.current || genRef.current !== mine) return;
       setConsent(next);
       setLoadFailed(false);
       setNote(null);
     } catch (err) {
-      if (!mountedRef.current || seq !== seqRef.current) return;
+      if (!mountedRef.current || seq !== seqRef.current || genRef.current !== mine) return;
       setConsent(null);
       setLoadFailed(true);
       setNote(err instanceof ApiError ? err.message : String(err));
@@ -105,6 +122,7 @@ export function DesktopTaskRow({
 
   async function allow() {
     if (busyRef.current) return;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy("allow");
     setNote(null);
@@ -114,35 +132,44 @@ export function DesktopTaskRow({
         programs: programs.map((p) => p.path),
         steps_hash: consent?.steps_hash ?? "",
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       await load();
-      if (mountedRef.current) onChanged?.();
+      if (mountedRef.current && genRef.current === mine) onChanged?.();
     } catch (err) {
       // Refused (the task changed since the row showed it, say): the row
       // reads the task again, so what it shows is what the next Allow is for.
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       await load();
-      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && genRef.current === mine) {
+        setNote(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
   async function check() {
     if (busyRef.current) return;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy("check");
     setNote(null);
     setLoadFailed(false);
     try {
       const out = await post<{ ok?: boolean; words?: string }>("/desktop/precheck", { task });
-      if (mountedRef.current) setNote(out?.words || null);
+      if (mountedRef.current && genRef.current === mine) setNote(out?.words || null);
     } catch (err) {
-      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && genRef.current === mine) {
+        setNote(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -165,7 +192,7 @@ export function DesktopTaskRow({
             <a
               href={href}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="underline text-zinc-300"
               title={last.picture_path || "Where it finished"}
               data-testid={`desktop-task-picture-${name}`}

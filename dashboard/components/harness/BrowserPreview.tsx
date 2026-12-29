@@ -29,6 +29,7 @@ import { ExternalLink, Globe, MousePointerClick, RefreshCw } from "lucide-react"
 import { ApiError, get } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { isPreviewAddress } from "@/lib/buildSessions";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import {
   agentHeadline,
   agentShotSrc,
@@ -40,6 +41,14 @@ import {
 
 const PREVIEW_PREFIX = "ij.build.preview.";
 
+function normalizePreviewAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const safe = safeExternalUrl(trimmed);
+  if (!safe || !isPreviewAddress(safe)) return "";
+  return safe === `${trimmed}/` ? trimmed : safe;
+}
+
 /** The address this window last previewed for the session — re-checked on
  *  read: it loads in a frame with no press, so a saved value that is not a
  *  page on this PC or the user's network (storage is writable by anything
@@ -47,7 +56,7 @@ const PREVIEW_PREFIX = "ij.build.preview.";
 function readAddress(threadId: string): string {
   try {
     const saved = window.localStorage.getItem(PREVIEW_PREFIX + threadId) ?? "";
-    return saved && isPreviewAddress(saved) ? saved : "";
+    return saved ? normalizePreviewAddress(saved) : "";
   } catch {
     return "";
   }
@@ -67,9 +76,9 @@ export function previewAddressFor(threadId: string): string {
  *  next (re-checked: only a page on this PC or the user's network). False
  *  when the address is not one. */
 export function showInBrowserPane(threadId: string, url: string): boolean {
-  const clean = url.trim();
-  if (!clean || !isPreviewAddress(clean)) return false;
-  writeAddress(threadId, clean);
+  const safe = normalizePreviewAddress(url);
+  if (!safe) return false;
+  writeAddress(threadId, safe);
   return true;
 }
 
@@ -256,14 +265,15 @@ export function BrowserPreview({
       setProblem(null);
       return;
     }
-    if (!isPreviewAddress(clean)) {
+    const safe = normalizePreviewAddress(clean);
+    if (!safe) {
       setProblem("Only a page on this PC or your own network opens here, such as http://localhost:3000.");
       return;
     }
     setProblem(null);
-    setAddress(clean);
-    setDraft(clean);
-    writeAddress(threadId, clean);
+    setAddress(safe);
+    setDraft(safe);
+    writeAddress(threadId, safe);
     setReload((n) => n + 1);
   }
 
@@ -317,7 +327,7 @@ export function BrowserPreview({
           <a
             href={address}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex w-fit items-center gap-1 text-[12px] text-zinc-500 hover:text-accent-soft"
           >
             <ExternalLink size={12} aria-hidden /> Open in a new tab
@@ -327,6 +337,7 @@ export function BrowserPreview({
             data-testid="preview-frame"
             title={`Preview of ${address}`}
             src={address}
+            referrerPolicy="no-referrer"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
             className="min-h-[240px] w-full flex-1 rounded-lg border hairline"
           />

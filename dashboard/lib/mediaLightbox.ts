@@ -14,17 +14,26 @@
  */
 
 import { API_BASE, ijToken } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 
-/** A path the chat reads as THIS PC's file: a drive path, a root path, or a
- *  `file://` URL. (`//host/x` is a protocol-relative WEB address, never local.) */
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+/** A path the chat reads as THIS PC's file: a drive path, a single-slash root
+ *  path, or a local `file:///` URL. (`//host/x`, `/\host/x`, and `file://host/x`
+ *  are network/UNC addresses, never local.) */
 export function isLocalMediaRef(raw: string): boolean {
-  const s = raw || "";
-  return /^([A-Za-z]:[\\/]|\/(?!\/))/.test(s) || s.startsWith("file://");
+  if (!raw || CONTROL_CHARS_RE.test(raw)) return false;
+  const s = raw.trim();
+  if (!s || /%5c/i.test(s)) return false;
+  if (/^[A-Za-z]:[\\/]/.test(s)) return true;
+  if (/^\/(?![/\\])/.test(s)) return !s.includes("\\");
+  if (/^file:\/\/\/(?![/\\])/i.test(s)) return true;
+  return false;
 }
 
 /** The file path behind a local reference (`file://` dropped). */
 export function localPathOf(raw: string): string {
-  return (raw || "").replace(/^file:\/\//, "");
+  return (raw || "").replace(/^file:\/\//i, "");
 }
 
 /** The URL that loads a local media file through the daemon. */
@@ -102,6 +111,7 @@ export function openWayFor(raw: string): OpenWay {
     if (/\.svg$/i.test(path.split(/[?#]/)[0])) return null;
     return { kind: "file", path };
   }
-  if (/^https?:\/\//i.test(s)) return { kind: "web", href: s };
+  const safeWeb = safeExternalUrl(s);
+  if (safeWeb) return { kind: "web", href: safeWeb === `${s}/` ? s : safeWeb };
   return null;
 }

@@ -132,6 +132,7 @@ export function BatchSuggestCard({
   const folder = preview?.folder ?? "";
   const folderRef = useRef(folder);
   folderRef.current = folder;
+  const prevFolderRef = useRef(folder);
   const progress = useMemo(() => batchProgressFor(events, folder), [events, folder]);
   const latest = progress.at(-1);
   const failedSoFar = progress.filter((p) => p.status === "failed").length;
@@ -147,6 +148,8 @@ export function BatchSuggestCard({
   // A folder swap retires the previous run's state: the card must never show
   // one folder's progress under another folder's numbers.
   useEffect(() => {
+    if (prevFolderRef.current === folder) return;
+    prevFolderRef.current = folder;
     runSeqRef.current += 1;
     setRunning(false);
     setDone(null);

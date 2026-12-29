@@ -44,37 +44,54 @@ export function ReportsTo({
   // 39-c: the value just chosen here and the one before it (the Undo).
   const [chosen, setChosen] = useState<{ now: string; was: string } | null>(null);
   const busyRef = useRef(false);
-  const activeKeyRef = useRef(`${kind}\0${id}`);
-  activeKeyRef.current = `${kind}\0${id}`;
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const key = `${kind}\0${id}`;
+  const prevKeyRef = useRef(key);
+  const activeKeyRef = useRef(key);
+  activeKeyRef.current = key;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === key) return;
+    prevKeyRef.current = key;
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setStopped("");
     setError("");
     setChosen(null);
-  }, [kind, id]);
+  }, [key]);
 
   if (!to && !stopped) return null;
 
   async function changeWhen(value: string, undo = false) {
     if (busyRef.current || busy) return;
     const startedKey = activeKeyRef.current;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const out = await setReportWhen(kind, id, value);
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || genRef.current !== mine || activeKeyRef.current !== startedKey) return;
       setChosen(undo ? null : { now: out.when, was: out.previous || "always" });
       onChanged?.();
     } catch (e) {
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || genRef.current !== mine || activeKeyRef.current !== startedKey) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      if (activeKeyRef.current === startedKey) {
+      if (genRef.current === mine && activeKeyRef.current === startedKey) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }
@@ -83,21 +100,22 @@ export function ReportsTo({
   async function change(threadId: string) {
     if (busyRef.current || busy) return;
     const startedKey = activeKeyRef.current;
+    const mine = genRef.current;
     busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const out = await setReportTarget(kind, id, threadId);
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || genRef.current !== mine || activeKeyRef.current !== startedKey) return;
       setStopped(threadId ? "" : out.previous);
       onChanged?.();
     } catch (e) {
-      if (activeKeyRef.current !== startedKey) return;
+      if (!mountedRef.current || genRef.current !== mine || activeKeyRef.current !== startedKey) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      if (activeKeyRef.current === startedKey) {
+      if (genRef.current === mine && activeKeyRef.current === startedKey) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     }
   }

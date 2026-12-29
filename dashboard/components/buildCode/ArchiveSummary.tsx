@@ -54,13 +54,26 @@ export function ArchiveSummaryCard({
   const [retryNonce, setRetryNonce] = useState(0);
   const openRef = useRef(false);
   const openGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(sessionId);
   const epoch = useDaemonEpoch();
 
   const summary = summaryState && summaryState.sessionId === sessionId ? summaryState.summary : null;
   const note = noteState && noteState.sessionId === sessionId ? noteState.text : null;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+      openRef.current = false;
+    };
+  }, []);
+
   useEffect(() => setOpen(archived), [archived, sessionId]);
   useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
     openGenRef.current += 1;
     openRef.current = false;
     setSummaryState(null);
@@ -117,7 +130,9 @@ export function ArchiveSummaryCard({
 
   const copy = async () => {
     if (!summary) return;
+    const mine = openGenRef.current;
     const r = await copyPlain(summary.text);
+    if (!mountedRef.current || openGenRef.current !== mine) return;
     setNoteState({
       sessionId,
       text: r === "copied" ? SUMMARY_COPIED : "Copying is not available here.",
@@ -131,7 +146,7 @@ export function ArchiveSummaryCard({
     try {
       await post(`${SESSIONS}/${encodeURIComponent(sessionId)}/summary/open`);
     } catch (e) {
-      if (openGenRef.current !== mine) return;
+      if (!mountedRef.current || openGenRef.current !== mine) return;
       setNoteState({
         sessionId,
         text: words(e, "The summary file could not be opened."),

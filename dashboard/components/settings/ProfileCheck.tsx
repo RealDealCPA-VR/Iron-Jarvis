@@ -37,6 +37,9 @@ const TONE_CLASS = { ok: "text-tone-success", warn: "text-tone-warn", neutral: "
 export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void }) {
   const base = `/brain/profiles/${encodeURIComponent(id)}`;
   const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevIdRef = useRef(id);
   const idRef = useRef(id);
   idRef.current = id;
   const [checking, setChecking] = useState(false);
@@ -47,6 +50,18 @@ export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void })
   const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === id) return;
+    prevIdRef.current = id;
+    genRef.current += 1;
     busyRef.current = false;
     setChecking(false);
     setSaving(false);
@@ -59,23 +74,24 @@ export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void })
   async function check() {
     if (busyRef.current) return;
     const startId = id;
+    const mine = genRef.current;
     busyRef.current = true;
     setChecking(true);
     setCheckError("");
     setSteps(null);
     try {
       const s = decodeCheck(await post<unknown>(`${base}/check`));
-      if (idRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine || idRef.current !== startId) return;
       if (s === null) setCheckError("The check gave no answer.");
       else setSteps(s);
     } catch (e) {
-      if (idRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine || idRef.current !== startId) return;
       if (routeMissing(e)) onGone();
       else setCheckError(msg(e, "Couldn't check the profile."));
     } finally {
-      if (idRef.current === startId) {
+      if (genRef.current === mine && idRef.current === startId) {
         busyRef.current = false;
-        setChecking(false);
+        if (mountedRef.current) setChecking(false);
       }
     }
   }
@@ -83,23 +99,24 @@ export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void })
   async function testSave() {
     if (busyRef.current) return;
     const startId = id;
+    const mine = genRef.current;
     busyRef.current = true;
     setSaving(true);
     setSaveError("");
     setSaved(null);
     try {
       const r = decodeTestSave(await post<unknown>(`${base}/test-save`));
-      if (idRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine || idRef.current !== startId) return;
       if (r === null) setSaveError("The test save gave no answer.");
       else setSaved(r);
     } catch (e) {
-      if (idRef.current !== startId) return;
+      if (!mountedRef.current || genRef.current !== mine || idRef.current !== startId) return;
       if (routeMissing(e)) onGone();
       else setSaveError(msg(e, "Couldn't try a test save."));
     } finally {
-      if (idRef.current === startId) {
+      if (genRef.current === mine && idRef.current === startId) {
         busyRef.current = false;
-        setSaving(false);
+        if (mountedRef.current) setSaving(false);
       }
     }
   }
