@@ -203,11 +203,13 @@ export const TAKES_TYPING =
  *  "primary" (Allow / Send), "decline", or nothing. `inside` = the target is
  *  inside the dock card itself (else the page body has focus). */
 export function dockKeyAction(
-  e: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing">,
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing"> & {
+    keyCode?: number;
+  },
   target: Element | null,
   inside: boolean,
 ): "primary" | "decline" | null {
-  if (e.isComposing || e.repeat) return null;
+  if (e.isComposing || e.keyCode === 229 || e.repeat) return null;
   if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return null;
   if (e.key !== "Enter" && e.key !== "Escape") return null;
   if (inside && target) {

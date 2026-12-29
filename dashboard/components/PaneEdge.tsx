@@ -18,7 +18,7 @@
  *   only).
  */
 
-import { useCallback, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 export const PANE_MIN = 260;
 export const PANE_MAX = 960;
@@ -102,8 +102,19 @@ export function PaneEdge({
   testId?: string;
 }) {
   const drag = useRef<{ x: number; start: number; container: number; last: number | null } | null>(null);
+  const dragPanelRef = useRef<HTMLElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const now = width ?? fallback;
+
+  useEffect(
+    () => () => {
+      drag.current = null;
+      const panel = dragPanelRef.current;
+      dragPanelRef.current = null;
+      if (panel) panel.style.removeProperty("width");
+    },
+    [],
+  );
 
   const panelOf = (el: Element | null): HTMLElement | null =>
     el && el.parentElement instanceof HTMLElement ? el.parentElement : null;
@@ -111,6 +122,7 @@ export function PaneEdge({
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const panel = panelOf(e.currentTarget);
+    dragPanelRef.current = panel;
     const measured = panel?.getBoundingClientRect().width ?? 0;
     const container = panel?.parentElement?.getBoundingClientRect().width ?? 0;
     drag.current = { x: e.clientX, start: measured > 0 ? measured : now, container, last: null };
@@ -128,7 +140,8 @@ export function PaneEdge({
     if (!d) return;
     const next = clampPaneWidth(d.start + (d.x - e.clientX), d.container);
     d.last = next;
-    const panel = panelOf(e.currentTarget);
+    const panel = panelOf(e.currentTarget) ?? dragPanelRef.current;
+    dragPanelRef.current = panel;
     if (panel) panel.style.width = `${next}px`;
   };
 
@@ -137,7 +150,8 @@ export function PaneEdge({
     if (!d) return;
     drag.current = null;
     setDragging(false);
-    const panel = panelOf(e.currentTarget);
+    const panel = panelOf(e.currentTarget) ?? dragPanelRef.current;
+    dragPanelRef.current = null;
     if (panel) panel.style.removeProperty("width");
     if (d.last !== null) onCommit(d.last);
   };
@@ -169,6 +183,7 @@ export function PaneEdge({
       onPointerMove={onPointerMove}
       onPointerUp={end}
       onPointerCancel={end}
+      onLostPointerCapture={end}
       onKeyDown={onKeyDown}
       onDoubleClick={() => onCommit(null)}
       className="group/edge absolute inset-y-0 -left-1.5 z-20 hidden w-3 cursor-col-resize touch-none select-none focus-visible:outline-none xl:block"

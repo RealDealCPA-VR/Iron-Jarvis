@@ -8,8 +8,9 @@
  * so the row never shows a value it cannot name.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 
 /** The row and its one cloud choice. */
 export const VOICE_BACKEND_KEY = "voice_speak_backend";
@@ -31,11 +32,14 @@ export function voiceBackendChoices<T extends { value: string }>(
  *  one row that needs it), again when the window comes back (a key added on
  *  Connections meanwhile). null until known; false when it cannot be read. */
 export function useOpenAIKeySaved(active: boolean): boolean | null {
+  const daemonEpoch = useDaemonEpoch();
   const [saved, setSaved] = useState<boolean | null>(null);
+  const seqRef = useRef(0);
   useEffect(() => {
     if (!active) return;
     let live = true;
     const read = () => {
+      const seq = ++seqRef.current;
       let asked: Promise<{ openai_key?: boolean }>;
       try {
         asked = get<{ openai_key?: boolean }>("/voice/speak/status");
@@ -44,18 +48,19 @@ export function useOpenAIKeySaved(active: boolean): boolean | null {
       }
       Promise.resolve(asked)
         .then((st) => {
-          if (live) setSaved(st?.openai_key === true);
+          if (live && seq === seqRef.current) setSaved(st?.openai_key === true);
         })
         .catch(() => {
-          if (live) setSaved(false);
+          if (live && seq === seqRef.current) setSaved(false);
         });
     };
     read();
     window.addEventListener("focus", read);
     return () => {
       live = false;
+      seqRef.current += 1;
       window.removeEventListener("focus", read);
     };
-  }, [active]);
+  }, [active, daemonEpoch]);
   return saved;
 }

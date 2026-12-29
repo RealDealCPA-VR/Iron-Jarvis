@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { useAtMenuFit } from "@/lib/chatRefsMenuFit";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { listRewindPoints, type RewindExtras, type RewindPoint } from "@/lib/buildRewind";
 import { sourceWords, type AtFile, type CommandId, type PickedSkill, type SlashRow, type TypedTarget } from "@/lib/buildComposer";
 import { RewindControl } from "@/components/harness/RewindControl";
@@ -480,21 +481,33 @@ export function RewindList({
   onTouched: () => void;
   onClose: () => void;
 }) {
-  const [points, setPoints] = useState<RewindPoint[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const daemonEpoch = useDaemonEpoch();
+  const [retrySeq, setRetrySeq] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    threadId: string;
+    points: RewindPoint[] | null;
+    error: string | null;
+  }>({ threadId, points: null, error: null });
   useEffect(() => {
     let live = true;
+    setLoaded((prev) =>
+      prev.threadId === threadId && prev.points !== null && prev.error === null
+        ? prev
+        : { threadId, points: null, error: null },
+    );
     listRewindPoints(threadId)
       .then((p) => {
-        if (live) setPoints(p);
+        if (live) setLoaded({ threadId, points: p, error: null });
       })
       .catch((e) => {
-        if (live) setError(e instanceof Error ? e.message : String(e));
+        if (live) setLoaded({ threadId, points: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       live = false;
     };
-  }, [threadId]);
+  }, [threadId, daemonEpoch, retrySeq]);
+  const points = loaded.threadId === threadId ? loaded.points : null;
+  const error = loaded.threadId === threadId ? loaded.error : null;
   return (
     <AboveBox testId="harness-rewind-list" fitKey={`${points?.length ?? -1}|${error ?? ""}`}>
       <div role="group" aria-label="Rewind to before one of your messages" className="space-y-1 p-2">
@@ -512,9 +525,19 @@ export function RewindList({
         </div>
         {disabled ? <p className="px-1 text-[12px] text-zinc-500">Stop the reply first, then rewind.</p> : null}
         {error ? (
-          <p role="alert" className="px-1 text-[12px] text-tone-danger">
-            {error}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <p role="alert" className="text-[12px] text-tone-danger">
+              {error}
+            </p>
+            <button
+              type="button"
+              data-testid="harness-rewind-retry"
+              onClick={() => setRetrySeq((n) => n + 1)}
+              className="btn-ghost btn-sm"
+            >
+              Retry
+            </button>
+          </div>
         ) : points === null ? (
           <p className="flex items-center gap-1.5 px-1 text-[12px] text-zinc-500">
             <Loader2 size={12} aria-hidden className="animate-spin" /> Reading the messages…

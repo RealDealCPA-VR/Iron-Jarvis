@@ -28,6 +28,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 
 /** How many rows the Files section shows (folders and files together). */
 export const AT_FILES_ROWS_MAX = 6;
@@ -215,27 +216,46 @@ export function useProjectFilesState(
   open: boolean,
   root: string | null,
 ): { listing: ProjectListing | null; failed: boolean } {
+  const daemonEpoch = useDaemonEpoch();
   const [state, setState] = useState<{ listing: ProjectListing | null; failed: boolean }>({
     listing: null,
     failed: false,
   });
   const seqRef = useRef(0);
+  const loadedRef = useRef(false);
+  const prevTargetRef = useRef<{ open: boolean; root: string | null }>({ open: false, root: null });
   useEffect(() => {
-    const seq = ++seqRef.current;
+    const targetChanged = prevTargetRef.current.open !== open || prevTargetRef.current.root !== root;
+    prevTargetRef.current = { open, root };
     if (!open || !root) {
+      seqRef.current += 1;
+      loadedRef.current = false;
       // The same state object when nothing changes: no extra render.
       setState((prev) => (prev.listing === null && !prev.failed ? prev : { listing: null, failed: false }));
       return;
     }
-    get<unknown>(projectFilesPath(root))
+    if (!targetChanged && loadedRef.current) return;
+    const seq = ++seqRef.current;
+    loadedRef.current = false;
+    setState((prev) => (prev.failed ? { listing: prev.listing, failed: false } : prev));
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    get<unknown>(projectFilesPath(root), ctl ? { signal: ctl.signal } : undefined)
       .then((d) => {
         if (seq !== seqRef.current) return;
         const listing = decodeProjectFiles(d);
+        loadedRef.current = listing !== null;
         setState({ listing, failed: listing === null });
       })
       .catch(() => {
-        if (seq === seqRef.current) setState({ listing: null, failed: true });
+        if (seq === seqRef.current) {
+          loadedRef.current = false;
+          setState({ listing: null, failed: true });
+        }
       });
-  }, [open, root]);
+    return () => {
+      seqRef.current += 1;
+      ctl?.abort();
+    };
+  }, [open, root, daemonEpoch]);
   return state;
 }

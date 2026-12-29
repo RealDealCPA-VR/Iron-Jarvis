@@ -37,6 +37,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { apiBase } from "@/lib/phoneDoor";
 import { ConfirmButton } from "@/components/ui";
 import { FilePickerModal } from "@/components/FilePickerModal";
@@ -237,7 +238,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [scripts, setScripts] = useState<CustomScriptToolSummary[]>([]);
   const [scriptErrors, setScriptErrors] = useState<CustomScriptToolError[]>([]);
   const [scriptNote, setScriptNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
-  const [testingTool, setTestingTool] = useState<string | null>(null);
+  const [testingTools, setTestingTools] = useState<ReadonlySet<string>>(() => new Set());
   const [testArgsText, setTestArgsText] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, CustomToolTestResponse>>({});
 
@@ -248,8 +249,20 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [scaffoldResult, setScaffoldResult] = useState<ScaffoldPluginResponse | null>(null);
   const [scaffoldErr, setScaffoldErr] = useState<string | null>(null);
 
+  const daemonEpoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
   const scriptsOpenRef = useRef(scriptsOpen);
   scriptsOpenRef.current = scriptsOpen;
+  const scriptsLoadedRef = useRef(scriptsLoaded);
+  scriptsLoadedRef.current = scriptsLoaded;
+  const scriptsErrorRef = useRef(scriptsError);
+  scriptsErrorRef.current = scriptsError;
+  const scriptsBusyRef = useRef(false);
+  const scriptsSeqRef = useRef(0);
+  const testingToolsRef = useRef<Set<string>>(new Set());
+  const scaffoldBusyRef = useRef(false);
+  const dirTimerRef = useRef<number | null>(null);
+  const snippetTimerRef = useRef<number | null>(null);
   const selfReloadingRef = useRef(false);
 
   const emitCustomToolsReloaded = useCallback(() => {
@@ -262,19 +275,25 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   }, []);
 
   const loadScripts = useCallback(async () => {
+    if (scriptsBusyRef.current) return;
+    const seq = ++scriptsSeqRef.current;
     setScriptsBusy(true);
     setScriptsError(null);
     try {
       const res = await listCustomScriptTools();
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       setScriptDir(typeof res?.directory === "string" ? res.directory : "");
       setScripts(Array.isArray(res?.tools) ? res.tools : []);
       setScriptErrors(Array.isArray(res?.errors) ? res.errors : []);
       setScriptsLoaded(true);
       setScriptsError(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       setScriptsError(errorWords(err, "Could not read custom script tools."));
     } finally {
-      setScriptsBusy(false);
+      if (mountedRef.current && seq === scriptsSeqRef.current) {
+        setScriptsBusy(false);
+      }
     }
   }, []);
 
@@ -283,7 +302,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     const onReloaded = () => {
       if (selfReloadingRef.current) return;
       if (scriptsOpenRef.current) {
-        void loadScripts();
+        if (!scriptsBusyRef.current) void loadScripts();
       } else {
         setScriptsLoaded(false);
       }
@@ -293,10 +312,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   }, [loadScripts]);
 
   async function handleReloadScripts() {
+    if (scriptsBusyRef.current) return;
+    scriptsBusyRef.current = true;
+    const seq = ++scriptsSeqRef.current;
     setScriptsBusy(true);
     setScriptNote(null);
     try {
       const res = await reloadCustomScriptTools();
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       const errs = Array.isArray(res?.errors) ? res.errors : [];
       setScriptErrors(errs);
       const active = typeof res?.total === "number" ? res.total : 0;
@@ -308,6 +331,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         tone: errs.length > 0 ? "warn" : "ok",
       });
       const fresh = await listCustomScriptTools();
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       setScriptDir(typeof fresh?.directory === "string" ? fresh.directory : "");
       setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
       if (Array.isArray(fresh?.errors) && fresh.errors.length > 0) {
@@ -317,18 +341,28 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       setScriptsError(null);
       emitCustomToolsReloaded();
     } catch (err) {
-      setScriptNote({ text: errorWords(err, "Could not reload custom script tools."), tone: "warn" });
+      if (mountedRef.current && seq === scriptsSeqRef.current) {
+        setScriptNote({ text: errorWords(err, "Could not reload custom script tools."), tone: "warn" });
+      }
     } finally {
-      setScriptsBusy(false);
+      if (seq === scriptsSeqRef.current) {
+        scriptsBusyRef.current = false;
+        if (mountedRef.current) setScriptsBusy(false);
+      }
     }
   }
 
   async function handleCopyScriptDir() {
     if (!scriptDir) return;
     const ok = await copyText(scriptDir);
+    if (!mountedRef.current) return;
     if (ok) {
       setCopiedDir(true);
-      window.setTimeout(() => setCopiedDir(false), 2000);
+      if (dirTimerRef.current !== null) window.clearTimeout(dirTimerRef.current);
+      dirTimerRef.current = window.setTimeout(() => {
+        dirTimerRef.current = null;
+        if (mountedRef.current) setCopiedDir(false);
+      }, 2000);
     } else {
       setScriptNote({ text: "Could not copy the folder path. Select and copy it above.", tone: "warn" });
     }
@@ -340,15 +374,21 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     try {
       await openLocalFolder(scriptDir);
     } catch (err) {
-      setScriptNote({ text: errorWords(err, "Could not open that folder."), tone: "warn" });
+      if (mountedRef.current) {
+        setScriptNote({ text: errorWords(err, "Could not open that folder."), tone: "warn" });
+      }
     }
   }
 
   async function handleCreateStarter() {
+    if (scriptsBusyRef.current) return;
+    scriptsBusyRef.current = true;
+    const seq = ++scriptsSeqRef.current;
     setScriptsBusy(true);
     setScriptNote(null);
     try {
       const res = await createCustomToolStarter();
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       setScriptNote({
         text:
           res?.message ||
@@ -358,6 +398,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         tone: "ok",
       });
       const fresh = await listCustomScriptTools();
+      if (!mountedRef.current || seq !== scriptsSeqRef.current) return;
       setScriptDir(typeof fresh?.directory === "string" ? fresh.directory : scriptDir);
       setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
       setScriptErrors(Array.isArray(fresh?.errors) ? fresh.errors : []);
@@ -365,13 +406,19 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       setScriptsError(null);
       emitCustomToolsReloaded();
     } catch (err) {
-      setScriptNote({ text: errorWords(err, "Could not create a starter script."), tone: "warn" });
+      if (mountedRef.current && seq === scriptsSeqRef.current) {
+        setScriptNote({ text: errorWords(err, "Could not create a starter script."), tone: "warn" });
+      }
     } finally {
-      setScriptsBusy(false);
+      if (seq === scriptsSeqRef.current) {
+        scriptsBusyRef.current = false;
+        if (mountedRef.current) setScriptsBusy(false);
+      }
     }
   }
 
   async function handleTestTool(tool: CustomScriptToolSummary) {
+    if (testingToolsRef.current.has(tool.name)) return;
     const rawArgs = (testArgsText[tool.name] ?? "").trim();
     let parsedArgs: Record<string, unknown> = {};
     if (rawArgs) {
@@ -399,23 +446,32 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         return;
       }
     }
-    setTestingTool(tool.name);
+    testingToolsRef.current.add(tool.name);
+    setTestingTools(new Set(testingToolsRef.current));
     try {
       const res = await testCustomScriptTool(tool.name, parsedArgs);
-      setTestResults((prev) => ({ ...prev, [tool.name]: res }));
+      if (mountedRef.current) {
+        setTestResults((prev) => ({ ...prev, [tool.name]: res }));
+      }
     } catch (err) {
-      setTestResults((prev) => ({
-        ...prev,
-        [tool.name]: { ok: false, error: errorWords(err, "Test failed.") },
-      }));
+      if (mountedRef.current) {
+        setTestResults((prev) => ({
+          ...prev,
+          [tool.name]: { ok: false, error: errorWords(err, "Test failed.") },
+        }));
+      }
     } finally {
-      setTestingTool(null);
+      testingToolsRef.current.delete(tool.name);
+      if (mountedRef.current) {
+        setTestingTools(new Set(testingToolsRef.current));
+      }
     }
   }
 
   async function handleScaffold(write: boolean) {
     const folder = scaffoldFolder.trim();
-    if (!folder) return;
+    if (!folder || scaffoldBusyRef.current) return;
+    scaffoldBusyRef.current = true;
     setScaffoldBusy(true);
     setScaffoldErr(null);
     setScaffoldResult(null);
@@ -426,11 +482,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         write,
         overwrite: false,
       });
-      setScaffoldResult(res);
+      if (mountedRef.current) setScaffoldResult(res);
     } catch (err) {
-      setScaffoldErr(errorWords(err, "Could not prepare a plug-in file for that folder."));
+      if (mountedRef.current) {
+        setScaffoldErr(errorWords(err, "Could not prepare a plug-in file for that folder."));
+      }
     } finally {
-      setScaffoldBusy(false);
+      scaffoldBusyRef.current = false;
+      if (mountedRef.current) setScaffoldBusy(false);
     }
   }
 
@@ -444,7 +503,18 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [passthroughNote, setPassthroughNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [passthroughPreview, setPassthroughPreview] = useState<McpPassthroughPreviewResponse | null>(null);
 
+  const passthroughOpenRef = useRef(passthroughOpen);
+  passthroughOpenRef.current = passthroughOpen;
+  const passthroughLoadedRef = useRef(passthroughLoaded);
+  passthroughLoadedRef.current = passthroughLoaded;
+  const passthroughErrorRef = useRef(passthroughError);
+  passthroughErrorRef.current = passthroughError;
+  const passthroughBusyRef = useRef(false);
+  const passthroughSeqRef = useRef(0);
+
   const loadPassthrough = useCallback(async () => {
+    if (passthroughBusyRef.current) return;
+    const seq = ++passthroughSeqRef.current;
     setPassthroughBusy(true);
     setPassthroughError(null);
     try {
@@ -452,11 +522,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         getMcpPassthroughSetting(),
         getMcpPassthroughPreview(),
       ]);
+      if (!mountedRef.current || seq !== passthroughSeqRef.current) return;
       if (settingRes.status === "fulfilled") {
         setPassthroughOn(Boolean(settingRes.value));
         setPassthroughReadable(true);
+        setPassthroughLoaded(true);
       } else {
         setPassthroughReadable(false);
+        setPassthroughLoaded(false);
         setPassthroughError(
           errorWords(settingRes.reason, "Could not read the Build › Code sharing setting."),
         );
@@ -470,19 +543,23 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       } else {
         setPassthroughPreview(null);
       }
-      setPassthroughLoaded(true);
     } finally {
-      setPassthroughBusy(false);
+      if (mountedRef.current && seq === passthroughSeqRef.current) {
+        setPassthroughBusy(false);
+      }
     }
   }, []);
 
   async function handleTogglePassthrough(next: boolean) {
-    if (!passthroughReadable) return;
+    if (!passthroughReadable || passthroughBusyRef.current) return;
+    passthroughBusyRef.current = true;
+    const seq = ++passthroughSeqRef.current;
     setPassthroughBusy(true);
     setPassthroughNote(null);
     setPassthroughError(null);
     try {
       await setMcpPassthroughSetting(next);
+      if (!mountedRef.current || seq !== passthroughSeqRef.current) return;
       setPassthroughOn(next);
       setPassthroughNote({
         text: next
@@ -492,7 +569,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       });
       try {
         const preview = await getMcpPassthroughPreview();
-        if (preview && typeof preview === "object") {
+        if (mountedRef.current && seq === passthroughSeqRef.current && preview && typeof preview === "object") {
           setPassthroughPreview({
             enabled: preview.enabled,
             included: Array.isArray(preview.included) ? preview.included : [],
@@ -503,9 +580,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         /* preview optional */
       }
     } catch (err) {
-      setPassthroughNote({ text: errorWords(err, "Could not update that setting."), tone: "warn" });
+      if (mountedRef.current && seq === passthroughSeqRef.current) {
+        setPassthroughNote({ text: errorWords(err, "Could not update that setting."), tone: "warn" });
+      }
     } finally {
-      setPassthroughBusy(false);
+      if (seq === passthroughSeqRef.current) {
+        passthroughBusyRef.current = false;
+        if (mountedRef.current) setPassthroughBusy(false);
+      }
     }
   }
 
@@ -537,9 +619,36 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [snippetTab, setSnippetTab] = useState<SnippetClient>("claude");
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
+  const keysOpenRef = useRef(keysOpen);
+  keysOpenRef.current = keysOpen;
+  const keysDrawerGenRef = useRef(0);
+  const keysLoadedRef = useRef(keysLoaded);
+  keysLoadedRef.current = keysLoaded;
+  const keysLoadErrorRef = useRef(keysLoadError);
+  keysLoadErrorRef.current = keysLoadError;
+  const keysBusyRef = useRef(false);
+  const keysSeqRef = useRef(0);
+
   // Never keep a copy-once secret in memory across unmount.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      scriptsSeqRef.current += 1;
+      passthroughSeqRef.current += 1;
+      keysSeqRef.current += 1;
+      keysDrawerGenRef.current += 1;
+      scriptsBusyRef.current = false;
+      passthroughBusyRef.current = false;
+      keysBusyRef.current = false;
+      if (dirTimerRef.current !== null) {
+        window.clearTimeout(dirTimerRef.current);
+        dirTimerRef.current = null;
+      }
+      if (snippetTimerRef.current !== null) {
+        window.clearTimeout(snippetTimerRef.current);
+        snippetTimerRef.current = null;
+      }
       setMintedSecret(null);
       setCopiedSecret(false);
     };
@@ -574,10 +683,13 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   );
 
   const loadKeys = useCallback(async () => {
+    if (keysBusyRef.current) return;
+    const seq = ++keysSeqRef.current;
     setKeysBusy(true);
     setKeysLoadError(null);
     try {
       const tokRes = await listExternalTokens();
+      if (!mountedRef.current || seq !== keysSeqRef.current) return;
       setTokens(Array.isArray(tokRes?.tokens) ? tokRes.tokens : []);
       if (typeof tokRes?.endpoint_url === "string" && tokRes.endpoint_url.trim()) {
         setServerUrl(tokRes.endpoint_url.trim());
@@ -585,11 +697,33 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       applyBridgeMeta(tokRes);
       setKeysLoaded(true);
     } catch (err) {
+      if (!mountedRef.current || seq !== keysSeqRef.current) return;
       setKeysLoadError(errorWords(err, "Could not load local tool keys."));
     } finally {
-      setKeysBusy(false);
+      if (mountedRef.current && seq === keysSeqRef.current) {
+        setKeysBusy(false);
+      }
     }
   }, [applyBridgeMeta]);
+
+  const prevEpochRef = useRef(daemonEpoch);
+  useEffect(() => {
+    if (prevEpochRef.current === daemonEpoch) return;
+    prevEpochRef.current = daemonEpoch;
+    if (scriptsOpenRef.current && !scriptsBusyRef.current && (!scriptsLoadedRef.current || scriptsErrorRef.current)) {
+      void loadScripts();
+    }
+    if (
+      passthroughOpenRef.current &&
+      !passthroughBusyRef.current &&
+      (!passthroughLoadedRef.current || passthroughErrorRef.current)
+    ) {
+      void loadPassthrough();
+    }
+    if (keysOpenRef.current && !keysBusyRef.current && (!keysLoadedRef.current || keysLoadErrorRef.current)) {
+      void loadKeys();
+    }
+  }, [daemonEpoch, loadScripts, loadPassthrough, loadKeys]);
 
   function toggleScope(scope: ExternalTokenScope) {
     setSelectedScopes((prev) => {
@@ -602,12 +736,16 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
 
   async function handleCreateKey(e: React.FormEvent) {
     e.preventDefault();
+    if (keysBusyRef.current) return;
     const label = newLabel.trim();
     const caps = Array.from(selectedScopes);
     if (!label || caps.length === 0) {
       setKeysNote({ text: "Enter a label and pick at least one scope.", tone: "warn" });
       return;
     }
+    keysBusyRef.current = true;
+    const seq = ++keysSeqRef.current;
+    const drawerGen = keysDrawerGenRef.current;
     setKeysBusy(true);
     setKeysNote(null);
     setMintedSecret(null);
@@ -628,22 +766,27 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         body.expires_in_days = parsedDays;
       }
       const created = await createExternalToken(body);
-      setMintedSecret({
-        id: created.id,
-        label: created.label,
-        token: created.token,
-        endpointUrl: created.endpoint_url,
-      });
+      if (!mountedRef.current || seq !== keysSeqRef.current) return;
+      if (keysOpenRef.current && keysDrawerGenRef.current === drawerGen) {
+        setMintedSecret({
+          id: created.id,
+          label: created.label,
+          token: created.token,
+          endpointUrl: created.endpoint_url,
+        });
+      }
       if (created.endpoint_url) setServerUrl(created.endpoint_url);
       applyBridgeMeta(created);
       setNewLabel("");
       setKeysLoadError(null);
       try {
         const fresh = await listExternalTokens();
+        if (!mountedRef.current || seq !== keysSeqRef.current) return;
         setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
         applyBridgeMeta(fresh);
         setKeysLoaded(true);
       } catch {
+        if (!mountedRef.current || seq !== keysSeqRef.current) return;
         setKeysLoaded(false);
         setKeysNote({
           text: "Key created, but the saved list could not be refreshed right now.",
@@ -651,35 +794,49 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         });
       }
     } catch (err) {
-      setKeysNote({ text: errorWords(err, "Could not create that local tool key."), tone: "warn" });
+      if (mountedRef.current && seq === keysSeqRef.current) {
+        setKeysNote({ text: errorWords(err, "Could not create that local tool key."), tone: "warn" });
+      }
     } finally {
-      setKeysBusy(false);
+      if (seq === keysSeqRef.current) {
+        keysBusyRef.current = false;
+        if (mountedRef.current) setKeysBusy(false);
+      }
     }
   }
 
   async function handleRotateKey(tok: ExternalTokenSummary, opts?: RotateExternalTokenOptions) {
+    if (keysBusyRef.current) return;
+    keysBusyRef.current = true;
+    const seq = ++keysSeqRef.current;
+    const drawerGen = keysDrawerGenRef.current;
     setKeysBusy(true);
     setKeysNote(null);
     setMintedSecret(null);
     setCopiedSecret(false);
     try {
       const rotated = await rotateExternalToken(tok.id, opts);
-      setMintedSecret({
-        id: rotated.id || tok.id,
-        label: rotated.label || tok.label,
-        token: rotated.token,
-        endpointUrl: rotated.endpoint_url,
-      });
+      if (!mountedRef.current || seq !== keysSeqRef.current) return;
+      if (keysOpenRef.current && keysDrawerGenRef.current === drawerGen) {
+        setMintedSecret({
+          id: rotated.id || tok.id,
+          label: rotated.label || tok.label,
+          token: rotated.token,
+          endpointUrl: rotated.endpoint_url,
+        });
+      }
       if (rotated.endpoint_url) setServerUrl(rotated.endpoint_url);
       applyBridgeMeta(rotated);
       setRotatingExpiredId(null);
       setKeysLoadError(null);
       try {
         const fresh = await listExternalTokens();
+        if (!mountedRef.current || seq !== keysSeqRef.current) return;
         setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
         applyBridgeMeta(fresh);
         setKeysLoaded(true);
       } catch {
+        if (!mountedRef.current || seq !== keysSeqRef.current) return;
         setKeysLoaded(false);
         setKeysNote({
           text: "Key rotated, but the saved list could not be refreshed right now.",
@@ -687,29 +844,43 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         });
       }
     } catch (err) {
-      setKeysNote({ text: errorWords(err, "Could not rotate that key."), tone: "warn" });
+      if (mountedRef.current && seq === keysSeqRef.current) {
+        setKeysNote({ text: errorWords(err, "Could not rotate that key."), tone: "warn" });
+      }
     } finally {
-      setKeysBusy(false);
+      if (seq === keysSeqRef.current) {
+        keysBusyRef.current = false;
+        if (mountedRef.current) setKeysBusy(false);
+      }
     }
   }
 
   async function handleCopyMintedSecret() {
     if (!mintedSecret) return;
+    const drawerGen = keysDrawerGenRef.current;
     if (await copyText(mintedSecret.token)) {
-      setCopiedSecret(true);
+      if (mountedRef.current && keysOpenRef.current && keysDrawerGenRef.current === drawerGen) {
+        setCopiedSecret(true);
+      }
       return;
     }
-    setKeysNote({
-      text: "Your clipboard could not be reached. Select the key above and copy it by hand.",
-      tone: "warn",
-    });
+    if (mountedRef.current && keysOpenRef.current && keysDrawerGenRef.current === drawerGen) {
+      setKeysNote({
+        text: "Your clipboard could not be reached. Select the key above and copy it by hand.",
+        tone: "warn",
+      });
+    }
   }
 
   async function handleRevokeKey(tok: ExternalTokenSummary) {
+    if (keysBusyRef.current) return;
+    keysBusyRef.current = true;
+    const seq = ++keysSeqRef.current;
     setKeysBusy(true);
     setKeysNote(null);
     try {
       await revokeExternalToken(tok.id);
+      if (!mountedRef.current || seq !== keysSeqRef.current) return;
       setTokens((prev) => prev.filter((item) => item.id !== tok.id));
       setRotatingExpiredId((prev) => (prev === tok.id ? null : prev));
       setMintedSecret((prev) => {
@@ -721,9 +892,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       });
       setKeysNote({ text: `Revoked "${tok.label}".`, tone: "ok" });
     } catch (err) {
-      setKeysNote({ text: errorWords(err, "Could not revoke that key."), tone: "warn" });
+      if (mountedRef.current && seq === keysSeqRef.current) {
+        setKeysNote({ text: errorWords(err, "Could not revoke that key."), tone: "warn" });
+      }
     } finally {
-      setKeysBusy(false);
+      if (seq === keysSeqRef.current) {
+        keysBusyRef.current = false;
+        if (mountedRef.current) setKeysBusy(false);
+      }
     }
   }
 
@@ -761,11 +937,19 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
               data-testid={`plugins-key-snippet-tab-${t.id}`}
               onClick={() => {
                 setSnippetTab(t.id);
+                if (snippetTimerRef.current !== null) {
+                  window.clearTimeout(snippetTimerRef.current);
+                  snippetTimerRef.current = null;
+                }
                 setCopiedSnippet(false);
               }}
               onKeyDown={(e) =>
                 onTabListKeyDown(e, SNIPPET_TAB_IDS, snippetTab, (next) => {
                   setSnippetTab(next);
+                  if (snippetTimerRef.current !== null) {
+                    window.clearTimeout(snippetTimerRef.current);
+                    snippetTimerRef.current = null;
+                  }
                   setCopiedSnippet(false);
                 })
               }
@@ -805,8 +989,13 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
             data-testid="plugins-key-snippet-copy"
             onClick={async () => {
               if (await copyText(activeSnippet)) {
+                if (!mountedRef.current) return;
                 setCopiedSnippet(true);
-                window.setTimeout(() => setCopiedSnippet(false), 2000);
+                if (snippetTimerRef.current !== null) window.clearTimeout(snippetTimerRef.current);
+                snippetTimerRef.current = window.setTimeout(() => {
+                  snippetTimerRef.current = null;
+                  if (mountedRef.current) setCopiedSnippet(false);
+                }, 2000);
               }
             }}
             className="btn-ghost btn-sm mt-1.5 inline-flex items-center gap-1"
@@ -828,8 +1017,9 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         open={scriptsOpen}
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
+          scriptsOpenRef.current = isOpen;
           setScriptsOpen(isOpen);
-          if (isOpen && !scriptsLoaded && !scriptsBusy) void loadScripts();
+          if (isOpen && !scriptsLoaded && !scriptsBusy && !scriptsBusyRef.current) void loadScripts();
         }}
         data-testid="plugins-custom-tools-drawer"
         className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
@@ -956,13 +1146,13 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                           />
                           <button
                             type="button"
-                            disabled={testingTool === t.name}
+                            disabled={testingTools.has(t.name)}
                             onClick={() => void handleTestTool(t)}
                             data-testid={`plugins-custom-tool-test-${t.name}`}
                             className="btn-ghost btn-sm inline-flex items-center gap-1"
                           >
                             <Play size={11} aria-hidden />
-                            {testingTool === t.name ? "Testing…" : "Test"}
+                            {testingTools.has(t.name) ? "Testing…" : "Test"}
                           </button>
                         </div>
                       </div>
@@ -1150,8 +1340,11 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         open={passthroughOpen}
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
+          passthroughOpenRef.current = isOpen;
           setPassthroughOpen(isOpen);
-          if (isOpen && !passthroughLoaded && !passthroughBusy) void loadPassthrough();
+          if (isOpen && !passthroughLoaded && !passthroughBusy && !passthroughBusyRef.current) {
+            void loadPassthrough();
+          }
         }}
         data-testid="plugins-passthrough-drawer"
         className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
@@ -1248,12 +1441,14 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         open={keysOpen}
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
+          keysOpenRef.current = isOpen;
           setKeysOpen(isOpen);
           if (!isOpen) {
+            keysDrawerGenRef.current += 1;
             setMintedSecret(null);
             setCopiedSecret(false);
             setRotatingExpiredId(null);
-          } else if (!keysLoaded && !keysBusy) {
+          } else if (!keysLoaded && !keysBusy && !keysBusyRef.current) {
             void loadKeys();
           }
         }}
@@ -1406,6 +1601,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                             variant="calm"
                             label="Revoke"
                             confirmLabel="Confirm?"
+                            disabled={keysBusy}
                             onConfirm={() => handleRevokeKey(tok)}
                             testId={`plugins-key-revoke-${tok.id}`}
                           />

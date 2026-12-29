@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DownloadCloud } from "lucide-react";
 
 /** Minimal slice of Electron's window.ironjarvis.update bridge needed to show
@@ -52,23 +52,46 @@ export function UpdatePill({
 }) {
   const [state, setState] = useState<UpdatePillState | null>(null);
   const [applying, setApplying] = useState(false);
+  const applyingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     const bridge = readUpdateBridge();
-    if (!bridge) return;
+    if (!bridge) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     let alive = true;
-    bridge
-      .getState()
-      .then((s) => {
-        if (alive && s) setState(s);
-      })
-      .catch(() => {});
-    const off = bridge.onState((s) => {
-      if (alive && s) setState(s);
-    });
+    let receivedPush = false;
+    let off: (() => void) | undefined;
+    try {
+      off = bridge.onState((s) => {
+        if (!alive || !s) return;
+        receivedPush = true;
+        setState(s);
+      });
+    } catch {
+      /* bridge subscription threw synchronously */
+    }
+    try {
+      Promise.resolve(bridge.getState())
+        .then((s) => {
+          if (alive && !receivedPush && s) setState(s);
+        })
+        .catch(() => {});
+    } catch {
+      /* bridge getState threw synchronously */
+    }
     return () => {
       alive = false;
-      if (typeof off === "function") off();
+      mountedRef.current = false;
+      try {
+        if (typeof off === "function") off();
+      } catch {
+        /* ignore unsubscribe error */
+      }
     };
   }, []);
 
@@ -79,7 +102,8 @@ export function UpdatePill({
 
   async function onRestart() {
     const bridge = readUpdateBridge();
-    if (!bridge || applying) return;
+    if (!bridge || applyingRef.current || applying) return;
+    applyingRef.current = true;
     setApplying(true);
     try {
       await bridge.apply();
@@ -88,7 +112,8 @@ export function UpdatePill({
     } finally {
       // If Electron's busy guard deferred ("Install when idle" / "Cancel"),
       // re-enable the pill so the user can press it again later.
-      setApplying(false);
+      applyingRef.current = false;
+      if (mountedRef.current) setApplying(false);
     }
   }
 

@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ClipboardCopy, FileUp, Import, Sparkles } from "lucide-react";
 
 import { get, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card, ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
 import { useFocusRef } from "@/lib/useFocusRef";
 
@@ -107,6 +108,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
   const busyRef = useRef(false);
   const importingRef = useRef(false);
   const previewSeqRef = useRef(0);
+  const daemonEpoch = useDaemonEpoch();
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -134,7 +136,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   function applyPreview(out: PreviewResult) {
     setCandidates(out.candidates);
@@ -161,7 +163,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
   }
 
   async function previewPaste() {
-    if (!pasteText.trim() || busyRef.current || busy) return;
+    if (!pasteText.trim() || busyRef.current || busy || importingRef.current || importing) return;
     busyRef.current = true;
     const seq = ++previewSeqRef.current;
     setBusy(true);
@@ -189,7 +191,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
       setError(`That file is over ${MAX_EXPORT_MB} MB. Export archives should be far smaller.`);
       return;
     }
-    if (busyRef.current || busy) return;
+    if (busyRef.current || busy || importingRef.current || importing) return;
     busyRef.current = true;
     const seq = ++previewSeqRef.current;
     setBusy(true);
@@ -224,7 +226,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
   }
 
   async function importChecked() {
-    if (importingRef.current || !candidates || importing) return;
+    if (importingRef.current || importing || busyRef.current || busy || !candidates) return;
     const entries = candidates
       .filter((_, i) => checked[i])
       .map((c) => ({ text: c.text, category: c.category ?? "", date: c.date ?? "" }));
@@ -336,7 +338,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
               <button
                 type="button"
                 onClick={() => void previewPaste()}
-                disabled={busy || !pasteText.trim()}
+                disabled={busy || importing || !pasteText.trim()}
                 className="btn-accent px-3 py-1.5 text-[12.5px] disabled:opacity-50"
               >
                 {busy ? <LoaderInline label="Reading…" /> : <>Preview memories</>}
@@ -355,7 +357,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                disabled={busy}
+                disabled={busy || importing}
                 className="btn-ghost px-2.5 py-1.5 text-[12px] disabled:opacity-50"
                 title="ChatGPT/Claude data-export zip or Google Takeout, distilled by a real model"
               >
@@ -437,7 +439,7 @@ export function ImportFromAI({ onImported }: { onImported?: () => void }) {
               <button
                 type="button"
                 onClick={() => void importChecked()}
-                disabled={importing || selectedCount === 0}
+                disabled={importing || busy || selectedCount === 0}
                 className="btn-accent mt-2.5 px-3 py-1.5 text-[12.5px] disabled:opacity-50"
               >
                 {importing ? (

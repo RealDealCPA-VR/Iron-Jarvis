@@ -182,21 +182,42 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
   // The provider whose press is in flight ("" = none). Every press is
   // disabled while one runs; only the pressed one says "Switching…".
   const [pressing, setPressing] = useState("");
+  const pressingRef = useRef(false);
+  const mountedRef = useRef(true);
   const [outcome, setOutcome] = useState<PressOutcome | null>(null);
   // v1.313.0: the connect_ai row's "Choose it for answers" brings the user to
   // the model choices instead of leaving for /connections.
   const modelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setDismissed(localStorage.getItem(DISMISS_KEY) === "1");
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      setDismissed(localStorage.getItem(DISMISS_KEY) === "1");
+    } catch {
+      setDismissed(false);
+    }
   }, []);
 
   function dismiss() {
-    localStorage.setItem(DISMISS_KEY, "1");
+    try {
+      localStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      /* storage unavailable */
+    }
     setDismissed(true);
   }
   function reopen() {
-    localStorage.removeItem(DISMISS_KEY);
+    try {
+      localStorage.removeItem(DISMISS_KEY);
+    } catch {
+      /* storage unavailable */
+    }
     setDismissed(false);
   }
 
@@ -223,10 +244,12 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
   // a sentence when it does not; this card repeats that sentence verbatim and
   // never claims a switch the daemon did not make.
   async function pressForAnswers(provider: string, label: string) {
-    if (pressing) return;
+    if (pressingRef.current || pressing) return;
+    pressingRef.current = true;
     setPressing(provider);
     try {
       const res = await chooseForAnswers(provider, refreshHealth);
+      if (!mountedRef.current) return;
       if (res?.promoted) {
         setOutcome({
           kind: "promoted",
@@ -244,12 +267,14 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
       // new default from here.
       api.reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setOutcome({
         kind: "error",
         message: err instanceof ApiError || err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setPressing("");
+      pressingRef.current = false;
+      if (mountedRef.current) setPressing("");
     }
   }
 

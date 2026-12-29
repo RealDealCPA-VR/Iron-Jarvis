@@ -394,7 +394,7 @@ export function PaneRail({
     if (!capsOpen) return;
     const openId = capsOpen;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       e.preventDefault();
       e.stopPropagation();

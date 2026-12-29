@@ -129,7 +129,7 @@ export function ProjectDrawer({
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal()) return;
       const t = e.target as Node | null;
       const inside = !!t && (boxRef.current?.contains(t) ?? false);

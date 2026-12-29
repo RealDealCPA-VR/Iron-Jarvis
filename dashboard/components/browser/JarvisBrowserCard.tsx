@@ -190,13 +190,15 @@ export function JarvisBrowserCard() {
     setProblem("");
     try {
       await fn();
+      if (!aliveRef.current) return;
       setNote(done);
       reload();
     } catch (err) {
+      if (!aliveRef.current) return;
       setProblem(problemOf(err, fallback));
     } finally {
       busyRef.current = false;
-      setBusy("");
+      if (aliveRef.current) setBusy("");
     }
   }
 

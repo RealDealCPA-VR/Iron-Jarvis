@@ -16,6 +16,7 @@ import {
 } from "react";
 import { ArrowUp, Square, UserRound, X } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useProjectFilesState } from "@/lib/atMenuFiles";
 import { atMenuRows, expandAtPick, type AtFile } from "@/lib/buildComposer";
 import { decodeCodeChanges } from "@/lib/codePanes";
@@ -307,36 +308,47 @@ export const CodeComposer = memo(
     }, [listed.nativeCommands, listed.skills, viewCommands, tool]);
     const commandHintsNow = useMemo(() => ({ ...listed.hints, ...hints }), [listed.hints, hints]);
 
+    const daemonEpoch = useDaemonEpoch();
     const filesState = useProjectFilesState(menuOpen && !!at, sessionFolder || null);
     // Lazily read current changed files when `@` menu opens so `@changes` has parity with Chat › Code.
-    const [changedFiles, setChangedFiles] = useState<AtFile[]>([]);
+    const changesKey = `${sessionId}\0${sessionFolder}`;
+    const [changedState, setChangedState] = useState<{ key: string; files: AtFile[] }>({
+      key: changesKey,
+      files: [],
+    });
+    const changedFiles = changedState.key === changesKey ? changedState.files : [];
     const atMenuShowing = menuOpen && !!at;
     useEffect(() => {
-      if (!atMenuShowing || !sessionFolder) return;
+      if (!atMenuShowing || !sessionFolder) {
+        setChangedState((prev) => (prev.key === changesKey && prev.files.length === 0 ? prev : { key: changesKey, files: [] }));
+        return;
+      }
       let alive = true;
+      setChangedState((prev) => (prev.key === changesKey ? prev : { key: changesKey, files: [] }));
       get<unknown>(`${SESSIONS}/${encodeURIComponent(sessionId)}/changes`)
         .then((raw) => {
           if (!alive) return;
           const decoded = decodeCodeChanges(raw);
           if (!decoded) {
-            setChangedFiles([]);
+            setChangedState({ key: changesKey, files: [] });
             return;
           }
-          setChangedFiles(
-            decoded.changes.map((c) => ({
+          setChangedState({
+            key: changesKey,
+            files: decoded.changes.map((c) => ({
               path: c.path,
               rel: c.rel || c.name || c.path,
               name: c.name || c.rel || c.path,
             })),
-          );
+          });
         })
         .catch(() => {
-          if (alive) setChangedFiles([]);
+          if (alive) setChangedState({ key: changesKey, files: [] });
         });
       return () => {
         alive = false;
       };
-    }, [atMenuShowing, sessionId, sessionFolder]);
+    }, [atMenuShowing, sessionId, sessionFolder, changesKey, daemonEpoch]);
 
     const slashTrigger = slash?.trigger;
     const showSlashStatus =
@@ -502,7 +514,7 @@ export const CodeComposer = memo(
       // and Shift+Enter always inserts a newline.
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && runningRef.current) {
         e.preventDefault();
-        submitSteer();
+        if (!steering) submitSteer();
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {

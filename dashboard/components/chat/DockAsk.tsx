@@ -107,6 +107,23 @@ const EDGE: Record<DockAskItem["kind"], string> = {
  *  box). Drawn inside the dock's card, so no border or tint of its own. */
 function CloudAskCard({ ask, onAnswer }: { ask: CloudAsk; onAnswer: (send: boolean) => void }) {
   const held = (ask.held?.length ?? 0) > 0;
+  const [answered, setAnswered] = useState(false);
+  const answeredRef = useRef(false);
+  const prevAskRef = useRef(ask);
+  useEffect(() => {
+    if (prevAskRef.current === ask) return;
+    prevAskRef.current = ask;
+    answeredRef.current = false;
+    setAnswered(false);
+  }, [ask]);
+
+  function choose(send: boolean) {
+    if (answeredRef.current) return;
+    answeredRef.current = true;
+    setAnswered(true);
+    onAnswer(send);
+  }
+
   return (
     <div
       role="alertdialog"
@@ -131,7 +148,8 @@ function CloudAskCard({ ask, onAnswer }: { ask: CloudAsk; onAnswer: (send: boole
             variant="primary"
             size="sm"
             data-testid="cloud-ask-send"
-            onClick={() => onAnswer(true)}
+            disabled={answered}
+            onClick={() => choose(true)}
             data-dock-primary=""
           >
             {CLOUD_ASK_SEND}
@@ -141,7 +159,8 @@ function CloudAskCard({ ask, onAnswer }: { ask: CloudAsk; onAnswer: (send: boole
           variant="secondary"
           size="sm"
           data-testid="cloud-ask-keep"
-          onClick={() => onAnswer(false)}
+          disabled={answered}
+          onClick={() => choose(false)}
           data-dock-decline=""
         >
           {CLOUD_ASK_KEEP}
@@ -207,6 +226,7 @@ export function DockAsk({
   const headRef = useRef<string | null>(null);
   const shownAtRef = useRef(0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   // v1.406.0 part 7 review: the split column (lib/codeSplit) the card was
   // drawn in, kept for after it goes.
   const columnRef = useRef<Element | null>(null);
@@ -238,6 +258,7 @@ export function DockAsk({
   useEffect(() => {
     if (headId === headRef.current) return;
     headRef.current = headId;
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
     if (!headId) return;
     shownAtRef.current = Date.now();
     const ae = document.activeElement;
@@ -399,7 +420,12 @@ export function DockAsk({
           )}
         </div>
       )}
-      <div data-testid="dock-ask-body" className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={bodyRef}
+        data-testid="dock-ask-body"
+        tabIndex={0}
+        className="min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
+      >
         {head.kind === "cloud" ? (
           <CloudAskCard key={head.id} ask={head.ask} onAnswer={(send) => onCloudAnswer?.(send)} />
         ) : head.kind === "question" ? (

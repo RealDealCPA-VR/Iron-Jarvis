@@ -442,12 +442,22 @@ export function DraftCard({
 }) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const timer = useRef<number | null>(null);
+  const subjectTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const [state, setState] = useState<"idle" | "rich" | "plain" | "failed">("idle");
   const [subjectCopied, setSubjectCopied] = useState(false);
   // MAIL IT, DON'T RETYPE IT (C-06). Both buttons open ONE confirm dialog;
   // nothing reaches the mail server until the person presses its button.
   const [compose, setCompose] = useState<ComposeMode | null>(null);
-  const [mailed, setMailed] = useState<string | null>(null);
+  const draftKey = `${subject ?? ""}\0${text}`;
+  const [mailedState, setMailedState] = useState<{ key: string; note: string } | null>(null);
+  const mailed = mailedState && mailedState.key === draftKey ? mailedState.note : null;
+  const prevDraftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return;
+    prevDraftKeyRef.current = draftKey;
+    setMailedState(null);
+  }, [draftKey]);
   const files = useThreadFiles();
   const headers = useMemo(() => draftHeaders(text), [text]);
 
@@ -466,17 +476,29 @@ export function DraftCard({
     return { html, text: headers.body };
   }, [headers]);
 
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      if (subjectTimerRef.current !== null) {
+        window.clearTimeout(subjectTimerRef.current);
+        subjectTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const flash = useCallback((next: "rich" | "plain" | "failed") => {
+    if (!mountedRef.current) return;
     setState(next);
     if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState("idle"), 2200);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (mountedRef.current) setState("idle");
+    }, 2200);
   }, []);
 
   const copyAll = useCallback(async () => {
@@ -502,8 +524,13 @@ export function DraftCard({
       const ij = bridge();
       if (ij?.clipboardWriteText) await ij.clipboardWriteText(subject);
       else await navigator.clipboard.writeText(subject);
+      if (!mountedRef.current) return;
       setSubjectCopied(true);
-      window.setTimeout(() => setSubjectCopied(false), 1500);
+      if (subjectTimerRef.current !== null) window.clearTimeout(subjectTimerRef.current);
+      subjectTimerRef.current = window.setTimeout(() => {
+        subjectTimerRef.current = null;
+        if (mountedRef.current) setSubjectCopied(false);
+      }, 1500);
     } catch {
       /* nothing useful to surface for a subject line */
     }
@@ -617,13 +644,15 @@ export function DraftCard({
           onClose={() => setCompose(null)}
           onDone={(result: ComposeResult) => {
             setCompose(null);
-            setMailed(
-              result.mode === "draft"
-                ? `Saved to your ${result.folder ?? "Drafts"} folder`
-                : result.refused?.length
-                  ? `Sent, but refused for ${result.refused.join(", ")}`
-                  : "Sent",
-            );
+            setMailedState({
+              key: draftKey,
+              note:
+                result.mode === "draft"
+                  ? `Saved to your ${result.folder ?? "Drafts"} folder`
+                  : result.refused?.length
+                    ? `Sent, but refused for ${result.refused.join(", ")}`
+                    : "Sent",
+            });
           }}
         />
       )}

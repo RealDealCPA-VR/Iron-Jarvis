@@ -26,6 +26,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Circle, CircleHelp, Minus, X, type LucideIcon } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   foldPlanEvents,
   phaseSaysPlan,
@@ -115,16 +116,28 @@ const inflight = new Map<string, Promise<PlanView | null>>();
  * run made none, or an older daemon without the route), a failed read, or a
  * body that is not a plan. Never throws: a plan is never worth an error.
  */
-export function readSessionPlan(session: string): Promise<PlanView | null> {
-  const open = inflight.get(session);
-  if (open) return open;
-  const p = (async () => {
+export function readSessionPlan(
+  session: string,
+  opts?: { fresh?: boolean },
+): Promise<PlanView | null> {
+  if (!opts?.fresh) {
+    const open = inflight.get(session);
+    if (open) return open;
+  }
+  let p: Promise<PlanView | null> | undefined;
+  p = (async () => {
     try {
-      return readPlanResponse(await get<unknown>(`/sessions/${encodeURIComponent(session)}/plan`));
+      const raw = opts?.fresh
+        ? await get<unknown>(
+            `/sessions/${encodeURIComponent(session)}/plan`,
+            typeof AbortController !== "undefined" ? { signal: new AbortController().signal } : undefined,
+          )
+        : await get<unknown>(`/sessions/${encodeURIComponent(session)}/plan`);
+      return readPlanResponse(raw);
     } catch {
       return null;
     } finally {
-      inflight.delete(session);
+      if (inflight.get(session) === p) inflight.delete(session);
     }
   })();
   inflight.set(session, p);
@@ -179,10 +192,13 @@ export function useLivePlan({ session, events, boundary = null, eager = false, h
     hinted: false,
   });
   const aliveRef = useRef(true);
+  const readSeqRef = useRef(0);
+  const freshNextRef = useRef(false);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      readSeqRef.current += 1;
     };
   }, []);
 
@@ -210,15 +226,24 @@ export function useLivePlan({ session, events, boundary = null, eager = false, h
   // and no spent read carry over to it.
   useEffect(() => {
     if (key) return;
+    if (triesRef.current.key !== null) freshNextRef.current = true;
+    readSeqRef.current += 1;
     triesRef.current = { key: null, eager: false, hinted: false };
     setSeed((prev) => (prev === null ? prev : null));
   }, [key]);
 
+  const daemonEpoch = useDaemonEpoch();
+  const prevEpochRef = useRef(daemonEpoch);
   const sawCreated = planEvents.some((e) => e.type === "plan.created");
   const hinted = planEvents.length > 0 || phaseSaysPlan(hint);
   useEffect(() => {
+    const epochChanged = prevEpochRef.current !== daemonEpoch;
+    prevEpochRef.current = daemonEpoch;
     if (!key || !session) return;
-    if (triesRef.current.key !== key) triesRef.current = { key, eager: false, hinted: false };
+    if (triesRef.current.key !== key || epochChanged) {
+      if (triesRef.current.key !== key) readSeqRef.current += 1;
+      triesRef.current = { key, eager: false, hinted: false };
+    }
     const tries = triesRef.current;
     if (sawCreated || seedPlan) return; // the plan is known whole
     let go = false;
@@ -231,11 +256,14 @@ export function useLivePlan({ session, events, boundary = null, eager = false, h
       go = true;
     }
     if (!go) return;
-    void readSessionPlan(session).then((answer) => {
-      if (!aliveRef.current || triesRef.current.key !== key) return; // another turn now
+    const wantFresh = epochChanged || freshNextRef.current;
+    freshNextRef.current = false;
+    const seq = ++readSeqRef.current;
+    void readSessionPlan(session, wantFresh ? { fresh: true } : undefined).then((answer) => {
+      if (!aliveRef.current || seq !== readSeqRef.current || triesRef.current.key !== key) return; // another turn or newer read
       setSeed({ key, plan: answer });
     });
-  }, [key, session, eager, hinted, sawCreated, seedPlan]);
+  }, [key, session, eager, hinted, sawCreated, seedPlan, daemonEpoch]);
 
   return plan;
 }

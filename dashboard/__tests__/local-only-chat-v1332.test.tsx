@@ -956,7 +956,7 @@ describe("the ask-first card is a DockAsk kind", () => {
 
   it("its buttons are the dock's primary and decline, and answer the page", () => {
     const answers: boolean[] = [];
-    render(
+    const first = render(
       <DockAsk
         asks={collectDockAsks({ cloud: ASK })}
         onAnswerElicitation={async () => ({ ok: true })}
@@ -971,7 +971,18 @@ describe("the ask-first card is a DockAsk kind", () => {
     expect(keep.hasAttribute("data-dock-decline")).toBe(true);
     expect(screen.queryByTestId("dock-ask-stop")).toBeNull();
     fireEvent.click(send);
-    fireEvent.click(keep);
+    first.unmount();
+
+    render(
+      <DockAsk
+        asks={collectDockAsks({ cloud: { ...ASK, id: "cloud-2" } })}
+        onAnswerElicitation={async () => ({ ok: true })}
+        onDecideSampling={async () => true}
+        onCloudAnswer={(send) => answers.push(send)}
+        onStop={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
     expect(answers).toEqual([true, false]);
   });
 });

@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { get, post, ApiError, API_BASE, ijToken } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { composerChipClass } from "@/lib/composerChips";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -322,17 +323,23 @@ export function ProjectTasks({
   const [pendingPlan, setPendingPlan] = useState<TaskPlan | null>(null);
   const [checkedKeys, setCheckedKeys] = useState<Record<string, boolean>>({});
   const [planNote, setPlanNote] = useState<string | null>(null);
+  const daemonEpoch = useDaemonEpoch();
   const mountedRef = useRef(true);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
   const startingRef = useRef(false);
   const planningRef = useRef(false);
+  const cancellingRef = useRef(false);
   const planSeqRef = useRef(0);
+  const startSeqRef = useRef(0);
+  const cancelSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       planSeqRef.current += 1;
+      startSeqRef.current += 1;
+      cancelSeqRef.current += 1;
     };
   }, []);
 
@@ -350,15 +357,22 @@ export function ProjectTasks({
   // live strip across a reload; clearing taskSession forces a fresh poll.
   useEffect(() => {
     planSeqRef.current += 1;
+    startSeqRef.current += 1;
+    cancelSeqRef.current += 1;
     planningRef.current = false;
     startingRef.current = false;
+    cancellingRef.current = false;
     setPlanning(false);
     setTaskStarting(false);
+    setCancelling(false);
     setPendingPlan(null);
     setCheckedKeys({});
     setPlanNote(null);
     setTaskError(null);
+    setTaskPollError(null);
     setQueuedNote(null);
+    setTaskArtifacts(null);
+    setDeliverable(null);
     if (typeof window === "undefined") return;
     let saved: ProjectTaskStart | null = null;
     try {
@@ -370,8 +384,6 @@ export function ProjectTasks({
     if (saved?.id) {
       setTaskRun(saved);
       setTaskSession(null);
-      setTaskArtifacts(null);
-      setDeliverable(null);
     } else {
       setTaskRun(null);
       setTaskSession(null);
@@ -461,7 +473,7 @@ export function ProjectTasks({
     return () => {
       alive = false;
     };
-  }, [taskDone, taskRun, taskSession?.status, deliverable, base]);
+  }, [taskDone, taskRun, taskSession?.status, deliverable, base, daemonEpoch]);
 
   // Once a run reaches a terminal status, fetch what it produced (once per run).
   useEffect(() => {
@@ -474,12 +486,12 @@ export function ProjectTasks({
         if (alive) setTaskArtifacts(d.artifacts ?? []);
       })
       .catch(() => {
-        if (alive) setTaskArtifacts([]);
+        // Leave null so a daemon reconnect (daemonEpoch advance) retries cleanly.
       });
     return () => {
       alive = false;
     };
-  }, [taskDone, taskRun, taskArtifacts]);
+  }, [taskDone, taskRun, taskArtifacts, daemonEpoch]);
 
   /** Fire the task with an explicit tool grant (the approved perm_keys). */
   async function startTask(allowTools: string[]) {
@@ -488,6 +500,7 @@ export function ProjectTasks({
     if (!text) return;
     const targetProject = projectId;
     const targetRunKey = runKey;
+    const seq = ++startSeqRef.current;
     startingRef.current = true;
     setTaskStarting(true);
     setTaskError(null);
@@ -503,7 +516,7 @@ export function ProjectTasks({
       // byte what it was, so an older daemon never sees a key it would 422 on.
       if (effectiveAssignee) body.assignee = effectiveAssignee;
       const started = await post<ProjectTaskStart | ProjectTaskQueued>(`${base}/task`, body);
-      if (!mountedRef.current || projectIdRef.current !== targetProject) return;
+      if (!mountedRef.current || seq !== startSeqRef.current || projectIdRef.current !== targetProject) return;
       if (isQueued(started)) {
         // 202: the job waits for the agent. No strip — there is no session
         // yet; the assignments list below shows it in line.
@@ -531,9 +544,11 @@ export function ProjectTasks({
       setPendingPlan(null);
       setCheckedKeys({});
     } catch (err) {
-      if (mountedRef.current && projectIdRef.current === targetProject) setTaskError(errText(err));
+      if (mountedRef.current && seq === startSeqRef.current && projectIdRef.current === targetProject) {
+        setTaskError(errText(err));
+      }
     } finally {
-      if (projectIdRef.current === targetProject) {
+      if (seq === startSeqRef.current && projectIdRef.current === targetProject) {
         startingRef.current = false;
         if (mountedRef.current) setTaskStarting(false);
       }
@@ -588,15 +603,24 @@ export function ProjectTasks({
 
   /** Stop a running task — a long/looping agent shouldn't strand the strip. */
   async function cancelRun() {
-    if (!taskRun || cancelling) return;
+    if (!taskRun || cancellingRef.current || cancelling) return;
+    const targetProject = projectId;
+    const targetRunId = taskRun.id;
+    const seq = ++cancelSeqRef.current;
+    cancellingRef.current = true;
     setCancelling(true);
     try {
-      await post(`/sessions/${encodeURIComponent(taskRun.id)}/cancel`);
+      await post(`/sessions/${encodeURIComponent(targetRunId)}/cancel`);
       // the 2s poll picks up the 'cancelled' status
     } catch (err) {
-      setTaskPollError(errText(err));
+      if (mountedRef.current && seq === cancelSeqRef.current && projectIdRef.current === targetProject) {
+        setTaskPollError(errText(err));
+      }
     } finally {
-      setCancelling(false);
+      if (seq === cancelSeqRef.current && projectIdRef.current === targetProject) {
+        cancellingRef.current = false;
+        if (mountedRef.current) setCancelling(false);
+      }
     }
   }
 

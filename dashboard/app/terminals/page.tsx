@@ -718,7 +718,11 @@ export default function TerminalsPage() {
 
   // Seed persisted UI state on mount (client-only — no localStorage during SSR).
   useEffect(() => {
-    setTreeCollapsed(localStorage.getItem("ij_term_tree_collapsed") === "1");
+    try {
+      setTreeCollapsed(localStorage.getItem("ij_term_tree_collapsed") === "1");
+    } catch {
+      /* private mode — default stands */
+    }
   }, []);
 
   // Seed each pane's persisted view as it appears (never during render,

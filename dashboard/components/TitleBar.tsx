@@ -72,7 +72,13 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
       const cs = getComputedStyle(document.documentElement);
       const bg = tripletToHex(cs.getPropertyValue("--ink-950"));
       const fg = tripletToHex(cs.getPropertyValue("--zinc-300"));
-      if (bg && fg) void bridge.setTitleBarOverlay!(bg, fg);
+      if (bg && fg) {
+        try {
+          void Promise.resolve(bridge.setTitleBarOverlay!(bg, fg)).catch(() => {});
+        } catch {
+          /* ignore bridge sync throw */
+        }
+      }
     };
     push();
     // The ThemeSwitcher flips data-theme on <html>; observing the attribute
@@ -361,7 +367,13 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
           <button
             type="button"
             data-testid="popout-open"
-            onClick={() => void popout.open(pathname)}
+            onClick={() => {
+              try {
+                void Promise.resolve(popout.open(pathname)).catch(() => {});
+              } catch {
+                /* ignore bridge sync throw */
+              }
+            }}
             aria-label={`Open ${pageLabel ?? "this page"} in a new window`}
             title={`Open ${pageLabel ?? "this page"} in a new window — work in two modules at once`}
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}

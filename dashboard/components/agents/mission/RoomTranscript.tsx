@@ -128,7 +128,7 @@ function EntryRow({
             <Markdown content={m.content} />
           </div>
         ) : null}
-        {m.error ? <p className="text-[12px] text-tone-danger">{m.error}</p> : null}
+        {m.error ? <p role="alert" className="text-[12px] text-tone-danger">{m.error}</p> : null}
       </div>
     </article>
   );

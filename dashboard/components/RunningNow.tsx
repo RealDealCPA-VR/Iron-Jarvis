@@ -105,6 +105,7 @@ export function RunningNow({
   const reloadReplies = replies.reload;
   const reloadFlows = flows.reload;
   const reloadMedia = media.reload;
+  const reloadNight = night.reload;
   const seenRef = useRef(edgeKey);
   useEffect(() => {
     if (edgeKey === seenRef.current) return;
@@ -114,7 +115,8 @@ export function RunningNow({
     reloadReplies();
     reloadFlows();
     reloadMedia();
-  }, [edgeKey, reload, reloadReplies, reloadFlows, reloadMedia]);
+    reloadNight();
+  }, [edgeKey, reload, reloadReplies, reloadFlows, reloadMedia, reloadNight]);
 
   const items = useMemo(
     () =>

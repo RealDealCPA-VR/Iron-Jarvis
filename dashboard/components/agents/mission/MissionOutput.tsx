@@ -43,6 +43,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, RotateCcw, Square } from "lucide-react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { ApiError, post } from "@/lib/api";
 import { Markdown, MemoMarkdown, CopyIconButton } from "@/components/Markdown";
@@ -167,17 +168,23 @@ function MissionApproval({
   onRedirect?: (words: string) => void;
 }) {
   const planAsk = waiting.tool === PLAN_TOOL;
-  const [plan, setPlan] = useState<PlanView | null>(null);
+  const daemonEpoch = useDaemonEpoch();
+  const [loadedPlan, setLoadedPlan] = useState<{ session: string; plan: PlanView | null } | null>(null);
   useEffect(() => {
-    if (!planAsk || !session) return;
+    if (!planAsk || !session) {
+      setLoadedPlan(null);
+      return;
+    }
     let alive = true;
+    setLoadedPlan((prev) => (prev && prev.session === session ? prev : null));
     void readSessionPlan(session).then((p) => {
-      if (alive) setPlan(p);
+      if (alive) setLoadedPlan({ session, plan: p });
     });
     return () => {
       alive = false;
     };
-  }, [planAsk, session]);
+  }, [planAsk, session, daemonEpoch]);
+  const plan = planAsk && session && loadedPlan?.session === session ? loadedPlan.plan : null;
   const approval = useMemo(() => missionAskApproval(waiting, plan), [waiting, plan]);
   return (
     <div data-testid="mission-approval" className="mt-3">
@@ -448,13 +455,26 @@ export function MissionOutput({
   const [redirectNote, setRedirectNote] = useState<string | null>(null);
   const stoppingRef = useRef(false);
   const actingRef = useRef(false);
+  const mountedRef = useRef(true);
   const out = deliverableFor(view, live);
   const docs = view?.deliverable.documents ?? [];
   const running = view !== null && !MISSION_TERMINAL.has(view.session.status);
   const terminal = view !== null && MISSION_TERMINAL.has(view.session.status);
   const sid = view?.session.id ?? "";
   const activeSidRef = useRef(sid);
-  activeSidRef.current = sid;
+  const sidGenRef = useRef(0);
+  if (activeSidRef.current !== sid) {
+    activeSidRef.current = sid;
+    sidGenRef.current += 1;
+  }
+  const prevSidRef = useRef(sid);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sidGenRef.current += 1;
+    };
+  }, []);
   const project = view?.session.project_id ?? "";
   const continuedAs = view?.session.continued_as ?? null;
   const failedItems = view?.deliverable.worklist?.failed ?? 0;
@@ -466,6 +486,8 @@ export function MissionOutput({
   const headWarn = view !== null && missionHeadlineWarn(view);
 
   useEffect(() => {
+    if (prevSidRef.current === sid) return;
+    prevSidRef.current = sid;
     stoppingRef.current = false;
     actingRef.current = false;
     setTab("report");
@@ -486,20 +508,21 @@ export function MissionOutput({
   const stop = async () => {
     if (!sid || stoppingRef.current || stopping) return;
     const startedSid = sid;
+    const startedGen = sidGenRef.current;
     stoppingRef.current = true;
     setStopping(true);
     setStopNote(null);
     try {
       await post(`/sessions/${encodeURIComponent(startedSid)}/cancel`, {});
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || sidGenRef.current !== startedGen || activeSidRef.current !== startedSid) return;
       onChanged();
     } catch (e) {
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || sidGenRef.current !== startedGen || activeSidRef.current !== startedSid) return;
       setStopNote(e instanceof Error ? e.message : "Could not stop it.");
     } finally {
-      if (activeSidRef.current === startedSid) {
+      if (sidGenRef.current === startedGen && activeSidRef.current === startedSid) {
         stoppingRef.current = false;
-        setStopping(false);
+        if (mountedRef.current) setStopping(false);
       }
     }
   };
@@ -509,12 +532,13 @@ export function MissionOutput({
   const act = async (name: string, path: string, body: Record<string, unknown>) => {
     if (!sid || actingRef.current || acting) return;
     const startedSid = sid;
+    const startedGen = sidGenRef.current;
     actingRef.current = true;
     setActing(name);
     setActNote(null);
     try {
       const row = openedRow(await post<unknown>(path, body));
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || sidGenRef.current !== startedGen || activeSidRef.current !== startedSid) return;
       if (row) {
         if (name === "followup") setFollowup("");
         onOpen(row.id, row.project || project);
@@ -523,12 +547,12 @@ export function MissionOutput({
         onChanged();
       }
     } catch (e) {
-      if (activeSidRef.current !== startedSid) return;
+      if (!mountedRef.current || sidGenRef.current !== startedGen || activeSidRef.current !== startedSid) return;
       setActNote(actionError(e, name));
     } finally {
-      if (activeSidRef.current === startedSid) {
+      if (sidGenRef.current === startedGen && activeSidRef.current === startedSid) {
         actingRef.current = false;
-        setActing(null);
+        if (mountedRef.current) setActing(null);
       }
     }
   };
@@ -540,7 +564,10 @@ export function MissionOutput({
   // v1.455.0 (Wave F, item 13): "No, tell it what to do instead". The card
   // declined the step; a running objective takes no note mid-run, so the
   // words wait in the Ask for changes box, which opens once it has finished.
+  const redirectSid = sid;
+  const redirectGen = sidGenRef.current;
   const redirectAsk = (words: string) => {
+    if (!mountedRef.current || sidGenRef.current !== redirectGen || activeSidRef.current !== redirectSid) return;
     const note = words.trim();
     if (!note) return;
     setFollowup(note);
@@ -673,9 +700,9 @@ export function MissionOutput({
             </Link>
           )}
         </div>
-        {stopNote && <div className="mt-1 text-[12px] text-tone-danger">{stopNote}</div>}
+        {stopNote && <div role="alert" className="mt-1 text-[12px] text-tone-danger">{stopNote}</div>}
         {actNote && (
-          <div data-testid="mission-action-note" className="mt-1 text-[12px] text-tone-danger">
+          <div role="alert" data-testid="mission-action-note" className="mt-1 text-[12px] text-tone-danger">
             {actNote}
           </div>
         )}

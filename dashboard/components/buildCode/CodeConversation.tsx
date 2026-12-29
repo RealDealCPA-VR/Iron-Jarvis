@@ -339,6 +339,14 @@ const ToolStep = memo(function ToolStep({
   const [full, setFull] = useState<ItemText | null>(null);
   const [reading, setReading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const readingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const panelId = useId();
   const hasKids = !!kids && kids.length > 0;
   const hasDetail = !!(tool.input || tool.output) || hasKids;
@@ -372,17 +380,20 @@ const ToolStep = memo(function ToolStep({
     );
   }
   const expand = async () => {
-    if (!onExpand || reading) return;
+    if (!onExpand || readingRef.current || reading) return;
+    readingRef.current = true;
     setReading(true);
     setReadFailed(false);
     try {
       const got = await onExpand(tool.item);
+      if (!mountedRef.current) return;
       if (got) setFull(got);
       else setReadFailed(true);
     } catch {
-      setReadFailed(true);
+      if (mountedRef.current) setReadFailed(true);
     } finally {
-      setReading(false);
+      readingRef.current = false;
+      if (mountedRef.current) setReading(false);
     }
   };
   return (

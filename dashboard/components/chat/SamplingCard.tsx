@@ -45,9 +45,23 @@ export function SamplingCard({
   const [error, setError] = useState<string | null>(null);
   const activeIdRef = useRef(ask.id);
   activeIdRef.current = ask.id;
+  const prevAskIdRef = useRef(ask.id);
+  const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAskIdRef.current === ask.id) return;
+    prevAskIdRef.current = ask.id;
+    reqSeqRef.current += 1;
     inFlightRef.current = false;
     setBusy("");
     setDecided(null);
@@ -62,6 +76,7 @@ export function SamplingCard({
   async function decide(d: Decision) {
     if (inFlightRef.current || busy || closed) return;
     const startedId = ask.id;
+    const seq = ++reqSeqRef.current;
     inFlightRef.current = true;
     setBusy(d);
     setError(null);
@@ -71,12 +86,12 @@ export function SamplingCard({
     } catch {
       ok = false;
     } finally {
-      if (activeIdRef.current === startedId) {
+      if (reqSeqRef.current === seq && activeIdRef.current === startedId) {
         inFlightRef.current = false;
-        setBusy("");
+        if (mountedRef.current) setBusy("");
       }
     }
-    if (activeIdRef.current !== startedId) return;
+    if (!mountedRef.current || reqSeqRef.current !== seq || activeIdRef.current !== startedId) return;
     if (ok) setDecided({ id: startedId, outcome: d === "approve" ? "approved" : "denied" });
     else setError("That did not go through. Try again.");
   }

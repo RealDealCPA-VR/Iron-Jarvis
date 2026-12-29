@@ -35,12 +35,17 @@ export function ReplyCopy({
 }) {
   const [said, setSaid] = useState<"" | "copied" | "failed">("");
   const timer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, []);
   const copy = async () => {
     let outcome: "copied" | "unavailable" = "unavailable";
     try {
@@ -49,9 +54,13 @@ export function ReplyCopy({
     } catch {
       outcome = "unavailable";
     }
+    if (!mountedRef.current) return;
     setSaid(outcome === "copied" ? "copied" : "failed");
     if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setSaid(""), COPIED_MS);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (mountedRef.current) setSaid("");
+    }, COPIED_MS);
   };
   const fade = said
     ? ""

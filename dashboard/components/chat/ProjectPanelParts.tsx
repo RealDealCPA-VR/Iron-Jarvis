@@ -23,7 +23,7 @@
  * `hairline`), so the dark Marks and the light Daylight Mark both read right.
  */
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, post } from "@/lib/api";
 
 /** A section's quiet label: the chat list's group heading, word for word. */
@@ -161,28 +161,60 @@ export function useOpenTerminal(
   navigate: (href: string) => void = defaultNavigate,
 ): { open: () => Promise<void>; busy: boolean; error: string | null } {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ folder: string | null; msg: string } | null>(null);
+  const error = errorState && errorState.folder === folder ? errorState.msg : null;
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
+  const prevFolderRef = useRef(folder);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevFolderRef.current === folder) return;
+    prevFolderRef.current = folder;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setErrorState(null);
+  }, [folder]);
+
   async function open() {
-    if (!folder || busyRef.current) return;
+    const targetFolder = folder;
+    if (!targetFolder || busyRef.current) return;
+    const gen = ++genRef.current;
     busyRef.current = true;
     setBusy(true);
-    setError(null);
+    setErrorState(null);
     try {
-      const info = await post<{ id?: string }>("/terminals", { cwd: folder });
+      const info = await post<{ id?: string }>("/terminals", { cwd: targetFolder });
+      if (!mountedRef.current || gen !== genRef.current || folderRef.current !== targetFolder) return;
       if (!info?.id) throw new Error("The terminal did not start.");
       navigate(terminalHref(info.id));
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.status === 0
-          ? "Iron Jarvis is not answering, so no terminal was opened."
-          : e instanceof Error
-            ? e.message
-            : String(e),
-      );
+      if (!mountedRef.current || gen !== genRef.current || folderRef.current !== targetFolder) return;
+      setErrorState({
+        folder: targetFolder,
+        msg:
+          e instanceof ApiError && e.status === 0
+            ? "Iron Jarvis is not answering, so no terminal was opened."
+            : e instanceof Error
+              ? e.message
+              : String(e),
+      });
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (gen === genRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
   return { open, busy, error };
