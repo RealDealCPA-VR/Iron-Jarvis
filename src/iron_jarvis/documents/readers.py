@@ -49,9 +49,11 @@ from pathlib import Path
 #: see it as the first character of otherwise-clean text.
 _FEFF = "﻿"
 
-#: Hard ceiling for the whole-file read paths (PDF/text/unknown). Reading the
-#: user's real files must never OOM the daemon; slices go through page_range.
+#: Hard ceiling for the whole-file read paths (PDF/text/unknown/Office). Reading
+#: the user's real files must never OOM the daemon; slices go through page_range.
 _MAX_BYTES = 100 * 1024 * 1024
+#: Hard cap on zip archive member count inside OOXML files (.docx/.xlsx/.pptx; C17-B12).
+_MAX_OOXML_MEMBERS = 10_000
 
 #: Returned when a PDF yields no extractable text — almost always a scanned /
 #: image-only document. Kept as an exact, greppable sentinel so agents (and the
@@ -359,6 +361,35 @@ def _check_size(p: Path, label: str) -> None:
         )
 
 
+def _check_ooxml_unpacked_size(
+    p: Path, label: str, *, max_bytes: int | None = None
+) -> None:
+    """Guard OOXML zip containers (.docx/.xlsx/.pptx) against zip bombs before
+    handing them to python-docx/openpyxl/python-pptx (C17-B12). Reads only the
+    zip central directory."""
+    import zipfile
+
+    limit = _MAX_BYTES if max_bytes is None else max_bytes
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError):
+        return
+    if len(infos) > _MAX_OOXML_MEMBERS:
+        raise ValueError(
+            f"{label} contains too many archive entries to read safely "
+            f"({len(infos)} > {_MAX_OOXML_MEMBERS})"
+        )
+    total = sum(max(0, int(i.file_size)) for i in infos)
+    if total > limit:
+        mb = total / (1024 * 1024)
+        limit_mb = limit / (1024 * 1024)
+        raise ValueError(
+            f"{label} is too large once unpacked to read safely "
+            f"({mb:.1f} MB > {limit_mb:.0f} MB)"
+        )
+
+
 def _read_unknown(p: Path) -> str:
     """Read an unknown-suffix file as text, streaming-limited and NUL-sniffed."""
     _check_size(p, "file")
@@ -605,6 +636,8 @@ def _docx_hf_parts(container) -> list[str]:
 
 def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
     _guard_office_encrypted(p)
+    _check_size(p, "docx")
+    _check_ooxml_unpacked_size(p, "docx")
     import docx
     from docx.table import Table
     from docx.text.paragraph import Paragraph
@@ -708,6 +741,8 @@ def _fmt_cell(value, number_format: str | None) -> str:
 
 def _read_xlsx(p: Path, *, sheet: str | int | None = None, layout: "dict | None" = None) -> str:
     _guard_office_encrypted(p)
+    _check_size(p, "xlsx")
+    _check_ooxml_unpacked_size(p, "xlsx")
     from openpyxl import load_workbook
 
     # v1.549.0 (30-a): which part is which sheet row. Rows are read from row 1
@@ -825,6 +860,8 @@ def _collect_pptx_shapes(shapes, out: list[str]) -> None:
 
 def _read_pptx(p: Path, *, page_range: str | None = None) -> str:
     _guard_office_encrypted(p)
+    _check_size(p, "pptx")
+    _check_ooxml_unpacked_size(p, "pptx")
     import pptx
 
     prs = pptx.Presentation(str(p))
@@ -845,6 +882,7 @@ def _read_pptx(p: Path, *, page_range: str | None = None) -> str:
 
 
 def _read_csv(p: Path, *, layout: "dict | None" = None) -> str:
+    _check_size(p, "csv")
     # Encoding-detected: Excel/Windows CSVs are frequently UTF-8-BOM or cp1252,
     # which the old hard-coded utf-8 read corrupted into replacement chars.
     text = _decode_bytes(p.read_bytes())
@@ -860,6 +898,7 @@ def _read_csv(p: Path, *, layout: "dict | None" = None) -> str:
 
 
 def _read_rtf(p: Path) -> str:
+    _check_size(p, "rtf")
     raw = _decode_bytes(p.read_bytes())
     try:
         from striprtf.striprtf import rtf_to_text  # optional, best fidelity

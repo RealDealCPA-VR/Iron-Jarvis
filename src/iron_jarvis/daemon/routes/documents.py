@@ -1285,14 +1285,26 @@ def register(app: FastAPI, d) -> None:
                 db.commit()
                 db.refresh(rec)
 
+        def _rollback_rec(rec_id: str) -> None:
+            with session_scope(d.platform.engine) as db:
+                orphan = db.get(LiveDocRecord, rec_id)
+                if orphan is not None:
+                    db.delete(orphan)
+                    db.commit()
+
         await asyncio.to_thread(_insert)
         # Optional auto-refresh: an event-kind schedule the lifespan handler
         # listens for. Manual-only docs simply skip this.
         if body.cron or body.interval_seconds:
             sched_name = f"livedoc_{rec.id}"
             try:
-                d.platform.scheduler.add_task(
-                    sched_name, body.cron,
+                # C17-B15 (P1): Offload synchronous SQLite-writing add_task off
+                # the async event loop, and roll back the inserted LiveDocRecord
+                # on any invalid schedule or failure so zero orphan rows remain.
+                await asyncio.to_thread(
+                    d.platform.scheduler.add_task,
+                    sched_name,
+                    body.cron,
                     interval_seconds=body.interval_seconds,
                     kind="event",
                     payload={"type": "livedoc.regenerate", "livedoc_id": rec.id},
@@ -1301,13 +1313,25 @@ def register(app: FastAPI, d) -> None:
                 def _link_schedule() -> None:  # v1.226.0: SQLite write off the loop
                     with session_scope(d.platform.engine) as db:
                         row = db.get(LiveDocRecord, rec.id)
-                        row.schedule_name = sched_name
-                        db.add(row)
-                        db.commit()
+                        if row is not None:
+                            row.schedule_name = sched_name
+                            db.add(row)
+                            db.commit()
 
                 await asyncio.to_thread(_link_schedule)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=plain_failure("That schedule is not one Iron Jarvis can read.", exc))
+                await asyncio.to_thread(_rollback_rec, rec.id)
+                raise HTTPException(
+                    status_code=400,
+                    detail=plain_failure("That schedule is not one Iron Jarvis can read.", exc),
+                )
+            except Exception:
+                await asyncio.to_thread(_rollback_rec, rec.id)
+                try:
+                    await asyncio.to_thread(d.platform.scheduler.remove, sched_name)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
         # First generation now, so the doc exists immediately.
         result = await d._regenerate_livedoc(rec.id)
         return {**result, "name": name, "schedule": bool(body.cron or body.interval_seconds)}

@@ -153,7 +153,7 @@ def test_outbound_register_persists_real_secret_name(tmp_path):
 
 async def test_inbound_verifies_via_resolver_after_restart(tmp_path):
     engine = _engine(tmp_path)
-    vault = {"vault:hook": "topsecret"}
+    vault = {"vault:webhook-hook": "topsecret"}
 
     # First boot registers with the real vault key; no live secret cached on the
     # fresh instance below.
@@ -161,7 +161,7 @@ async def test_inbound_verifies_via_resolver_after_restart(tmp_path):
     first.register(
         "secure",
         lambda b: {"ok": True, "got": b},
-        secret_name="vault:hook",
+        secret_name="vault:webhook-hook",
     )
 
     # Restart: fresh instance, only the resolver + durable row available.

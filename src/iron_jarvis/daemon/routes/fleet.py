@@ -537,6 +537,7 @@ KEY_NAME_NOT_FOR_MODEL_SERVER = (
 )
 
 _FLEET_METADATA_HOSTS = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
     "metadata.azure.internal",
@@ -544,6 +545,8 @@ _FLEET_METADATA_HOSTS = frozenset({
     "instance-data.ec2.internal",
     "169.254.169.254",
     "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 
@@ -569,37 +572,11 @@ def _is_noncanonical_ipv4(host: str) -> bool:
     )
 
 
-def _is_metadata_or_link_local_host(host: str) -> bool:
-    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
-    ``fe80::/10``), ``fd00:ec2::254``, Windows ``.ipv6-literal.net``,
-    IPv6-transition encodings of link-local/IMDS/unspecified IPv4,
-    unspecified/multicast, or non-canonical IPv4 literals (C15-B4)."""
+def _is_metadata_or_link_local_ip(ip: Any) -> bool:
     import ipaddress
 
-    h = (host or "").strip().rstrip(".").lower()
-    if not h:
-        return True
-    if (
-        h in _FLEET_METADATA_HOSTS
-        or h == "ipv6-literal.net"
-        or h.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
-        return True
-    if _is_noncanonical_ipv4(h):
-        return True
-    bare = h.split("%", 1)[0] if ":" in h else h
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
     imds_v6 = ipaddress.IPv6Address("fd00:ec2::254")
+    alibaba_v4 = ipaddress.IPv4Address("100.100.100.200")
     unspec_v6 = ipaddress.IPv6Address("::")
     loopback_v6 = ipaddress.IPv6Address("::1")
     ipv4_compat = ipaddress.IPv6Network("::/96")
@@ -626,8 +603,77 @@ def _is_metadata_or_link_local_host(host: str) -> bool:
             or cand.is_multicast
             or cand.is_unspecified
             or cand == imds_v6
+            or cand == alibaba_v4
             or (isinstance(cand, ipaddress.IPv4Address) and cand in this_net)
         ):
+            return True
+    return False
+
+
+def _is_metadata_or_link_local_host(host: str) -> bool:
+    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
+    ``fe80::/10``), ``fd00:ec2::254``, ``100.100.100.200``, Windows
+    ``.ipv6-literal.net``, IPv6-transition encodings of link-local/IMDS/
+    unspecified IPv4, unspecified/multicast, or non-canonical IPv4 literals
+    (C15-B4, C17-B4)."""
+    import ipaddress
+
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return True
+    if (
+        h in _FLEET_METADATA_HOSTS
+        or h == "ipv6-literal.net"
+        or h.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
+        return True
+    if _is_noncanonical_ipv4(h):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    return _is_metadata_or_link_local_ip(ip)
+
+
+def _resolves_to_metadata_or_link_local(host: str) -> bool:
+    """DNS-rebinding IMDS guard for ``model_server_address_problem`` (C17-B4).
+    Respects pytest's ``no_network`` DNS guard and skips literal/loopback
+    spellings already checked offline."""
+    import ipaddress
+    import socket
+
+    h = (host or "").strip().rstrip(".").lower()
+    if not h or h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
+        return False
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ipaddress.ip_address(bare)
+        return False
+    except ValueError:
+        pass
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    if mod.endswith(".no_network") or mod == "no_network":
+        return False
+    try:
+        infos = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return True
+        if _is_metadata_or_link_local_ip(ip):
             return True
     return False
 
@@ -689,7 +735,7 @@ def model_server_address_problem(base_url: str, *, keyed: bool = False) -> str:
         return ADDRESS_NOT_AN_ADDRESS
     if not host:
         return ADDRESS_NOT_AN_ADDRESS
-    if _is_metadata_or_link_local_host(host):
+    if _is_metadata_or_link_local_host(host) or _resolves_to_metadata_or_link_local(host):
         return ADDRESS_IS_METADATA
     if parts.query or parts.fragment or "?" in text or "#" in text:
         return ADDRESS_HAS_MORE
@@ -757,8 +803,9 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="base_url is required")
     # C15-B4: refuse arbitrary vault secret names before any probe/request.
     api_key_name = _api_key_name_or_400(body.api_key_name)
-    # Second review F7 + C15-B4: refused before anything is asked of the address.
-    _address_or_400(base_url, keyed=bool(api_key_name))
+    # Second review F7 + C15-B4 + C17-B4: refused before anything is asked of the address
+    # (offloaded so DNS-rebinding checks never block the async event loop).
+    await asyncio.to_thread(_address_or_400, base_url, keyed=bool(api_key_name))
     protocol = _protocol_or_400(body.protocol or "openai", base_url) or "openai"
     try:
         max_streams = validate_max_streams(body.max_streams)
@@ -1668,9 +1715,9 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail="base_url is required")
         # C15-B4: refuse arbitrary vault secret names before any probe/request.
         api_key_name = _api_key_name_or_400(body.api_key_name)
-        # Second review F7 + C15-B4: the add route's refusals, before the form's key
-        # (``api_key_name``) is sent anywhere.
-        _address_or_400(base_url, keyed=bool(api_key_name))
+        # Second review F7 + C15-B4 + C17-B4: the add route's refusals, before the form's key
+        # (``api_key_name``) is sent anywhere (offloaded so DNS never blocks the loop).
+        await asyncio.to_thread(_address_or_400, base_url, keyed=bool(api_key_name))
         try:
             from ...fleet.models import FleetNode
             from ...fleet.probes import detect_kind, probe_node

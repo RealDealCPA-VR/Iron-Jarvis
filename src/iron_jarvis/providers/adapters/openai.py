@@ -1298,6 +1298,22 @@ class OpenAIAdapter(LLMAdapter):
         )
         if refused is not None:
             raise refused
+        if raw_finish == "error":
+            err_obj = choice.get("error") or data.get("error")
+            if isinstance(err_obj, dict):
+                msg = str(err_obj.get("message") or err_obj.get("type") or err_obj)[:500]
+                try:
+                    code = int(str(err_obj.get("code") or err_obj.get("status") or "").strip())
+                except (TypeError, ValueError):
+                    code = 502
+                status_code = code if 400 <= code <= 599 else 502
+            else:
+                msg = str(err_obj or "provider reported an error")[:500]
+                status_code = 502
+            raise ProviderError(
+                f"API error {status_code}: {msg}",
+                status_code=status_code,
+            )
         if raw_finish == "tool_calls":
             finish = "tool_use"
         elif raw_finish == "length":
@@ -1940,6 +1956,8 @@ class OpenAIAdapter(LLMAdapter):
             # native httpx types, which the router also classifies as transient.
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
         _data = resp.json()
+        if isinstance(_data, dict) and _data.get("error"):
+            raise _stream_error(self.provider, _data["error"], resp)
         return self._stamp_budget(
             self._note_reuse(self._parse(_data, model=self.model), _data), body
         )
@@ -2320,24 +2338,24 @@ class OpenAIAdapter(LLMAdapter):
             st = chunk.get("stats")
             if isinstance(st, dict):
                 stats = st
+            # C17-B7 (P1) / v1.387.0 review: a server (a LiteLLM proxy or
+            # OpenRouter upstream that failed mid-stream) can send
+            # `data: {"error": {...}}` EITHER with empty choices OR alongside
+            # a final choice (`finish_reason: "error"`). Check chunk["error"]
+            # BEFORE branching on choices so a partial answer is never returned
+            # as a finished success.
+            err = chunk.get("error")
+            if err:
+                raise _stream_error(self.provider, err, resp)
             raw_choices = chunk.get("choices")
             choices = raw_choices if isinstance(raw_choices, list) else []
             if not choices:
-                # v1.387.0 review: a server (a LiteLLM proxy whose upstream
-                # timed out or reset) that fails MID-STREAM sends
-                # `data: {"error": {...}}` and ends. Skipped, it left a
-                # half-written call to run through the lenient JSON ladder and
-                # a half-written answer to read as a finished one; it is a
-                # ProviderError in the server's own words instead (its status
-                # when it names one, else 502 — both transient-classified like
-                # any server failure).
-                err = chunk.get("error")
-                if err:
-                    raise _stream_error(self.provider, err, resp)
                 continue
             choice0 = choices[0]
             if not isinstance(choice0, dict):
                 continue
+            if choice0.get("error"):
+                raise _stream_error(self.provider, choice0["error"], resp)
             raw_delta = choice0.get("delta")
             delta = raw_delta if isinstance(raw_delta, dict) else {}
             # v1.323.0: reasoning text streams as `thinking` frames —
@@ -2430,6 +2448,14 @@ class OpenAIAdapter(LLMAdapter):
                 last_tool_idx = idx
             if choice0.get("finish_reason"):
                 finish_reason = choice0["finish_reason"]
+                if finish_reason == "error":
+                    raise _stream_error(
+                        self.provider,
+                        choice0.get("error")
+                        or chunk.get("error")
+                        or {"message": "provider reported stream error"},
+                        resp,
+                    )
         # NON-SSE FALLBACK: the server ignored `stream:true` and answered with
         # one plain JSON body. Before this, that yielded zero text frames and
         # an empty final — a silent degrade that read as a dead model. Parse
@@ -2439,14 +2465,17 @@ class OpenAIAdapter(LLMAdapter):
                 data = json.loads("\n".join(raw_tail))
             except json.JSONDecodeError:
                 data = None
-            if isinstance(data, dict) and data.get("choices"):
-                final = self._note_reuse(self._parse(data, model=self.model), data)
-                if final.thinking:
-                    yield {"type": "thinking", "text": final.thinking}
-                if final.text:
-                    yield {"type": "text", "text": final.text}
-                yield {"type": "final", "response": final}
-                return
+            if isinstance(data, dict):
+                if data.get("error"):
+                    raise _stream_error(self.provider, data["error"], resp)
+                if data.get("choices"):
+                    final = self._note_reuse(self._parse(data, model=self.model), data)
+                    if final.thinking:
+                        yield {"type": "thinking", "text": final.thinking}
+                    if final.text:
+                        yield {"type": "text", "text": final.text}
+                    yield {"type": "final", "response": final}
+                    return
         # Reconstruct the aggregate message and route it through _parse so text,
         # tool calls, usage, and the finish-reason mapping match complete().
         message: dict[str, Any] = {"content": "".join(text_parts)}

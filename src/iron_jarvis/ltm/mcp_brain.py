@@ -36,7 +36,20 @@ from urllib.parse import urlparse
 
 from .base import LTMConnector, LTMWriteRefused, _mask_ltm_text
 from .cloud_base import _is_noncanonical_ipv4_host
-from .http_rag import _CGNAT_NET_V4, _METADATA_HOSTS, _THIS_NET_V4, _daemon_ports
+from .http_rag import (
+    _ALIBABA_IMDS_V4,
+    _AWS_IPV6_IMDS,
+    _CGNAT_NET_V4,
+    _ECS_IMDS_V4,
+    _IPV4_COMPAT_NET,
+    _LOOPBACK_V6,
+    _METADATA_HOSTS,
+    _NAT64_WK_NET,
+    _SIIT_NET,
+    _THIS_NET_V4,
+    _UNSPEC_V6,
+    _daemon_ports,
+)
 
 
 def _resolve_maybe_async(value: Any) -> Any:
@@ -296,8 +309,22 @@ def _check_mcp_ip(
 ) -> str | None:
     """Return a refusal reason if *ip* is disallowed for an HTTP MCP brain, else None."""
     if isinstance(ip, ipaddress.IPv6Address):
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
+        if ip == _AWS_IPV6_IMDS:
+            return "cloud metadata address is blocked"
+        embedded: list[ipaddress.IPv4Address] = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if (
+            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
+            or ip in _SIIT_NET
+            or ip in _NAT64_WK_NET
+        ):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        for inner in embedded:
             why = _check_mcp_ip(
                 inner,
                 port=port,
@@ -306,7 +333,7 @@ def _check_mcp_ip(
             )
             if why:
                 return f"{why} (via {ip})"
-    if ip.is_link_local:
+    if ip == _ECS_IMDS_V4 or ip == _ALIBABA_IMDS_V4 or ip.is_link_local:
         return "link-local/cloud metadata address is blocked"
     if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
         return "unspecified/this-network address is blocked"
@@ -381,7 +408,18 @@ def validate_mcp_brain_url(
         raise ValueError(f"MCP memory base URL has invalid port: {exc}") from exc
     eff_port = port if port is not None else (443 if scheme == "https" else 80)
 
-    if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+    if (
+        host in _METADATA_HOSTS
+        or host == "ipv6-literal.net"
+        or host.endswith(
+            (
+                ".metadata.google.internal",
+                ".metadata.goog",
+                ".metadata.azure.internal",
+                ".ipv6-literal.net",
+            )
+        )
+    ):
         raise ValueError(f"MCP memory base URL host {host!r} is a blocked metadata host")
     if _is_noncanonical_ipv4_host(host):
         raise ValueError(f"MCP memory base URL uses non-canonical IPv4 host {host!r}")

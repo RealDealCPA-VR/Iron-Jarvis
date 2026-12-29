@@ -71,6 +71,7 @@ _METADATA_HOSTNAMES = frozenset({
     "169.254.169.254",
     "169.254.170.2",
     "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 _ALWAYS_BLOCKED_SUFFIXES = (
@@ -80,6 +81,7 @@ _ALWAYS_BLOCKED_SUFFIXES = (
     ".ipv6-literal.net",
 )
 _IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 _UNSPEC_V6 = ipaddress.IPv6Address("::")
 _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
@@ -147,6 +149,7 @@ def _is_always_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
             or cand.is_multicast
             or cand.is_unspecified
             or cand == _IMDS_V6
+            or cand == _ALIBABA_IMDS_V4
             or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4)
         ):
             return True

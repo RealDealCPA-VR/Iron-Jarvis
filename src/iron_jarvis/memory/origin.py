@@ -169,55 +169,67 @@ def local_only_flags(engine: Any, rows: Iterable[Any]) -> list[bool]:
         else:
             session_refs[idx] = orig
 
-    if thread_refs and engine is not None:
-        try:
-            from ..providers import egress as _egress
-
-            lo_threads = _egress.local_only_thread_ids(engine)
-        except Exception:  # noqa: BLE001 — unreadable: fail closed
-            lo_threads = None
-        if lo_threads is None:
+    if thread_refs:
+        if engine is None:
             for idx in thread_refs:
                 flags[idx] = True
         else:
-            for idx, tid in thread_refs.items():
-                if tid in lo_threads:
+            try:
+                from ..providers import egress as _egress
+
+                lo_threads = _egress.local_only_thread_ids(engine)
+            except Exception:  # noqa: BLE001 — unreadable: fail closed
+                lo_threads = None
+            if lo_threads is None:
+                for idx in thread_refs:
                     flags[idx] = True
+            else:
+                for idx, tid in thread_refs.items():
+                    if tid in lo_threads:
+                        flags[idx] = True
 
-    if session_refs and engine is not None:
-        import json as _json
-
-        try:
-            from sqlmodel import select as _select
-
-            from ..core.db import session_scope
-            from ..core.models import Session as _Session
-
-            wanted = sorted(set(session_refs.values()))
-            found_opts: dict[str, str | None] = {}
-            with session_scope(engine) as db:
-                for chunk_i in range(0, len(wanted), 400):
-                    chunk = wanted[chunk_i : chunk_i + 400]
-                    for sid, opts_raw in db.exec(
-                        _select(_Session.id, _Session.options_json).where(_Session.id.in_(chunk))  # type: ignore[attr-defined]
-                    ).all():
-                        found_opts[str(sid)] = opts_raw
-            for idx, sid in session_refs.items():
-                if sid not in found_opts:
-                    continue
-                raw = found_opts[sid]
-                if not raw:
-                    continue
-                try:
-                    parsed = _json.loads(raw) if isinstance(raw, str) else raw
-                except (TypeError, ValueError):
-                    flags[idx] = True  # fail closed on corrupt options_json
-                    continue
-                if not isinstance(parsed, dict) or parsed.get("local_only") is True:
-                    flags[idx] = True
-        except Exception:  # noqa: BLE001 — unreadable: fail closed
+    if session_refs:
+        if engine is None:
             for idx in session_refs:
                 flags[idx] = True
+        else:
+            import json as _json
+
+            try:
+                from sqlmodel import select as _select
+
+                from ..core.db import session_scope
+                from ..core.models import Session as _Session
+
+                wanted = sorted(set(session_refs.values()))
+                found_opts: dict[str, str | None] = {}
+                with session_scope(engine) as db:
+                    for chunk_i in range(0, len(wanted), 400):
+                        chunk = wanted[chunk_i : chunk_i + 400]
+                        for sid, opts_raw in db.exec(
+                            _select(_Session.id, _Session.options_json).where(_Session.id.in_(chunk))  # type: ignore[attr-defined]
+                        ).all():
+                            found_opts[str(sid)] = opts_raw
+                for idx, sid in session_refs.items():
+                    if sid not in found_opts:
+                        continue
+                    raw = found_opts[sid]
+                    if not raw:
+                        continue
+                    try:
+                        parsed = _json.loads(raw) if isinstance(raw, str) else raw
+                    except (TypeError, ValueError):
+                        flags[idx] = True  # fail closed on corrupt options_json
+                        continue
+                    if not isinstance(parsed, dict) or (
+                        "local_only" in parsed
+                        and parsed["local_only"] is not False
+                        and parsed["local_only"] is not None
+                    ):
+                        flags[idx] = True
+            except Exception:  # noqa: BLE001 — unreadable: fail closed
+                for idx in session_refs:
+                    flags[idx] = True
 
     return flags
 

@@ -60,6 +60,26 @@ MAX_CLOUD_FILE_BYTES = 10 * 1024 * 1024
 MAX_CLOUD_REDIRECTS = 2
 
 _CGNAT_NET: Any = None
+_CLOUD_METADATA_HOSTS: frozenset[str] = frozenset({
+    "metadata",
+    "metadata.goog",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "ipv6-literal.net",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+_CLOUD_METADATA_SUFFIXES: tuple[str, ...] = (
+    ".metadata.google.internal",
+    ".metadata.goog",
+    ".metadata.azure.internal",
+    ".ipv6-literal.net",
+)
 
 
 def _ip_refusal_cloud(ip: Any) -> str | None:
@@ -69,19 +89,42 @@ def _ip_refusal_cloud(ip: Any) -> str | None:
     global _CGNAT_NET
     if _CGNAT_NET is None:
         _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+    aws_v6 = ipaddress.IPv6Address("fd00:ec2::254")
+    alibaba_v4 = ipaddress.IPv4Address("100.100.100.200")
+    ecs_v4 = ipaddress.IPv4Address("169.254.170.2")
+    this_net = ipaddress.IPv4Network("0.0.0.0/8")
+    unspec_v6 = ipaddress.IPv6Address("::")
+    loopback_v6 = ipaddress.IPv6Address("::1")
+    ipv4_compat = ipaddress.IPv6Network("::/96")
+    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
+    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
     if isinstance(ip, ipaddress.IPv6Address):
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
+        if ip == aws_v6:
+            return "cloud metadata address"
+        embedded: list[ipaddress.IPv4Address] = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if (
+            (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
+            or ip in siit_net
+            or ip in nat64_wk
+        ):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        for inner in embedded:
             why = _ip_refusal_cloud(inner)
             if why:
                 return f"{why} (via {ip})"
+    if ip == ecs_v4 or ip == alibaba_v4 or ip.is_link_local:
+        return "link-local/metadata address"
     if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
         return "CGNAT/shared address space"
     if ip.is_loopback:
         return "loopback address"
-    if ip.is_link_local:
-        return "link-local/metadata address"
-    if ip.is_unspecified:
+    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in this_net):
         return "unspecified address"
     if ip.is_multicast:
         return "multicast address"
@@ -137,9 +180,14 @@ def validate_public_https_url(
     import socket
     from urllib.parse import urlparse
 
-    raw = str(url or "").strip()
+    raw_in = str(url or "")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_in):
+        raise ValueError("download URL contains control characters")
+    raw = raw_in.strip()
     if not raw:
         raise ValueError("empty download URL")
+    if any(ch.isspace() for ch in raw):
+        raise ValueError("download URL contains whitespace")
     if "://" not in raw:
         raise ValueError("download URL missing scheme separator")
     after_scheme = raw.split("://", 1)[1]
@@ -154,12 +202,15 @@ def validate_public_https_url(
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
         raise ValueError("download URL has no host")
+    if host in _CLOUD_METADATA_HOSTS or host.endswith(_CLOUD_METADATA_SUFFIXES):
+        raise ValueError(f"download URL host {host!r} is a blocked metadata host")
     if host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
         raise ValueError(f"download URL host {host!r} is local/private")
     if _is_noncanonical_ipv4_host(host):
         raise ValueError(f"download URL uses non-canonical IPv4 host {host!r}")
+    bare_host = host.split("%", 1)[0] if ":" in host else host
     try:
-        literal = ipaddress.ip_address(host)
+        literal = ipaddress.ip_address(bare_host)
     except ValueError:
         literal = None
     if literal is not None:

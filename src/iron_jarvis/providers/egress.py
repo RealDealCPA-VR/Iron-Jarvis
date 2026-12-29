@@ -191,6 +191,7 @@ _IMDS_HOSTS: frozenset[str] = frozenset({
     "169.254.169.254",
     "169.254.170.2",
     "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 _IMDS_SUFFIXES: tuple[str, ...] = (
@@ -203,6 +204,7 @@ _IMDS_IPS: frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address] = frozenset(
     ipaddress.IPv4Address("169.254.169.254"),
     ipaddress.IPv4Address("169.254.170.2"),
     ipaddress.IPv4Address("169.254.169.253"),
+    ipaddress.IPv4Address("100.100.100.200"),
     ipaddress.IPv6Address("fd00:ec2::254"),
 })
 _UNSPEC_V6 = ipaddress.IPv6Address("::")

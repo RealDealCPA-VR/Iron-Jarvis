@@ -63,13 +63,16 @@ _METADATA_HOSTS: frozenset[str] = frozenset({
     "instance-data.ec2.internal",
     "169.254.169.254",
     "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
-#: Special IPv4/IPv6 ranges and cloud IMDS endpoints always/conditionally gated (C16-B5).
+#: Special IPv4/IPv6 ranges and cloud IMDS endpoints always/conditionally gated (C16-B5, C17-B4).
 _THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
 _CGNAT_NET_V4 = ipaddress.ip_network("100.64.0.0/10")
 _AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
 _ECS_IMDS_V4 = ipaddress.IPv4Address("169.254.170.2")
+_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 _UNSPEC_V6 = ipaddress.IPv6Address("::")
 _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
@@ -156,7 +159,7 @@ def _check_rag_ip(
             )
             if why:
                 return f"{why} (via {ip})"
-    if ip == _ECS_IMDS_V4 or ip.is_link_local:
+    if ip == _ECS_IMDS_V4 or ip == _ALIBABA_IMDS_V4 or ip.is_link_local:
         return "link-local/cloud metadata address is blocked"
     if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
         return "unspecified/this-network address is blocked"

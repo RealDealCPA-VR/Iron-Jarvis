@@ -591,7 +591,7 @@ def detect_kind(
     root = normalize_root(base_url)
     if not root:
         return "unknown", "no base_url"
-    if _is_metadata_or_link_local_host(_url_host(root)):
+    if _is_blocked_probe_host(_url_host(root), resolve_dns=(get is _get or _probe_dns_is_custom_stub())):
         return "unknown", "blocked metadata or link-local address"
     last = ""  # last real transport failure
     last_status = ""  # last "host answered, just not this API"
@@ -885,15 +885,61 @@ _PROBE_METADATA_HOSTS = frozenset({
     "169.254.169.254",
     "169.254.170.2",
     "169.254.169.253",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
 _PROBE_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_PROBE_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
 _PROBE_UNSPEC_V6 = ipaddress.IPv6Address("::")
 _PROBE_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _PROBE_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
 _PROBE_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _PROBE_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
 _PROBE_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+
+
+def _probe_dns_guard_active() -> bool:
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod.endswith(".no_network") or mod == "no_network"
+
+
+def _probe_dns_is_custom_stub() -> bool:
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod not in ("socket", "_socket") and not _probe_dns_guard_active()
+
+
+def _is_metadata_or_link_local_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
+            or ip in _PROBE_SIIT_NET
+            or ip in _PROBE_NAT64_WK
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for cand in candidates:
+        if (
+            cand.is_link_local
+            or cand.is_multicast
+            or cand.is_unspecified
+            or cand == _PROBE_IMDS_V6
+            or cand == _PROBE_ALIBABA_IMDS_V4
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in _PROBE_THIS_NET_V4)
+        ):
+            return True
+    return False
 
 
 def _is_noncanonical_ipv4(host: str) -> bool:
@@ -918,9 +964,10 @@ def _is_noncanonical_ipv4(host: str) -> bool:
 
 def _is_metadata_or_link_local_host(host: str) -> bool:
     """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
-    ``fe80::/10``), ``fd00:ec2::254``, ``*.ipv6-literal.net``, unspecified /
-    multicast / ``0.0.0.0/8``, IPv6-transition encodings of them, or
-    non-canonical IPv4 literals (C16-B4)."""
+    ``fe80::/10``), ``fd00:ec2::254``, ``100.100.100.200``,
+    ``*.ipv6-literal.net``, unspecified / multicast / ``0.0.0.0/8``,
+    IPv6-transition encodings of them, or non-canonical IPv4 literals
+    (C16-B4, C17-B4)."""
     h = (host or "").strip().rstrip(".").lower()
     if not h:
         return True
@@ -944,28 +991,37 @@ def _is_metadata_or_link_local_host(host: str) -> bool:
         ip = ipaddress.ip_address(bare)
     except ValueError:
         return False
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-        if (
-            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
-            or ip in _PROBE_SIIT_NET
-            or ip in _PROBE_NAT64_WK
-        ):
-            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    for cand in candidates:
-        if (
-            cand.is_link_local
-            or cand.is_multicast
-            or cand.is_unspecified
-            or cand == _PROBE_IMDS_V6
-            or (isinstance(cand, ipaddress.IPv4Address) and cand in _PROBE_THIS_NET_V4)
-        ):
+    return _is_metadata_or_link_local_ip(ip)
+
+
+def _is_blocked_probe_host(host: str, *, resolve_dns: bool = True) -> bool:
+    """Literal/hostname + DNS-rebinding IMDS/link-local guard (C17-B4)."""
+    if _is_metadata_or_link_local_host(host):
+        return True
+    if not resolve_dns or _probe_dns_guard_active():
+        return False
+    h = (host or "").strip().rstrip(".").lower()
+    if h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
+        return False
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ipaddress.ip_address(bare)
+        return False  # literal IP already verified above
+    except ValueError:
+        pass
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return True
+        if _is_metadata_or_link_local_ip(ip):
             return True
     return False
 
@@ -984,13 +1040,13 @@ def _url_host(url: str) -> str:
 
 def _child_on_this_network(url: str) -> bool:
     """May a proxy-reported address be called from here (second review F11 /
-    C16-B4)? Only when it is on this network, by the one test Local only uses
-    (``egress.private_host``), AND never a cloud metadata, link-local,
-    unspecified, multicast, or non-canonical host. Never raises; anything
-    unreadable is not."""
+    C16-B4 / C17-B4)? Only when it is on this network, by the one test Local
+    only uses (``egress.private_host``), AND never a cloud metadata, link-local,
+    unspecified, multicast, DNS-rebound IMDS, or non-canonical host. Never
+    raises; anything unreadable is not."""
     try:
         host = _url_host(url)
-        if not host or _is_metadata_or_link_local_host(host):
+        if not host or _is_blocked_probe_host(host, resolve_dns=_probe_dns_is_custom_stub()):
             return False
         from ..providers.egress import private_host
 
@@ -2135,7 +2191,9 @@ def probe_node(
         post_fn = _keyed_post(_within_post(_post, deadline), headers)
     started = time.perf_counter()
     root = normalize_root(node.base_url)
-    blocked_target = bool(root) and _is_metadata_or_link_local_host(_url_host(root))
+    blocked_target = bool(root) and _is_blocked_probe_host(
+        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
+    )
     if not root or blocked_target or (node.parent_id and not _child_on_this_network(root)):
         # Second review F11 / C16-B4: a topology child's address is one a PROXY
         # wrote (its ``api_base``), so it is called only when it is on this
@@ -2220,9 +2278,12 @@ def litellm_child_health(
     carries *headers* (the proxy's saved key), like :func:`probe_node`, and
     the same total time limit (second review F15).
     """
+    real_transport = get is _get
     get = _keyed(_within(get, time.monotonic() + PROBE_TOTAL_S), headers)
     root = normalize_root(node.base_url)
-    if not root or _is_metadata_or_link_local_host(_url_host(root)):
+    if not root or _is_blocked_probe_host(
+        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
+    ):
         return {}
     try:
         info = _payload(_fetch(get, f"{root}/model/info"))

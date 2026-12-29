@@ -452,9 +452,18 @@ _INTERNAL_WEBHOOK_HOSTS = frozenset({
     "localhost",
     "ip6-localhost",
     "ip6-loopback",
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
+    "metadata.azure.internal",
     "instance-data",
+    "instance-data.ec2.internal",
+    "ipv6-literal.net",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
+    "fd00:ec2::254",
 })
 _INTERNAL_WEBHOOK_SUFFIXES = (
     ".localhost",
@@ -464,6 +473,10 @@ _INTERNAL_WEBHOOK_SUFFIXES = (
     ".ts.net",
     ".lan",
     ".localdomain",
+    ".metadata.goog",
+    ".metadata.google.internal",
+    ".metadata.azure.internal",
+    ".ipv6-literal.net",
 )
 
 
@@ -548,12 +561,21 @@ def validate_channel_webhook_url(
     """
     import ipaddress
 
-    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+    from ..webhooks.validate import (
+        _is_always_blocked_hostname,
+        _is_blocked_ip,
+        assert_safe_webhook_url,
+    )
 
     label = "Slack" if ctype == "slack" else "Discord" if ctype == "discord" else "Channel"
-    raw = str(url or "").strip()
+    raw_in = str(url or "")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_in):
+        return f"A {label} webhook URL cannot contain control characters."
+    raw = raw_in.strip()
     if not raw:
         return f"A {label} webhook URL must start with https://."
+    if "\\" in raw or any(ch.isspace() for ch in raw):
+        return f"A {label} webhook URL contains invalid characters."
     try:
         parts = urlsplit(raw)
     except ValueError:
@@ -572,8 +594,9 @@ def validate_channel_webhook_url(
 
     # Reject blocked IP literals (IPv4, IPv6, IPv4-mapped IPv6, integer/hex/octal).
     ip_obj = None
+    bare = host.split("%", 1)[0] if ":" in host else host
     try:
-        ip_obj = ipaddress.ip_address(host.split("%", 1)[0])
+        ip_obj = ipaddress.ip_address(bare)
     except ValueError:
         ip_obj = _parse_numeric_ipv4(host)
     if ip_obj is not None:
@@ -582,7 +605,11 @@ def validate_channel_webhook_url(
                 f"A {label} webhook URL cannot point to a private, loopback, or "
                 "link-local address."
             )
-    elif host in _INTERNAL_WEBHOOK_HOSTS or host.endswith(_INTERNAL_WEBHOOK_SUFFIXES):
+    elif (
+        _is_always_blocked_hostname(host)
+        or host in _INTERNAL_WEBHOOK_HOSTS
+        or host.endswith(_INTERNAL_WEBHOOK_SUFFIXES)
+    ):
         return (
             f"A {label} webhook URL cannot point to a local or internal address."
         )

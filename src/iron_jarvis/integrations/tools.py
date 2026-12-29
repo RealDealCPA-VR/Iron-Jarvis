@@ -56,17 +56,33 @@ class IntegrationListTool(Tool):
 
 
 _BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "metadata",
     "metadata.google.internal",
     "metadata.goog",
+    "metadata.azure.internal",
     "instance-data",
     "instance-data.ec2.internal",
+    "ipv6-literal.net",
+    "169.254.169.254",
+    "169.254.170.2",
+    "169.254.169.253",
+    "100.100.100.200",
+    "fd00:ec2::254",
 })
+_BLOCKED_METADATA_SUFFIXES: tuple[str, ...] = (
+    ".metadata.google.internal",
+    ".metadata.goog",
+    ".metadata.azure.internal",
+    ".ipv6-literal.net",
+)
 _LOCAL_V4_NETS = None
 _LOCAL_V6_NETS = None
 
 
 def _ip_stays_local(ip: Any) -> bool:
     import ipaddress
+
+    from ..webhooks.validate import _is_always_blocked_ip
 
     global _LOCAL_V4_NETS, _LOCAL_V6_NETS
     if _LOCAL_V4_NETS is None:
@@ -81,10 +97,33 @@ def _ip_stays_local(ip: Any) -> bool:
             ipaddress.ip_network("::1/128"),
             ipaddress.ip_network("fc00::/7"),
         )
+    # C17-B6 (P1): Always refuse cloud IMDS (fd00:ec2::254, 100.100.100.200,
+    # 169.254.0.0/16), link-local (fe80::/10), unspecified/multicast/0.0.0.0/8,
+    # and any IPv6-transition embeddings of them (mapped, 6to4, both Teredo
+    # elements, IPv4-compat ::/96, SIIT, NAT64).
+    if _is_always_blocked_ip(ip):
+        return False
     if isinstance(ip, ipaddress.IPv6Address):
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
-            return _ip_stays_local(inner)
+        unspec_v6 = ipaddress.IPv6Address("::")
+        loopback_v6 = ipaddress.IPv6Address("::1")
+        ipv4_compat = ipaddress.IPv6Network("::/96")
+        siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
+        nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
+        embedded: list[ipaddress.IPv4Address] = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if (
+            (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
+            or ip in siit_net
+            or ip in nat64_wk
+        ):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if embedded:
+            return all(_ip_stays_local(inner) for inner in embedded)
     if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
         return False
     if ip.is_loopback:
@@ -98,13 +137,18 @@ def _ip_stays_local(ip: Any) -> bool:
 
 def _url_stays_on_local_network(url: str) -> bool:
     """Pure offline check whether *url* targets loopback or a private/LAN host
-    (never cloud metadata, never link-local, never 6to4/Teredo public tunnels,
-    never public internet)."""
+    (never cloud metadata, never link-local, never 6to4/Teredo/SIIT/NAT64
+    tunnels, never public internet)."""
     import ipaddress
     from urllib.parse import urlsplit
 
-    raw = str(url or "").strip()
-    if not raw:
+    from ..webhooks.validate import _is_always_blocked_hostname
+
+    raw_in = str(url or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_in):
+        return False
+    raw = raw_in.strip()
+    if not raw or "\\" in raw or any(ch.isspace() for ch in raw):
         return False
     try:
         parsed = urlsplit(raw)
@@ -112,21 +156,26 @@ def _url_stays_on_local_network(url: str) -> bool:
         return False
     if (parsed.scheme or "").lower() not in ("http", "https"):
         return False
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    try:
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        _ = parsed.port
+    except ValueError:
+        return False
     if not host:
         return False
     if (
         host in _BLOCKED_METADATA_HOSTS
-        or host.endswith(".metadata.google.internal")
-        or host.endswith(".metadata.goog")
+        or host.endswith(_BLOCKED_METADATA_SUFFIXES)
+        or _is_always_blocked_hostname(host)
     ):
         return False
     if host == "localhost" or host.endswith(
-        (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+        (".localhost", ".local", ".lan", ".home.arpa", ".internal", ".ts.net")
     ):
         return True
+    bare = host.split("%", 1)[0] if ":" in host else host
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(bare)
     except ValueError:
         return False
     return _ip_stays_local(ip)

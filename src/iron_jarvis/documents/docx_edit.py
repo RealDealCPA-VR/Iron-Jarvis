@@ -276,7 +276,7 @@ def edit_docx(
 
     from .block_edit import ScopeError, other_parts, replace_block, root_skeleton, scoped_docx_edit
     from .blocks import docx_units
-    from .readers import _guard_office_encrypted
+    from .readers import _check_ooxml_unpacked_size, _check_size, _guard_office_encrypted
 
     if not operations:
         raise DocxEditError("nothing to do — pass at least one operation")
@@ -288,6 +288,17 @@ def edit_docx(
         raise DocxEditError(
             f"{src.name} is protected by a password, so it cannot be read — save a copy without the "
             "password and ask again; nothing was changed") from exc
+    try:
+        _check_size(src, "docx")
+        _check_ooxml_unpacked_size(src, "docx")
+    except FileNotFoundError as exc:
+        raise DocxEditError(
+            f"{src.name} could not be read: it is no longer there; nothing was changed"
+        ) from exc
+    except ValueError as exc:
+        raise DocxEditError(
+            f"{src.name} is too large to edit safely; nothing was changed"
+        ) from exc
     try:
         doc = docx.Document(str(src))
     except FileNotFoundError as exc:

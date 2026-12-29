@@ -211,9 +211,9 @@ class RouteTable:
             if not self.entries:
                 return None
             name = str(model or "").strip()
-            for e in self.entries:
-                if name and e.alias == name:
-                    return e.place
+            exact = [e for e in self.entries if name and e.alias == name]
+            if exact:
+                return PLACE_CLOUD if any(e.place != PLACE_LOCAL for e in exact) else PLACE_LOCAL
             if self.truncated:
                 return PLACE_CLOUD
             wild = [e for e in self.entries if "*" in e.alias]
@@ -284,31 +284,64 @@ class RouteTable:
         if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
             return None
         out: list[Upstream] = []
-        for e in raw["entries"][:MAX_ENTRIES]:
-            if not isinstance(e, dict) or not str(e.get("alias") or "").strip():
+        seen: dict[str, int] = {}
+        cut = False
+        for e in raw["entries"]:
+            if not isinstance(e, dict):
                 continue
-            place = e.get("place")
+            alias = str(e.get("alias") or "").strip()
+            if not alias:
+                continue
+            if len(out) >= MAX_ENTRIES and alias not in seen:
+                cut = True
+                continue
+            raw_place = e.get("place")
             model = str(e.get("model") or "")
             # 42-a review: a table saved before an Ollama cloud model read
             # cloud says so at once, not after the next read.
             if _ollama_cloud(model):
-                place = PLACE_CLOUD
+                raw_place = PLACE_CLOUD
+            place = PLACE_LOCAL if raw_place == PLACE_LOCAL else PLACE_CLOUD
+            vision = _flag(e.get("vision"))
+            tool_use = _flag(e.get("tool_use"))
+            context_window = _window(e.get("context_window"))
+            max_output = _window(e.get("max_output"))
+            if alias in seen:
+                i = seen[alias]
+                prev = out[i]
+                out[i] = Upstream(
+                    alias=alias,
+                    model=prev.model if prev.place != PLACE_LOCAL or place == PLACE_LOCAL else model,
+                    place=PLACE_CLOUD if PLACE_CLOUD in (prev.place, place) else PLACE_LOCAL,
+                    vision=_merge_flag(prev.vision, vision),
+                    tool_use=_merge_flag(prev.tool_use, tool_use),
+                    context_window=_merge_window(prev.context_window, context_window),
+                    max_output=_merge_window(prev.max_output, max_output),
+                )
+                continue
+            seen[alias] = len(out)
             out.append(Upstream(
-                alias=str(e["alias"]).strip(),
+                alias=alias,
                 model=model,
-                place=PLACE_LOCAL if place == PLACE_LOCAL else PLACE_CLOUD,
-                vision=_flag(e.get("vision")),
-                tool_use=_flag(e.get("tool_use")),
-                context_window=_window(e.get("context_window")),
-                max_output=_window(e.get("max_output")),
+                place=place,
+                vision=vision,
+                tool_use=tool_use,
+                context_window=context_window,
+                max_output=max_output,
             ))
         try:
             read_at = float(raw.get("read_at") or 0.0)
         except (TypeError, ValueError):
             read_at = 0.0
-        # F12: a saved cut stays a cut, and so does a file holding more rows
-        # than one table keeps.
-        truncated = raw.get("truncated") is True or len(raw["entries"]) > MAX_ENTRIES
+        # F12 / C17-B13: a saved cut stays a cut, non-bool ``truncated`` fails
+        # closed (True; use identity checks so integer 0 is not treated as False),
+        # and a file holding more rows than one table keeps stays marked truncated.
+        raw_trunc = raw.get("truncated")
+        truncated = (
+            (raw_trunc is not None and raw_trunc is not False)
+            or cut
+            or len(raw["entries"]) > MAX_ENTRIES
+        )
         return cls(entries=tuple(out), read_at=read_at, truncated=truncated)
 
 
