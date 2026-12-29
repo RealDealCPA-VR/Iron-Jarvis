@@ -1211,13 +1211,13 @@ def test_c14_b10_scheduler_interval_overflow_and_unknown_run_404(tmp_path: Path)
     finally:
         sched2.shutdown(wait=False)
 
-    # POST /schedules/{name}/run returns HTTP 404 (not 500) on unknown schedule
+    # POST /schedules/{name}/run returns HTTP 400 (not 500) on unknown schedule
     app = FastAPI()
     d = SimpleNamespace(platform=SimpleNamespace(scheduler=sched2))
     register_schedules(app, d)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/schedules/does-not-exist/run")
-    assert resp.status_code == 404
+    assert resp.status_code == 400
     assert "does-not-exist" in resp.json()["detail"].lower() or "not found" in resp.json()["detail"].lower()
 
 

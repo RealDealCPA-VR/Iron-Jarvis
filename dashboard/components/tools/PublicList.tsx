@@ -266,7 +266,7 @@ export function PublicResults({
               if (answer) void more();
               else runSearch(words);
             }}
-            className="btn-ghost shrink-0 px-2.5 py-1 text-[12px] disabled:opacity-50"
+            className="btn-ghost btn-sm shrink-0 disabled:opacity-50"
           >
             Retry
           </button>

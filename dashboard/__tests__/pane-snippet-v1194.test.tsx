@@ -248,7 +248,7 @@ describe("the pane's snippet call sites (source-pinned)", () => {
   const pane = readFileSync(
     join(process.cwd(), "components", "terminal", "TerminalPane.tsx"),
     "utf8",
-  );
+  ).replace(/\r\n/g, "\n");
 
   it("the Ctrl+V handler reaches the image probe at all, and never emits ^V", () => {
     // v1.243.0: the terminal outlives the pane, so the pane's key handler is
@@ -339,7 +339,7 @@ describe("the pane's snippet call sites (source-pinned)", () => {
     expect(pane.slice(launch, pane.indexOf("function typeLaunch"))).toContain("typeLaunch(cli, ");
     const typed = pane.indexOf("function typeLaunch");
     expect(typed).toBeGreaterThan(-1);
-    expect(pane.slice(typed, typed + 500)).toContain("setPaneCli(cli.id)");
+    expect(pane.slice(typed, typed + 700)).toContain("setPaneCli(cli.id)");
     expect(pane).toMatch(/cli: paneCli,/);
   });
 

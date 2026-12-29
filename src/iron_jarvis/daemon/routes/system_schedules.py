@@ -192,7 +192,7 @@ def register(app: FastAPI, d) -> None:
             await d.platform.scheduler.run_now(name)
         except ValueError as exc:
             raise HTTPException(
-                status_code=404,
+                status_code=400,
                 detail=plain_failure("That schedule was not found.", exc),
             )
         rec = await asyncio.to_thread(d.platform.scheduler.get, name)

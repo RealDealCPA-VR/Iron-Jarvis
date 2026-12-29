@@ -112,7 +112,14 @@ def test_iron_proxy_is_started_through_the_process_door(tmp_path, monkeypatch):
         s.stop()
     assert len(seen) == 1, seen
     assert seen[0]["outlives_daemon"] is True and seen[0]["background"] is False
-    assert seen[0]["argv"][-5:] == ["serve", "--port", "0", "--data-dir", str(tmp_path / "ipd")]
+    assert seen[0]["argv"][-6:] == [
+        "serve",
+        "--port",
+        "0",
+        "--data-dir",
+        str(tmp_path / "ipd"),
+        "--require-auth-for-models",
+    ]
 
 
 _SLEEPER = "import time\nend = time.monotonic() + 120\nwhile time.monotonic() < end:\n    time.sleep(0.5)\n"

@@ -269,15 +269,31 @@ def page_address(raw: Any, *, config: Any = None) -> str:
 
 def _own_app_words(raw: Any, *, config: Any = None) -> str:
     """:data:`PAGE_OWN_APP` when ``raw`` is a page of this PC on one of Iron
-    Jarvis's own ports, else "". Pure but for :func:`app_ports`."""
+    Jarvis's own ports, else "". Pure but for :func:`app_ports`.
+
+    Checked directly on parsed ``urlsplit`` before ``preview.local_address``
+    so C14-A13's control-plane refusal in ``local_address`` does not swallow
+    H-25's plain port-specific refusal sentence."""
     from urllib.parse import urlsplit
 
-    from .preview import local_address
-
-    clean = local_address(str(raw or "").strip())
+    text = str(raw or "").strip()
+    if not text:
+        return ""
     try:
-        host = (urlsplit(clean).hostname or "").lower() if clean else ""
-        port = _port_of(clean) if clean else 0
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    if parts.username or parts.password:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host == "0.0.0.0":
+        if not parts.port:
+            return ""
+        host = "localhost"
+    try:
+        port = _port_of(text)
     except ValueError:
         return ""
     if _this_pc(host) and port in app_ports(config):

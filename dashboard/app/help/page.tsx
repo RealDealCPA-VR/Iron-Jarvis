@@ -497,7 +497,7 @@ function GuidesCard() {
             type="button"
             data-testid="help-guides-retry"
             onClick={reload}
-            className="btn-ghost shrink-0 px-2.5 py-1 text-[12px]"
+            className="btn-ghost btn-sm shrink-0"
           >
             Retry
           </button>
@@ -578,7 +578,7 @@ function GuidesCard() {
                   type="button"
                   data-testid="help-guide-retry"
                   onClick={() => loadGuide(openSlug)}
-                  className="btn-ghost shrink-0 px-2.5 py-1 text-[12px]"
+                  className="btn-ghost btn-sm shrink-0"
                 >
                   Retry
                 </button>
