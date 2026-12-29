@@ -729,7 +729,40 @@ async def send_to_phone(
                         else "Iron Jarvis may not read it", reply_files.file_key(p)))
             raw = readable
             where_ok = list(folders or []) or [Path(p).parent for p in raw]
-        picked = await asyncio.to_thread(reply_files.pick, raw, where_ok, reply_files.PHONE_CAPS)
+        from ..workmap.clients import TurnWall
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients import wall as client_wall
+
+        cur_turn = client_wall.current()
+        owner_screen = client_wall.on_owner_screen()
+
+        def _pick_phone_files() -> Any:
+            if engine is None or owner_screen:
+                return reply_files.pick(raw, where_ok, reply_files.PHONE_CAPS)
+            try:
+                cmap = client_store.load_wall_map(engine)
+                if not isinstance(cmap, client_store.ClientMap):
+                    raise client_store.ClientsUnreadable("invalid client wall map")
+                wmap = client_wall.map_for(cur_turn, cmap)
+            except Exception:  # noqa: BLE001 — fail closed when Client Wall cannot be read
+                return reply_files.pick(
+                    raw,
+                    where_ok,
+                    reply_files.PHONE_CAPS,
+                    engine=engine,
+                    wall_turn=TurnWall(ok=False),
+                    wall_map=client_store.EMPTY_MAP,
+                )
+            return reply_files.pick(
+                raw,
+                where_ok,
+                reply_files.PHONE_CAPS,
+                engine=engine,
+                wall_turn=cur_turn,
+                wall_map=wmap,
+            )
+
+        picked = await asyncio.to_thread(_pick_phone_files)
         files = [str(p) for p in picked.files]
         # 10-c review 6: each file that stays is said once (the same file
         # refused twice, or refused and also picked, is one file).

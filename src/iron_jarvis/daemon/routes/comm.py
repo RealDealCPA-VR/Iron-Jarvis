@@ -1081,18 +1081,6 @@ def register(app: FastAPI, d) -> None:
             return {"ok": True, "ignored": "inbound_disabled"}
         raw_event = body.get("event")
         event = raw_event if isinstance(raw_event, dict) else {}
-        # Observability: keep emitting the raw event for anything watching the
-        # bus (dashboard feed / debugging). The real trigger wiring is below.
-        await d.platform.event_bus.publish(
-            "slack.event",
-            {
-                "channel_name": name,
-                "event_type": str(event.get("type") or ""),
-                "text": str(event.get("text") or "")[:2000],
-                "user": str(event.get("user") or ""),
-                "slack_channel": str(event.get("channel") or ""),
-            },
-        )
 
         # CX-05 — turn a real inbound Slack event into agent work. A plain user
         # message (``message`` with no subtype) or an ``@mention`` becomes a
@@ -1102,6 +1090,7 @@ def register(app: FastAPI, d) -> None:
         from ...comm import InboundMessage
         from ...core.events import EventType
         from ...core.logging import get_logger
+        from ...detections.redact import mask as _redact_mask
 
         _log = get_logger("comm.slack")
         etype = str(event.get("type") or "")
@@ -1125,6 +1114,21 @@ def register(app: FastAPI, d) -> None:
         ):
             channel_type = str(event.get("channel_type") or "")
             slack_channel = str(event.get("channel") or "")
+            ch = d.platform.notifier.get(name)
+            # C18-B14 (P1): Publish ``slack.event`` ONLY after dedup, bot/subtype
+            # filtering, and fail-closed sender allowlist check, with masked text.
+            if ch is not None and ch.is_authorized(user):
+                masked_text = str(_redact_mask(str(event.get("text") or "")))[:2000]
+                await d.platform.event_bus.publish(
+                    "slack.event",
+                    {
+                        "channel_name": name,
+                        "event_type": etype,
+                        "text": masked_text,
+                        "user": user,
+                        "slack_channel": slack_channel,
+                    },
+                )
             from ...comm.slack_socket import slack_files
 
             files, not_opened = slack_files(event) if channel_type == "im" else ([], 0)
@@ -1137,7 +1141,6 @@ def register(app: FastAPI, d) -> None:
                 files=files,
                 files_not_read=not_opened,
             )
-            ch = d.platform.notifier.get(name)
             if ch is not None and channel_type == "im":
                 # DM: reuse the FULL inbound pipeline (fail-closed allowlist +
                 # command / reflex / session + reply). It may run a whole agent
@@ -1162,7 +1165,7 @@ def register(app: FastAPI, d) -> None:
                         "channel": name,
                         "sender": user,
                         "slack_channel": slack_channel,
-                        "text": msg.text[:2000],
+                        "text": str(_redact_mask(msg.text))[:2000],
                     },
                 )
                 try:

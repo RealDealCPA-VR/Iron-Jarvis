@@ -279,7 +279,7 @@ async def test_slack_pump_ticks_ok_on_connect_and_failed_on_drop():
     def _open_ws(token):
         opens["n"] += 1
         if opens["n"] == 1:
-            return "wss://fake"
+            return "wss://wss-primary.slack.com/link/?ticket=test"
         stop.set()  # the retry wait returns at once
         raise ConnectionError("dial refused")
 

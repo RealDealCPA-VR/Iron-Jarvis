@@ -251,14 +251,31 @@ def _passthrough_aliases(
                 return out
             return None
         return out
-    for row in (data or {}).get("data") or []:
+    from .egress import is_cloud_model_name
+
+    raw_rows = (data or {}).get("data")
+    if raw_rows is None:
+        raw_rows = []
+    if not isinstance(raw_rows, list):
+        return None
+    for row in raw_rows:
         if not isinstance(row, dict):
             continue
         name = str(row.get("model_name") or "").strip()
         if not name:
             continue
-        api_base = str((row.get("litellm_params") or {}).get("api_base") or "").strip()
-        if not api_base or not is_local_url(api_base):
+        params = row.get("litellm_params")
+        if not isinstance(params, dict):
+            # C18-B7: fail closed on malformed litellm_params instead of crashing.
+            out.add(name)
+            continue
+        api_base = str(params.get("api_base") or "").strip()
+        upstream_model = str(params.get("model") or "").strip()
+        if (
+            not api_base
+            or not is_local_url(api_base)
+            or (upstream_model and is_cloud_model_name(upstream_model))
+        ):
             out.add(name)
     return out
 

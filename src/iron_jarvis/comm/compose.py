@@ -79,7 +79,24 @@ class ComposeError(ValueError):
     """A request the user can fix (bad address, unreadable file, empty draft)."""
 
 
-def transport_problem(exc: BaseException, *, doing: str) -> str:
+def _scrub_compose_text(text: Any, *, secret: str | None = None) -> str:
+    """Scrub active mail password and mask secret-shaped values (C18-B12)."""
+    out = str(text or "")
+    if secret:
+        out = out.replace(secret, "***")
+    if out:
+        try:
+            from ..detections.redact import mask as _redact_mask
+
+            out = str(_redact_mask(out))
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def transport_problem(
+    exc: BaseException, *, doing: str, secret: str | None = None
+) -> str:
     """A mail-server failure in PLAIN WORDS.
 
     Every other refusal in this module already reads like a sentence; the
@@ -87,10 +104,11 @@ def transport_problem(exc: BaseException, *, doing: str) -> str:
     check put exactly that in front of the user — "ConnectionRefusedError:
     [WinError 10061] No connection could be made because the target machine
     actively refused it". A class name and a WinError number name nothing the
-    user can act on. The exception text is still appended, clipped, because a
-    server's own words ("STARTTLS required") are often the useful half.
+    user can act on. The exception text is still appended, clipped and
+    scrubbed of credentials, because a server's own words ("STARTTLS required")
+    are often the useful half.
     """
-    detail = str(exc).strip()
+    detail = _scrub_compose_text(str(exc).strip(), secret=secret)
     if isinstance(exc, (ConnectionRefusedError, ConnectionResetError, socket.gaierror)):
         why = "could not be reached"
     elif isinstance(exc, (socket.timeout, TimeoutError)):
@@ -355,10 +373,11 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
         try:
             conn.login(username, password)
         except Exception as exc:  # noqa: BLE001 — imaplib.IMAP4.error mostly
+            safe_exc = _scrub_compose_text(exc, secret=password)[:200]
             return {
                 "ok": False,
                 "detail": f"the mail server refused the login for {username} at "
-                f"{host}: {str(exc)[:200] or type(exc).__name__}",
+                f"{host}: {safe_exc or type(exc).__name__}",
             }
         folder = drafts_folder(conn)
         if not folder:
@@ -377,16 +396,23 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
             why = b" ".join(
                 x for x in (data or []) if isinstance(x, (bytes, bytearray))
             ).decode("utf-8", "replace")[:200]
+            safe_why = _scrub_compose_text(why or typ, secret=password)[:200]
             return {
                 "ok": False,
                 "detail": f"the mail server refused to save the draft in {folder}: "
-                f"{why or typ}",
+                f"{safe_why}",
             }
         return {"ok": True, "detail": f"saved to {folder}", "folder": folder}
     except ValueError as exc:
-        return {"ok": False, "detail": f"saving the draft was refused: {exc}"}
+        return {
+            "ok": False,
+            "detail": f"saving the draft was refused: {_scrub_compose_text(exc, secret=password)[:200]}",
+        }
     except Exception as exc:  # noqa: BLE001 — a transport error is a result
-        return {"ok": False, "detail": transport_problem(exc, doing="saving the draft")}
+        return {
+            "ok": False,
+            "detail": transport_problem(exc, doing="saving the draft", secret=password),
+        }
     finally:
         if conn is not None:
             try:
@@ -476,9 +502,15 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
             }
         return {"ok": True, "detail": "sent"}
     except ValueError as exc:
-        return {"ok": False, "detail": f"sending was refused: {exc}"}
+        return {
+            "ok": False,
+            "detail": f"sending was refused: {_scrub_compose_text(exc, secret=password)[:200]}",
+        }
     except Exception as exc:  # noqa: BLE001 — a transport error is a result
-        return {"ok": False, "detail": transport_problem(exc, doing="sending")}
+        return {
+            "ok": False,
+            "detail": transport_problem(exc, doing="sending", secret=password),
+        }
 
 
 def run_compose(channel: Any, plan: ComposePlan, *, from_addr: str) -> dict[str, Any]:
@@ -507,11 +539,11 @@ def ledger_payload(name: str, plan: ComposePlan, result: dict[str, Any]) -> dict
         "channel": name,
         "mode": plan.mode,
         "ok": bool(result.get("ok")),
-        "detail": str(result.get("detail") or "")[:300],
+        "detail": _scrub_compose_text(result.get("detail") or "")[:300],
         "folder": result.get("folder"),
         "to": list(plan.to),
         "cc": list(plan.cc),
-        "subject": plan.subject[:120],
+        "subject": _scrub_compose_text(plan.subject or "")[:120],
         "attachments": [p.name for p in plan.attachments],
         "timed_out": bool(result.get("timed_out")),
     }

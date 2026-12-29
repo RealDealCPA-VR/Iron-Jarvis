@@ -1317,7 +1317,10 @@ def register(app: FastAPI, d) -> None:
                 ).hostname or ""
             except ValueError:
                 eff_host = ""
-            if eff_host and _is_metadata_or_link_local_host(eff_host):
+            if eff_host and (
+                _is_metadata_or_link_local_host(eff_host)
+                or _resolves_to_metadata_or_link_local(eff_host)
+            ):
                 raise HTTPException(status_code=400, detail=ADDRESS_IS_METADATA)
 
         def _patch_response(node_obj: Any) -> dict[str, Any]:
@@ -1620,7 +1623,7 @@ def register(app: FastAPI, d) -> None:
                 "id": node.id,
                 "label": node.label or node.id,
                 "provider": provider,
-                "base_url": node.base_url,
+                "base_url": _shown_address(node.base_url),
                 "routable": bool(node.routable),
                 "tool_use": None,
                 "vision": None,

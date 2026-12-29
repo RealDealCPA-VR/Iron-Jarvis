@@ -242,6 +242,9 @@ MAX_LIMIT = 100
 DOCS_PER_CONVERSATION = 25
 MIN_SCAN = 100
 MAX_SCAN = 2000
+#: C18-B1: Most keyset pages `_window()` may advance across when skipping
+#: contiguous blocks of Client-Wall-owned conversations.
+MAX_SKIP_PAGES = 10
 
 #: Every hit a window returns carries this score. NOT a ranking — the window is
 #: chronological and ``SearchHit.score`` is corpus-relative by construction
@@ -821,24 +824,18 @@ class MemorySteward:
             return StewardWindow(reason="no database engine is attached")
         limit = max(1, min(MAX_LIMIT, int(limit or DEFAULT_LIMIT)))
         start = self.cursor() if since is None else str(since)
-        parsed = parse_cursor(since if since is not None else start)
+        cur_parsed = parse_cursor(since if since is not None else start)
         scan = max(MIN_SCAN, min(MAX_SCAN, limit * DOCS_PER_CONVERSATION))
-        rows = self._read_docs(engine, parsed, scan)
         win = StewardWindow(since=start if isinstance(start, str) else str(start))
-        win.scanned = len(rows)
 
         groups: dict[tuple, dict] = {}
         order: list[tuple] = []
+        excluded_all: set[tuple] = set()
         last: tuple[Any, Any] | None = None
-        for row in rows:
-            key = (str(row[0] or ""), str(row[1] or ""))
+
+        def _ingest_row(row: Any, key: tuple, dirty: set[tuple], new_keys: list[tuple]) -> None:
+            nonlocal last
             if key not in groups:
-                if len(order) >= limit:
-                    # This doc starts conversation limit+1. STOP before it: the
-                    # window must stay a contiguous keyset prefix or the cursor
-                    # it advances to would skip the rows in between.
-                    win.truncated = True
-                    break
                 groups[key] = {
                     "kind": key[0],
                     "ref": key[1],
@@ -851,7 +848,7 @@ class MemorySteward:
                     "seq": 0,
                     "count": 0,
                 }
-                order.append(key)
+                new_keys.append(key)
             group = groups[key]
             group["count"] += 1
             when = _coerce_dt(row[5])
@@ -872,27 +869,101 @@ class MemorySteward:
                 group["parts"].append(part)
             else:
                 group["parts"][1] = part
+            dirty.add(key)
             last = (row[5], row[9])
             win.docs += 1
 
-        if not win.truncated and len(rows) >= scan:
-            # We consumed the whole scan bound without hitting the conversation
-            # limit — there may well be more behind it. Say so.
+        def _flush_wall(dirty: set[tuple], new_keys: list[tuple]) -> bool:
+            """Check newly seen/updated conversations against the Client Wall.
+            Returns False when wall verification fails (caller fails closed)."""
+            if not dirty:
+                return True
+            check_keys = [k for k in new_keys if k in dirty]
+            seen_check = set(check_keys)
+            for k in order:
+                if k in dirty and k not in seen_check:
+                    check_keys.append(k)
+                    seen_check.add(k)
+            excluded = self._client_owned_keys(engine, check_keys, groups)
+            if excluded is None:
+                return False
+            if excluded:
+                excluded_all.update(excluded)
+                for k in excluded:
+                    groups.pop(k, None)
+                order[:] = [k for k in order if k not in excluded]
+            for k in new_keys:
+                if k not in excluded_all and k in groups:
+                    order.append(k)
+            dirty.clear()
+            new_keys.clear()
+            return True
+
+        # C18-B1 (P0): Paginate past excluded Client-Wall-owned blocks using
+        # the exact same keyset seek query (`_read_docs`) so a contiguous run
+        # of >= limit client chats never deadlocks non-client conversations.
+        for page in range(MAX_SKIP_PAGES):
+            rows = self._read_docs(engine, cur_parsed, scan)
+            win.scanned += len(rows)
+            if not rows:
+                break
+
+            idx = 0
+            dirty: set[tuple] = set()
+            new_keys: list[tuple] = []
+            while idx < len(rows):
+                row = rows[idx]
+                key = (str(row[0] or ""), str(row[1] or ""))
+                if key in excluded_all:
+                    last = (row[5], row[9])
+                    win.docs += 1
+                    idx += 1
+                    continue
+                if key not in groups and (len(order) + len(new_keys)) >= limit:
+                    # Flush Client Wall checks on the candidate batch BEFORE
+                    # stopping: if any gathered keys are client-owned, we keep
+                    # consuming from this row instead of deadlocking.
+                    if not _flush_wall(dirty, new_keys):
+                        return StewardWindow(
+                            since=win.since,
+                            reason="the Client Wall could not be verified",
+                        )
+                    if len(order) >= limit:
+                        # This doc starts eligible conversation limit+1. STOP
+                        # before it so the window stays a contiguous prefix.
+                        win.truncated = True
+                        break
+                    continue
+                _ingest_row(row, key, dirty, new_keys)
+                idx += 1
+
+            if not win.truncated and dirty:
+                if not _flush_wall(dirty, new_keys):
+                    return StewardWindow(
+                        since=win.since,
+                        reason="the Client Wall could not be verified",
+                    )
+
+            if win.truncated:
+                break
+            if len(rows) < scan:
+                # History exhausted within this page.
+                break
+            # We consumed all `scan` rows in this page and more may follow.
+            if order:
+                # At least one eligible conversation was found inside this
+                # bounded scan (preserves long-thread backlog reporting).
+                win.truncated = True
+                break
+            if page + 1 < MAX_SKIP_PAGES and last is not None:
+                cur_parsed = parse_cursor(make_cursor(last[0], last[1]))
+                continue
             win.truncated = True
+            break
+
         if last is not None:
             win.cursor = make_cursor(last[0], last[1])
-        # C11-A5 (P0): Exclude Client-Wall-owned conversations from the global
-        # steward window so client-confidential facts are never laundered into
-        # global LTM. Fails closed if the client wall map cannot be read.
-        excluded_keys = self._client_owned_keys(engine, order, groups)
-        if excluded_keys is None:
-            return StewardWindow(
-                since=win.since,
-                reason="the Client Wall could not be verified",
-            )
         for key in order:
-            if key in excluded_keys:
-                continue
             group = groups[key]
             win.message_counts[f"{key[0]}:{key[1]}"] = group["count"]
             win.hits.append(
@@ -1155,6 +1226,26 @@ class MemorySteward:
                     "refs": [],
                 }
             win = self.window(since=since, limit=limit)
+            if (
+                since is None
+                and not win.hits
+                and win.docs > 0
+                and win.cursor
+                and win.cursor != win.since
+                and win.reason == "no unreviewed conversations"
+            ):
+                # C18-B1: The bounded scan covered only excluded Client-Wall
+                # conversations. Advance the watermark cleanly so the next run
+                # continues past this block rather than looping forever.
+                self._write_run(
+                    kind="skip",
+                    ok=True,
+                    cursor=win.cursor,
+                    since=win.since,
+                    conversations=0,
+                    docs=win.docs,
+                    outcome="skipped client-walled conversations",
+                )
             task = self.build_task(win)
             return {
                 "enabled": True,

@@ -37,7 +37,7 @@ from iron_jarvis.fleet.anthropic_compat import AnthropicFleetAdapter
 from iron_jarvis.fleet.models import FleetNode
 from iron_jarvis.providers.adapters.base import LLMMessage, ProviderError
 
-BASE = "http://spark-proxy.test:4000"
+BASE = "https://spark-proxy.test:4000"
 KEY = "sk-litellm-proxy-key-0123456789"
 
 # --------------------------------------------------------------------------- #

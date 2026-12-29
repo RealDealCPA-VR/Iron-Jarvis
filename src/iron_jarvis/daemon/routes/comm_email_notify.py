@@ -168,9 +168,14 @@ def register(app: FastAPI, d) -> None:
             _compose.EMAIL_COMPOSED, _compose.ledger_payload(name, plan, result)
         )
         if not result.get("ok"):
+            from ...detections.redact import mask as _redact_mask
+
+            safe_detail = str(
+                _redact_mask(str(result.get("detail") or "the mail server refused"))
+            )[:300]
             raise HTTPException(
                 status_code=502,
-                detail=str(result.get("detail") or "the mail server refused"),
+                detail=safe_detail,
             )
         return {
             "ok": True,

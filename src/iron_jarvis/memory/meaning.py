@@ -320,6 +320,78 @@ def _private(where: str) -> bool:
         return False
 
 
+def _routes_for_target(d: Any, target: Any) -> Any:
+    """Return the cached LiteLLM ``RouteTable`` for *target* if known, else None."""
+    if target is None:
+        return None
+    direct = getattr(target, "routes", None)
+    if direct is not None and callable(getattr(direct, "place", None)):
+        return direct
+    if d is None:
+        return None
+    fleet = getattr(d, "fleet", None) or getattr(getattr(d, "platform", None), "fleet", None)
+    fn = getattr(fleet, "routes_for", None)
+    tid = str(getattr(target, "id", "") or "")
+    if callable(fn) and tid:
+        try:
+            return fn(tid)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _stays_local(
+    kind: str,
+    model: str,
+    where: str,
+    *,
+    d: Any = None,
+    target: Any = None,
+    routes: Any = None,
+) -> bool:
+    """True only when *(kind, model, where)* stays strictly on this PC or
+    the owner's own network (C18-B2).
+
+    Rejects non-private addresses, Ollama cloud-backed tags (``:cloud`` /
+    ``-cloud``) even on localhost, and LiteLLM proxy aliases whose route
+    table marks cloud (or a ``litellm`` gateway with no route table confirming
+    local routing).
+    """
+    if kind == KIND_BUILTIN or where == _builtin_where():
+        return True
+    if not where or not _private(where):
+        return False
+    m = str(model or "").strip()
+    if not m:
+        return False
+    try:
+        from ..fleet.library import is_cloud_name
+
+        if is_cloud_name(m):
+            return False
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if target is None and d is not None:
+        target = _target_for(d, where)
+    table = routes if routes is not None else _routes_for_target(d, target)
+    is_litellm = (
+        str(kind or "").lower() == "litellm"
+        or str(getattr(target, "kind", "") or "").lower() == "litellm"
+    )
+    if table is not None and callable(getattr(table, "place", None)):
+        try:
+            place = table.place(m)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if place != "local" and (place is not None or is_litellm):
+            return False
+    elif is_litellm:
+        # Fail closed on a LiteLLM gateway without a RouteTable confirming local
+        # routing so cloud aliases (e.g. text-embedding-3-small) never leak.
+        return False
+    return True
+
+
 # --------------------------------------------------------------------------- #
 # the file
 # --------------------------------------------------------------------------- #
@@ -536,7 +608,7 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
         if parsed is not None:
             kind, model, where = parsed
             value = str(data.get("value") or "")
-            if not _private(where):
+            if not _stays_local(kind, model, where):
                 held, why = value, HELD_UNUSABLE
             elif kind == KIND_BUILTIN:
                 # 16-b: nothing is loaded at start (the model loads on its
@@ -564,8 +636,10 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
         provider = str(getattr(config, "embedder_provider", "auto") or "auto")
         url = getattr(config, "ollama_base_url", None)
         model = getattr(config, "embedder_model", "nomic-embed-text")
-        if provider == "auto" and url and not _private(str(url)):
-            url = None  # "auto" never sends text off this network
+        if provider == "auto" and url and not _stays_local(KIND_OLLAMA, str(model or ""), str(url)):
+            url = None  # "auto" never sends text off this network (incl. Ollama :cloud)
+        elif url and not _stays_local(KIND_OLLAMA, str(model or ""), str(url)) and _private(str(url)):
+            url = None  # Ollama :cloud/-cloud tags leave this network even on localhost
         base = _build_base_embedder(provider, url, model, http=http, reachable=reachable)
         _remember_setup(home, data, base)
     sw = SwitchableEmbedder(base if base is not None else MockEmbedder(), held=held, held_why=why)
@@ -657,9 +731,15 @@ def discover(d: Any) -> tuple[list[dict[str, Any]], list[str]]:
         if why:
             problems.append(f"{label}: {why}")
         kind = KIND_OLLAMA if tkind == "ollama" else KIND_OPENAI
+        table = _routes_for_target(d, t)
         for r in rows or []:
             name = library.clean_model_name((r or {}).get("id") if isinstance(r, dict) else r)
-            if not name or library.is_cloud_name(name) or not picker.looks_like_embedding(name):
+            if (
+                not name
+                or library.is_cloud_name(name)
+                or not picker.looks_like_embedding(name)
+                or not _stays_local(kind, name, base, d=d, target=t, routes=table)
+            ):
                 continue
             cid = choice_id(kind, name, base)
             if any(c["choice"] == cid for c in out):
@@ -1089,8 +1169,11 @@ def _resolve(d: Any, value: Any) -> Any:
             return text
         if not _private(parsed[2]):
             raise ValueError(OFF_NETWORK)
-        if _target_for(d, parsed[2]) is None:
+        target = _target_for(d, parsed[2])
+        if target is None:
             raise ValueError(NOT_A_SERVER)
+        if not _stays_local(parsed[0], parsed[1], parsed[2], d=d, target=target):
+            raise ValueError(OFF_NETWORK)
         return text
     data = read(d.platform.config.home)
     found = list(data.get("found") or [])
@@ -1100,7 +1183,8 @@ def _resolve(d: Any, value: Any) -> Any:
         found = list(data.get("found") or [])
     if low in ("on", "true", "yes"):
         last = str(data.get("last_choice") or "")
-        if parse_choice(last) is not None:
+        parsed_last = parse_choice(last)
+        if parsed_last is not None and _stays_local(parsed_last[0], parsed_last[1], parsed_last[2], d=d):
             return last
         costs = data.get("costs") or {}
 
@@ -1110,13 +1194,19 @@ def _resolve(d: Any, value: Any) -> Any:
 
         for want in (True, None):
             for c in found:
-                if works(c) is want:
+                if works(c) is not want:
+                    continue
+                pc = parse_choice(c.get("choice"))
+                if pc is not None and _stays_local(pc[0], pc[1], pc[2], d=d):
                     return c["choice"]
         raise ValueError(NONE_FOUND)
     from ..fleet.library import same_model
 
     for c in found:
         if same_model(c["model"], text):
+            pc = parse_choice(c.get("choice"))
+            if pc is not None and not _stays_local(pc[0], pc[1], pc[2], d=d):
+                raise ValueError(OFF_NETWORK)
             return c["choice"]
     raise ValueError(NOT_FOUND.format(name=text[:80]))
 
@@ -1132,7 +1222,7 @@ def prepare(d: Any, value: Any, *, restoring: bool = False) -> Prepared:
     if not clean:
         return Prepared(clean)
     kind, model, where = parse_choice(clean)  # type: ignore[misc]
-    if not _private(where):
+    if not _stays_local(kind, model, where, d=d):
         raise ValueError(OFF_NETWORK)
     if kind == KIND_BUILTIN:
         # 16-b: loaded and asked once here, in this thread (never on the
@@ -1823,7 +1913,19 @@ def reread_pass(platform: Any, *, limit: int = REREAD_BATCH,
         return {"skipped": "off", "read": 0, "more": False}
     where = str(getattr(sw, "where", "") or "")
     model = str(getattr(emb, "model", "") or "")
-    if not where or not _private(where) or model in ("", "mock"):
+    live_base = sw.current()
+    live_kind = (
+        KIND_BUILTIN
+        if getattr(live_base, "builtin", False) is True
+        else KIND_OLLAMA
+        if type(live_base).__name__ == "OllamaEmbedder"
+        else KIND_OPENAI
+    )
+    if (
+        not where
+        or model in ("", "mock")
+        or not _stays_local(live_kind, model, where, d=_deps_of(platform))
+    ):
         return {"skipped": "not on this network", "read": 0, "more": False}
     from sqlalchemy import not_
 

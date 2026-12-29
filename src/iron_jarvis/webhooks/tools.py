@@ -14,6 +14,7 @@ of the system — observability, outbound deliveries, notifier — can react).
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 from typing import Any
@@ -211,9 +212,11 @@ class WebhookAddTool(Tool):
                 is_allowed_webhook_secret_name,
             )
 
-            existing_secret = ""
             engine = getattr(self.platform, "engine", None)
-            if engine is not None:
+
+            def _read_existing_secret() -> str:
+                if engine is None:
+                    return ""
                 try:
                     from sqlmodel import select
 
@@ -225,14 +228,22 @@ class WebhookAddTool(Tool):
                             select(WebhookRecord).where(WebhookRecord.slug == slug)
                         ).first()
                         if row is not None:
-                            existing_secret = str(row.secret_name or "").strip()
+                            return str(row.secret_name or "").strip()
                 except Exception:  # noqa: BLE001 — fail closed on lookup error
-                    existing_secret = ""
+                    return ""
+                return ""
+
+            # C18-B15 (P1): Offload blocking SQLite lookup & vault read off the event loop.
+            existing_secret = await asyncio.to_thread(_read_existing_secret)
             if not is_allowed_webhook_secret_name(
                 secret_name, existing=existing_secret
             ):
                 return ToolResult(ok=False, error=WEBHOOK_SECRET_NAME_REFUSED)
-        secret = self.platform.secrets.get(secret_name) if secret_name else None
+        secret = (
+            await asyncio.to_thread(self.platform.secrets.get, secret_name)
+            if secret_name
+            else None
+        )
 
         if direction == "outbound":
             target_url = args.get("target_url")
@@ -241,7 +252,8 @@ class WebhookAddTool(Tool):
                     ok=False, error="target_url is required for an outbound webhook"
                 )
             try:
-                self.platform.outbound_webhooks.register(
+                await asyncio.to_thread(
+                    self.platform.outbound_webhooks.register,
                     slug,
                     target_url,
                     args.get("event_types") or [],
@@ -272,8 +284,12 @@ class WebhookAddTool(Tool):
 
                 return {"ok": True, **summarize_fires(fired)}
 
-            self.platform.inbound_webhooks.register(
-                slug, handler, secret=secret, secret_name=secret_name
+            await asyncio.to_thread(
+                self.platform.inbound_webhooks.register,
+                slug,
+                handler,
+                secret=secret,
+                secret_name=secret_name,
             )
 
         data: dict[str, Any] = {"slug": slug, "direction": direction}

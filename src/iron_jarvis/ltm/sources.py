@@ -31,7 +31,13 @@ from .base import LTMConnector
 from .brain import MarkdownBrainConnector
 from .dropbox import DropboxConnector
 from .gdrive import GoogleDriveConnector
-from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
+from .http_rag import (
+    HttpRagConfig,
+    HttpRagConnector,
+    has_auth_headers,
+    parse_ltm_bool,
+    validate_rag_url,
+)
 from .notion import NotionConnector, validate_database_id
 from .onedrive import OneDriveConnector
 from .ssh import SSHBrainConnector, validate_ssh_source
@@ -152,7 +158,7 @@ class CustomSourceStore:
                     raise ValueError(f"invalid mcp config_json: {exc}") from exc
             endpoint_url = (endpoint_url or "").strip()
             cfg_url = str(mcp_cfg.get("url") or "").strip()
-            allow_local_mcp = bool(mcp_cfg.get("allow_local", False))
+            allow_local_mcp = parse_ltm_bool(mcp_cfg.get("allow_local", False), default=False)
             for candidate_url in (endpoint_url, cfg_url):
                 if candidate_url:
                     validate_mcp_brain_url(
@@ -173,7 +179,7 @@ class CustomSourceStore:
                         cfg_data = parsed_cfg
                 except (ValueError, TypeError) as exc:
                     raise ValueError(f"invalid http_rag config_json: {exc}") from exc
-            allow_local = bool(cfg_data.get("allow_local", False))
+            allow_local = parse_ltm_bool(cfg_data.get("allow_local", False), default=False)
             has_auth = has_auth_headers(
                 cfg_data.get("extra_headers") if isinstance(cfg_data.get("extra_headers"), dict) else None,
                 auth_scheme=str(cfg_data.get("auth_scheme", "bearer") or "bearer"),
@@ -349,7 +355,7 @@ def connector_from_record(
             args=list(cfg.get("args") or []),
             env=dict(cfg.get("env") or {}),
             roles=_decode_roles(getattr(rec, "roles_json", "")),
-            allow_local=bool(cfg.get("allow_local", False)),
+            allow_local=parse_ltm_bool(cfg.get("allow_local", False), default=False),
         )
     else:  # pragma: no cover — add() validates kind, but stay defensive
         raise ValueError(f"unknown LTM source kind {rec.kind!r}")

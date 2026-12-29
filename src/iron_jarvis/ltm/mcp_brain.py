@@ -740,7 +740,7 @@ class McpBrainConnector(LTMConnector):
         tab (``POST/DELETE /ltm/sources``). The Connections page manages MCP
         TOOL servers — a different registry, where this base does not appear —
         so sending the user there is an instruction that cannot work."""
-        text = f"{type(exc).__name__}: {exc}"[:300]
+        text = _mask_ltm_text(f"{type(exc).__name__}: {exc}")[:300]
         if _is_auth_failure(text):
             return (
                 f"the server refused the credentials ({text}) — re-add this base "

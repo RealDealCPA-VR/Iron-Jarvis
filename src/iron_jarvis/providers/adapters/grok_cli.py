@@ -81,11 +81,14 @@ NOTHING (:func:`_unreadable_call_error`).
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from ..cli_detect import (
     GROK_PROXY_BASE,
@@ -103,6 +106,168 @@ from .base import (
     complete_arguments,
     provider_error_from_response,
 )
+
+
+#: C18-B8 (P1): Hard cap on accumulated SSE bytes in ``_stream_sse``.
+_MAX_SSE_BYTES = 16 * 1024 * 1024
+_GROK_BLOCKED_HOSTS = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "metadata",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.azure.internal",
+        "instance-data",
+        "instance-data.ec2.internal",
+        "ipv6-literal.net",
+    }
+)
+_GROK_BLOCKED_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".lan",
+    ".internal",
+    ".home.arpa",
+    ".ts.net",
+    ".ipv6-literal.net",
+    ".metadata.google.internal",
+    ".metadata.goog",
+    ".metadata.azure.internal",
+)
+_GROK_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+_GROK_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+_GROK_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
+_GROK_AWS_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+_GROK_IPV4_COMPAT_V6 = ipaddress.IPv6Network("::/96")
+_GROK_SIIT_V6 = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_GROK_NAT64_V6 = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _grok_is_noncanonical_ipv4(host: str) -> bool:
+    if not host or ":" in host:
+        return False
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for p in parts:
+        if not p:
+            return False
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
+            continue
+        return False
+    if len(parts) != 4:
+        return True
+    return any(
+        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    )
+
+
+def _grok_is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            candidates.append(ip.sixtofour)
+        if ip.teredo is not None:
+            candidates.extend(ip.teredo)
+        if (
+            (ip in _GROK_IPV4_COMPAT_V6 and ip != ipaddress.IPv6Address("::"))
+            or ip in _GROK_SIIT_V6
+            or ip in _GROK_NAT64_V6
+        ):
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for cand in candidates:
+        if (
+            cand.is_private
+            or cand.is_loopback
+            or cand.is_link_local
+            or cand.is_multicast
+            or cand.is_reserved
+            or cand.is_unspecified
+            or cand == _GROK_AWS_IMDS_V6
+            or cand == _GROK_ALIBABA_IMDS_V4
+            or (
+                isinstance(cand, ipaddress.IPv4Address)
+                and (cand in _GROK_CGNAT_V4 or cand in _GROK_THIS_NET_V4)
+            )
+        ):
+            return True
+    return False
+
+
+def _validate_grok_base_url(base_url: Any) -> str:
+    """Validate Grok CLI session ``base_url`` before sending Bearer tokens (C18-B8).
+
+    Requires ``https://``, rejects control chars/whitespace/backslashes,
+    URL credentials, query/fragment, IMDS/link-local/private/loopback/internal
+    targets, and non-canonical IPv4 spellings. Never echoes the URL in errors.
+    """
+    raw = str(base_url or "").strip()
+    if (
+        not raw
+        or "\\" in raw
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw)
+    ):
+        raise ProviderError(
+            "grok-cli: refusing invalid or unsafe session base_url",
+            transient=False,
+        )
+    try:
+        parts = urlsplit(raw)
+        has_name = parts.username is not None or parts.password is not None
+        _ = parts.port
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        raise ProviderError(
+            "grok-cli: refusing invalid or unsafe session base_url",
+            transient=False,
+        ) from None
+    if (
+        parts.scheme.lower() != "https"
+        or not host
+        or has_name
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+        or "?" in raw
+        or "#" in raw
+    ):
+        raise ProviderError(
+            "grok-cli: refusing invalid or unsafe session base_url",
+            transient=False,
+        )
+    if (
+        host in _GROK_BLOCKED_HOSTS
+        or host.endswith(_GROK_BLOCKED_SUFFIXES)
+        or _grok_is_noncanonical_ipv4(host)
+    ):
+        raise ProviderError(
+            "grok-cli: refusing invalid or unsafe session base_url",
+            transient=False,
+        )
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _grok_is_blocked_ip(ip):
+            raise ProviderError(
+                "grok-cli: refusing invalid or unsafe session base_url",
+                transient=False,
+            )
+    elif "." not in host:
+        # Reject single-label LAN/internal hostnames for cloud Grok Bearer auth.
+        raise ProviderError(
+            "grok-cli: refusing invalid or unsafe session base_url",
+            transient=False,
+        )
+    return raw.rstrip("/")
 
 
 def _positive(value: Any) -> int | None:
@@ -387,8 +552,11 @@ class GrokCliAdapter(LLMAdapter):
         if completed is None and failed_error is not None:
             raise failed_error
         if completed is None:
+            from ...detections.redact import mask as _redact_mask
+
             raise RuntimeError(
-                "grok-cli: stream ended without response.completed: " + raw[:300]
+                "grok-cli: stream ended without response.completed: "
+                + str(_redact_mask(raw[:300]))
             )
         cut = _cut_for_tokens(completed)
         text_parts: list[str] = []
@@ -565,7 +733,7 @@ class GrokCliAdapter(LLMAdapter):
             raise RuntimeError(f"grok-cli: {_sign_in_fix()} (its sign-in expired)")
         token = session["token"]
         version = session.get("version") or "0.2.82"
-        base_url = (session.get("base_url") or self._base_url).rstrip("/")
+        base_url = _validate_grok_base_url(session.get("base_url") or self._base_url)
 
         headers = {
             "Content-Type": "application/json",
@@ -692,7 +860,7 @@ class GrokCliAdapter(LLMAdapter):
             raise RuntimeError(f"grok-cli: {_sign_in_fix()} (its sign-in expired)")
         token = session["token"]
         version = session.get("version") or "0.2.82"
-        base_url = (session.get("base_url") or self._base_url).rstrip("/")
+        base_url = _validate_grok_base_url(session.get("base_url") or self._base_url)
 
         headers = {
             "Content-Type": "application/json",
@@ -707,6 +875,7 @@ class GrokCliAdapter(LLMAdapter):
         body = self._body(system, messages, tools, cap)
 
         raw_lines: list[str] = []
+        raw_bytes = 0
         async with self._client().stream(
             "POST", f"{base_url}/responses", headers=headers, json=body
         ) as resp:
@@ -731,6 +900,12 @@ class GrokCliAdapter(LLMAdapter):
                 )
 
             async for line in resp.aiter_lines():
+                raw_bytes += len(line.encode("utf-8", "replace")) + 1
+                if raw_bytes > _MAX_SSE_BYTES:
+                    raise ProviderError(
+                        "grok-cli: SSE response exceeded size limit",
+                        transient=False,
+                    )
                 raw_lines.append(line)
                 stripped = line.strip()
                 if not stripped.startswith("data:"):
@@ -741,6 +916,8 @@ class GrokCliAdapter(LLMAdapter):
                 try:
                     event = json.loads(payload)
                 except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
                     continue
                 if event.get("type") == "response.output_text.delta":
                     delta = event.get("delta") or ""

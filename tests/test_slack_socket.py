@@ -148,7 +148,7 @@ async def test_pump_acks_envelopes(tmp_path):
         async def send(self, data):
             sent.append(data)
 
-    sock._open_ws = lambda token: "wss://fake"
+    sock._open_ws = lambda token: "wss://wss-primary.slack.com/link/?ticket=test"
     sock._ws_connect = lambda url: _FakeWS()
     stop = asyncio.Event()
     task = asyncio.create_task(sock.run_channel("hq", "xapp-x", stop=stop))

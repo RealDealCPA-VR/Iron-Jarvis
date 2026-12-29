@@ -196,7 +196,7 @@ def _private(where: str) -> bool:
     return private(where)
 
 
-def live(embedder: Any) -> "tuple[Any, str] | None":
+def live(embedder: Any, *, d: Any = None) -> "tuple[Any, str] | None":
     """``(base, model)`` of the live search model when search by meaning can
     be used for this: a real model (never the stand-in, never a held choice,
     which serves the stand-in) on this PC or the owner's network. None
@@ -204,11 +204,20 @@ def live(embedder: Any) -> "tuple[Any, str] | None":
     try:
         if embedder is None:
             return None
+        from .meaning import KIND_BUILTIN, KIND_OLLAMA, KIND_OPENAI, _stays_local
+
         current = getattr(embedder, "current", None)
         base = current() if callable(current) else embedder
         model = str(getattr(base, "model", "") or "")
         where = str(getattr(base, "base_url", "") or "")
-        if not model or model == "mock" or not where or not _private(where):
+        kind = (
+            KIND_BUILTIN
+            if getattr(base, "builtin", False) is True
+            else KIND_OLLAMA
+            if type(base).__name__ == "OllamaEmbedder"
+            else KIND_OPENAI
+        )
+        if not model or model == "mock" or not where or not _stays_local(kind, model, where, d=d):
             return None
         return base, model
     except Exception:  # noqa: BLE001 — cannot tell: words only
@@ -1093,7 +1102,7 @@ def history_pass(platform: Any, *, limit: int = PASS_BATCH,
     sw = M.switch_of(platform)
     if engine is None or sw is None or not M.parse_choice(M.setting_value(platform)) or getattr(sw, "held", ""):
         return {"skipped": "off", "embedded": 0, "more": False}
-    got = live(sw)
+    got = live(sw, d=M._deps_of(platform))
     if got is None:
         return {"skipped": "not on this network", "embedded": 0, "more": False}
     _base, model = got

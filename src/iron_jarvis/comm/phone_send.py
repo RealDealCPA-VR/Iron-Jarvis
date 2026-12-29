@@ -100,7 +100,51 @@ def _path_allowed_to_stat(raw: Any, path: Path | None) -> tuple[bool, str]:
     return True, ""
 
 
-def card_words(platform: Any, args: dict[str, Any], ctx: Any) -> str:
+def _pick_with_client_wall(
+    platform: Any,
+    paths: list[str],
+    folders: list[Path],
+    *,
+    wall_turn: Any = None,
+    owner_screen: bool | None = None,
+) -> Any:
+    """C18-B3 (P0): Evaluate ``reply_files.pick`` with the active TurnWall and
+    real confirmed-client wall map loaded via ``load_wall_map(engine)``."""
+    from ..agents.reply_files import PHONE_CAPS, pick
+    from ..workmap.clients import TurnWall
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall as client_wall
+
+    engine = getattr(platform, "engine", None)
+    is_owner_screen = client_wall.on_owner_screen() if owner_screen is None else bool(owner_screen)
+    if engine is None or is_owner_screen:
+        return pick(paths, folders, PHONE_CAPS)
+    cur_turn = client_wall.current() if wall_turn is None else wall_turn
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            raise client_store.ClientsUnreadable("invalid client wall map")
+        wmap = client_wall.map_for(cur_turn, cmap)
+    except Exception:  # noqa: BLE001 — fail closed when Client Wall cannot be read
+        return pick(
+            paths,
+            folders,
+            PHONE_CAPS,
+            engine=engine,
+            wall_turn=TurnWall(ok=False),
+            wall_map=client_store.EMPTY_MAP,
+        )
+    return pick(paths, folders, PHONE_CAPS, engine=engine, wall_turn=cur_turn, wall_map=wmap)
+
+
+def card_words(
+    platform: Any,
+    args: dict[str, Any],
+    ctx: Any,
+    *,
+    wall_turn: Any = None,
+    owner_screen: bool | None = None,
+) -> str:
     """What the card on the PC asks: the file, its size and the destination,
     and that the chat is Local only when it is. BLOCKING (a stat, a row)."""
     from .media import destination_named, file_words
@@ -108,6 +152,16 @@ def card_words(platform: Any, args: dict[str, Any], ctx: Any) -> str:
     raw_path = args.get("path")
     p = resolve_path(raw_path, ctx)
     can_stat, _why = _path_allowed_to_stat(raw_path, p)
+    if can_stat and p is not None:
+        picked = _pick_with_client_wall(
+            platform,
+            [str(p)],
+            [p.parent],
+            wall_turn=wall_turn,
+            owner_screen=owner_screen,
+        )
+        if not picked.files:
+            can_stat = False
     what = (
         file_words(str(p))
         if can_stat and p is not None and p.is_file()
@@ -142,14 +196,20 @@ def _asks_this_chat(platform: Any, who: Any, said: str) -> bool:
     return want in names
 
 
-def phone_card(platform: Any, who: Any, path: Path) -> Any:
+def phone_card(
+    platform: Any,
+    who: Any,
+    path: Path,
+    *,
+    wall_turn: Any = None,
+    owner_screen: bool | None = None,
+) -> Any:
     """The phone's own card for one file (BLOCKING): through the read gate
     and the caps, ONE ``file_send`` question for the asking sender, asked
     once; an older unanswered question's files join it (one question to
     answer). In a Local only chat it names no file. Returns a
     ``phone_code.Card`` (``ok`` False with the refusal in ``words``)."""
-    from ..agents.reply_files import PHONE_CAPS, pick
-    from ..core.fs_policy import fs_read_ok
+    from ..agents.reply_files import PHONE_CAPS
     from ..harness.phone_code import Card
     from . import files_back
     from .media import file_words
@@ -158,7 +218,13 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     can_stat, why = _path_allowed_to_stat(str(path), path)
     if not can_stat:
         return Card(ok=False, words=f"{path.name} cannot be sent: Iron Jarvis may not read it ({why}).")
-    picked = pick([str(path)], [path.parent], PHONE_CAPS)
+    picked = _pick_with_client_wall(
+        platform,
+        [str(path)],
+        [path.parent],
+        wall_turn=wall_turn,
+        owner_screen=owner_screen,
+    )
     if not picked.files:
         name, reason = (picked.left or [(path.name, "it is not on this PC")])[0]
         return Card(ok=False, words=f"{name} cannot be sent: {reason}.")
@@ -230,11 +296,21 @@ class PhoneSendTool(Tool):
         to show: there the tool sends nothing and the phone is asked."""
         from ..harness import phone_code as PC
         from ..webhooks.tools import ADDRESS_REASON
+        from ..workmap.clients import wall as client_wall
 
         if PC.door_open():
             return None
+        wall_turn = client_wall.current()
+        owner_screen = client_wall.on_owner_screen()
         try:
-            words = await asyncio.to_thread(card_words, self.platform, dict(args or {}), ctx)
+            words = await asyncio.to_thread(
+                card_words,
+                self.platform,
+                dict(args or {}),
+                ctx,
+                wall_turn=wall_turn,
+                owner_screen=owner_screen,
+            )
         except Exception:  # noqa: BLE001 — the plain words then
             words = "Send a file to your phone"
         return SpendCheck(
@@ -244,6 +320,7 @@ class PhoneSendTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..harness import phone_code as PC
+        from ..workmap.clients import wall as client_wall
         from .media import ORIGIN_CHAT, destination_named, send_to_phone
 
         raw_path = args.get("path")
@@ -253,6 +330,8 @@ class PhoneSendTool(Tool):
         can_stat, why = await asyncio.to_thread(_path_allowed_to_stat, raw_path, path)
         if not can_stat:
             return ToolResult(ok=False, error=f"read denied: {why}")
+        wall_turn = client_wall.current()
+        owner_screen = client_wall.on_owner_screen()
         said = str(args.get("destination") or "")
         if PC.door_open():
             who = PC.asking()
@@ -260,7 +339,14 @@ class PhoneSendTool(Tool):
                 return ToolResult(ok=False, error=ONLY_HERE)
             if not _asks_this_chat(self.platform, who, said):
                 return ToolResult(ok=False, error=ONLY_HERE)
-            card = await asyncio.to_thread(phone_card, self.platform, who, path)
+            card = await asyncio.to_thread(
+                phone_card,
+                self.platform,
+                who,
+                path,
+                wall_turn=wall_turn,
+                owner_screen=owner_screen,
+            )
             if not card.ok:
                 return ToolResult(ok=False, error=card.words)
             who.cards.append(card)
