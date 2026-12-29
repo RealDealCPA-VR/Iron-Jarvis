@@ -584,7 +584,9 @@ def _raw_path_has_link(workspace: str | Path, raw_path: str) -> str | None:
     dangling symlinks, file symlinks, or Windows NTFS junctions are refused
     before any rename, delete, or restore writes through them (C17-A9)."""
     import os
+    import re
 
+    from ..core.model_cwd import remap
     from .base import _network_spelling
 
     text = str(raw_path or "").strip()
@@ -592,7 +594,14 @@ def _raw_path_has_link(workspace: str | Path, raw_path: str) -> str | None:
         return "empty path"
     if _network_spelling(text):
         return "network or device path is not allowed"
+    # Mirror safe_path(): remap <temp>/ironjarvis-claude-cwd/... BEFORE lexical
+    # link inspection so remapped dangling symlinks cannot bypass the check.
+    text = remap(text, workspace)
+    if _network_spelling(text):
+        return "network or device path is not allowed"
     p = Path(text)
+    if (not p.is_absolute() and bool(p.drive)) or re.match(r"^[A-Za-z]:(?![\\/])", text):
+        return "drive-relative path is not allowed"
     if p.is_absolute():
         parts = p.parts
         if not parts:

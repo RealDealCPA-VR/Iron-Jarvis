@@ -1673,9 +1673,13 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
     """Create the empty dependency mount folder ``dep`` inside ``worktree`` one
     component at a time and NEVER through a symlink or Windows NTFS junction
     (C17-A7, parity with ``room_bwrap._make_place``). Raises :class:`RoomRefused`
-    if any segment is traversal, a link, a junction, or a non-directory file."""
-    parts = [p for p in str(dep or "").replace("\\", "/").split("/") if p]
-    if not parts or any(p in (".", "..") for p in parts):
+    if ``worktree`` is a link/junction, or if any segment is absolute, contains
+    a drive/colon, traverses, or is a link, junction, or non-directory file."""
+    raw_dep = str(dep or "")
+    if raw_dep.startswith(("/", "\\")):
+        raise RoomRefused(f"its copy of the folder has an unsafe dependency path ({dep})")
+    parts = [p for p in raw_dep.replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") or ":" in p for p in parts):
         raise RoomRefused(f"its copy of the folder has an unsafe dependency path ({dep})")
     refused = RoomRefused(
         f"its copy of the folder has a link or a file where a dependency folder goes ({'/'.join(parts)})"
@@ -1704,12 +1708,25 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
         finally:
             os.close(fd)
         return
+    from ..core import pathcase
     from ..harness.main_env import _real_dir
 
-    cur = Path(str(worktree))
+    wt_path = Path(str(worktree))
     is_junc = getattr(os.path, "isjunction", None)
+    if (
+        not os.path.lexists(wt_path)
+        or os.path.islink(wt_path)
+        or (callable(is_junc) and is_junc(wt_path))
+        or not _real_dir(wt_path)
+    ):
+        raise RoomRefused("its copy of the folder could not be opened")
+    wt_abs = Path(os.path.abspath(str(wt_path)))
+    wt_resolved = wt_path.resolve()
+    cur = wt_path
     for part in parts:
         cur = cur / part
+        if not pathcase.within(Path(os.path.abspath(str(cur))), wt_abs):
+            raise refused
         if os.path.lexists(cur):
             if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
                 raise refused
@@ -1722,6 +1739,12 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
                 return
             if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
                 raise refused
+        try:
+            cur_resolved = cur.resolve()
+        except OSError:
+            raise refused from None
+        if not pathcase.within(cur_resolved, wt_resolved):
+            raise refused
 
 
 def sealed_spec(

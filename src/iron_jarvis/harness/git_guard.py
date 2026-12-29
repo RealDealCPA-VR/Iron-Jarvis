@@ -429,6 +429,7 @@ _EXEC_CONFIG_KEYS = frozenset({
     "uploadpack.packobjectshook",
     "sequence.editor",
     "gpg.program",
+    "gpg.ssh.defaultkeycommand",
     "sendemail.sendmailcmd",
     "sendemail.tocmd",
     "sendemail.cccmd",

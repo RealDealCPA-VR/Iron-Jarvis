@@ -166,17 +166,39 @@ def _project_is_local_only(engine: Any, project_id: str, *, row_local_only: bool
         return True
 
 
+def _wall_allows_root(root_str: str, *, engine: Any) -> bool:
+    """Enforce Client Wall on BOTH the lexical path and its resolved target so
+    an NTFS junction or symlink from a neutral folder into a client folder
+    cannot bypass the wall (C17-A3). Fails closed on OS errors."""
+    from ..projects.folder_rules import _wall_allows_path
+
+    p = Path(root_str)
+    if not _wall_allows_path(p, engine=engine):
+        return False
+    try:
+        resolved = p.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if _network_spelling(str(resolved)):
+        return False
+    if str(resolved) != str(p) and not _wall_allows_path(resolved, engine=engine):
+        return False
+    return True
+
+
 def _active_project_root_state(platform: Any, *, for_model: bool = False) -> tuple[str, bool]:
     """Return ``(root, withheld)`` for the active project (C17-A3).
 
     ``withheld`` is True when an active project exists with a root folder that
     was rejected (UNC/SMB network spelling or link, Client Wall refusal, or
-    Local-only withholding for a model turn), so :func:`working_root` does not
-    fall back to an older unrelated folder.
+    Local-only withholding for a model turn), or when an active project is
+    configured and checking it errors, so :func:`working_root` does not fall
+    back to an older unrelated folder.
     """
+    project_id = ""
     try:
         config = getattr(platform, "config", None)
-        project_id = str(getattr(config, "active_project_id", "") or "")
+        project_id = str(getattr(config, "active_project_id", "") or "").strip()
         engine = getattr(platform, "engine", None)
         if not project_id or engine is None:
             return "", False
@@ -198,18 +220,17 @@ def _active_project_root_state(platform: Any, *, for_model: bool = False) -> tup
         if _network_spelling(root) or _link_targets_network(root):
             return "", True
         if for_model:
-            from ..projects.folder_rules import _wall_allows_path
             from ..providers.egress import may_recall_local_only_chats
 
-            if not _wall_allows_path(Path(root), engine=engine):
+            if not _wall_allows_root(root, engine=engine):
                 return "", True
             if not may_recall_local_only_chats() and _project_is_local_only(
                 engine, pid, row_local_only=row_local_only
             ):
                 return "", True
         return root, False
-    except Exception:  # noqa: BLE001 — a scan never raises
-        return "", False
+    except Exception:  # noqa: BLE001 — fail closed when an active project is configured
+        return "", bool(project_id)
 
 
 def active_project_root(platform: Any, *, for_model: bool = False) -> str:
@@ -270,11 +291,10 @@ def last_working_folder(platform: Any, *, for_model: bool = False) -> str:
             if not may_recall_local_only_chats():
                 return ""
         if for_model:
-            # C14-A15: Enforce the Client Wall before exposing the newest
-            # coding folder (and its project MCP configs) to a model turn.
-            from ..projects.folder_rules import _wall_allows_path
-
-            if not _wall_allows_path(Path(newest[1]), engine=engine):
+            # C14-A15 + C17-A3: Enforce the Client Wall on both lexical and
+            # resolved folder paths before exposing the newest coding folder
+            # (and its project MCP configs) to a model turn.
+            if not _wall_allows_root(newest[1], engine=engine):
                 return ""
         return newest[1]
     except Exception:  # noqa: BLE001 — a scan never raises
