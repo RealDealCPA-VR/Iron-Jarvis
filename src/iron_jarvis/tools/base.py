@@ -1014,6 +1014,121 @@ def _inside_share_workspace(spelled: str, workspace: Path, root: Path) -> bool:
     return False
 
 
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+_MAX_SAFE_PATH_LINK_HOPS = 16
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symbolic link or Windows NTFS directory junction.
+    Uses lstat/isjunction without following the link target."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(path)):
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _strip_local_long_prefix(raw: str) -> str:
+    """Strip a local-drive extended prefix (``\\\\?\\C:\\``, ``\\\\.\\C:\\``,
+    ``\\??\\C:\\``) AFTER ``_network_spelling`` has already verified *raw* is
+    not a UNC or device path."""
+    import re
+
+    m = re.match(r"^(?:\\\\[?.]\\|\\\?\?\\)([A-Za-z]:(?:\\|$).*)$", raw)
+    return m.group(1) if m else raw
+
+
+def _walk_links_safe(
+    candidate: Path,
+    *,
+    label: str,
+    allow_share_bases: tuple[Path, ...] = (),
+    max_hops: int = _MAX_SAFE_PATH_LINK_HOPS,
+) -> tuple[Path, int]:
+    """C15-A2 (P0): Top-down iterative symlink/junction walker executed BEFORE
+    ``Path.resolve()``.
+
+    Inspects every path component via ``is_symlink``/``os.path.isjunction`` and
+    ``os.readlink`` (up to ``max_hops`` hops) so 1-hop or multi-hop junctions /
+    symlinks targeting ``\\\\host\\share`` or device paths are refused BEFORE
+    ``Path.resolve()`` can trigger Windows SMB/NTLM negotiation.
+    Returns ``(walked_path, hop_count)``.
+    """
+    def _allowed_share(spelled: str) -> bool:
+        if not allow_share_bases:
+            return False
+        w0 = allow_share_bases[0]
+        w1 = allow_share_bases[1] if len(allow_share_bases) > 1 else w0
+        return _inside_share_workspace(spelled, w0, w1)
+
+    cur_raw = os.fspath(candidate)
+    if _network_spelling(cur_raw) and not _allowed_share(cur_raw):
+        raise PermissionError(
+            f"path '{label[:120]}' is on another computer; Iron Jarvis opens "
+            "files in the session workspace on this PC only"
+        )
+    if _network_spelling(cur_raw):
+        return candidate, 0
+
+    # Anchor without resolving symlinks/junctions.
+    cur_path = Path(cur_raw) if (Path(cur_raw).is_absolute() or (len(cur_raw) >= 2 and cur_raw[0].isalpha() and cur_raw[1] == ":")) else Path(os.path.abspath(cur_raw))
+    hops = 0
+    while True:
+        parts = cur_path.parts
+        if not parts:
+            return cur_path, hops
+        walk = Path(parts[0])
+        rest = list(parts[1:])
+        restarted = False
+        for idx, part in enumerate(rest):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                walk = walk.parent
+                continue
+            walk = walk / part
+            if os.name != "nt" and str(walk) in _POSIX_OS_SYMLINK_DIRS:
+                continue
+            if _is_link_or_junction(walk):
+                hops += 1
+                if hops > max_hops:
+                    raise PermissionError(
+                        f"path '{label[:120]}' follows too many symbolic links or junctions"
+                    )
+                try:
+                    target_raw = os.readlink(str(walk))
+                except OSError:
+                    raise PermissionError(
+                        f"path '{label[:120]}' contains an unreadable symbolic link or junction"
+                    ) from None
+                # Check _network_spelling BEFORE Path.is_absolute() (POSIX+Windows).
+                if _network_spelling(target_raw) and not _allowed_share(target_raw):
+                    raise PermissionError(
+                        f"path '{label[:120]}' points to another computer or device via a link; "
+                        "Iron Jarvis opens files in the session workspace on this PC only"
+                    )
+                if _network_spelling(target_raw):
+                    tail = rest[idx + 1 :]
+                    dest = Path(target_raw).joinpath(*tail) if tail else Path(target_raw)
+                    return dest, hops
+                cleaned = _strip_local_long_prefix(target_raw)
+                is_win_abs = len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":"
+                if is_win_abs or Path(cleaned).is_absolute():
+                    base_next = Path(cleaned)
+                else:
+                    base_next = walk.parent / cleaned
+                tail = rest[idx + 1 :]
+                cur_path = base_next.joinpath(*tail) if tail else base_next
+                restarted = True
+                break
+        if not restarted:
+            return walk, hops
+
+
 def safe_path(workspace: Path, rel: str) -> Path:
     """Resolve ``rel`` under the workspace, enforcing filesystem=workspace_only (§17)."""
     # v1.464.0: on Windows a ":" inside a file name is not a name at all. It
@@ -1030,7 +1145,23 @@ def safe_path(workspace: Path, rel: str) -> Path:
     from ..core.model_cwd import remap
 
     rel = remap(rel, workspace)
-    root = workspace.resolve()
+    rel_text = os.fspath(rel)
+    # C15-A2 (P0): Check network spellings BEFORE any resolve(), on both
+    # Windows and POSIX (PosixPath(r"\\host\share").is_absolute() is False),
+    # and walk workspace top-down for symlinks/junctions to UNC before
+    # workspace.resolve().
+    ws_text = os.fspath(workspace)
+    ws_is_share = _network_spelling(ws_text)
+    if _network_spelling(rel_text) and not (ws_is_share and _inside_share_workspace(rel_text, workspace, workspace)):
+        raise PermissionError(
+            f"path '{rel_text[:120]}' is on another computer; Iron Jarvis opens "
+            "files in the session workspace on this PC only"
+        )
+    if not ws_is_share:
+        _ws_walked, _ws_hops = _walk_links_safe(workspace, label=ws_text)
+        root = _ws_walked.resolve()
+    else:
+        root = workspace.resolve()
     # v1.499.3: ANOTHER COMPUTER is refused by the TEXT, before anything is
     # resolved. ``resolve()`` opens the path, and opening ``\\host\share\x``
     # makes Windows connect to that host and offer it this PC's sign-in, so
@@ -1038,28 +1169,37 @@ def safe_path(workspace: Path, rel: str) -> Path:
     # argument REPLACES the root when joined, so the joined spelling is read
     # too. A path inside a workspace that is itself on a share is untouched
     # (a firm whose client folders live on a share works there all day).
-    if os.name == "nt":
-        rel_text = os.fspath(rel)
-        joined = os.path.join(os.fspath(workspace), rel_text)
-        for spelled in (rel_text, joined):
-            if _network_spelling(spelled) and not _inside_share_workspace(spelled, workspace, root):
-                raise PermissionError(
-                    f"path '{rel_text[:120]}' is on another computer; Iron Jarvis opens "
-                    "files in the session workspace on this PC only"
-                )
-    target = (root / rel).resolve()
+    joined = os.path.join(os.fspath(workspace), rel_text)
+    for spelled in (rel_text, joined):
+        if _network_spelling(spelled) and not _inside_share_workspace(spelled, workspace, root):
+            raise PermissionError(
+                f"path '{rel_text[:120]}' is on another computer; Iron Jarvis opens "
+                "files in the session workspace on this PC only"
+            )
+    candidate = root / rel
+    # C15-A2 (P0): Inspect every link/junction component top-down BEFORE
+    # calling Path.resolve() so 1-hop or 2-hop junctions/symlinks to UNC shares
+    # or outside the workspace are caught without calling resolve() on the link.
+    walked, hops = _walk_links_safe(
+        candidate,
+        label=rel_text,
+        allow_share_bases=(workspace, root) if ws_is_share else (),
+    )
+    from ..core.pathcase import within
+    from ..deliverables.scope import in_scratch
+
+    if hops > 0 and not ws_is_share and "~" not in str(walked) and "~" not in str(root):
+        if not within(walked, root) and not in_scratch(walked):
+            raise PermissionError(f"path '{rel}' escapes the session workspace")
+    target = walked.resolve()
     # H-15: inside the workspace as the DISK reads names (core/pathcase):
     # pathlib compares Windows paths with str.lower, which takes a look-alike
     # sibling folder (a Kelvin sign for k, a Deseret capital for its small
     # letter) for the workspace itself.
-    from ..core.pathcase import within
-
     if not within(target, root):
         # v1.481.0: a task's scratch folder (outside the task folder, so a
         # helper script never lands in its input or output) is the one other
         # place a scoped turn's file tools may use.
-        from ..deliverables.scope import in_scratch
-
         if in_scratch(target):
             return target
         raise PermissionError(f"path '{rel}' escapes the session workspace")

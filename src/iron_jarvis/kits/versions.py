@@ -595,6 +595,9 @@ def _snapshot_skills_and_workflows(
                             "existed": True,
                             "description": str(rec.description or ""),
                             "steps": steps if isinstance(steps, list) else [],
+                            "local_only": bool(getattr(rec, "local_only", False)),
+                            "folder": str(getattr(rec, "folder", "") or ""),
+                            "project_id": store.get_project_id(rec.name),
                         }
                     )
         except Exception:  # noqa: BLE001
@@ -727,10 +730,20 @@ def _restore_skills_and_workflows_snapshot(
                     store.remove(wname)
             for wname, entry in snap_wfs.items():
                 if entry.get("existed", False):
+                    save_kw: dict[str, Any] = {
+                        "description": str(entry.get("description") or ""),
+                    }
+                    if "local_only" in entry:
+                        save_kw["local_only"] = bool(entry.get("local_only"))
+                    if "folder" in entry:
+                        save_kw["folder"] = str(entry.get("folder") or "")
+                    if "project_id" in entry:
+                        pid = entry.get("project_id")
+                        save_kw["project_id"] = str(pid) if pid else ""
                     store.save(
                         wname,
                         list(entry.get("steps") or []),
-                        description=str(entry.get("description") or ""),
+                        **save_kw,
                     )
                 else:
                     store.remove(wname)
@@ -926,6 +939,35 @@ def _safe_x_source(bundle_root: Path, bundle_root_resolved: Path, unit: dict[str
     return _safe_bundle_path(bundle_root_resolved, raw_x.strip(), allow_root=True)
 
 
+def _check_local_source_path(src_raw: str, kit_id: str) -> Path:
+    """C15-A1: Validate local ``source_path`` spelling and walk top-down for
+    symlinks/junctions BEFORE calling ``Path.exists()`` or ``inspect_target``."""
+    from .script_tools import (
+        _POSIX_OS_SYMLINK_DIRS,
+        is_link_or_junction,
+        is_unsafe_path_spelling,
+    )
+
+    why = is_unsafe_path_spelling(src_raw)
+    if why:
+        raise KitLifecycleError("unsafe_path", why)
+    src_path = Path(src_raw)
+    abs_path = Path(os.path.abspath(str(src_path)))
+    parts = abs_path.parts
+    if parts:
+        cur = Path(parts[0])
+        for part in parts[1:]:
+            cur = cur / part
+            if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+                continue
+            if is_link_or_junction(cur):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    f"Original source for '{kit_id}' cannot be or traverse a symbolic link or junction.",
+                )
+    return src_path
+
+
 def _candidate_from_source_with_tools(
     home: Path | str, kit_id: str
 ) -> tuple[dict[str, Any], dict[str, bytes], list[tuple[str, Path]]]:
@@ -943,7 +985,7 @@ def _candidate_from_source_with_tools(
     src_raw = str(cur_state.get("source_path") or "").strip()
     if not src_raw:
         raise KitLifecycleError("no_source", f"'{kit_id}' does not record a local source path to check.")
-    src_path = Path(src_raw)
+    src_path = _check_local_source_path(src_raw, kit_id)
     if not src_path.exists():
         raise KitLifecycleError("source_missing", f"Original source for '{kit_id}' is no longer at its saved location.")
 
@@ -1193,6 +1235,87 @@ def apply_source_update(
     except Exception:  # noqa: BLE001
         pass
 
+    if not approved:
+        return {
+            "needs_approval": True,
+            "diff": diff_against_installed(home, kit_id, cand_manifest, cand_files),
+        }
+
+    # C15-A1 (P0): Pre-validate every candidate skill and workflow BEFORE
+    # mutating any disk/DB state (parse frontmatter cleanly so SKILL.md is never
+    # double-wrapped, enforce strict prompt-injection scan, validate workflow
+    # steps via workflows.checks.step_problem, and refuse hijacking pre-existing
+    # skills or workflows not already owned by this kit).
+    from ..core.promptguard import scan_context
+    from ..skills.loader import SKILL_FILE, _parse_frontmatter, slugify as _skill_slugify
+
+    prev_skill_slug_set = set(prev_skill_slugs)
+    prev_wf_name_set = set(prev_wf_names)
+    prepared_skills: dict[str, tuple[str, str, str, str]] = {}
+    prepared_workflows: dict[str, tuple[str, str, list[dict[str, Any]]]] = {}
+    for unit in cand_manifest.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        ukind = str(unit.get("kind") or "")
+        rel = str(unit.get("path") or "")
+        if ukind == "skill" and f"{rel}/SKILL.md" in cand_files:
+            raw_text = cand_files[f"{rel}/SKILL.md"].decode("utf-8", errors="replace")
+            fm_meta, fm_body = _parse_frontmatter(raw_text)
+            sname = str(unit.get("name") or cand_manifest.get("name") or kit_id).strip()
+            sdesc = str(fm_meta.get("description") or cand_manifest.get("description") or kit_id).strip()
+            sbody = fm_body.strip()
+            if not sbody:
+                raise KitLifecycleError("invalid_skill", f"Skill '{sname}' has no instructions.")
+            slug = _skill_slugify(sname)
+            target_dir = _validate_skill_restore_target(home, slug)
+            if slug not in prev_skill_slug_set and (target_dir / SKILL_FILE).exists():
+                raise KitLifecycleError(
+                    "skill_collision",
+                    f"A skill named '{sname}' already exists in your skills folder, "
+                    "so this update did not overwrite it.",
+                )
+            for field_label, field_val in (("name", sname), ("description", sdesc), ("instructions", sbody)):
+                try:
+                    scan_res = scan_context(
+                        field_val,
+                        source=f"kit skill {field_label}",
+                        cap=None,
+                        strict=True,
+                    )
+                except Exception as exc:  # noqa: BLE001 — fail closed on scanner error
+                    raise KitLifecycleError(
+                        "prompt_injection",
+                        f"Skill '{sname}' could not be scanned safely ({type(exc).__name__}).",
+                    ) from exc
+                if scan_res.blocked:
+                    raise KitLifecycleError(
+                        "prompt_injection",
+                        f"Skill '{sname}' holds text that tries to override Iron Jarvis's rules and was refused.",
+                    )
+            prepared_skills[rel] = (sname, sdesc, sbody, slug)
+        elif ukind == "workflow" and rel in cand_files:
+            from ..workflows.checks import step_problem
+            from .door import _parse_workflow_payload
+
+            wf_name, wf_desc, wf_steps = _parse_workflow_payload(
+                cand_files[rel], str(unit.get("name") or kit_id), Path(rel).suffix.lower()
+            )
+            wf_prob = step_problem(wf_steps, platform)
+            if wf_prob:
+                raise KitLifecycleError(
+                    "invalid_workflow",
+                    f"Workflow '{wf_name}' has an invalid step: {wf_prob}",
+                )
+            if getattr(platform, "engine", None) is not None and wf_name not in prev_wf_name_set:
+                from ..workflows.store import WorkflowStore
+
+                if WorkflowStore(platform.engine).get(wf_name) is not None:
+                    raise KitLifecycleError(
+                        "workflow_collision",
+                        f"A workflow named '{wf_name}' already exists, so this update did not overwrite it.",
+                    )
+            prepared_workflows[rel] = (wf_name, wf_desc, wf_steps)
+
     res = apply_update(
         home,
         kit_id,
@@ -1219,17 +1342,16 @@ def apply_source_update(
         for unit in cand_manifest.get("units") or []:
             ukind = str(unit["kind"])
             rel = str(unit["path"])
-            if ukind == "skill" and f"{rel}/SKILL.md" in cand_files:
-                from ..skills.loader import save_skill, slugify as _skill_slugify
+            if ukind == "skill" and rel in prepared_skills:
+                from ..skills.loader import save_skill
 
-                raw_text = cand_files[f"{rel}/SKILL.md"].decode("utf-8", errors="replace")
-                sname = str(unit.get("name") or cand_manifest.get("name") or kit_id)
-                _validate_skill_restore_target(home, _skill_slugify(sname))
+                sname, sdesc, sbody, slug = prepared_skills[rel]
+                _validate_skill_restore_target(home, slug)
                 saved_p = save_skill(
                     home / "skills",
                     sname,
-                    str(cand_manifest.get("description") or kit_id),
-                    raw_text,
+                    sdesc,
+                    sbody,
                     created_by="plugin",
                 )
                 saved_dir = saved_p.parent if saved_p.is_file() else saved_p
@@ -1242,13 +1364,10 @@ def apply_source_update(
                     }
                 )
                 skills_changed = True
-            elif ukind == "workflow" and rel in cand_files and getattr(platform, "engine", None) is not None:
+            elif ukind == "workflow" and rel in prepared_workflows and getattr(platform, "engine", None) is not None:
                 from ..workflows.store import WorkflowStore
-                from .door import _parse_workflow_payload
 
-                wf_name, wf_desc, wf_steps = _parse_workflow_payload(
-                    cand_files[rel], str(unit.get("name") or kit_id), Path(rel).suffix.lower()
-                )
+                wf_name, wf_desc, wf_steps = prepared_workflows[rel]
                 WorkflowStore(platform.engine).save(wf_name, wf_steps, description=wf_desc)
                 new_wf_effects.append(
                     {

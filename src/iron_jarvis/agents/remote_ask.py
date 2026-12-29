@@ -265,6 +265,17 @@ def _claim_slot(session_id: str) -> str:
         return ""
 
 
+def _release_slot(session_id: str) -> None:
+    """C15-A13 (P1): Refund one claimed question slot when delivery fails
+    before the sender receives the question."""
+    with _LOCK:
+        asked = _ASKED.get(session_id, 0)
+        if asked > 1:
+            _ASKED[session_id] = asked - 1
+        elif asked == 1:
+            _ASKED.pop(session_id, None)
+
+
 def _open(question_id: str, entry: _Open) -> None:
     with _LOCK:
         _OPEN[question_id] = entry
@@ -406,6 +417,12 @@ class AskSenderTool(Tool):
     }
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: C15-A13 (P1): Keep returns_untrusted_content=False (pinned by
+    #: test_h31_deck_words.py and HANDBOOK.md: typed peer replies are fenced,
+    #: not withheld), while marking outside_source=True and running explicit
+    #: detect_injection with data["injection"] so runtime.py & chat_turn.py
+    #: lower session trust whenever a peer reply contains prompt injection.
+    outside_source = True
     #: Its own bound (the send's 10 s, then ``ASK_WAIT_S`` on :data:`CLOCK`):
     #: the run's per-call deadline (``tool_call_timeout_s``, 600 s by default)
     #: would end the 30-minute wait at minute 10. Not ``deadline_exempt``, so
@@ -443,6 +460,7 @@ class AskSenderTool(Tool):
         question_id = "q" + _secrets.token_hex(12)
         loop = asyncio.get_running_loop()
         _open(question_id, _Open(session_id=sid, peer_id=peer_id, loop=loop, event=asyncio.Event()))
+        delivered = False
         try:
             from .task_door import now_for, post_to_sender
 
@@ -470,19 +488,26 @@ class AskSenderTool(Tool):
                     words = not_asked_words(caller, why_not_sent(status, bool(sent.get("timed_out"))))
                 return ToolResult(ok=True, output=words,
                                   data={"answered": False, "why": "not_sent", "status": status})
+            delivered = True
             answer = await wait_answer(question_id, ASK_WAIT_S)
         finally:
             _close(question_id)
+            if not delivered:
+                _release_slot(sid)
         if answer is None:
             return ToolResult(ok=True, output=no_answer_words(caller),
                               data={"answered": False, "why": "no_answer", "question_id": question_id})
-        from ..computeruse.safety import wrap_untrusted
+        from ..computeruse.safety import detect_injection, wrap_untrusted
 
         said = _masked(str(answer)).strip() or "(an empty answer)"
+        inj = detect_injection(said)
+        res_data: dict[str, Any] = {"answered": True, "question_id": question_id}
+        if isinstance(inj, dict) and inj.get("flagged"):
+            res_data["injection"] = inj
         return ToolResult(
             ok=True,
             output=f"{answer_lead(caller)}\n{wrap_untrusted(said)}",
-            data={"answered": True, "question_id": question_id},
+            data=res_data,
         )
 
 

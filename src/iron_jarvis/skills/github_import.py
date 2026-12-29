@@ -365,17 +365,38 @@ def load(url: str, commit: str, paths: list[str], home: Path, *, confirm: bool,
         if state == "taken" or sk["name"] in loaded:
             skipped.append({"name": sk["name"], "reason": "you already have a skill with this name"})
             continue
-        write_skill_md(
-            Path(home) / "skills" / slugify(sk["name"]),
-            {
-                "name": sk["name"],
-                "description": sk["description"],
-                "created_by": GITHUB,
-                "source_repo": f"{owner}/{repo}",
-                "source_commit": commit,
-                "source_path": path,
-            },
-            sk["body"],
-        )
+        skills_root = Path(home) / "skills"
+        target_dir = skills_root / slugify(sk["name"])
+        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
+
+        if (
+            is_link_or_junction(target_dir)
+            or has_link_or_junction_ancestor(target_dir, stop_at=skills_root)
+            or is_link_or_junction(target_dir / SKILL_FILE)
+        ):
+            skipped.append(
+                {
+                    "name": sk["name"],
+                    "reason": "that skill folder or file is a symbolic link or junction",
+                }
+            )
+            continue
+        try:
+            write_skill_md(
+                target_dir,
+                {
+                    "name": sk["name"],
+                    "description": sk["description"],
+                    "created_by": GITHUB,
+                    "source_repo": f"{owner}/{repo}",
+                    "source_commit": commit,
+                    "source_path": path,
+                },
+                sk["body"],
+                skills_root=skills_root,
+            )
+        except ValueError as exc:
+            skipped.append({"name": sk["name"], "reason": str(exc)})
+            continue
         loaded.append(sk["name"])
     return {"repo": f"{owner}/{repo}", "commit": commit, "loaded": loaded, "skipped": skipped}

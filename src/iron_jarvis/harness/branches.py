@@ -2535,11 +2535,38 @@ def _merge_conflicts(cwd: Path) -> list[str]:
     return seen
 
 
+def _symlink_target_escapes_repo(rel: str, target_raw: str) -> bool:
+    """True when a committed symlink target (*target_raw*) at repo-relative path
+    *rel* names a network/UNC/device path, an absolute path, a drive path, or
+    traverses above the repository root (C15-A6)."""
+    import posixpath
+
+    from ..tools.base import _network_spelling
+
+    raw = str(target_raw or "").strip()
+    if not raw:
+        return True
+    if _network_spelling(raw):
+        return True
+    if raw.startswith(("/", "\\")):
+        return True
+    if len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":":
+        return True
+    norm_rel = str(rel or "").replace("\\", "/").lstrip("/")
+    parent = posixpath.dirname(norm_rel)
+    joined = posixpath.normpath(posixpath.join(parent, raw.replace("\\", "/")))
+    if joined == ".." or joined.startswith("../") or joined.startswith("/"):
+        return True
+    return False
+
+
 def _screen_branch_commits(wt_path: Path, base_sha: str, head_sha: str) -> list[dict[str, str]]:
-    """Screen EVERY change introduced by ``head_sha`` ahead of ``merge-base(base_sha, head_sha)``
-    reading committed blobs directly from git (so a worker that ran ``git add && git commit``
-    manually with ``.env``, ``*.pem``, ``*.key``, ``secrets.*``, or secret-shaped literals
-    can NEVER bypass secret screening). Fail-closed on read errors. BLOCKING."""
+    """Screen EVERY commit introduced between ``merge-base(base_sha, head_sha)``
+    and ``head_sha`` reading committed blobs directly from git (C15-A6: inspects
+    every individual commit in ``mb..head_sha``, not only the collapsed net tree
+    diff, so intermediate commits containing ``.env``, secrets, heavy deps, or
+    escaping/UNC symlinks cannot enter ``--no-ff`` git history even if deleted
+    in a later commit). Fail-closed on read errors. BLOCKING."""
     from .night_commit import (
         DEPENDENCY,
         LARGE,
@@ -2555,48 +2582,83 @@ def _screen_branch_commits(wt_path: Path, base_sha: str, head_sha: str) -> list[
 
     mb_res = _g(["merge-base", base_sha, head_sha], wt_path, reads=True)
     mb = mb_res.out.strip() if (mb_res.ok and mb_res.out.strip()) else base_sha
-    diff_res = _g(
-        ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=dirty", mb, head_sha],
-        wt_path,
-        reads=True,
-    )
-    if not diff_res.ok:
+    rev_res = _g(["rev-list", "--reverse", f"{mb}..{head_sha}"], wt_path, reads=True)
+    if not rev_res.ok:
         raise GitRefused("Could not inspect commits on the worker branch before merging.", 409)
-    entries = parse_diff_raw(diff_res.out)
+    commits = [ln.strip() for ln in rev_res.out.splitlines() if ln.strip()]
     left: dict[str, str] = {}
-    to_inspect: list[tuple[str, str]] = []
-    for status, mode, rel in entries:
-        if status == "D":
-            continue
-        if secret_name(rel):
-            left[rel] = SECRET
-            continue
-        if status == "A" and _heavy(rel, wt_path):
-            left[rel] = DEPENDENCY
-            continue
-        if mode in ("120000", "160000"):
-            continue
-        to_inspect.append((status, rel))
 
-    if to_inspect:
-        new_blobs = _old_blobs(wt_path, [rel for _st, rel in to_inspect], head_sha)
-        old_blobs = _old_blobs(wt_path, [rel for st, rel in to_inspect if st != "A"], mb)
-        for status, rel in to_inspect:
-            data = new_blobs.get(rel)
-            if data is None:
+    for commit in commits:
+        dt_res = _g(
+            [
+                "diff-tree",
+                "--no-commit-id",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-abbrev",
+                "--ignore-submodules=dirty",
+                "-r",
+                "-m",
+                "--first-parent",
+                "--root",
+                commit,
+            ],
+            wt_path,
+            reads=True,
+        )
+        if not dt_res.ok:
+            raise GitRefused("Could not inspect commits on the worker branch before merging.", 409)
+        entries = parse_diff_raw(dt_res.out)
+        to_inspect: list[tuple[str, str]] = []
+        symlinks_to_inspect: list[str] = []
+        for status, mode, rel in entries:
+            if status == "D":
                 continue
-            if len(data) > MAX_COMMIT_FILE_BYTES:
-                left[rel] = LARGE
-                continue
-            text = _text(data)
-            if text is None:
-                continue
-            found = secrets_in(text)
-            if found and status != "A" and rel in old_blobs:
-                before = _text(old_blobs[rel]) or ""
-                found -= secrets_in(before)
-            if found:
+            if secret_name(rel):
                 left[rel] = SECRET
+                continue
+            if status == "A" and _heavy(rel, wt_path):
+                left[rel] = DEPENDENCY
+                continue
+            if mode == "120000":
+                symlinks_to_inspect.append(rel)
+                continue
+            if mode == "160000":
+                continue
+            to_inspect.append((status, rel))
+
+        if symlinks_to_inspect:
+            sym_blobs = _old_blobs(wt_path, symlinks_to_inspect, commit)
+            for rel in symlinks_to_inspect:
+                raw_bytes = sym_blobs.get(rel)
+                if raw_bytes is None:
+                    left[rel] = "symlink"
+                    continue
+                target_raw = raw_bytes.decode("utf-8", errors="replace")
+                if _symlink_target_escapes_repo(rel, target_raw):
+                    left[rel] = "symlink"
+
+        if to_inspect:
+            new_blobs = _old_blobs(wt_path, [rel for _st, rel in to_inspect], commit)
+            non_added = [rel for st, rel in to_inspect if st != "A"]
+            old_blobs = _old_blobs(wt_path, non_added, f"{commit}^") if non_added else {}
+            for status, rel in to_inspect:
+                data = new_blobs.get(rel)
+                if data is None:
+                    continue
+                if len(data) > MAX_COMMIT_FILE_BYTES:
+                    left[rel] = LARGE
+                    continue
+                text = _text(data)
+                if text is None:
+                    continue
+                found = secrets_in(text)
+                if found and status != "A" and rel in old_blobs:
+                    before = _text(old_blobs[rel]) or ""
+                    found -= secrets_in(before)
+                if found:
+                    left[rel] = SECRET
     return [{"path": rel, "why": left[rel]} for rel in sorted(left)]
 
 

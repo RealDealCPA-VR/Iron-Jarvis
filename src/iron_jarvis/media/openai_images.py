@@ -200,9 +200,13 @@ class OpenAIImagesProvider(MediaProvider):
                 "not_configured", "OpenAI is not connected — add an API key under Connections"
             )
         body: dict[str, Any] = {"model": model, "n": 1}
-        body.update({k: v for k, v in params.items() if k not in ("n", "model")})
+        # C15-A11 (P1): Never let caller-supplied params override response_format
+        # (e.g. "url"), which would bill OpenAI and then fail b64_json parsing.
+        body.update(
+            {k: v for k, v in params.items() if k not in ("n", "model", "response_format")}
+        )
         if model.startswith("dall-e"):
-            body.setdefault("response_format", "b64_json")
+            body["response_format"] = "b64_json"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
         def _call() -> tuple[int, Any, dict[str, str]]:
@@ -236,10 +240,22 @@ class OpenAIImagesProvider(MediaProvider):
         b64 = str(first.get("b64_json") or "")
         if not b64:
             raise MediaError("provider_error", "OpenAI answered without image bytes")
+        max_image_bytes = 50 * 1024 * 1024
+        max_b64_chars = (max_image_bytes * 4) // 3 + 16
+        if len(b64) > max_b64_chars:
+            raise MediaError(
+                "provider_error",
+                "OpenAI answered with an image larger than the 50 MB limit",
+            )
         try:
             blob = base64.b64decode(b64)
         except Exception as exc:  # noqa: BLE001
             raise MediaError("provider_error", "OpenAI answered with unreadable image bytes") from exc
+        if len(blob) > max_image_bytes:
+            raise MediaError(
+                "provider_error",
+                "OpenAI answered with an image larger than the 50 MB limit",
+            )
         job_id = f"oai-{uuid.uuid4().hex[:12]}"
         fmt = str(body.get("output_format") or "png").lower()
         price = list_price(model, params)

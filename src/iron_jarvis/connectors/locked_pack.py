@@ -433,10 +433,81 @@ def _tail(raw: bytes) -> str:
     return mask(" | ".join(lines[-3:]))[:300]
 
 
+_NPM_STRIPPED_PREFIXES = (
+    "MS365_MCP_",
+    "NPM_CONFIG_",
+    "IRONJARVIS_",
+    "IRON_PROXY_",
+    "ANTHROPIC_",
+    "OPENAI_",
+    "GOOGLE_",
+    "GEMINI_",
+    "XAI_",
+    "GROK_",
+    "OPENROUTER_",
+    "PIXIO_",
+    "SLACK_",
+    "TELEGRAM_",
+    "GITHUB_",
+    "GH_",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "HF_",
+    "HUGGINGFACE_",
+    "DYLD_",
+)
+_NPM_STRIPPED_NAMES = frozenset(
+    {
+        "ENABLED_TOOLS",
+        "READ_ONLY",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+    }
+)
+
+
+def _npm_env(base: "dict[str, str] | os._Environ[str] | None" = None) -> dict[str, str]:
+    """C15-A10 (P1): Scrubbed child environment for ``npm ci`` and
+    ``npm rebuild`` — strips daemon tokens, API keys, secret-shaped values,
+    ``NODE_OPTIONS``, ``NODE_PATH``, and ``NPM_CONFIG_*`` while preserving
+    system/toolchain variables npm needs to install."""
+    import re
+
+    from ..detections.redact import mask as _mask
+
+    secret_key_rx = re.compile(
+        r"(?i)(token|secret|passw|auth|credential|api[_-]?key|private[_-]?key|"
+        r"access[_-]?key|client[_-]?secret|bearer|cookie|dsn|connection[_-]?string|"
+        r"(?:^|[_.-])pat(?:$|[_.-]))"
+    )
+    src = clean_env(os.environ if base is None else base)
+    out: dict[str, str] = {}
+    for key, value in src.items():
+        kstr = str(key)
+        upper = kstr.upper()
+        if upper in _NPM_STRIPPED_NAMES or upper.startswith(_NPM_STRIPPED_PREFIXES):
+            continue
+        if secret_key_rx.search(kstr):
+            continue
+        vstr = str(value)
+        try:
+            if vstr and _mask(vstr) != vstr:
+                continue
+        except Exception:  # noqa: BLE001 — fail closed on unreadable value
+            continue
+        out[kstr] = vstr
+    return out
+
+
 def _npm(argv: list[str], cwd: Path) -> None:
     from ..core import procs
 
-    result = procs.run(argv, timeout=INSTALL_TIMEOUT_S, cwd=str(cwd))
+    result = procs.run(argv, env=_npm_env(), timeout=INSTALL_TIMEOUT_S, cwd=str(cwd))
     if result.timed_out:
         raise LockedInstallError(
             f"Installing the app's program took longer than {int(INSTALL_TIMEOUT_S)} seconds, "

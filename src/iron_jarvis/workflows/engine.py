@@ -284,14 +284,43 @@ STEP_RUNS_WORDS = (
 def own_folder(folder: str) -> "tuple[str | None, str | None]":
     """``(folder, note)`` for a workflow saved with a folder of its own
     (release 11): the folder when it is there, else None and the sentence
-    the run record carries. BLOCKING (a disk check)."""
-    root = Path(str(folder or "").strip())
-    if str(root) and root.is_dir():
-        return str(root), None
-    return None, (
-        f"this workflow works in the folder {folder}, which is not there any more, so its steps "
-        "ran in a scratch folder and found none of its files; put the folder back or change the workflow"
-    )
+    the run record carries. BLOCKING (a disk check).
+
+    C15-A4 (P0): Refuses UNC/device spellings and symlinks/junctions pointing
+    to network/device paths BEFORE any ``Path.is_dir()`` probe, and enforces
+    ``fs_policy.root_problem`` so protected or disallowed roots are never
+    accepted."""
+    from ..core import fs_policy
+    from ..tools.base import _network_spelling, _walk_links_safe
+
+    raw = str(folder or "").strip()
+    if not raw:
+        return None, (
+            f"this workflow works in the folder {folder}, which is not there any more, so its steps "
+            "ran in a scratch folder and found none of its files; put the folder back or change the workflow"
+        )
+    if _network_spelling(raw):
+        return None, (
+            f"this workflow works in a network or device path ({folder}), which is not allowed here"
+        )
+    root = Path(raw)
+    try:
+        _walk_links_safe(root, label=raw)
+    except PermissionError as exc:
+        return None, (
+            f"this workflow works in the folder {folder}, which is not allowed ({exc})"
+        )
+    if not root.is_dir():
+        return None, (
+            f"this workflow works in the folder {folder}, which is not there any more, so its steps "
+            "ran in a scratch folder and found none of its files; put the folder back or change the workflow"
+        )
+    prob = fs_policy.root_problem(root)
+    if prob is not None:
+        return None, (
+            f"this workflow works in the folder {folder}, which is not allowed ({prob})"
+        )
+    return str(root), None
 
 
 def folder_lost_words(folder: str) -> str:
@@ -3778,6 +3807,67 @@ class WorkflowEngine:
         # by perm_key, the lesson chat already learned (grouped tools share
         # one key; a name-keyed grant silently denies them); everything else
         # refuses with the honest next step.
+        def _explicit_risk_above_read(t_obj: Any) -> bool:
+            from ..tools.base import RiskClass, Tool as _BaseTool
+
+            inst_dict = getattr(t_obj, "__dict__", {})
+            if "risk_class" in inst_dict and inst_dict["risk_class"] is not RiskClass.READ:
+                return True
+            for cls in type(t_obj).__mro__:
+                if cls is _BaseTool:
+                    break
+                if "risk_class" in cls.__dict__:
+                    return cls.__dict__["risk_class"] is not RiskClass.READ
+            return False
+
+        def _may_headless_self_grant(t_name: str, t_obj: Any, decision: Any) -> bool:
+            from ..core.models import PermissionMode
+
+            if decision is None:
+                return False
+            if getattr(decision, "mode", None) is PermissionMode.DENY or getattr(decision, "held", ""):
+                return False
+            if getattr(t_obj, "reversibility", None) is not Reversibility.READONLY:
+                return False
+            if getattr(t_obj, "outside_source", False):
+                return False
+            if (
+                t_name in _egress.OPENS_PAGES_TOOLS
+                or t_name in _egress.RUNS_COMMANDS_TOOLS
+                or t_name in _egress.READS_APP_RESOURCES_TOOLS
+                or t_name in _egress.INTERNET_TOOLS
+                or t_name in (
+                    "web_look",
+                    "ask_sender",
+                    "consult",
+                    "tool_script",
+                    "exit_plan_mode",
+                    "ask_user",
+                    "excel_live_look",
+                    "word_live_look",
+                    "slides_live_look",
+                )
+                or t_name.startswith(
+                    (
+                        "browser_",
+                        "jarvis_browser_",
+                        "desktop_",
+                        "page_",
+                        "mcp_",
+                        "pane_",
+                        "process_",
+                        "swarm_",
+                        "custom_script:",
+                    )
+                )
+            ):
+                return False
+            if _egress.reaches_outside(t_obj, self.platform.registry):
+                return False
+            if _explicit_risk_above_read(t_obj):
+                return False
+            return True
+
         rehearsal = self.rehearsal_of(run_id)
         base = None
         grant = None
@@ -3785,7 +3875,7 @@ class WorkflowEngine:
         if not refused_by_local:
             base = self.platform.permissions.authorize(tool_impl.perm_key(), rendered, None)
             if not base.allowed:
-                if getattr(tool_impl, "reversibility", None) is Reversibility.READONLY:
+                if _may_headless_self_grant(step.tool, tool_impl, base):
                     grant = [tool_impl.perm_key()]
                 else:
                     # Third plan PG2 (step 3): in the app's words. Never "set the
@@ -3816,6 +3906,37 @@ class WorkflowEngine:
             # something and writes what it would have done.
             **({"rehearsal_id": rehearsal} if rehearsal else {}),
         )
+        # C15-A4 (P0): Compute the active Client Wall scope BEFORE calling
+        # ``_own_check_refusal`` so tool pre-checks execute inside the
+        # workflow's Client Wall scope too.
+        import contextlib
+
+        app_wall = await self._app_wall(run_id)
+        active_wall: Any = None
+        if app_wall is not None:
+            active_wall = app_wall
+        elif workspace_root:
+            # C11-A6 (P1): Owner-run and scheduled workflows pinned to a folder
+            # or project run tool steps inside that folder's Client Wall scope
+            # so memory_write stamps origin_folder (blocking cross-client leaks)
+            # and memory_search/recall can read the client's own memories.
+            from ..workmap.clients import wall as _wall
+
+            wf_wall = await asyncio.to_thread(
+                _wall.turn_wall, getattr(self.platform, "engine", None), workspace_root, ""
+            )
+            parent_wall = _wall.inherited()
+            if parent_wall is not None:
+                wf_wall = _wall.narrowed(parent_wall, wf_wall)
+            active_wall = wf_wall
+
+        def _wall_scope() -> Any:
+            if active_wall is None:
+                return contextlib.nullcontext()
+            from ..workmap.clients import wall as _wall
+
+            return _wall.turn_scope(active_wall)
+
         # THE TOOL'S OWN CHECK (third plan PG2, decision K2). The tier above
         # is not the whole gate: a tool may ask about THIS call every time
         # (an outbound webhook, a memory save the profile wants asked, a
@@ -3838,18 +3959,20 @@ class WorkflowEngine:
             refusal = refused_by_tier
             label = "held for your PC" if getattr(base, "held", "") else "permission denied"
         else:
-            refusal, label = await self._own_check_refusal(step, rendered, ctx), OWN_CHECK_LABEL
+            with _wall_scope():
+                refusal, label = await self._own_check_refusal(step, rendered, ctx), OWN_CHECK_LABEL
         if refusal:
             try:
-                await self.platform.registry.invoke(
-                    step.tool,
-                    rendered,
-                    ctx,
-                    self.platform.permissions,
-                    None,
-                    deny_reason=refusal,
-                    deny_label=label,
-                )
+                with _wall_scope():
+                    await self.platform.registry.invoke(
+                        step.tool,
+                        rendered,
+                        ctx,
+                        self.platform.permissions,
+                        None,
+                        deny_reason=refusal,
+                        deny_label=label,
+                    )
             except Exception:  # noqa: BLE001 — the ledger row is best effort; the step still fails
                 log.warning("workflow tool step %s: could not record the refusal", step.name, exc_info=True)
             return {
@@ -3872,29 +3995,7 @@ class WorkflowEngine:
         # made behind the wall that app meets (it copies the context here),
         # so every lookup the tool makes reads ``wall.current()`` as that
         # app's own; every other run's call is made as before.
-        import contextlib
-
-        app_wall = await self._app_wall(run_id)
-        behind: Any = contextlib.nullcontext()
-        if app_wall is not None:
-            from ..workmap.clients import wall as _wall
-
-            behind = _wall.turn_scope(app_wall)
-        elif workspace_root:
-            # C11-A6 (P1): Owner-run and scheduled workflows pinned to a folder
-            # or project run tool steps inside that folder's Client Wall scope
-            # so memory_write stamps origin_folder (blocking cross-client leaks)
-            # and memory_search/recall can read the client's own memories.
-            from ..workmap.clients import wall as _wall
-
-            wf_wall = await asyncio.to_thread(
-                _wall.turn_wall, getattr(self.platform, "engine", None), workspace_root, ""
-            )
-            parent_wall = _wall.inherited()
-            if parent_wall is not None:
-                wf_wall = _wall.narrowed(parent_wall, wf_wall)
-            behind = _wall.turn_scope(wf_wall)
-        with behind:
+        with _wall_scope():
             call = asyncio.ensure_future(
                 self.platform.registry.invoke(
                     step.tool,

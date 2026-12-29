@@ -1321,18 +1321,64 @@ class DelegateRemoteTool(Tool):
         except Exception as exc:  # noqa: BLE001
             return [], [f"could not read the reply's files ({type(exc).__name__})"]
 
-        saved: list[str] = []
-        for name, blob in files:
+        # C15-A12 (P1): Offload disk writes off the asyncio event loop, enforce
+        # fs_policy (protected paths + allowlist) and active Client Wall, reject
+        # symlinks/junctions, and write atomically.
+        def _write_all() -> tuple[list[str], list[str]]:
+            from ..core import fs_policy
+            from ..tools.base import _is_link_or_junction, atomic_write_bytes
+            from ..tools.builtins import _builtins_wall_context, _builtins_wall_path_ok
+
+            local_saved: list[str] = []
+            local_notes: list[str] = []
             try:
-                # safe_path is the second lock: even a name that survived
-                # sanitising cannot resolve outside the workspace.
-                target = rf.unique_path(Path(ctx.workspace), name)
-                checked = safe_path(ctx.workspace, target.name)
-                checked.parent.mkdir(parents=True, exist_ok=True)
-                checked.write_bytes(blob)
-                saved.append(str(checked.resolve()))
-            except Exception as exc:  # noqa: BLE001
-                notes.append(f"{name}: could not be written ({type(exc).__name__})")
+                ws_root = safe_path(ctx.workspace, ".")
+            except PermissionError as exc:
+                for name, _blob in files:
+                    local_notes.append(f"{name}: could not be written ({exc})")
+                return local_saved, local_notes
+            if fs_policy.is_protected_path(str(ws_root)):
+                for name, _blob in files:
+                    local_notes.append(f"{name}: refused (protected folder)")
+                return local_saved, local_notes
+            allowed, reason = fs_policy.fs_read_ok(str(ws_root))
+            if not allowed:
+                for name, _blob in files:
+                    local_notes.append(f"{name}: refused ({reason or 'folder not allowed'})")
+                return local_saved, local_notes
+            wall_active, turn, cmap, wall_err, _check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err or not _builtins_wall_path_ok(ws_root, turn, cmap, is_dir=True):
+                    why = wall_err or "folder belongs to a client"
+                    for name, _blob in files:
+                        local_notes.append(f"{name}: refused ({why})")
+                    return local_saved, local_notes
+
+            for name, blob in files:
+                try:
+                    # safe_path is the second lock: even a name that survived
+                    # sanitising cannot resolve outside the workspace.
+                    safe_name = rf.safe_filename(name)
+                    target = rf.unique_path(ws_root, safe_name)
+                    if _is_link_or_junction(target):
+                        local_notes.append(f"{name}: refused (target is a symbolic link or junction)")
+                        continue
+                    checked = safe_path(ws_root, target.name)
+                    if _is_link_or_junction(checked):
+                        local_notes.append(f"{name}: refused (target is a symbolic link or junction)")
+                        continue
+                    if wall_active and not _builtins_wall_path_ok(checked, turn, cmap, is_dir=False):
+                        local_notes.append(f"{name}: refused (client wall)")
+                        continue
+                    checked.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_bytes(checked, blob)
+                    local_saved.append(str(checked.resolve()))
+                except Exception as exc:  # noqa: BLE001
+                    local_notes.append(f"{name}: could not be written ({type(exc).__name__})")
+            return local_saved, local_notes
+
+        saved, write_notes = await asyncio.to_thread(_write_all)
+        notes.extend(write_notes)
         return saved, notes
 
 

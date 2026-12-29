@@ -136,22 +136,122 @@ class CreateAgentTool(Tool):
                 ),
             )
         clean_tools = [str(t) for t in tools]
+        # C15-A9 (P1): Enforce Local-only and Client Wall BEFORE mutating
+        # global DynamicAgentRecord rows so Local-only/client instructions
+        # cannot leak into global cloud-visible agents.
+        from ..providers import egress as _egress
+
+        is_local_only = bool(getattr(ctx, "local_only", False))
+        if not is_local_only:
+            try:
+                sc = _egress.current_scope()
+                is_local_only = bool(sc.on or sc.unread)
+            except Exception:  # noqa: BLE001 — fail closed
+                is_local_only = True
+        if is_local_only:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "Refused to create or update a global agent during a Local only turn "
+                    "so Local only work does not become visible to cloud turns."
+                ),
+            )
+
+        def _check_create_wall(cand_name: str, cand_desc: str, cand_prompt: str) -> str:
+            from ..workmap.clients import store as client_store
+            from ..workmap.clients import wall as _wall
+
+            if _wall.on_owner_screen():
+                return ""
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return "Refused: the Client Wall could not be verified."
+            if getattr(turn, "outside", False):
+                return "Refused: agents cannot be created or updated from another app's turn."
+            if getattr(turn, "spans", False):
+                return "Refused: this folder spans multiple clients, so a global agent cannot be saved here."
+            if getattr(turn, "owner", None) is not None:
+                return (
+                    "Refused: a global agent cannot be created or updated from inside a "
+                    "client-scoped or unconfirmed client folder."
+                )
+            engine = getattr(ctx, "engine", None) or getattr(self.platform, "engine", None)
+            try:
+                cmap = client_store.load_wall_map(engine)
+            except Exception:  # noqa: BLE001
+                return "" if engine is None else "Refused: the Client Wall could not be verified."
+            if not isinstance(cmap, client_store.ClientMap):
+                return "" if engine is None else "Refused: the Client Wall could not be verified."
+            has_clients = bool(
+                cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+            )
+            if has_clients:
+                combined = f"{cand_name}\n{cand_desc}\n{cand_prompt}"
+                if not _wall.may_tell(turn, cmap, folder="", title=cand_name, snippet=combined):
+                    return "Refused: an agent definition referencing client work cannot be saved globally."
+            return ""
+
+        raw_desc_preview = (
+            str(_redact_mask(str(args.get("description") or "")))
+            if args.get("description") is not None
+            else ""
+        )
+        wall_refusal = await asyncio.to_thread(
+            _check_create_wall, name, raw_desc_preview, system_prompt
+        )
+        if wall_refusal:
+            return ToolResult(ok=False, error=wall_refusal)
+
         # AN UPSERT KEEPS WHAT THE CALL DOES NOT NAME (v1.395.0, the Phase 5
         # review's open item — the ``_KEEP`` rule ``register`` already applies
-        # to the job card). C12-A14 (P2): offload SQLite reads/writes off the
-        # event loop, mask secret-shaped values, and refuse adding privileged
-        # tools to an existing agent unless overwrite=True is explicitly set.
+        # to the job card). C12-A14 (P2) + C15-A9 (P1): offload SQLite
+        # reads/writes off the event loop, mask secret-shaped values, and
+        # refuse adding privileged tools, changing base_type, or modifying an
+        # existing privileged agent's prompt/description/tools without
+        # overwrite=True.
         existing = None
         try:
             existing = await asyncio.to_thread(self.registry.get, name)
         except Exception:  # noqa: BLE001 — no record: a create
             existing = None
+        if args.get("description") is not None:
+            description = str(_redact_mask(str(args.get("description") or "")))
+        else:
+            description = str(getattr(existing, "description", "") or "") if existing is not None else ""
+        if args.get("base_type"):
+            base_type = str(args.get("base_type"))
+        else:
+            base_type = str(getattr(existing, "base_type", "") or "builder") if existing is not None else "builder"
         if existing is not None and not bool(args.get("overwrite")):
             try:
                 old_tools = set(json.loads(getattr(existing, "tools_json", "[]") or "[]"))
             except (TypeError, ValueError):
                 old_tools = set()
-            added_tools = set(clean_tools) - old_tools
+            old_base_type = str(getattr(existing, "base_type", "") or "builder")
+            effective_old_tools = set(old_tools)
+            if not effective_old_tools:
+                # C15-A9 (P1): Dashboard-created agents store tools_json="[]"
+                # and inherit their base_type's full roster (including shell /
+                # write_file for builder). Resolve the inherited roster before
+                # checking privileged status so overwrite=True is required.
+                defn_for = getattr(self.registry, "definition_for", None)
+                resolved_def = None
+                if callable(defn_for):
+                    try:
+                        resolved_def = defn_for(existing)
+                    except Exception:  # noqa: BLE001
+                        resolved_def = None
+                if resolved_def is not None and getattr(resolved_def, "tools", None):
+                    effective_old_tools = {str(t) for t in resolved_def.tools if t}
+                else:
+                    try:
+                        bt_enum = AgentType(old_base_type)
+                    except ValueError:
+                        bt_enum = AgentType.BUILDER
+                    base_def = _DEFINITIONS.get(bt_enum) or _DEFINITIONS.get(AgentType.BUILDER)
+                    if base_def is not None and getattr(base_def, "tools", None):
+                        effective_old_tools = {str(t) for t in base_def.tools if t}
+            added_tools = set(clean_tools) - effective_old_tools
             escalated = self._escalated_tools(added_tools)
             if escalated:
                 return ToolResult(
@@ -161,14 +261,30 @@ class CreateAgentTool(Tool):
                         f"existing agent '{name}' without overwrite=True."
                     ),
                 )
-        if args.get("description") is not None:
-            description = str(_redact_mask(str(args.get("description") or "")))
-        else:
-            description = str(getattr(existing, "description", "") or "") if existing is not None else ""
-        if args.get("base_type"):
-            base_type = str(args.get("base_type"))
-        else:
-            base_type = str(getattr(existing, "base_type", "") or "builder") if existing is not None else "builder"
+            if base_type != old_base_type:
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"Refused to change base_type of existing agent '{name}' from "
+                        f"'{old_base_type}' to '{base_type}' without overwrite=True."
+                    ),
+                )
+            existing_privileged = self._escalated_tools(effective_old_tools)
+            old_prompt = str(getattr(existing, "system_prompt", "") or "")
+            old_desc = str(getattr(existing, "description", "") or "")
+            if existing_privileged and (
+                system_prompt != old_prompt
+                or description != old_desc
+                or set(clean_tools) != old_tools
+                or set(clean_tools) != effective_old_tools
+            ):
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"Refused to modify existing privileged agent '{name}' "
+                        f"(holds {', '.join(existing_privileged)}) without overwrite=True."
+                    ),
+                )
         provider = str(getattr(existing, "provider", "") or "") if existing is not None else ""
         model = str(getattr(existing, "model", "") or "") if existing is not None else ""
 
@@ -241,12 +357,58 @@ class ListAgentsTool(Tool):
         from .delegate_tool import _local_only_now
 
         builtin = sorted(t.value for t in _DEFINITIONS)
-        dynamic = []
-        # LOCAL ONLY (v1.394.0): an agent whose OWN model leaves the network
-        # is not listed — the roster leaves it out too, and both doors refuse
-        # it in words; listing it here would offer work nobody can take.
+        # LOCAL ONLY (v1.394.0) + C15-A9 (P1): run ALL SQLite/registry reads and
+        # Client Wall filtering off the asyncio event loop via asyncio.to_thread.
         local_only = _local_only_now()
-        for r in self.registry.list():
+
+        def _read_registry_rows() -> list[tuple[Any, list[str] | None]]:
+            from ..workmap.clients import store as client_store
+            from ..workmap.clients import wall as _wall
+
+            wall_active = False
+            wall_turn: Any = None
+            wall_cmap: Any = None
+            if not _wall.on_owner_screen():
+                wall_turn = _wall.current()
+                if not getattr(wall_turn, "ok", True):
+                    return []
+                strict = bool(
+                    getattr(wall_turn, "outside", False)
+                    or getattr(wall_turn, "owner", None) is not None
+                    or getattr(wall_turn, "spans", False)
+                )
+                engine = getattr(ctx, "engine", None) or getattr(self.platform, "engine", None)
+                try:
+                    cmap = client_store.load_wall_map(engine)
+                    if isinstance(cmap, client_store.ClientMap):
+                        has_clients = bool(
+                            cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+                        )
+                        if strict or has_clients:
+                            wall_active = True
+                            wall_cmap = cmap
+                    elif strict:
+                        return []
+                except Exception:  # noqa: BLE001 — fail closed when strict
+                    if strict:
+                        return []
+
+            out_rows: list[tuple[Any, list[str] | None]] = []
+            for r in self.registry.list():
+                if not local_only and bool(getattr(r, "local_only", False)):
+                    continue
+                if wall_active and wall_cmap is not None:
+                    snippet = f"{r.name}\n{r.description}\n{getattr(r, 'system_prompt', '') or ''}"
+                    if not _wall.may_tell(
+                        wall_turn, wall_cmap, folder="", title=r.name, snippet=snippet
+                    ):
+                        continue
+                out_rows.append((r, self._effective_tools(r.name)))
+            return out_rows
+
+        loaded_rows = await asyncio.to_thread(_read_registry_rows)
+        dynamic: list[dict[str, Any]] = []
+        for r, tools in loaded_rows:
             if local_only and _model_team.leaves_network(self.platform, r):
                 continue
             row: dict[str, Any] = {
@@ -254,7 +416,6 @@ class ListAgentsTool(Tool):
                 "base_type": r.base_type,
                 "description": r.description,
             }
-            tools = self._effective_tools(r.name)
             if tools is not None:
                 row["effective_tools"] = tools
             # THE MODEL TEAM (v1.394.0): a member says its roles and the

@@ -137,9 +137,17 @@ def _scheme_installed(reg: Any, scheme: str) -> bool:
             return False
         try:
             cmd_key = reg.OpenKey(key, r"shell\open\command")
+        except OSError:
+            return False
+        try:
             command, _kind = reg.QueryValueEx(cmd_key, "")
         except OSError:
             return False
+        finally:
+            try:
+                reg.CloseKey(cmd_key)
+            except Exception:  # noqa: BLE001
+                pass
         program = _program_of(str(command))
         return bool(program) and os.path.isfile(program)
     except Exception:  # noqa: BLE001 — detection never raises
@@ -242,10 +250,14 @@ def choose(requested: Any, setting: Any) -> str:
 
 # -------------------------------------------------------------- checking
 def _network_or_device(raw: str) -> bool:
-    """A UNC share, a device path or an extended-length spelling. Judged on
-    the TEXT, before anything touches the disk."""
+    """A UNC share, a device path or an extended-length/NT-namespace spelling.
+    Judged on the TEXT, before anything touches the disk (C15-A15)."""
     s = raw.replace("/", "\\")
-    return s.startswith("\\\\")
+    if s.startswith("\\\\"):
+        return True
+    if s.startswith("\\??\\"):
+        return _network_target(s)
+    return False
 
 
 #: How many links (symlinks, junctions) a path may pass through before it is
@@ -418,7 +430,10 @@ def check_path(raw: Any) -> Path:
     # A workspace file — by its OWN name (the one the URL carries: a link
     # NAMED ``x.code-workspace`` is read by that name) and by the name a link
     # leads to (the walk returns the path itself when there is no link).
-    if any(_workspace_name(n) for n in (norm.name, Path(leads_to).name, _long_name(str(norm)))):
+    if any(
+        _workspace_name(n)
+        for n in (norm.name, Path(leads_to).name, _long_name(str(norm)), _long_name(leads_to))
+    ):
         raise EditorRefusal(WORKSPACE_FILE, 403)
     if is_protected_path(str(norm)):
         raise EditorRefusal(NOT_ALLOWED, 403)

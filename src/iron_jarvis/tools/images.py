@@ -33,7 +33,7 @@ from typing import Any, Callable
 from ..core.fs_policy import fs_read_ok
 from ..providers.adapters.base import LLMMessage
 from ..providers.roles import resolve_role
-from .base import Reversibility, Tool, ToolContext, ToolResult, safe_path
+from .base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, safe_path
 
 #: () -> the platform's ModelRouter (anything with an async ``complete``).
 RouterResolver = Callable[[], Any]
@@ -274,6 +274,8 @@ class _ImageTool(Tool):
 
 class ViewImageTool(_ImageTool):
     name = "view_image"
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
     #: An image can carry planted text/instructions the model will transcribe —
     #: same fencing as read_document.
     returns_untrusted_content = True
@@ -330,6 +332,15 @@ class ViewImageTool(_ImageTool):
         if serving:
             # v1.425.0 (Wave 5, C4): an IJ harness turn's IMAGE READ.
             return await self._picture_read(raw, path, media_type, args, ctx, serving)
+        size = await asyncio.to_thread(lambda: path.stat().st_size)
+        if size > _MAX_VIEW_BYTES:
+            return ToolResult(
+                ok=False,
+                error=(
+                    f"image is {size} bytes (over the {_MAX_VIEW_BYTES // (1024 * 1024)}MB "
+                    "vision limit); downscale it first with image_resize"
+                ),
+            )
         blob = await asyncio.to_thread(path.read_bytes)
         if len(blob) > _MAX_VIEW_BYTES:
             return ToolResult(
@@ -456,6 +467,29 @@ class ViewImageTool(_ImageTool):
         takes = await asyncio.to_thread(
             serving_takes_pictures, getattr(router, "manager", None), provider, model,
         )
+        wall_active, _wall_turn, _wall_cmap, wall_err = await asyncio.to_thread(
+            _image_wall_context, ctx
+        )
+        if wall_active and wall_err:
+            return ToolResult(ok=False, error=wall_err)
+        need_wall_text_check = bool(
+            wall_active
+            and (
+                getattr(_wall_turn, "outside", False)
+                or getattr(_wall_turn, "owner", None) is not None
+                or getattr(_wall_turn, "spans", False)
+                or not getattr(_wall_turn, "ok", True)
+                or (
+                    _wall_cmap is not None
+                    and bool(
+                        _wall_cmap.confirmed
+                        or _wall_cmap.waiting
+                        or _wall_cmap.names
+                        or _wall_cmap.waiting_names
+                    )
+                )
+            )
+        )
         blob = await asyncio.to_thread(path.read_bytes)
         note = PICTURE_DESCRIBED_NOTE
         if takes:
@@ -463,37 +497,60 @@ class ViewImageTool(_ImageTool):
             if not (width and height):
                 return ToolResult(ok=False, error=PICTURE_UNREADABLE.format(path=raw))
             if len(data) <= HARD_IMAGE_BYTES:
-                shrunk = (
-                    f", shrunk from {len(blob):,} bytes to fit" if data is not blob else ""
+                # v1.425.0 (review) + C15-A3 (P0): read the picture's text ON
+                # THIS PC for both prompt-injection scanning AND Client Wall
+                # text enforcement before attaching raw pixels to the model.
+                scan, flagged, ocr_text = await scan_picture_text_bounded_with_body(
+                    data, getattr(ctx, "config", None)
                 )
-                shape = f"{width}×{height}, " if width and height else ""
-                output = (
-                    f"The picture {raw} ({shape}{len(data):,} bytes{shrunk}) is attached to "
-                    "this result: look at it."
-                )
-                # v1.425.0 (review): the picture's TEXT is still scanned —
-                # the picture the model will see (``data``), read ON THIS PC
-                # (:func:`scan_picture_text_bounded`). A flagged line rides
-                # the output, so both lanes' one scanner
-                # (``chat_turn._fence_tool_output``) lowers the turn exactly
-                # as it did for a flagged description; the picture still goes.
-                scan, flagged = await scan_picture_text_bounded(data, getattr(ctx, "config", None))
-                if flagged:
-                    output += "\n\n" + PICTURE_TEXT_FLAGGED + "\n" + flagged
-                return ToolResult(
-                    ok=True,
-                    output=output,
-                    data={
-                        "path": raw, "media_type": media, "bytes": len(data),
-                        "source_bytes": len(blob), "attached": True,
-                        "width": width, "height": height, "text_scan": scan,
-                    },
-                    images=[{"media_type": media, "data_b64": base64.b64encode(data).decode("ascii")}],
-                )
-            note = PICTURE_TOO_LARGE_NOTE
-        # DESCRIBED (the model cannot be shown it here, or it is too large):
+                if need_wall_text_check:
+                    if scan in (SCAN_OFF, SCAN_UNREAD):
+                        # Fail closed: never attach unverified raw pixels when
+                        # a Client Wall is active; fall back to _describe (which
+                        # screens the description with _image_wall_check_text)
+                        # or refuse if no vision model can check it.
+                        note = PICTURE_WALL_DESCRIBED_NOTE
+                    else:
+                        txt_ok, txt_err = await asyncio.to_thread(
+                            _image_wall_check_text, path, ocr_text, ctx
+                        )
+                        if not txt_ok:
+                            return ToolResult(ok=False, error=txt_err)
+                if not (need_wall_text_check and scan in (SCAN_OFF, SCAN_UNREAD)):
+                    shrunk = (
+                        f", shrunk from {len(blob):,} bytes to fit" if data is not blob else ""
+                    )
+                    shape = f"{width}×{height}, " if width and height else ""
+                    output = (
+                        f"The picture {raw} ({shape}{len(data):,} bytes{shrunk}) is attached to "
+                        "this result: look at it."
+                    )
+                    if flagged:
+                        output += "\n\n" + PICTURE_TEXT_FLAGGED + "\n" + flagged
+                    return ToolResult(
+                        ok=True,
+                        output=output,
+                        data={
+                            "path": raw, "media_type": media, "bytes": len(data),
+                            "source_bytes": len(blob), "attached": True,
+                            "width": width, "height": height, "text_scan": scan,
+                        },
+                        images=[{"media_type": media, "data_b64": base64.b64encode(data).decode("ascii")}],
+                    )
+            else:
+                note = PICTURE_TOO_LARGE_NOTE
+        # DESCRIBED (the model cannot be shown it here, it is too large, or
+        # Client Wall text verification could not run locally):
         # today's path — the session's held model, else the vision role —
         # on a copy small enough for any vision model.
+        if need_wall_text_check and not callable(getattr(router, "complete", None)):
+            return ToolResult(
+                ok=False,
+                error=(
+                    "That image could not be verified against the Client Wall because "
+                    "local text reading is unavailable."
+                ),
+            )
         if len(blob) > _MAX_VIEW_BYTES:
             fitted, fitted_media, _w, _h = await asyncio.to_thread(fit_picture, blob, media_type)
             if len(fitted) > _MAX_VIEW_BYTES:
@@ -505,7 +562,7 @@ class ViewImageTool(_ImageTool):
                     ),
                 )
             blob, media_type = fitted, fitted_media
-        described = await self._describe(raw, media_type, blob, args, ctx)
+        described = await self._describe(raw, media_type, blob, args, ctx, path=path)
         if not described.ok:
             return described
         return ToolResult(
@@ -529,6 +586,12 @@ PICTURE_DESCRIBED_NOTE = (
 PICTURE_TOO_LARGE_NOTE = (
     "[{path} is too large to show you as a picture even shrunk, so it was described "
     "for you instead; the description follows.]"
+)
+#: C15-A3: when a Client Wall is active and local OCR could not check the raw
+#: picture, describe it first so the Client Wall text check can verify it.
+PICTURE_WALL_DESCRIBED_NOTE = (
+    "[{path} could not be checked locally against the Client Wall, so it was described "
+    "and checked instead; the description follows.]"
 )
 #: Bounds a picture handed to a model is fitted to (``page_shot``'s: JPEG
 #: re-encoded past MAX, never attached past HARD) — and the largest side any
@@ -637,23 +700,47 @@ def flagged_excerpt(text: str) -> str:
         return str(text or "")
 
 
+def scan_picture_text_with_body(blob: bytes, config: Any) -> "tuple[str, str, str]":
+    """BLOCKING (a worker process): ``(verdict, flagged excerpt, ocr_text)`` for
+    the text Windows' OCR reads off ``blob``. Retains ``ocr_text`` in memory so
+    ``ViewImageTool._picture_read`` can run ``_image_wall_check_text`` before
+    attaching raw pixels (C15-A3). Never raises."""
+    try:
+        from ..documents import local_ocr
+
+        if not local_ocr.local_enabled(config):
+            return SCAN_OFF, "", ""
+        result = local_ocr.local_ocr_bytes(blob, deadline_s=PICTURE_SCAN_DEADLINE_S)
+        text = str(getattr(result, "text", "") or "") if result is not None else ""
+        if result is None or not text.strip():
+            return SCAN_UNREAD, "", ""
+        excerpt = flagged_excerpt(text)
+        return (SCAN_FLAGGED, excerpt, text) if excerpt else (SCAN_CLEAN, "", text)
+    except Exception:  # noqa: BLE001 — a scan is never worth a read
+        return SCAN_UNREAD, "", ""
+
+
 def scan_picture_text(blob: bytes, config: Any) -> "tuple[str, str]":
     """BLOCKING (a worker process): ``(verdict, flagged excerpt)`` for the
     text Windows' OCR reads off ``blob`` — :data:`SCAN_OFF` when the user
     switched local OCR off, :data:`SCAN_UNREAD` when nothing was read (no
     engine, no text, its deadline), else clean or flagged. Never raises."""
-    try:
-        from ..documents import local_ocr
+    verdict, excerpt, _text = scan_picture_text_with_body(blob, config)
+    return verdict, excerpt
 
-        if not local_ocr.local_enabled(config):
-            return SCAN_OFF, ""
-        result = local_ocr.local_ocr_bytes(blob, deadline_s=PICTURE_SCAN_DEADLINE_S)
-        if result is None or not str(getattr(result, "text", "") or "").strip():
-            return SCAN_UNREAD, ""
-        excerpt = flagged_excerpt(result.text)
-        return (SCAN_FLAGGED, excerpt) if excerpt else (SCAN_CLEAN, "")
-    except Exception:  # noqa: BLE001 — a scan is never worth a read
-        return SCAN_UNREAD, ""
+
+async def scan_picture_text_bounded_with_body(blob: bytes, config: Any) -> "tuple[str, str, str]":
+    """:func:`scan_picture_text_with_body` off the loop, waited for at most
+    :data:`PICTURE_SCAN_WAIT_S` (read at call time)."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(scan_picture_text_with_body, blob, config),
+            timeout=PICTURE_SCAN_WAIT_S,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — a timeout or a fault: unscanned
+        return SCAN_UNREAD, "", ""
 
 
 async def scan_picture_text_bounded(blob: bytes, config: Any) -> "tuple[str, str]":
@@ -1003,6 +1090,8 @@ class ImageResizeTool(_ImageTool):
 
 class ImageInfoTool(_ImageTool):
     name = "image_info"
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
     description = (
         "Inspect an image without calling a model: format, dimensions, color "
         "mode, and file size. Path may be absolute or workspace-relative."

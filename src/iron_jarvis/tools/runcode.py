@@ -477,20 +477,36 @@ async def execute_script(
         raise ScriptRunFailed("code is required")
     timeout = min(max(int(timeout_s or 60), 1), _MAX_TIMEOUT)
     cwd = Path(cwd)
-    cwd.mkdir(parents=True, exist_ok=True)
-    script = cwd / f".rerun_{int(time.time() * 1000)}{_LANGS[language]['suffix']}"
-    script.write_text(code, encoding="utf-8")
+    import uuid as _uuid
+
+    from .base import _is_link_or_junction, safe_path
+
+    def _prepare_rerun_script() -> tuple[Path, Path]:
+        ws_root = safe_path(cwd, ".")
+        ws_root.mkdir(parents=True, exist_ok=True)
+        fname = f".rerun_{int(time.time() * 1000)}_{_uuid.uuid4().hex[:8]}{_LANGS[language]['suffix']}"
+        cand = ws_root / fname
+        if _is_link_or_junction(cand):
+            raise ScriptRunFailed("script target cannot be a symbolic link or junction")
+        checked = safe_path(ws_root, fname)
+        checked.write_text(code, encoding="utf-8")
+        return ws_root, checked
+
+    try:
+        ws_root, script = await asyncio.to_thread(_prepare_rerun_script)
+    except PermissionError as exc:
+        raise ScriptRunFailed(str(exc)) from exc
     try:
         argv = script_argv(language, script)
 
         try:
-            rc, out, err = await _run_captured(argv, cwd, timeout)
+            rc, out, err = await _run_captured(argv, ws_root, timeout)
         except subprocess.TimeoutExpired:
             raise ScriptRunFailed(f"script timed out after {timeout}s")
         except FileNotFoundError:
             raise ScriptRunFailed(f"{argv[0]} is not available on this machine")
     finally:
-        script.unlink(missing_ok=True)  # the SOURCE lives in the store, not on disk
+        await asyncio.to_thread(script.unlink, missing_ok=True)  # the SOURCE lives in the store, not on disk
     combined = out + (("\n[stderr]\n" + err) if err.strip() else "")
     if len(combined) > _MAX_OUTPUT:
         combined = combined[:_MAX_OUTPUT] + f"\n[output clipped at {_MAX_OUTPUT} chars]"
@@ -597,14 +613,85 @@ class RunCodeTool(Tool):
             _RUNCODE_SAVE_CTX.reset(tok)
 
     @staticmethod
-    def _write_script(ws: Path, lang: str, code: str, keep: bool, raw_name: str) -> Path:
-        folder = ws / ("scripts" if keep else ".scratch")
+    def _write_script(
+        ws: Path,
+        lang: str,
+        code: str,
+        keep: bool,
+        raw_name: str,
+        ctx: "ToolContext | None" = None,
+    ) -> Path:
+        """C15-A7 (P1): Validate workspace + scripts/.scratch folder and target
+        script via ``safe_path``, top-down symlink/junction checks,
+        ``fs_policy.fs_read_ok``, and Client Wall before writing. Appends a
+        unique nonce for ``keep=False`` so concurrent calls cannot clobber or
+        unlink each other's script. BLOCKING: call via ``asyncio.to_thread``."""
+        import uuid as _uuid
+
+        from ..core import fs_policy
+        from .base import _is_link_or_junction, safe_path
+
+        ws_root = safe_path(ws, ".")
+        if fs_policy.is_protected_path(str(ws_root)):
+            raise PermissionError("That folder holds protected files and cannot be used to run scripts.")
+        allowed, reason = fs_policy.fs_read_ok(str(ws_root))
+        if not allowed:
+            raise PermissionError(reason or "That folder isn't one Jarvis may read.")
+
+        wall_active = False
+        wall_turn: Any = None
+        wall_cmap: Any = None
+        if ctx is not None:
+            from .builtins import _builtins_wall_context, _builtins_wall_path_ok
+
+            wall_active, wall_turn, wall_cmap, wall_err, _check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    raise PermissionError(wall_err)
+                if not _builtins_wall_path_ok(ws_root, wall_turn, wall_cmap, is_dir=True):
+                    raise PermissionError("That folder belongs to a client and cannot be accessed here.")
+
+        folder_name = "scripts" if keep else ".scratch"
+        folder_raw = ws_root / folder_name
+        if _is_link_or_junction(folder_raw):
+            raise PermissionError(
+                f"path '{folder_name}' cannot be a symbolic link or junction"
+            )
+        folder = safe_path(ws_root, folder_name)
         folder.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_junction(folder):
+            raise PermissionError(
+                f"path '{folder_name}' cannot be a symbolic link or junction"
+            )
+
         stem = "".join(ch for ch in raw_name if ch.isalnum() or ch in "._-").strip(
             "._"
         ) or f"run_{int(time.time())}"
+        base_first = stem.split(".", 1)[0].strip().lower()
+        if base_first in (
+            "con", "prn", "aux", "nul",
+            *(f"com{n}" for n in range(1, 10)),
+            *(f"lpt{n}" for n in range(1, 10)),
+        ):
+            stem = f"s_{stem}"
         suffix = _LANGS[lang]["suffix"]
-        script = folder / (stem if stem.endswith(suffix) else stem + suffix)
+        if not keep:
+            stem_no_suf = stem[: -len(suffix)] if stem.endswith(suffix) else stem
+            fname = f"{stem_no_suf or 'run'}_{_uuid.uuid4().hex[:8]}{suffix}"
+        else:
+            fname = stem if stem.endswith(suffix) else stem + suffix
+
+        script_raw = folder / fname
+        if _is_link_or_junction(script_raw):
+            raise PermissionError(
+                f"path '{folder_name}/{fname}' cannot be a symbolic link or junction"
+            )
+        script = safe_path(ws_root, f"{folder_name}/{fname}")
+        if ctx is not None and wall_active:
+            from .builtins import _builtins_wall_path_ok
+
+            if not _builtins_wall_path_ok(script, wall_turn, wall_cmap, is_dir=False):
+                raise PermissionError("That script path belongs to a client and cannot be written here.")
         script.write_text(code, encoding="utf-8")
         return script
 
@@ -673,8 +760,11 @@ class RunCodeTool(Tool):
                 "PowerShell scripts cannot run here — use language 'python' or 'bash' instead."
             )
 
-        script = self._write_script(ws, lang, code, keep, raw_name)
-        rel = script.relative_to(ws).as_posix()
+        try:
+            script = await asyncio.to_thread(self._write_script, ws, lang, code, keep, raw_name, ctx)
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        rel = script.relative_to(ws.resolve()).as_posix()
         command = _linux_script_command(lang, rel)
         _lock = threading.Lock()
         _box: dict[str, Any] = {"proc": None, "cancelled": False}
@@ -763,8 +853,11 @@ class RunCodeTool(Tool):
                 )
             sandbox = DockerSandbox(policy, image=image) if image else DockerSandbox(policy)
 
-        script = self._write_script(ws, lang, code, keep, raw_name)
-        rel = script.relative_to(ws).as_posix()
+        try:
+            script = await asyncio.to_thread(self._write_script, ws, lang, code, keep, raw_name, ctx)
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        rel = script.relative_to(ws.resolve()).as_posix()
         command = _linux_script_command(lang, rel)
         _lock = threading.Lock()
         _box: dict[str, Any] = {"proc": None, "cancelled": False}
@@ -977,7 +1070,12 @@ class RunCodeTool(Tool):
             except Exception:  # noqa: BLE001 — never hides the script's own result
                 logger.warning("what a script left on the PC could not be checked", exc_info=True)
 
-        script = self._write_script(ws, lang, code, keep, raw_name)
+        try:
+            script = await asyncio.to_thread(self._write_script, ws, lang, code, keep, raw_name, ctx)
+        except PermissionError as exc:
+            if build_now:
+                await asyncio.shield(asyncio.to_thread(_sweep_after))
+            return ToolResult(ok=False, error=str(exc))
 
         # Shared with the Code Lab re-run endpoint, so interpreter detection
         # (and the honest "no Python on a frozen install" message) can never

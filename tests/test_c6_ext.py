@@ -688,7 +688,21 @@ async def test_c6_a4_mcp_resource_tools_enforce_locked_scope_reach_and_consent(t
     assert not r_no_card.ok and "approval" in (r_no_card.error or "").lower()
     assert ms365_client.read_uris == []
 
-    # 4. Plain Local-only chat WITH explicit card_allow SUCCEEDS and holds chat local
+    # 4a. Unscoped bare tool name in card_allow MUST NOT unlock locked ms365 (C15-A14)
+    with egress.local_only_scope(True):
+        r_bare = await platform.registry.invoke(
+            "mcp_read_resource",
+            {"server": "ms365", "uri": "mail://inbox/1"},
+            ctx_chat,
+            platform.permissions,
+            session_allow={"mcp_read_resource"},
+            allowed_names={"mcp_read_resource"},
+            card_allow=frozenset({"mcp_read_resource"}),
+        )
+    assert not r_bare.ok and "approval" in (r_bare.error or "").lower()
+    assert ms365_client.read_uris == []
+
+    # 4b. Plain Local-only chat WITH server-scoped card_allow SUCCEEDS and holds chat local
     with egress.local_only_scope(True):
         r_ok = await platform.registry.invoke(
             "mcp_read_resource",
@@ -697,7 +711,7 @@ async def test_c6_a4_mcp_resource_tools_enforce_locked_scope_reach_and_consent(t
             platform.permissions,
             session_allow={"mcp_read_resource"},
             allowed_names={"mcp_read_resource"},
-            card_allow=frozenset({"mcp_read_resource"}),
+            card_allow=frozenset({"mcp_read_resource:ms365"}),
         )
     assert r_ok.ok and "Confidential" in r_ok.output
     assert ("thr_ms", "ms365") in held_threads
@@ -712,7 +726,7 @@ async def test_c6_a4_mcp_resource_tools_enforce_locked_scope_reach_and_consent(t
         platform.permissions,
         session_allow={"mcp_read_resource"},
         allowed_names={"mcp_read_resource"},
-        card_allow=frozenset({"mcp_read_resource"}),
+        card_allow=frozenset({"mcp_read_resource:crm"}),
     )
     assert not r_scoped.ok and "switched off" in (r_scoped.error or "").lower()
     assert crm_client.read_uris == []
@@ -726,7 +740,7 @@ async def test_c6_a4_mcp_resource_tools_enforce_locked_scope_reach_and_consent(t
         platform.permissions,
         session_allow={"mcp_read_resource"},
         allowed_names={"mcp_read_resource"},
-        card_allow=frozenset({"mcp_read_resource"}),
+        card_allow=frozenset({"mcp_read_resource:crm"}),
     )
     assert not r_reach.ok and "sealed" in (r_reach.error or "").lower()
     assert crm_client.read_uris == []
