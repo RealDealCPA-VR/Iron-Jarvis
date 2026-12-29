@@ -86,6 +86,8 @@ export class EventsHub {
   private lastId: string | null = null;
   private signedOut = false;
   private probingAuth = false;
+  private hubGen = 0;
+  private probeAbort: AbortController | null = null;
   connected = false;
   private readonly onTokenChanged = () => {
     this.signedOut = false;
@@ -128,18 +130,38 @@ export class EventsHub {
     }, HEARTBEAT_STALE_MS);
   }
 
+  private cancelAuthProbe() {
+    if (this.probeAbort) {
+      try {
+        this.probeAbort.abort();
+      } catch {
+        /* ignore */
+      }
+      this.probeAbort = null;
+    }
+    this.probingAuth = false;
+  }
+
   private async probePhoneAuth() {
-    if (this.probingAuth || this.listeners.size === 0) return;
+    if (this.probingAuth || this.listeners.size === 0 || this.connected || this.ws !== null) return;
+    const gen = this.hubGen;
     this.probingAuth = true;
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    this.probeAbort = ac;
     try {
       const base = apiBase().replace(/\/$/, "");
-      const res = await fetch(`${base}/health`, { credentials: "same-origin" });
+      const res = await fetch(`${base}/health`, {
+        credentials: "same-origin",
+        ...(ac ? { signal: ac.signal } : {}),
+      });
+      if (gen !== this.hubGen || this.listeners.size === 0 || this.connected || this.ws !== null) return;
       let body: unknown = null;
       try {
         body = await res.json();
       } catch {
         /* ignore */
       }
+      if (gen !== this.hubGen || this.listeners.size === 0 || this.connected || this.ws !== null) return;
       if (res.status === 401 || res.status === 403) {
         this.signedOut = true;
         const signOut = optionalPhoneSignedOut();
@@ -150,18 +172,38 @@ export class EventsHub {
         return;
       }
       // Still signed in — close 1008 was transient or policy-limited; retry cleanly.
-      if (this.listeners.size > 0 && !this.signedOut) this.scheduleRetry();
+      if (!this.signedOut) this.scheduleRetry();
     } catch {
       // Network offline while probing; retry cleanly rather than mis-signing out.
-      if (this.listeners.size > 0 && !this.signedOut) this.scheduleRetry();
+      if (
+        gen === this.hubGen &&
+        this.listeners.size > 0 &&
+        !this.signedOut &&
+        !this.connected &&
+        this.ws === null
+      ) {
+        this.scheduleRetry();
+      }
     } finally {
-      this.probingAuth = false;
+      if (this.probeAbort === ac) this.probeAbort = null;
+      if (gen === this.hubGen) this.probingAuth = false;
     }
   }
 
   private connect() {
     if (this.listeners.size === 0 || this.signedOut) return;
+    this.hubGen += 1;
+    this.cancelAuthProbe();
     this.clearStaleTimer();
+    const prev = this.ws;
+    if (prev) {
+      this.ws = null;
+      try {
+        prev.close();
+      } catch {
+        /* ignore */
+      }
+    }
     let ws: WebSocket;
     try {
       const since = this.lastId;
@@ -237,6 +279,8 @@ export class EventsHub {
   /** Last listener gone: close the socket and forget the cursor — nobody is
    * left to resume for. (Under `EventsProvider` this never runs.) */
   private teardown() {
+    this.hubGen += 1;
+    this.cancelAuthProbe();
     if (typeof window !== "undefined") {
       window.removeEventListener("ij-token-changed", this.onTokenChanged);
     }
@@ -277,6 +321,8 @@ export class EventsHub {
   /** Close a stale/half-open socket and open a fresh connection immediately. */
   forceReconnect() {
     if (this.listeners.size === 0 || this.signedOut) return;
+    this.hubGen += 1;
+    this.cancelAuthProbe();
     this.clearStaleTimer();
     if (this.retry) {
       clearTimeout(this.retry);

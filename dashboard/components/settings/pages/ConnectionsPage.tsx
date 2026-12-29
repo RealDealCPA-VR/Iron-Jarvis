@@ -43,6 +43,7 @@ import { useApi } from "@/lib/useApi";
 import { useFocusRef } from "@/lib/useFocusRef";
 import { useDaemon } from "@/lib/daemon";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { OLLAMA_LOCAL_URL, isDemoDefault, providerDisplay, type HealthRow, type KeySaveAnswer } from "@/lib/onboarding";
 
 /** v1.449.0 (item 25): what the card says under a key that failed its
@@ -615,13 +616,15 @@ function ConnectionCard({
   // browser — no window.opener, so no postMessage back. Poll until connected.
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollCleanupRef = useRef<(() => void) | null>(null);
+  const pollGenRef = useRef(0);
   const pollInFlightRef = useRef(false);
 
   function clearCompletionPoll() {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
+    pollGenRef.current += 1;
+    if (pollCleanupRef.current) {
+      pollCleanupRef.current();
+      pollCleanupRef.current = null;
     }
     pollInFlightRef.current = false;
   }
@@ -634,20 +637,41 @@ function ConnectionCard({
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      clearCompletionPoll();
+    };
+  }, [conn.provider]);
+
   function startCompletionPoll() {
     clearCompletionPoll();
+    const myGen = ++pollGenRef.current;
+    const provider = conn.provider;
+    const displayName = conn.display_name;
     const startedAt = Date.now();
-    const myPoll = setInterval(async () => {
-      if (typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden")) return;
-      if (pollInFlightRef.current) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const isHidden = () =>
+      typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden");
+
+    const disarmTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const pollOnce = async () => {
+      if (!mountedRef.current || pollGenRef.current !== myGen) return;
+      if (isHidden() || pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       try {
         const d = await get<{ connections: Connection[] }>("/connections");
-        if (!mountedRef.current || pollRef.current !== myPoll) return;
-        const me = d.connections.find((c) => c.provider === conn.provider);
+        if (!mountedRef.current || pollGenRef.current !== myGen) return;
+        const me = d.connections.find((c) => c.provider === provider);
         if (me?.connected) {
           clearCompletionPoll();
-          setTest({ ok: true, detail: `${conn.display_name} connected via OAuth.` });
+          setTest({ ok: true, detail: `${displayName} connected via OAuth.` });
           onChanged();
         } else if (Date.now() - startedAt > 120_000) {
           clearCompletionPoll(); // give up quietly
@@ -655,10 +679,49 @@ function ConnectionCard({
       } catch {
         /* daemon hiccup — keep polling until the cap */
       } finally {
-        if (pollRef.current === myPoll) pollInFlightRef.current = false;
+        if (pollGenRef.current === myGen) pollInFlightRef.current = false;
       }
-    }, 2000);
-    pollRef.current = myPoll;
+    };
+
+    const armTimer = () => {
+      if (timer !== null || isHidden() || !mountedRef.current || pollGenRef.current !== myGen) return;
+      timer = setInterval(() => {
+        void pollOnce();
+      }, 2000);
+    };
+
+    const onVisibility = () => {
+      if (pollGenRef.current !== myGen) return;
+      if (isHidden()) {
+        disarmTimer();
+      } else {
+        void pollOnce();
+        armTimer();
+      }
+    };
+
+    const onFocus = () => {
+      if (pollGenRef.current !== myGen || isHidden()) return;
+      void pollOnce();
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onFocus);
+    }
+    armTimer();
+
+    pollCleanupRef.current = () => {
+      disarmTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onFocus);
+      }
+    };
   }
 
   const isMock = conn.provider === "mock";
@@ -825,10 +888,15 @@ function ConnectionCard({
     try {
       const { authorization_url } = await get<OAuthStart>(`/oauth/${encProvider}/start`);
       if (!mountedRef.current) return;
+      const safeUrl = safeExternalUrl(authorization_url);
+      if (!safeUrl) {
+        setError("Sign-in link was not a valid web address.");
+        return;
+      }
       window.open(
-        authorization_url,
+        safeUrl,
         "ironjarvis-oauth",
-        "width=520,height=640,menubar=no,toolbar=no",
+        "width=520,height=640,menubar=no,toolbar=no,noopener,noreferrer",
       );
       // Manual-code providers never redirect back — open the paste box now.
       // Redirect flows may complete in an external browser — poll for it.

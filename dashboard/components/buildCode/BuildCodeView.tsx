@@ -952,11 +952,16 @@ function SessionPane({
   const returnedEarlyRef = useRef<Set<string>>(new Set());
   const [steering, setSteering] = useState(false);
   const steeringRef = useRef(false);
+  const folderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionMountedRef = useRef(true);
   useEffect(() => {
     sessionMountedRef.current = true;
     return () => {
       sessionMountedRef.current = false;
+      if (folderTimerRef.current !== null) {
+        clearTimeout(folderTimerRef.current);
+        folderTimerRef.current = null;
+      }
     };
   }, []);
   const sessionToolRef = useRef("");
@@ -1351,6 +1356,10 @@ function SessionPane({
   useEffect(() => {
     genRef.current += 1;
     abortRef.current?.abort();
+    if (folderTimerRef.current !== null) {
+      clearTimeout(folderTimerRef.current);
+      folderTimerRef.current = null;
+    }
     markLost(false);
     optimisticRef.current = null;
     answeredRef.current = new Set();
@@ -1414,6 +1423,10 @@ function SessionPane({
       branchingRef.current = false;
       continuingRef.current = false;
       steeringRef.current = false;
+      if (folderTimerRef.current !== null) {
+        clearTimeout(folderTimerRef.current);
+        folderTimerRef.current = null;
+      }
       abortRef.current?.abort();
       cancelFrameRef.current?.();
       cancelFrameRef.current = null;
@@ -1916,9 +1929,15 @@ function SessionPane({
     // message — its header names it as soon as the daemon has made it.
     if (session.noFolder && !session.folder) {
       const sid = session.id;
-      setTimeout(() => {
+      if (folderTimerRef.current !== null) {
+        clearTimeout(folderTimerRef.current);
+      }
+      folderTimerRef.current = setTimeout(() => {
+        folderTimerRef.current = null;
+        if (!sessionMountedRef.current || genRef.current !== gen || sessionRef.current?.id !== sid) return;
         get<unknown>(`${SESSIONS}/${encodeURIComponent(sid)}?limit=1`)
           .then((raw) => {
+            if (!sessionMountedRef.current || genRef.current !== gen || sessionRef.current?.id !== sid) return;
             const v = decodeCodeSessionView(raw);
             if (v && v.session.folder) {
               setSession((cur) => (cur && cur.id === sid ? { ...cur, folder: v.session.folder } : cur));

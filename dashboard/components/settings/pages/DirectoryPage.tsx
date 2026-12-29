@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { get, post, del, patch, ApiError } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import {
   Badge,
@@ -377,8 +378,17 @@ function ConnectorCard({
 
   const connectPath = `/connectors/${encodeURIComponent(c.id)}/connect`;
 
+  const mountedRef = useRef(true);
   const actionBusyRef = useRef(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionBusyRef.current = false;
+    };
+  }, []);
 
   async function connect(e?: React.FormEvent) {
     e?.preventDefault();
@@ -395,6 +405,7 @@ function ConnectorCard({
         const res = await post<KeyConnectResult>(connectPath, {
           values: { key: (values.key ?? "").trim() },
         });
+        if (!mountedRef.current) return;
         const said = keySaveNote(c.name, res?.test);
         if (said.ok) setSuccess(said.text);
         else setNote(said.text);
@@ -408,6 +419,7 @@ function ConnectorCard({
           if (v) payload[f.name] = v;
         }
         const res = await post<McpConnectResult>(connectPath, { values: payload });
+        if (!mountedRef.current) return;
         if (res.tools_loaded > 0) {
           setSuccess(
             `Connected: ${res.tools_loaded} tool${res.tools_loaded === 1 ? "" : "s"} ready to use.`,
@@ -422,13 +434,20 @@ function ConnectorCard({
       } else {
         // oauth
         const res = await post<OAuthConnectResult>(connectPath, { values: {} });
+        if (!mountedRef.current) return;
         if (res.oauth?.authorization_url) {
-          window.open(res.oauth.authorization_url, "_blank", "noopener,noreferrer");
+          const safeAuthUrl = safeExternalUrl(res.oauth.authorization_url);
+          if (!safeAuthUrl) {
+            setError("Sign-in link was not a valid web address.");
+            return;
+          }
+          window.open(safeAuthUrl, "_blank", "noopener,noreferrer");
           setOauthPending(true);
         }
         onChanged();
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       // OAuth connectors that need a user-registered app fail 422/400 with a
       // helpful detail — surface it plus a route to the Connections page.
       if (
@@ -442,7 +461,7 @@ function ConnectorCard({
       }
     } finally {
       actionBusyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -454,12 +473,13 @@ function ConnectorCard({
     setTestResult(null);
     try {
       const res = await post<TestResult>(`/connectors/${encodeURIComponent(c.id)}/test`);
+      if (!mountedRef.current) return;
       setTestResult(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actionBusyRef.current = false;
-      setTestBusy(false);
+      if (mountedRef.current) setTestBusy(false);
     }
   }
 
@@ -480,6 +500,7 @@ function ConnectorCard({
       const res = await post<McpReloadResult>(
         `/mcp/servers/${encodeURIComponent(c.id)}/reload?detail=1`,
       );
+      if (!mountedRef.current) return;
       if (res.ok && res.tools_loaded > 0) {
         setSuccess(
           `Connected, ${res.tools_loaded} tool${res.tools_loaded === 1 ? "" : "s"} ready to use.`,
@@ -497,10 +518,10 @@ function ConnectorCard({
       }
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actionBusyRef.current = false;
-      setRetryBusy(false);
+      if (mountedRef.current) setRetryBusy(false);
     }
   }
 
@@ -523,14 +544,15 @@ function ConnectorCard({
     setTestResult(null);
     try {
       const res = await get<{ servers?: Record<string, unknown>[] }>("/mcp/servers");
+      if (!mountedRef.current) return;
       const row = (res?.servers ?? []).find((s) => s && s.name === c.id) ?? null;
       if (row) setEditRow(row);
       else setError(`${c.name} isn't saved yet. Press Connect.`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actionBusyRef.current = false;
-      setKeyBusy(false);
+      if (mountedRef.current) setKeyBusy(false);
     }
   }
   function onKeyChanged(res: EditSaved) {
@@ -568,15 +590,16 @@ function ConnectorCard({
     setTestResult(null);
     try {
       const res = await patch<SwitchAnswer>(`/mcp/servers/${encodeURIComponent(c.id)}`, { enabled: next });
+      if (!mountedRef.current) return;
       const said = switchedNote(c.name, next, res);
       if (said.warn) setNote(said.text);
       else setSuccess(said.text);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actionBusyRef.current = false;
-      setSwitchBusy(false);
+      if (mountedRef.current) setSwitchBusy(false);
     }
   }
 
@@ -588,13 +611,14 @@ function ConnectorCard({
     setTestResult(null);
     try {
       await del(`/connectors/${encodeURIComponent(c.id)}`);
+      if (!mountedRef.current) return;
       clearNotes();
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actionBusyRef.current = false;
-      setDisconnectBusy(false);
+      if (mountedRef.current) setDisconnectBusy(false);
     }
   }
 
@@ -969,15 +993,15 @@ function ConnectorCard({
 
       {/* Docs link — labelled by what it opens (a GitHub address is the
           program's own page, not "Docs"). */}
-      {c.docs_url && (
+      {safeExternalUrl(c.docs_url) && (
         <a
-          href={c.docs_url}
+          href={safeExternalUrl(c.docs_url)}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           data-testid={`connector-docs-${c.id}`}
           className="inline-flex w-fit items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
         >
-          {docsLinkLabel(c.docs_url)} <ExternalLink size={11} />
+          {docsLinkLabel(safeExternalUrl(c.docs_url))} <ExternalLink size={11} />
         </a>
       )}
 

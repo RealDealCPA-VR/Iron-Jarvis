@@ -1793,9 +1793,31 @@ function BusyRunsRow({
 }) {
   const [busy, setBusy] = useState<"queue" | "later" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [ask.id]);
 
   async function act(kind: "queue" | "later") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    const askId = ask.id;
     setBusy(kind);
     setError(null);
     try {
@@ -1805,11 +1827,15 @@ function BusyRunsRow({
         await post("/runs/busy/not-now", {});
       }
     } catch (e) {
+      if (genRef.current === gen) busyRef.current = false;
+      if (!mountedRef.current || genRef.current !== gen) return;
       setError(e instanceof ApiError ? e.message : String(e));
       setBusy(null); // a daemon blip keeps the buttons live
       return;
     }
-    onGone(ask.id); // unmounts this row: no state updates past this point
+    if (genRef.current === gen) busyRef.current = false;
+    if (!mountedRef.current || genRef.current !== gen) return;
+    onGone(askId); // unmounts this row: no state updates past this point
   }
 
   return (
@@ -2281,7 +2307,27 @@ function AgentApprovalRow({
 }) {
   const [busy, setBusy] = useState<AgentAnswer | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
   const rowRef = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [ask.id]);
+
   useEffect(() => {
     if (!linked) return;
     try {
@@ -2298,40 +2344,54 @@ function AgentApprovalRow({
   const fromApp = appOfOrigin(ask.origin) || ask.door?.app || "";
 
   async function stopRequests() {
-    if (busy || !fromApp) return;
+    if (busyRef.current || busy || !fromApp) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    const startedAsk = ask;
     setBusy("stop");
     setError(null);
     try {
       await post(appTasksPath(fromApp), { on: false });
     } catch (e) {
+      if (genRef.current === gen) busyRef.current = false;
+      if (!mountedRef.current || genRef.current !== gen) return;
       // The daemon's own sentence (an ApiError's message), never "Error: …".
       setError(e instanceof Error ? e.message : String(e));
       setBusy(null);
       return;
     }
-    onAnswered(ask, "denied");
+    if (genRef.current === gen) busyRef.current = false;
+    if (!mountedRef.current || genRef.current !== gen) return;
+    onAnswered(startedAsk, "denied");
   }
 
   async function answer(decision: AgentAnswer) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const gen = genRef.current;
+    const startedAsk = ask;
     setBusy(decision);
     setError(null);
     try {
       // Encode the id (same idiom as the workflow-answer POST): it arrives
       // from a polled response and must not silently reroute the path.
-      await post(`/chat/approvals/${encodeURIComponent(ask.id)}`, { decision });
+      await post(`/chat/approvals/${encodeURIComponent(startedAsk.id)}`, { decision });
     } catch (e) {
+      if (genRef.current === gen) busyRef.current = false;
+      if (!mountedRef.current || genRef.current !== gen) return;
       if (e instanceof ApiError && e.status === 404) {
-        onGone(ask.id); // answered elsewhere or expired — already resolved
+        onGone(startedAsk.id); // answered elsewhere or expired — already resolved
         return;
       }
       setError(e instanceof ApiError ? e.message : String(e));
       setBusy(null); // daemon blip — keep the row answerable
       return;
     }
+    if (genRef.current === gen) busyRef.current = false;
+    if (!mountedRef.current || genRef.current !== gen) return;
     // Unmounts this row (the bell draws the outcome in its place) — no state
     // updates past this point.
-    onAnswered(ask, decision === "deny" ? "denied" : "approved");
+    onAnswered(startedAsk, decision === "deny" ? "denied" : "approved");
   }
 
   const planAsk = ask.tool === PLAN_TOOL;

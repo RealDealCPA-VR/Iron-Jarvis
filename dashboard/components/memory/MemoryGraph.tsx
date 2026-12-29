@@ -86,6 +86,7 @@ export default function MemoryGraph() {
   const [offline, setOffline] = useState(false);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+  const mutatingRef = useRef(false);
   const dtoRef = useRef<GraphDto | null>(dto);
   dtoRef.current = dto;
   const loadFailureRef = useRef<FailureLike | null>(loadFailure);
@@ -99,6 +100,7 @@ export default function MemoryGraph() {
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      mutatingRef.current = false;
     };
   }, []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -216,16 +218,19 @@ export default function MemoryGraph() {
    *  Find list, so dense clusters never block linking. */
   const connectTo = useCallback(
     async (targetId: string) => {
-      if (!linkFrom || linkFrom === targetId || busy) return;
+      if (!linkFrom || linkFrom === targetId || busy || mutatingRef.current) return;
+      mutatingRef.current = true;
       setBusy(true);
       try {
         await post("/memory/graph/link", { a: linkFrom, b: targetId });
+        if (!mountedRef.current) return;
         setLinkFrom(null);
         await load();
       } catch (e) {
-        setError(e instanceof ApiError ? e.message : String(e));
+        if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
       } finally {
-        setBusy(false);
+        mutatingRef.current = false;
+        if (mountedRef.current) setBusy(false);
       }
     },
     [linkFrom, busy, load],
@@ -256,33 +261,39 @@ export default function MemoryGraph() {
   );
 
   const unlinkPicked = useCallback(async () => {
-    if (!pickedLink) return;
+    if (!pickedLink || busy || mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusy(true);
     try {
       await post("/memory/graph/unlink", { a: pickedLink.a, b: pickedLink.b });
+      if (!mountedRef.current) return;
       setPickedLink(null);
       await load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      mutatingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-  }, [pickedLink, load]);
+  }, [pickedLink, busy, load]);
 
   const deleteSelected = useCallback(async () => {
-    if (!selectedId) return;
+    if (!selectedId || busy || mutatingRef.current) return;
+    mutatingRef.current = true;
     setBusy(true);
     try {
       await post("/memory/graph/node/delete", { id: selectedId });
+      if (!mountedRef.current) return;
       setSelectedId(null);
       setLinkFrom(null);
       await load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      mutatingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-  }, [selectedId, load]);
+  }, [selectedId, busy, load]);
 
   // Esc backs out of linking mode, then out of the selection.
   useEffect(() => {
@@ -429,6 +440,7 @@ export default function MemoryGraph() {
                 <div className="flex flex-wrap items-center gap-2">
                   <ConfirmButton
                     onConfirm={unlinkPicked}
+                    disabled={busy}
                     label={pickedLink.kind === "manual" ? "Remove link" : "Hide link"}
                     confirmLabel={pickedLink.kind === "manual" ? "Really remove?" : "Really hide?"}
                     title={
@@ -532,6 +544,7 @@ export default function MemoryGraph() {
                   {del.ok ? (
                     <ConfirmButton
                       onConfirm={deleteSelected}
+                      disabled={busy}
                       label="Delete"
                       confirmLabel="Really delete?"
                       title="Delete this memory. The node and its links go with it."

@@ -8,6 +8,7 @@ import { Modal } from "@/components/Modal";
 import { ChoiceField, type FieldOption } from "@/components/connections/AppSignIn";
 import { OAuthAppForm } from "@/components/connections/OAuthAppForm";
 import { ApiError, post } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import {
   POPULAR_CONNECT_BTN,
   POPULAR_OPEN_DIRECTORY,
@@ -229,6 +230,8 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   });
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const opGenRef = useRef(0);
   const activeItemIdRef = useRef(item.id);
   activeItemIdRef.current = item.id;
   const [err, setErr] = useState<string | null>(null);
@@ -238,10 +241,20 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   const [oauthSaved, setOauthSaved] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opGenRef.current += 1;
+      submittingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const initial: Record<string, string> = {};
     for (const f of item.fields ?? []) {
       initial[f.name] = f.options && f.options.length > 0 ? f.options[0].value : "";
     }
+    opGenRef.current += 1;
     submittingRef.current = false;
     setSubmitting(false);
     setValues(initial);
@@ -255,6 +268,7 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   async function connectSyncedFolder(folder: { label: string; path: string }) {
     if (submittingRef.current || submitting) return;
     const startedId = item.id;
+    const opGen = ++opGenRef.current;
     submittingRef.current = true;
     setSubmitting(true);
     setErr(null);
@@ -269,14 +283,14 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
         kind: "markdown",
         path: folder.path,
       });
-      if (activeItemIdRef.current !== startedId) return;
+      if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
       await onConnected(
         `Added local folder "${folder.label}" as a private memory base (no sign-in needed).`,
       );
-      if (activeItemIdRef.current !== startedId) return;
+      if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
       onClose();
     } catch (caught) {
-      if (activeItemIdRef.current !== startedId) return;
+      if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
       const msg =
         caught instanceof ApiError
           ? caught.message
@@ -285,9 +299,9 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
             : "Could not add that local folder just now.";
       setErr(msg);
     } finally {
-      if (activeItemIdRef.current === startedId) {
+      if (opGenRef.current === opGen && activeItemIdRef.current === startedId) {
         submittingRef.current = false;
-        setSubmitting(false);
+        if (mountedRef.current) setSubmitting(false);
       }
     }
   }
@@ -298,6 +312,7 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
     const startedId = item.id;
     const startedName = item.name;
     const startedConnectVia = item.connect_via;
+    const opGen = ++opGenRef.current;
     submittingRef.current = true;
     setSubmitting(true);
     setErr(null);
@@ -309,19 +324,26 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           transport: "http",
           url: item.hosted_url,
         });
-        if (activeItemIdRef.current !== startedId) return;
+        if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
         try {
           const sign = await post<{ address?: string; company?: string }>(
             `/mcp/servers/${encodeURIComponent(startedId)}/sign-in`,
             {},
           );
-          if (activeItemIdRef.current !== startedId) return;
-          if (sign?.address && typeof window !== "undefined") {
-            window.open(sign.address, "_blank", "noopener,noreferrer");
+          if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
+          if (sign?.address) {
+            const safeSignUrl = safeExternalUrl(sign.address);
+            if (!safeSignUrl) {
+              setErr("Sign-in link was not a valid web address.");
+              return;
+            }
+            if (typeof window !== "undefined") {
+              window.open(safeSignUrl, "_blank", "noopener,noreferrer");
+            }
           }
           note = `Added ${startedName}. Complete sign-in in the browser window that opened.`;
         } catch {
-          if (activeItemIdRef.current !== startedId) return;
+          if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
           note = `Added ${startedName}. Open Tools to finish signing in.`;
         }
       } else {
@@ -338,10 +360,17 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           note?: string;
           test?: { ok?: boolean; detail?: string };
         }>(`/connectors/${encodeURIComponent(startedId)}/connect`, { values: payload });
-        if (activeItemIdRef.current !== startedId) return;
+        if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
         const authUrl = res?.auth_url || res?.url || res?.oauth?.authorization_url;
-        if (authUrl && typeof window !== "undefined") {
-          window.open(authUrl, "_blank", "noopener,noreferrer");
+        if (authUrl) {
+          const safeAuthUrl = safeExternalUrl(authUrl);
+          if (!safeAuthUrl) {
+            setErr("Sign-in link was not a valid web address.");
+            return;
+          }
+          if (typeof window !== "undefined") {
+            window.open(safeAuthUrl, "_blank", "noopener,noreferrer");
+          }
           note = `Started sign-in for ${startedName} in your browser.`;
         } else if (res?.test?.ok === false && res.test.detail) {
           note = res.test.detail;
@@ -352,10 +381,10 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
         }
       }
       await onConnected(note);
-      if (activeItemIdRef.current !== startedId) return;
+      if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
       onClose();
     } catch (caught) {
-      if (activeItemIdRef.current !== startedId) return;
+      if (!mountedRef.current || opGenRef.current !== opGen || activeItemIdRef.current !== startedId) return;
       if (
         startedConnectVia === "oauth" &&
         caught instanceof ApiError &&
@@ -372,12 +401,14 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
         setErr(msg);
       }
     } finally {
-      if (activeItemIdRef.current === startedId) {
+      if (opGenRef.current === opGen && activeItemIdRef.current === startedId) {
         submittingRef.current = false;
-        setSubmitting(false);
+        if (mountedRef.current) setSubmitting(false);
       }
     }
   }
+
+  const safeDocsUrl = safeExternalUrl(item.docs_url);
 
   const showOauthNeeds = item.connect_via === "oauth" && !!needsApp;
 
@@ -494,6 +525,7 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
             fallbackLabel={POPULAR_OPEN_DIRECTORY}
             testId={`oauth-app-modal-${item.id}`}
             onSaved={() => {
+              if (!mountedRef.current) return;
               setNeedsApp(null);
               setOauthSaved(true);
               void onConnected();
@@ -532,9 +564,9 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           )}
 
           <div className="flex items-center justify-between gap-2 pt-2">
-            {item.docs_url ? (
+            {safeDocsUrl ? (
               <a
-                href={item.docs_url}
+                href={safeDocsUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200"

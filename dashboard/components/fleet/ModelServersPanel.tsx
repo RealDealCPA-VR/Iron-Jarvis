@@ -156,6 +156,16 @@ export function ModelServerAddForm({
   const [protocolOpen, setProtocolOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const submitBusyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitBusyRef.current = false;
+    };
+  }, []);
 
   const formRef = useRef<HTMLFormElement>(null);
   const fetchModelsSoon = useFetchModelsSoon(formRef);
@@ -179,13 +189,14 @@ export function ModelServerAddForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!baseUrl.trim() || busy) return;
+    if (!baseUrl.trim() || busy || submitBusyRef.current) return;
     const parsedStreams = parseOptionalMaxStreams(maxStreams);
     if (!parsedStreams.ok) {
       setLocalError(parsedStreams.error);
       onFeedback?.({ error: parsedStreams.error });
       return;
     }
+    submitBusyRef.current = true;
     setBusy(true);
     setLocalError(null);
     onFeedback?.({ test: null, warn: null, error: null });
@@ -229,6 +240,7 @@ export function ModelServerAddForm({
         // Re-detect after the key is attached so a keyed server is classified accurately.
         await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
       }
+      if (!mountedRef.current) return;
       const shown = epName.trim() || created.node?.label || nodeId || "it";
       let verifyNote = "";
       let unreachable: string | null = null;
@@ -249,6 +261,7 @@ export function ModelServerAddForm({
           unreachable = verr instanceof ApiError ? verr.message : String(verr);
         }
       }
+      if (!mountedRef.current) return;
       if (answeredError !== null) {
         onFeedback?.({ warn: answeredWithErrorNote(address, answeredError) });
       } else if (unreachable !== null) {
@@ -270,11 +283,13 @@ export function ModelServerAddForm({
       setProtocolOpen(false);
       await onSaved();
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof ApiError ? err.message : String(err);
       setLocalError(msg);
       onFeedback?.({ error: msg });
     } finally {
-      setBusy(false);
+      submitBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -470,8 +485,23 @@ export function ModelServerEditForm({
   const [newModelLimit, setNewModelLimit] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const editMountedRef = useRef(true);
+  const saveBusyRef = useRef(false);
+  const editGenRef = useRef(0);
 
   useEffect(() => {
+    editMountedRef.current = true;
+    return () => {
+      editMountedRef.current = false;
+      editGenRef.current += 1;
+      saveBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    editGenRef.current += 1;
+    saveBusyRef.current = false;
+    setBusy(false);
     setLabel(initialLabel);
     setBaseUrl(initialBaseUrl);
     setApiKey("");
@@ -499,7 +529,7 @@ export function ModelServerEditForm({
 
   async function save(e?: React.FormEvent) {
     e?.preventDefault();
-    if (busy) return;
+    if (busy || saveBusyRef.current) return;
     const nextLabel = label.trim();
     const nextUrl = baseUrl.trim();
     const nextKey = apiKey.trim();
@@ -556,6 +586,9 @@ export function ModelServerEditForm({
       onCancel();
       return;
     }
+    if (busy || saveBusyRef.current) return;
+    const gen = editGenRef.current;
+    saveBusyRef.current = true;
     setBusy(true);
     setErr(null);
     try {
@@ -594,12 +627,19 @@ export function ModelServerEditForm({
       if (urlChanged || nextKey) {
         await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
       }
+      if (!editMountedRef.current || gen !== editGenRef.current) return;
       await onSaved();
+      if (!editMountedRef.current || gen !== editGenRef.current) return;
       onCancel();
     } catch (caught) {
-      setErr(caught instanceof ApiError ? caught.message : String(caught));
+      if (editMountedRef.current && gen === editGenRef.current) {
+        setErr(caught instanceof ApiError ? caught.message : String(caught));
+      }
     } finally {
-      setBusy(false);
+      if (gen === editGenRef.current) {
+        saveBusyRef.current = false;
+        if (editMountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -936,7 +976,8 @@ function ConnectionsServersPanel({
   refreshKey,
 }: ModelServersPanelConnectionsProps) {
   const [endpoints, setEndpoints] = useState<EndpointRow[]>([]);
-  const [epBusy, setEpBusy] = useState<string | null>(null);
+  const [epBusy, setEpBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const epBusyRef = useRef<Set<string>>(new Set());
   const [epError, setEpError] = useState<string | null>(null);
   const [epNote, setEpNote] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1060,7 +1101,9 @@ function ConnectionsServersPanel({
   }, [defaultEpId]);
 
   async function verifyEndpoint(ep: EndpointRow) {
-    setEpBusy(ep.id);
+    if (epBusyRef.current.has(ep.id)) return;
+    epBusyRef.current.add(ep.id);
+    setEpBusy(new Set(epBusyRef.current));
     setEpError(null);
     onFeedback({ warn: null });
     try {
@@ -1068,21 +1111,26 @@ function ConnectionsServersPanel({
         `/fleet/nodes/${encodeURIComponent(ep.id)}/verify`,
         { model: ep.default_model },
       );
+      if (!mountedRef.current) return;
       if (v.tool_use === null && v.error) setEpError(`verify: ${v.error}`);
       void reloadEndpoints();
     } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setEpError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setEpBusy(null);
+      epBusyRef.current.delete(ep.id);
+      if (mountedRef.current) setEpBusy(new Set(epBusyRef.current));
     }
   }
 
   async function removeEndpoint(ep: EndpointRow) {
-    setEpBusy(ep.id);
+    if (epBusyRef.current.has(ep.id)) return;
+    epBusyRef.current.add(ep.id);
+    setEpBusy(new Set(epBusyRef.current));
     setEpError(null);
     setEpNote(null);
     try {
       const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
+      if (!mountedRef.current) return;
       const moved = defaultReplacedWords(res);
       if (moved) {
         setEpNote(moved);
@@ -1095,20 +1143,25 @@ function ConnectionsServersPanel({
           /* key may already be gone */
         }
       }
+      if (!mountedRef.current) return;
       void reloadEndpoints();
     } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setEpError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setEpBusy(null);
+      epBusyRef.current.delete(ep.id);
+      if (mountedRef.current) setEpBusy(new Set(epBusyRef.current));
     }
   }
 
   async function removeLegacy(ep: EndpointRow) {
-    setEpBusy(ep.id);
+    if (epBusyRef.current.has(ep.id)) return;
+    epBusyRef.current.add(ep.id);
+    setEpBusy(new Set(epBusyRef.current));
     setEpError(null);
     setEpNote(null);
     try {
       const res = await del<unknown>(`/fleet/nodes/${encodeURIComponent(ep.id)}`);
+      if (!mountedRef.current) return;
       const moved = defaultReplacedWords(res);
       if (moved) setEpNote(moved);
       if (ep.id === "custom") {
@@ -1118,13 +1171,15 @@ function ConnectionsServersPanel({
           /* no stored key */
         }
       }
+      if (!mountedRef.current) return;
       void reloadEndpoints();
       onChanged();
       refreshDaemon();
     } catch (err) {
-      setEpError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setEpError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setEpBusy(null);
+      epBusyRef.current.delete(ep.id);
+      if (mountedRef.current) setEpBusy(new Set(epBusyRef.current));
     }
   }
 
@@ -1254,11 +1309,11 @@ function ConnectionsServersPanel({
                         type="button"
                         data-testid="endpoint-row-verify"
                         onClick={() => void verifyEndpoint(ep)}
-                        disabled={epBusy === ep.id}
+                        disabled={epBusy.has(ep.id)}
                         className={`${ENDPOINT_CHIP_BUTTON} ${ROW_ACTION}`}
                         title={`${toolsChip(ep.caps, ep.default_model).title} Press to check it.`}
                       >
-                        {epBusy === ep.id ? "…" : "Verify tools"}
+                        {epBusy.has(ep.id) ? "…" : "Verify tools"}
                       </button>
                     )}
                     {ep.default_model && (
@@ -1281,9 +1336,9 @@ function ConnectionsServersPanel({
                     <ConfirmButton
                       variant="calm"
                       className={`${ROW_ACTION} ml-auto shrink-0`}
-                      disabled={epBusy === ep.id}
+                      disabled={epBusy.has(ep.id)}
                       onConfirm={() => (ep.seeded ? removeLegacy(ep) : removeEndpoint(ep))}
-                      label={epBusy === ep.id ? "…" : "Delete"}
+                      label={epBusy.has(ep.id) ? "…" : "Delete"}
                       confirmLabel={epImpact?.id === ep.id ? "Delete the default?" : "Delete?"}
                       title={`Remove "${ep.label}". It disappears from every model picker and the saved key is cleaned up.`}
                     />

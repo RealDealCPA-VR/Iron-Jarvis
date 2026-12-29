@@ -490,6 +490,7 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   const settingsSeqRef = useRef(0);
   const statusSeqRef = useRef(0);
 
@@ -497,6 +498,7 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      busyRef.current = false;
     };
   }, []);
 
@@ -548,11 +550,14 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   const dirty = !saved || saved.dir !== trimmed || saved.media !== media;
 
   async function save() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr(null);
     setNote(null);
     try {
       await put("/settings", { values: { backup_mirror_dir: trimmed, backup_mirror_media: media } });
+      if (!mountedRef.current) return;
       setSaved({ dir: trimmed, media });
       setNote(
         trimmed
@@ -561,9 +566,10 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
       );
       await loadStatus();
     } catch (e) {
-      setErr(errorText(e));
+      if (mountedRef.current) setErr(errorText(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -684,11 +690,15 @@ export function MaintenanceTools({
   const epoch = useDaemonEpoch();
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
+  const copyBusyRef = useRef(false);
+  const restoreBusyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      copyBusyRef.current = false;
+      restoreBusyRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -701,24 +711,33 @@ export function MaintenanceTools({
   const [fallbackText, setFallbackText] = useState<string | null>(null);
 
   const copyDiagnostics = useCallback(async () => {
+    if (copyBusyRef.current) return;
+    copyBusyRef.current = true;
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
     setCopyState("busy");
     setFallbackText(null);
-    const text = await collectDiagnostics();
-    const outcome = await copyPlain(text);
-    if (!mountedRef.current) return;
-    if (outcome === "copied") {
-      setCopyState("copied");
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        if (mountedRef.current) setCopyState("idle");
-      }, 2500);
-    } else {
-      setFallbackText(text);
-      setCopyState("unavailable");
+    try {
+      const text = await collectDiagnostics();
+      const outcome = await copyPlain(text);
+      if (!mountedRef.current) return;
+      if (outcome === "copied") {
+        setCopyState("copied");
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          if (mountedRef.current) setCopyState("idle");
+        }, 2500);
+      } else {
+        setFallbackText(text);
+        setCopyState("unavailable");
+      }
+    } finally {
+      copyBusyRef.current = false;
+      if (mountedRef.current) {
+        setCopyState((cur) => (cur === "busy" ? "idle" : cur));
+      }
     }
   }, []);
 
@@ -735,11 +754,14 @@ export function MaintenanceTools({
     if (!fn) return;
     try {
       const r = await fn();
+      if (!mountedRef.current) return;
       if (!r) setLogsNote({ ok: false, text: "The desktop shell refused the request." });
       else if (r.ok) setLogsNote({ ok: true, text: `Opened ${r.path}` });
       else setLogsNote({ ok: false, text: `Couldn’t open ${r.path}: ${r.error ?? "unknown error"}` });
     } catch (err) {
-      setLogsNote({ ok: false, text: `Couldn’t open the logs folder: ${errorText(err)}` });
+      if (mountedRef.current) {
+        setLogsNote({ ok: false, text: `Couldn’t open the logs folder: ${errorText(err)}` });
+      }
     }
   }, []);
 
@@ -756,8 +778,8 @@ export function MaintenanceTools({
   useEffect(() => {
     if (!confirming) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
-      if (hasOpenModal() || restoreBusy) return;
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      if (hasOpenModal() || restoreBusy || restoreBusyRef.current) return;
       e.preventDefault();
       e.stopPropagation();
       setConfirming(false);
@@ -791,7 +813,8 @@ export function MaintenanceTools({
   const pickedRow = backups?.find((b) => b.name === picked) ?? null;
 
   async function confirmRestore() {
-    if (!pickedRow) return;
+    if (!pickedRow || restoreBusyRef.current) return;
+    restoreBusyRef.current = true;
     setRestoreBusy(true);
     setRestoreErr(null);
     try {
@@ -805,17 +828,20 @@ export function MaintenanceTools({
         "/maintenance/restore",
         { name: pickedRow.name },
       );
+      if (!mountedRef.current) return;
       setConfirming(false);
       // v1.433.0 (A8): the restore stops Iron Jarvis itself (half a second
       // after it answers). Tell the desktop app first that this stop is a
       // restart it should expect, or its supervisor counts it as a crash. A
       // browser tab has no bridge: nothing to tell.
       await requestTidyRestart({ stopping: true });
+      if (!mountedRef.current) return;
       await onRestartRequested(restoredNote(r));
     } catch (err) {
-      setRestoreErr(errorText(err));
+      if (mountedRef.current) setRestoreErr(errorText(err));
     } finally {
-      setRestoreBusy(false);
+      restoreBusyRef.current = false;
+      if (mountedRef.current) setRestoreBusy(false);
     }
   }
 
@@ -939,6 +965,7 @@ export function MaintenanceTools({
             ) : (
               <div
                 role="dialog"
+                aria-modal="true"
                 aria-label="Confirm restore"
                 className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-[12px] text-zinc-300"
               >

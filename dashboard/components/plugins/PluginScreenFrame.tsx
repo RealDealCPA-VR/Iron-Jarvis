@@ -5,6 +5,15 @@ import { Lock, Monitor, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { get, post } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { safePluginPageUrl } from "@/lib/safeExternalUrl";
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 export interface PluginScreenInfo {
   kit_id: string;
@@ -37,15 +46,25 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const mountedRef = useRef(true);
   const screenGenRef = useRef(0);
   const isSaved = screen.kind !== "own_page";
+  const safePage = !isSaved ? safePluginPageUrl(screen.url) : null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      screenGenRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     screenGenRef.current += 1;
     setHtmlDoc(null);
     setLoadErr(null);
     setAskStatus(null);
-  }, [screen.kit_id, screen.name, screen.kind]);
+  }, [screen.kit_id, screen.name, screen.kind, screen.url]);
 
   useEffect(() => {
     if (!isSaved) return;
@@ -56,14 +75,14 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
         const res = await get<{ html?: string; csp?: string }>(
           `/plugins/${encodeURIComponent(screen.kit_id)}/screen?name=${encodeURIComponent(screen.name)}&format=json`,
         );
-        if (!alive) return;
+        if (!alive || !mountedRef.current) return;
         const cspMeta = res?.csp
-          ? `<meta http-equiv="Content-Security-Policy" content="${res.csp.replace(/"/g, "&quot;")}">`
+          ? `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(res.csp)}">`
           : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none';">`;
         setLoadErr(null);
         setHtmlDoc(`${cspMeta}${res?.html ?? ""}`);
       } catch (err) {
-        if (!alive) return;
+        if (!alive || !mountedRef.current) return;
         setLoadErr(err instanceof Error ? err.message : "Could not load screen.");
       }
     })();
@@ -72,10 +91,19 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
     };
   }, [isSaved, screen.kit_id, screen.name, daemonEpoch, retryNonce]);
 
+  const expectedOrigin = safePage?.origin ?? "";
+
   useEffect(() => {
     function onMessage(ev: MessageEvent) {
       const frameWin = iframeRef.current?.contentWindow;
       if (!frameWin || ev.source !== frameWin) return;
+      if (isSaved) {
+        // Sandboxed srcDoc iframes have opaque origin "null" in real browsers
+        // (and empty "" in jsdom's default MessageEvent constructor); reject real origins.
+        if (ev.origin !== "null" && ev.origin !== "") return;
+      } else {
+        if (!expectedOrigin || ev.origin !== expectedOrigin) return;
+      }
       const msg = ev.data;
       if (!msg || typeof msg !== "object" || msg.type !== "jarvis:ask") return;
       const tool = typeof msg.tool === "string" ? msg.tool : "";
@@ -84,13 +112,14 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
       if (!tool) return;
       const gen = screenGenRef.current;
       const kitId = screen.kit_id;
+      const replyOrigin = isSaved ? "*" : expectedOrigin;
       void (async () => {
         try {
           const res = await post<{ ok: boolean; output?: string; error?: string; data?: unknown }>(
             `/plugins/${encodeURIComponent(kitId)}/screen-ask`,
             { tool, args },
           );
-          if (gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
+          if (!mountedRef.current || gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
           setAskStatus(res.ok ? `Ran ${tool}` : res.error || `${tool} was refused`);
           frameWin.postMessage(
             {
@@ -101,10 +130,10 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
               error: res.error ?? "",
               data: res.data ?? null,
             },
-            "*",
+            replyOrigin,
           );
         } catch (err) {
-          if (gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
+          if (!mountedRef.current || gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
           const errMsg = err instanceof Error ? err.message : "Action could not run";
           setAskStatus(errMsg);
           frameWin.postMessage(
@@ -116,14 +145,14 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
               error: errMsg,
               data: null,
             },
-            "*",
+            replyOrigin,
           );
         }
       })();
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [screen.kit_id, screen.name, screen.kind]);
+  }, [isSaved, expectedOrigin, screen.kit_id, screen.name, screen.kind]);
 
   return (
     <Modal
@@ -144,7 +173,9 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
               <p className="text-[11px] text-zinc-400">
                 {isSaved
                   ? "Sealed frame · No network, no sign-in access, no file access"
-                  : `Plug-in page · Allowed to reach ${screen.url}`}
+                  : safePage
+                    ? `Plug-in page · Allowed to reach ${safePage.url}`
+                    : "Plug-in page · Blocked address"}
               </p>
             </div>
           </div>
@@ -180,16 +211,24 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
             className="h-full w-full flex-1 bg-zinc-950"
             data-testid="plugin-screen-iframe"
           />
-        ) : (
+        ) : safePage ? (
           <iframe
             ref={iframeRef}
             title={screen.name}
-            src={screen.url}
+            src={safePage.url}
             sandbox="allow-scripts allow-forms allow-same-origin"
             referrerPolicy="no-referrer"
             className="h-full w-full flex-1 bg-zinc-950"
             data-testid="plugin-screen-iframe"
           />
+        ) : (
+          <div
+            role="alert"
+            data-testid="plugin-screen-blocked"
+            className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-rose-400"
+          >
+            <span>This plug-in page address is not allowed. Only local pages on another port can open here.</span>
+          </div>
         )}
 
         {askStatus && (

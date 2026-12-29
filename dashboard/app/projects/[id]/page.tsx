@@ -373,8 +373,23 @@ function ProjectWorkspaceInner({
   const [headerError, setHeaderError] = useState<string | null>(null);
   const [rootPickerOpen, setRootPickerOpen] = useState(false);
 
-  // C7-D5: clear per-project edit/draft state immediately on route `id` switch.
+  const mountedRef = useRef(true);
+  const projectGenRef = useRef(0);
+  const savingBusyRef = useRef(false);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      projectGenRef.current += 1;
+      savingBusyRef.current = false;
+    };
+  }, []);
+
+  // C7-D5 + C17-D6: clear per-project edit/draft state and bump mutation gen immediately on route `id` switch.
+  useEffect(() => {
+    projectGenRef.current += 1;
+    savingBusyRef.current = false;
     setEditingName(false);
     setNameDraft("");
     setBriefEditing(false);
@@ -404,23 +419,28 @@ function ProjectWorkspaceInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id]);
 
-  const savingBusyRef = useRef(false);
-
   async function savePatch(body: Record<string, unknown>, field: string): Promise<boolean> {
     if (savingBusyRef.current) return false;
     savingBusyRef.current = true;
+    const gen = projectGenRef.current;
+    const targetId = id;
     setSavingField(field);
     setHeaderError(null);
     try {
-      await patch(`/projects/${encodeURIComponent(id)}`, body);
+      await patch(`/projects/${encodeURIComponent(targetId)}`, body);
+      if (!mountedRef.current || gen !== projectGenRef.current) return false;
       detail.reload();
       return true;
     } catch (err) {
-      setHeaderError(errText(err));
+      if (mountedRef.current && gen === projectGenRef.current) {
+        setHeaderError(errText(err));
+      }
       return false;
     } finally {
-      savingBusyRef.current = false;
-      setSavingField(null);
+      if (gen === projectGenRef.current) {
+        savingBusyRef.current = false;
+        if (mountedRef.current) setSavingField(null);
+      }
     }
   }
 
@@ -430,11 +450,17 @@ function ProjectWorkspaceInner({
       setEditingName(false);
       return;
     }
-    if (await savePatch({ name }, "name")) setEditingName(false);
+    const gen = projectGenRef.current;
+    if ((await savePatch({ name }, "name")) && mountedRef.current && gen === projectGenRef.current) {
+      setEditingName(false);
+    }
   }
 
   async function saveBrief() {
-    if (await savePatch({ brief: briefDraft.trim() }, "brief")) setBriefEditing(false);
+    const gen = projectGenRef.current;
+    if ((await savePatch({ brief: briefDraft.trim() }, "brief")) && mountedRef.current && gen === projectGenRef.current) {
+      setBriefEditing(false);
+    }
   }
 
   function chooseModel(v: string) {
@@ -448,60 +474,88 @@ function ProjectWorkspaceInner({
   async function activate() {
     if (savingBusyRef.current) return;
     savingBusyRef.current = true;
+    const gen = projectGenRef.current;
+    const targetId = id;
     setSavingField("active");
     setHeaderError(null);
     try {
-      await post(`/projects/${encodeURIComponent(id)}/activate`);
+      await post(`/projects/${encodeURIComponent(targetId)}/activate`);
+      if (!mountedRef.current || gen !== projectGenRef.current) return;
       detail.reload();
     } catch (err) {
-      setHeaderError(errText(err));
+      if (mountedRef.current && gen === projectGenRef.current) {
+        setHeaderError(errText(err));
+      }
     } finally {
-      savingBusyRef.current = false;
-      setSavingField(null);
+      if (gen === projectGenRef.current) {
+        savingBusyRef.current = false;
+        if (mountedRef.current) setSavingField(null);
+      }
     }
   }
   async function deactivate() {
     if (savingBusyRef.current) return;
     savingBusyRef.current = true;
+    const gen = projectGenRef.current;
     setSavingField("active");
     setHeaderError(null);
     try {
       await post("/projects/deactivate");
+      if (!mountedRef.current || gen !== projectGenRef.current) return;
       detail.reload();
     } catch (err) {
-      setHeaderError(errText(err));
+      if (mountedRef.current && gen === projectGenRef.current) {
+        setHeaderError(errText(err));
+      }
     } finally {
-      savingBusyRef.current = false;
-      setSavingField(null);
+      if (gen === projectGenRef.current) {
+        savingBusyRef.current = false;
+        if (mountedRef.current) setSavingField(null);
+      }
     }
   }
   async function setStatus(status: "active" | "archived") {
     if (savingBusyRef.current) return;
     savingBusyRef.current = true;
+    const gen = projectGenRef.current;
+    const targetId = id;
     setSavingField("status");
     setHeaderError(null);
     try {
-      await patch(`/projects/${encodeURIComponent(id)}`, { status });
+      await patch(`/projects/${encodeURIComponent(targetId)}`, { status });
+      if (!mountedRef.current || gen !== projectGenRef.current) return;
       detail.reload();
     } catch (err) {
-      setHeaderError(errText(err));
+      if (mountedRef.current && gen === projectGenRef.current) {
+        setHeaderError(errText(err));
+      }
     } finally {
-      savingBusyRef.current = false;
-      setSavingField(null);
+      if (gen === projectGenRef.current) {
+        savingBusyRef.current = false;
+        if (mountedRef.current) setSavingField(null);
+      }
     }
   }
   async function removeProject() {
     if (savingBusyRef.current) return;
     savingBusyRef.current = true;
+    const gen = projectGenRef.current;
+    const targetId = id;
     setSavingField("delete");
     setHeaderError(null);
     try {
-      await del(`/projects/${encodeURIComponent(id)}`);
+      await del(`/projects/${encodeURIComponent(targetId)}`);
+      if (!mountedRef.current || gen !== projectGenRef.current) return;
       router.push("/projects"); // the workspace no longer exists
     } catch (err) {
-      setHeaderError(errText(err));
-      savingBusyRef.current = false;
-      setSavingField(null);
+      if (mountedRef.current && gen === projectGenRef.current) {
+        setHeaderError(errText(err));
+      }
+    } finally {
+      if (gen === projectGenRef.current) {
+        savingBusyRef.current = false;
+        if (mountedRef.current) setSavingField(null);
+      }
     }
   }
   // Set/change the project FOLDER — the one edit the workspace lacked, which

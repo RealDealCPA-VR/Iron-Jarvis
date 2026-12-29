@@ -177,6 +177,10 @@ export function MemoryReview() {
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   const failedRef = useRef(false);
+  const runningRef = useRef(false);
+  const schedulingRef = useRef(false);
+  const resettingRef = useRef(false);
+  const decideBusyRef = useRef(false);
   const overviewRef = useRef<ReviewOverview | null>(null);
   overviewRef.current = overview;
   useEffect(() => {
@@ -184,6 +188,10 @@ export function MemoryReview() {
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      runningRef.current = false;
+      schedulingRef.current = false;
+      resettingRef.current = false;
+      decideBusyRef.current = false;
     };
   }, []);
 
@@ -233,7 +241,8 @@ export function MemoryReview() {
 
   /** POST /memory/review/run — a 400 (no model connected) shows its detail. */
   async function reviewNow() {
-    if (running) return;
+    if (runningRef.current || running) return;
+    runningRef.current = true;
     setRunning(true);
     setError(null);
     setNote(null);
@@ -242,6 +251,7 @@ export function MemoryReview() {
       // new to review, and firing a session over an empty window is how memory
       // fills with invented facts.
       const res = await post<{ started?: boolean; note?: string }>("/memory/review/run");
+      if (!mountedRef.current) return;
       setNote(
         res?.started === false
           ? res.note || "Nothing new to review right now."
@@ -250,15 +260,17 @@ export function MemoryReview() {
       );
       void refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setRunning(false);
+      runningRef.current = false;
+      if (mountedRef.current) setRunning(false);
     }
   }
 
   /** Install the weekly schedule — an ordinary POST /schedules, on a click. */
   async function scheduleWeekly(template: ScheduleTemplate) {
-    if (scheduling) return;
+    if (schedulingRef.current || scheduling) return;
+    schedulingRef.current = true;
     setScheduling(true);
     setError(null);
     setNote(null);
@@ -269,35 +281,41 @@ export function MemoryReview() {
         kind: template.kind,
         payload: { task: template.task },
       });
+      if (!mountedRef.current) return;
       setNote(`“${template.label}” added. You can change or remove it on Schedules.`);
       void refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setScheduling(false);
+      schedulingRef.current = false;
+      if (mountedRef.current) setScheduling(false);
     }
   }
 
   /** Re-read history from the beginning on the next review — the escape hatch
    *  the review-point note itself tells the user about. */
   async function resetReviewPoint() {
-    if (resetting) return;
+    if (resettingRef.current || resetting) return;
+    resettingRef.current = true;
     setResetting(true);
     setError(null);
     setNote(null);
     try {
       const res = await post<{ note?: string }>("/memory/review/reset");
+      if (!mountedRef.current) return;
       setNote(res?.note || "The next review starts from the beginning.");
       void refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setResetting(false);
+      resettingRef.current = false;
+      if (mountedRef.current) setResetting(false);
     }
   }
 
   async function decide(p: MemoryProposal, action: "approve" | "dismiss") {
-    if (busy) return;
+    if (decideBusyRef.current || busy) return;
+    decideBusyRef.current = true;
     setBusy({ id: p.id, action });
     setNote(null);
     setRowErrors((e) => {
@@ -309,6 +327,7 @@ export function MemoryReview() {
       const res = await post<{ applied?: { undoable?: boolean } }>(
         `/memory/review/${encodeURIComponent(p.id)}/${action}`,
       );
+      if (!mountedRef.current) return;
       setNote(
         action === "approve"
           ? // What the server ACTUALLY journalled, not what the base promised
@@ -321,6 +340,7 @@ export function MemoryReview() {
       );
       void refresh();
     } catch (err) {
+      if (!mountedRef.current) return;
       setRowErrors((e) => ({
         ...e,
         [p.id]: err instanceof ApiError ? err.message : String(err),
@@ -330,7 +350,8 @@ export function MemoryReview() {
       // has happened yet.
       void refresh();
     } finally {
-      setBusy(null);
+      decideBusyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 

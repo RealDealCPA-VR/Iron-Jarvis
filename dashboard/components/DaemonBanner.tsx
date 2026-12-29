@@ -203,8 +203,31 @@ export function DaemonBanner() {
     if (problem !== dismissed) setDismissed(null);
   }, [problem, dismissed]);
 
+  const mountedRef = useRef(true);
+  const restartPendingRef = useRef(false);
+  const retryTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (online) setRetrying(false);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readSeq.current += 1;
+      restartPendingRef.current = false;
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (online) {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setRetrying(false);
+    }
   }, [online]);
 
   // v1.354.0 (G31): COMING BACK IS VISIBLE. The banner used to just vanish
@@ -292,8 +315,10 @@ export function DaemonBanner() {
     (stopped || shellView === "damaged") && typeof bridge?.openLogs === "function";
 
   const restartDaemon = async () => {
+    if (restartPendingRef.current || restartPending) return;
     const restart = shellBridge()?.restartDaemon;
     if (typeof restart !== "function") return;
+    restartPendingRef.current = true;
     setRestartPending(true);
     setShellNote(null);
     let answer: unknown = null;
@@ -301,7 +326,10 @@ export function DaemonBanner() {
       answer = await restart();
     } catch {
       answer = null;
+    } finally {
+      restartPendingRef.current = false;
     }
+    if (!mountedRef.current) return;
     setRestartPending(false);
     // true = a fresh daemon is starting. Either way read the shell again at
     // once, so the banner says "restarting" now rather than at the next poll;
@@ -317,11 +345,12 @@ export function DaemonBanner() {
     setShellNote(null);
     try {
       const r = (await open()) as { ok?: boolean; path?: string } | null;
+      if (!mountedRef.current) return;
       if (r && r.ok === false) {
         setShellNote(`Could not open the logs folder${r.path ? ` (${r.path})` : ""}.`);
       }
     } catch {
-      setShellNote("Could not open the logs folder.");
+      if (mountedRef.current) setShellNote("Could not open the logs folder.");
     }
   };
 
@@ -444,9 +473,15 @@ export function DaemonBanner() {
             {!canRestart && (
               <button
                 onClick={() => {
+                  if (retryTimerRef.current !== null) {
+                    window.clearTimeout(retryTimerRef.current);
+                  }
                   setRetrying(true);
                   refresh();
-                  window.setTimeout(() => setRetrying(false), 9000);
+                  retryTimerRef.current = window.setTimeout(() => {
+                    retryTimerRef.current = null;
+                    if (mountedRef.current) setRetrying(false);
+                  }, 9000);
                 }}
                 disabled={retrying}
                 aria-label="Retry connection"
