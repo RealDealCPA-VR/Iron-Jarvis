@@ -324,7 +324,7 @@ path assembled from pieces, so search before you delete a route.
 | Route | Served by | Dashboard folders |
 |---|---|---|
 | `/agents` | `daemon/routes/agents.py`, `daemon/routes/agents_files.py`, `daemon/routes/agents_remote.py`, `daemon/routes/coach.py` | app/agents, app/chat, app/projects, app/reflex, app/schedules, app/sessions, app/templates, components, components/agents, components/chat, components/project, components/reflex, components/settings, components/workflow, lib |
-| `/artifacts` | `daemon/routes/knowledge.py` | app/help, components/project, lib |
+| `/artifacts` | `daemon/routes/knowledge.py` | app/help, components/chat, components/project, lib |
 | `/assignments` | `daemon/routes/assignments.py` | components/agents, components/project |
 | `/audit` | `daemon/routes/audit.py` | app/activity, components, lib |
 | `/autonomy` | `daemon/routes/autonomy.py` | app/autonomy, app/help, components, components/autonomy, components/chat, components/reflex, lib |
@@ -346,7 +346,7 @@ path assembled from pieces, so search before you delete a route.
 | `/config` | `daemon/routes/settings.py` | components/chat, components/settings |
 | `/connections` | `daemon/routes/connections.py` | app/connections, app/creative, app/integrations, components, components/agents, components/chat, components/connections, components/fleet, components/onboarding, components/settings, lib |
 | `/connectors` | `daemon/routes/connectors.py` | app/chat, components/plugins, components/settings |
-| `/creative` | `daemon/routes/creative.py` | app/artifacts, app/creative, app/help, components, components/harness, components/project, components/terminal, lib |
+| `/creative` | `daemon/routes/creative.py` | app/artifacts, app/creative, app/help, components, components/chat, components/harness, components/project, components/terminal, lib |
 | `/desktop` | `daemon/routes/desktop.py` | components/schedules, components/settings |
 | `/detections` | `daemon/routes/detections.py` | components |
 | `/diagnostics` | `daemon/routes/settings.py`, `daemon/routes/system.py` | components, components/settings |
