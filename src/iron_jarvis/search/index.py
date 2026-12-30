@@ -249,6 +249,10 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _TOKEN = re.compile(r"\w+", re.UNICODE)
 #: Words the widening tier considers "content" (matches ``fabric._WORD``).
 _CONTENT_WORD = re.compile(r"[a-z0-9]{2,}")
+#: Hyphenated tax/form/entity/id codes (e.g. ``k-1``, ``w-2``, ``w-9``,
+#: ``s-corp``, ``1099-nec``, ``1120-s``, ``82-4193021``) preserved as atomic
+#: phrase terms so 1-char segments are never stripped out (H7).
+_HYPHEN_CODE = re.compile(r"(?<![a-z0-9])[a-z0-9]+(?:-[a-z0-9]+)+(?![a-z0-9])")
 #: Query text that means the caller WROTE FTS5 syntax — a phrase, a prefix, a
 #: column/initial-token anchor, or one of the UPPERCASE-only boolean operators.
 #: Its presence disables the widening tier (see :func:`_has_operator`).
@@ -297,60 +301,166 @@ def _has_operator(query: str) -> bool:
     return bool(_OPERATOR.search(query or ""))
 
 
+def _is_code_term(word: str) -> bool:
+    """True for atomic hyphenated form/tax/id code tokens produced by
+    :func:`_content_words` (e.g. ``k-1``, ``w-2``, ``s-corp``, ``82-4193021``)."""
+    return "-" in word
+
+
+def _fts_term(word: str) -> str:
+    """Format one content term for FTS5 MATCH (hyphenated codes become an
+    adjacent phrase literal like ``"k 1"`` / ``"w 2"`` / ``"s corp"``)."""
+    if _is_code_term(word):
+        return '"' + " ".join(word.split("-")) + '"'
+    return f'"{word}"'
+
+
 def _content_words(query: str, limit: int = 8) -> list[str]:
-    """The query's content words, in order, deduplicated, question-words removed."""
+    """The query's content words, in order, deduplicated, question-words removed.
+
+    Preserves hyphenated tax/form/entity codes carrying a 1-char part or digit
+    (``K-1``, ``W-2``, ``W-9``, ``S-Corp``, ``1120-S``, ``82-4193021``) as
+    atomic terms so queries like ``Where is the K-1?`` never drop the code (H7)."""
+    low = (query or "").lower()
+    # Collect spans of high-signal hyphenated codes in positional order.
+    items: list[tuple[int, str]] = []
+    code_spans: list[tuple[int, int]] = []
+    for m in _HYPHEN_CODE.finditer(low):
+        tok = m.group(0)
+        parts = tok.split("-")
+        if any(len(p) == 1 or any(ch.isdigit() for ch in p) for p in parts):
+            items.append((m.start(), tok))
+            code_spans.append((m.start(), m.end()))
+    for m in _CONTENT_WORD.finditer(low):
+        s, e = m.start(), m.end()
+        if any(cs <= s and e <= ce for cs, ce in code_spans):
+            continue
+        w = m.group(0)
+        if w not in ASK_WORDS:
+            items.append((s, w))
+    items.sort(key=lambda pair: pair[0])
     out: list[str] = []
-    for w in _CONTENT_WORD.findall((query or "").lower()):
-        if w not in ASK_WORDS and w not in out:
+    for _, w in items:
+        if w not in out:
             out.append(w)
     return out[:limit]
+
+
+def _code_in_text(code: str, low_text: str) -> bool:
+    """True when hyphenated code *code* (e.g. ``k-1``) appears as adjacent
+    tokens in *low_text* (separated by ``-``, whitespace, ``/``, or ``_``)."""
+    parts = [re.escape(p) for p in code.split("-") if p]
+    if not parts:
+        return False
+    pat = r"(?<![a-z0-9])" + r"[\s\-_/]+".join(parts) + r"(?![a-z0-9])"
+    return bool(re.search(pat, low_text))
+
+
+def _stem_forms(word: str) -> set[str]:
+    """Compact inflectional stem forms for 4+ char words so FTS5 porter hits
+    like ``file`` ↔ ``filed``/``filing`` or ``edit`` ↔ ``edited`` are counted
+    accurately by :func:`_overlap` alongside :data:`STEM_CHARS`."""
+    forms = {word}
+    if len(word) >= STEM_CHARS:
+        forms.add(word[:STEM_CHARS])
+    if len(word) >= 4:
+        for suf in ("ing", "ed", "es", "s", "d"):
+            if word.endswith(suf) and len(word) - len(suf) >= 3:
+                stem = word[: -len(suf)]
+                forms.add(stem)
+                if suf in ("ing", "ed", "d"):
+                    forms.add(stem + "e")
+        if word.endswith("e"):
+            forms.add(word[:-1])
+    return forms
 
 
 def _overlap(words: Sequence[str], text: str) -> int:
     """How many of *words* the text carries, prefix-tolerant.
 
     The index tokenizes with ``porter``, this counter does not, so ``schedule``
-    vs ``schedules`` and ``file`` vs ``filing`` have to agree on their first
-    :data:`STEM_CHARS` characters or every stemmed hit would be miscounted as
-    noise and thrown away by the overlap floor.
+    vs ``schedules`` and ``file`` vs ``filed``/``filing`` have to agree on
+    their stem forms or stemmed hits would be miscounted as noise and thrown
+    away by the overlap floor. Hyphenated form codes (``k-1``, ``w-2``,
+    ``s-corp``) are matched as adjacent token phrases (H7).
     """
-    have = {w for w in _CONTENT_WORD.findall((text or "").lower())}
-    stems = {w[:STEM_CHARS] for w in have}
-    return sum(1 for w in words if w in have or w[:STEM_CHARS] in stems)
+    low = (text or "").lower()
+    have = {w for w in _CONTENT_WORD.findall(low)}
+    stems: set[str] = set()
+    for h in have:
+        stems.update(_stem_forms(h))
+    count = 0
+    for w in words:
+        if _is_code_term(w):
+            if _code_in_text(w, low):
+                count += 1
+        elif w in have or bool(_stem_forms(w) & stems):
+            count += 1
+    return count
 
 
 def _loose_expr(words: Sequence[str]) -> str:
     """Tier 4: the query reduced to an FTS5 ``OR`` of its content words.
 
     ``""`` when there is nothing worth widening to (fewer than
-    :data:`LOOSE_MIN_OVERLAP` content words) — a one-word query is already the
-    loosest form of itself, and widening it could only mean matching a word the
-    user did not type.
-    """
+    :data:`LOOSE_MIN_OVERLAP` content words, unless the sole term is a
+    multi-token hyphenated form/tax code like ``k-1`` or ``w-2`` which is
+    already a two-token FTS5 phrase ``"k 1"``)."""
+    if len(words) == 1 and _is_code_term(words[0]):
+        return _fts_term(words[0])
     if len(words) < LOOSE_MIN_OVERLAP:
         return ""
-    return " OR ".join(f'"{w}"' for w in words)
+    return " OR ".join(_fts_term(w) for w in words)
 
 
-def _damp_widened(hits: list[SearchHit], words: Sequence[str]) -> list[SearchHit]:
+def _damp_widened(
+    hits: list[SearchHit],
+    words: Sequence[str],
+    *,
+    full_texts: "Sequence[str] | None" = None,
+) -> list[SearchHit]:
     """Filter + re-score tier 4's hits, then re-rank them (see DECISION 3).
 
     ``OR`` will happily return a conversation that shares ONE common word with
     the question ("what did we decide about the payroll tax deposit *schedule*"
     matching a thread about depreciation *schedules*), and one such line in a
     four-line grounding block is a real cost — so a hit must carry at least
-    :data:`LOOSE_MIN_OVERLAP` content words to survive, and what it does carry
-    sets its score.
+    :data:`LOOSE_MIN_OVERLAP` content words to survive (or 1 when the query's
+    sole content term is a multi-token hyphenated code like ``K-1``/``W-2``),
+    and what it does carry sets its score. Checks full row text when supplied
+    so matches whose terms appear >20 tokens apart are never discarded (H7).
     """
+    min_overlap = (
+        1 if (len(words) == 1 and _is_code_term(words[0])) else LOOSE_MIN_OVERLAP
+    )
     kept: list[SearchHit] = []
-    for h in hits:
-        n = _overlap(words, f"{h.snippet} {h.title}")
-        if n < LOOSE_MIN_OVERLAP:
+    for idx, h in enumerate(hits):
+        body = (
+            full_texts[idx]
+            if (full_texts is not None and idx < len(full_texts) and full_texts[idx])
+            else h.snippet
+        )
+        n = _overlap(words, f"{body} {h.title}")
+        if n < min_overlap:
             continue
         h.score = round(float(h.score) * LOOSE_PENALTY * (n / len(words)), 4)
         kept.append(h)
     kept.sort(key=lambda h: h.score, reverse=True)
     return kept
+
+
+def _recency_multiplier(at: datetime | None, *, now: datetime | None = None) -> float:
+    """Gentle exponential recency factor in ``[0.70, 1.0]`` (half-life ~60d)
+    applied to raw BM25 relevance BEFORE normalization so fresh corrections
+    outrank stale duplicates of similar relevance while preserving
+    ``SCORE_CEIL`` for single/top hits (H8)."""
+    if at is None:
+        return 0.85
+    import math
+
+    ref = now or datetime.now(timezone.utc)
+    age_days = max(0.0, (ref - at).total_seconds() / 86_400.0)
+    return 0.70 + 0.30 * math.exp(-age_days / 60.0)
 
 
 def _is_rehearsal_run(session_row: Any) -> bool:
@@ -1411,14 +1521,35 @@ class SearchIndex:
                 # overlap filter so 1-term BM25 noise cannot crowd out valid
                 # multi-term hits, then trim back to ``limit``.
                 tier4_limit = min(MAX_LIMIT, max(limit * 4, 40))
-                found = self._match(loose, kinds, project_id, after, before, tier4_limit) or []
+                found = (
+                    self._match(
+                        loose, kinds, project_id, after, before, tier4_limit, include_text=True
+                    )
+                    or []
+                )
                 if found:
                     rows, widened_on = found, words
         rows = rows or []
-        relevances = [max(0.0, -float(r[9] or 0.0)) for r in rows]
+        now_utc = datetime.now(timezone.utc)
+        # Apply gentle recency weighting to raw BM25 relevance BEFORE
+        # normalization so fresh corrections outrank stale superseded messages
+        # while identical timestamps preserve exact SQL tie-breaking and single
+        # / top hits keep SCORE_CEIL (H8).
+        scored_rows: list[tuple[int, Any, float, datetime | None]] = []
+        for pos, row in enumerate(rows):
+            row_at = _coerce_dt(row[5])
+            raw_rel = max(0.0, -float(row[9] or 0.0))
+            weighted = raw_rel * _recency_multiplier(row_at, now=now_utc)
+            scored_rows.append((pos, row, weighted, row_at))
+        if len(scored_rows) > 1:
+            # Stable sort by weighted relevance desc; ties keep original SQL
+            # order (bm ASC, d.at DESC, d.n ASC).
+            scored_rows.sort(key=lambda item: (-item[2], item[0]))
+        relevances = [item[2] for item in scored_rows]
         scores = _normalize_scores(relevances)
         hits: list[SearchHit] = []
-        for row, score in zip(rows, scores):
+        full_texts: list[str] = []
+        for (_pos, row, _wrel, row_at), score in zip(scored_rows, scores):
             hits.append(
                 SearchHit(
                     kind=str(row[0] or ""),
@@ -1427,13 +1558,18 @@ class SearchIndex:
                     title=str(row[3] or ""),
                     snippet=_clip(str(row[8] or "")),
                     role=str(row[4] or ""),
-                    at=_coerce_dt(row[5]),
+                    at=row_at,
                     project_id=str(row[6] or ""),
                     score=score,
                     seq=int(row[7] or 0),
                 )
             )
-        return _damp_widened(hits, widened_on)[:limit] if widened_on else hits
+            full_texts.append(str(row[10] or "") if len(row) > 10 else "")
+        return (
+            _damp_widened(hits, widened_on, full_texts=full_texts)[:limit]
+            if widened_on
+            else hits
+        )
 
     def _match(
         self,
@@ -1443,9 +1579,16 @@ class SearchIndex:
         after: datetime | None,
         before: datetime | None,
         limit: int,
+        *,
+        include_text: bool = False,
     ) -> "list[Any] | None":
         """Run ONE FTS5 MATCH. ``None`` means "that expression was a syntax
-        error, try the next tier"; a list (possibly empty) means it ran."""
+        error, try the next tier"; a list (possibly empty) means it ran.
+
+        PERF-5: Rank via CTE (``bm25()`` + ``ORDER BY bm ASC, d.at DESC, d.n ASC
+        LIMIT :lim``) BEFORE evaluating ``snippet()`` via correlated rowid
+        subquery so SQLite only materializes snippets for the final ``<= limit``
+        rows instead of every matching document, with bit-identical ordering."""
         if not expr:
             return None
         where = [f"{FTS_TABLE} MATCH :q"]
@@ -1453,13 +1596,21 @@ class SearchIndex:
         binds = []
         self._filters(where, params, binds, kinds, project_id, after, before)
         snip_col = -1 if self._has_title_col else 0
+        text_col = ", d.text" if include_text else ""
         sql = (
+            "WITH ranked AS ("
+            f" SELECT {FTS_TABLE}.rowid AS rid, bm25({FTS_TABLE}) AS bm"
+            f" FROM {FTS_TABLE} JOIN {DOC_TABLE} AS d ON d.n = {FTS_TABLE}.rowid"
+            f" WHERE {' AND '.join(where)}"
+            " ORDER BY bm ASC, d.at DESC, d.n ASC LIMIT :lim"
+            ") "
             "SELECT d.kind, d.ref, d.thread_id, d.title, d.role, d.at, d.project_id, "
-            f"d.seq, snippet({FTS_TABLE}, {snip_col}, '[', ']', '…', {SNIPPET_TOKENS}) AS snip, "
-            f"bm25({FTS_TABLE}) AS bm "
-            f"FROM {FTS_TABLE} JOIN {DOC_TABLE} AS d ON d.n = {FTS_TABLE}.rowid "
-            f"WHERE {' AND '.join(where)} "
-            "ORDER BY bm ASC, d.at DESC, d.n ASC LIMIT :lim"
+            "d.seq, "
+            f"(SELECT snippet({FTS_TABLE}, {snip_col}, '[', ']', '…', {SNIPPET_TOKENS}) "
+            f"FROM {FTS_TABLE} WHERE {FTS_TABLE} MATCH :q AND {FTS_TABLE}.rowid = r.rid) AS snip, "
+            f"r.bm{text_col} "
+            f"FROM ranked AS r JOIN {DOC_TABLE} AS d ON d.n = r.rid "
+            "ORDER BY r.bm ASC, d.at DESC, d.n ASC"
         )
         stmt = sa_text(sql)
         if binds:

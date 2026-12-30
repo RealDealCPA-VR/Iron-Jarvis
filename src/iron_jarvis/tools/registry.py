@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import difflib
 import json
 import logging
 import os
@@ -1049,6 +1050,127 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
     # next leaps 35-b: another program, which can save a file (an Export)
     "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
 })
+
+
+#: Framework control keys stripped or consumed outside a tool's own schema
+#: (must never be flagged as unknown user arguments).
+_SHAPE_CONTROL_KEYS: frozenset[str] = frozenset({"_store_as", "_isolate", "_from_script"})
+
+#: Tools that deliberately omit credential/secret fields from ``input_schema``
+#: and enforce dedicated North Star no-card secure-card refusals (plus secret
+#: redaction) inside ``spend_check()`` / ``execute()``. Unknown credential keys
+#: on these tools defer to the tool so its specific refusal runs instead of a
+#: generic unknown-argument error, while ordinary typos (e.g. ``foo``/``dir``)
+#: are still caught here.
+_SECRET_REFUSING_TOOLS: frozenset[str] = frozenset({
+    "channel_connect",
+    "app_connect",
+    "secret_set",
+    "config_secret",
+    "web_service_add",
+    "mcp_server_add",
+    "model_server_add",
+    "account_add",
+    "memory_base_add",
+})
+_SECRET_DEFER_KEY_RX = re.compile(
+    r"(?i)(token|key|secret|passw|pwd|auth|bearer|credential|cookie|dsn|connection|(?:^|[_.-])pat(?:$|[_.-])|_url$)"
+)
+_SECRET_EXTRA_KEYS_BY_TOOL: dict[str, frozenset[str]] = {
+    "account_add": frozenset({"code"}),
+    "secret_set": frozenset({"value"}),
+    "config_secret": frozenset({"value"}),
+}
+
+
+def _defers_secret_arg_to_tool(tool_name: str, key: str) -> bool:
+    if tool_name not in _SECRET_REFUSING_TOOLS:
+        return False
+    low = str(key or "").strip().lower()
+    if low in _SECRET_EXTRA_KEYS_BY_TOOL.get(tool_name, ()):
+        return True
+    return bool(_SECRET_DEFER_KEY_RX.search(low))
+
+#: Common cross-model parameter aliases suggested ONLY when the target key
+#: exists in the tool's declared ``properties`` (M2 self-correction hints).
+_ARG_ALIAS_HINTS: dict[str, tuple[str, ...]] = {
+    "dir": ("path", "directory", "folder", "workspace"),
+    "directory": ("path", "folder", "dir"),
+    "folder": ("path", "directory", "dir"),
+    "file": ("path", "file_path"),
+    "file_path": ("path",),
+    "filepath": ("path",),
+    "filename": ("path", "name"),
+    "start_line": ("offset", "start", "from_line"),
+    "end_line": ("limit", "end", "to_line"),
+    "line_start": ("offset", "start"),
+    "line_end": ("limit", "end"),
+    "lines": ("limit",),
+    "max_lines": ("limit",),
+    "regex": ("pattern", "query"),
+    "search": ("query", "pattern"),
+    "q": ("query",),
+    "value": ("text", "content", "value"),
+    "text": ("content", "text"),
+    "body": ("content", "text", "body"),
+    "cmd": ("command",),
+    "old_str": ("old", "old_string"),
+    "new_str": ("new", "new_string"),
+    "old_text": ("old", "old_string"),
+    "new_text": ("new", "new_string"),
+}
+
+
+def _suggest_arg_name(bad_key: str, allowed_keys: list[str]) -> str:
+    """Best valid parameter name for a misspelled/aliased *bad_key*, or ``""``."""
+    low = bad_key.lower()
+    allowed_set = set(allowed_keys)
+    for cand in _ARG_ALIAS_HINTS.get(low, ()):
+        if cand in allowed_set:
+            return cand
+    matches = difflib.get_close_matches(bad_key, allowed_keys, n=1, cutoff=0.55)
+    if matches:
+        return matches[0]
+    lower_map = {k.lower(): k for k in allowed_keys}
+    ci_matches = difflib.get_close_matches(low, list(lower_map), n=1, cutoff=0.55)
+    if ci_matches:
+        return lower_map[ci_matches[0]]
+    return ""
+
+
+def _enum_value_ok(
+    value: Any,
+    allowed_enum: list[Any],
+    extra_aliases: tuple[Any, ...] = (),
+) -> bool:
+    """True when *value* matches an entry in *allowed_enum* or *extra_aliases*
+    (case/whitespace-tolerant for strings, respecting Python bool vs int
+    distinction and string-encoded numeric leniency)."""
+    candidates = [*allowed_enum, *extra_aliases]
+    val_norm = value.strip().lower() if isinstance(value, str) else None
+    for opt in candidates:
+        if value == opt and (type(value) is bool) == (type(opt) is bool):
+            return True
+        if val_norm is not None and isinstance(opt, str) and val_norm == opt.strip().lower():
+            return True
+    if isinstance(value, str) and not any(isinstance(opt, str) for opt in candidates):
+        raw = value.strip()
+        for opt in candidates:
+            if isinstance(opt, bool):
+                continue
+            if isinstance(opt, int):
+                try:
+                    if int(raw) == opt:
+                        return True
+                except ValueError:
+                    pass
+            elif isinstance(opt, float):
+                try:
+                    if float(raw) == opt:
+                        return True
+                except ValueError:
+                    pass
+    return False
 
 
 class ToolRegistry:
@@ -2802,24 +2924,36 @@ class ToolRegistry:
     @staticmethod
     def _argument_shape_error(tool: Tool, args: Any) -> str:
         """``""`` when *args* satisfy the tool's top-level schema, else the
-        one-line diagnostic the model reads (v1.228.0).
+        one-line self-correcting diagnostic the model reads (v1.228.0 / M2).
 
-        Cheap by design: declared ``required`` keys must be present, and a
-        present key whose property declares one of the six plain JSON types
-        must hold that type (``json_type_ok``). Nested shapes, enums and
-        formats stay the tool's own business.
+        Checks declared ``required`` keys, top-level JSON types
+        (``json_type_ok``), ``enum`` constraints, and unknown/misspelled keys
+        when ``properties`` is declared and ``additionalProperties`` is not
+        enabled. Actionable hints name valid parameters / enum values so a
+        model can fix its call on the next round instead of silently running
+        with the wrong scope.
         """
         schema = getattr(tool, "input_schema", None) or {}
         if not isinstance(schema, dict) or not isinstance(args, dict):
             return ""
         required = [k for k in (schema.get("required") or []) if isinstance(k, str)]
-        props = schema.get("properties") or {}
+        raw_props = schema.get("properties")
+        props = raw_props if isinstance(raw_props, dict) else {}
         # Part 3, Phase 3: a tool may name arguments that stand in for a
         # required one (``read_file``: ``paths`` for ``path``). Absent on
         # every other tool, so their check is exactly as before.
         alternatives = getattr(tool, "required_alternatives", None) or {}
         if not isinstance(alternatives, dict):
             alternatives = {}
+        alt_keys: set[str] = {
+            str(a) for alts in alternatives.values() for a in (alts or ()) if isinstance(a, str)
+        }
+        raw_arg_aliases = getattr(tool, "arg_aliases", None) or ()
+        if isinstance(raw_arg_aliases, (list, tuple, set, frozenset)):
+            alt_keys |= {str(a) for a in raw_arg_aliases if isinstance(a, str)}
+        raw_enum_aliases = getattr(tool, "enum_aliases", None)
+        enum_aliases = raw_enum_aliases if isinstance(raw_enum_aliases, dict) else {}
+        required_set = set(required)
         # (An alternative counts only with a value: a model's `"paths": null`
         # is no argument at all — it must get the missing-`path` sentence,
         # not the tool's `KeyError: 'path'`. Phase 3 review.)
@@ -2828,17 +2962,61 @@ class ToolRegistry:
             if k not in args and not any(args.get(a) is not None for a in (alternatives.get(k) or ()))
         ]
         wrong: list[str] = []
+        bad_enum: list[str] = []
+        unknown: list[str] = []
+        add_props = schema.get("additionalProperties")
+        check_unknown = (
+            isinstance(raw_props, dict)
+            and (bool(props) or add_props is False)
+            and add_props is not True
+            and not isinstance(add_props, dict)
+        )
+        known_keys = set(props) | alt_keys | _SHAPE_CONTROL_KEYS
+        allowed_sorted = sorted(set(props) | alt_keys)
         if isinstance(props, dict):
             for key, value in args.items():
-                prop = props.get(key)
-                declared = prop.get("type") if isinstance(prop, dict) else None
-                if not json_type_ok(value, declared):
-                    wrong.append(
-                        f"{key} (expected {declared}, got {type(value).__name__})"
-                    )
-        if not missing and not wrong:
+                if key in props:
+                    prop = props[key]
+                    if isinstance(prop, dict):
+                        declared = prop.get("type")
+                        if not json_type_ok(value, declared):
+                            wrong.append(
+                                f"{key} (expected {declared}, got {type(value).__name__})"
+                            )
+                        else:
+                            allowed_enum = prop.get("enum")
+                            is_empty_optional = (
+                                isinstance(value, str)
+                                and value == ""
+                                and key not in required_set
+                            )
+                            if (
+                                isinstance(allowed_enum, list)
+                                and allowed_enum
+                                and value is not None
+                                and not is_empty_optional
+                                and not _enum_value_ok(
+                                    value,
+                                    allowed_enum,
+                                    tuple(enum_aliases.get(key) or ()),
+                                )
+                            ):
+                                bad_enum.append(
+                                    f"{key}={value!r} (allowed: "
+                                    + ", ".join(repr(v) for v in allowed_enum)
+                                    + ")"
+                                )
+                elif check_unknown and key not in known_keys:
+                    if _defers_secret_arg_to_tool(tool.name, str(key)):
+                        continue
+                    suggestion = _suggest_arg_name(str(key), allowed_sorted)
+                    if suggestion:
+                        unknown.append(f"{key!r} (did you mean {suggestion!r}?)")
+                    else:
+                        unknown.append(repr(str(key)))
+        if not missing and not wrong and not bad_enum and not unknown:
             return ""
-        if missing and not wrong:
+        if missing and not wrong and not bad_enum and not unknown:
             # v1.489.0: every missing argument is a detail only the USER has
             # (`Tool.user_details`) and no question card reached them (a lane
             # that cannot show one): the model is told to ask in words.
@@ -2856,10 +3034,27 @@ class ToolRegistry:
             parts.append("missing required: " + ", ".join(missing))
         if wrong:
             parts.append("wrong type: " + ", ".join(wrong))
-        return (
-            "; ".join(parts)
-            + f" — {tool.name} needs {required}; got {got}"
-        )
+        if bad_enum:
+            parts.append("invalid value: " + ", ".join(bad_enum))
+        if unknown:
+            label = "unknown argument" if len(unknown) == 1 else "unknown arguments"
+            parts.append(f"{label}: " + ", ".join(unknown))
+        if missing or wrong:
+            extra_allowed = (
+                f"; allowed: {allowed_sorted}" if unknown and allowed_sorted else ""
+            )
+            return (
+                "; ".join(parts)
+                + f" — {tool.name} needs {required}{extra_allowed}; got {got}"
+            )
+        if unknown:
+            if allowed_sorted:
+                return (
+                    "; ".join(parts)
+                    + f" — {tool.name} accepts {allowed_sorted}; got {got}"
+                )
+            return "; ".join(parts) + f" — {tool.name} takes no arguments; got {got}"
+        return "; ".join(parts) + f" — {tool.name} got {got}"
 
     async def _read_cache_key(
         self, name: str, args: dict[str, Any], ctx: ToolContext

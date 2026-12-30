@@ -27,8 +27,6 @@ import threading
 from collections import OrderedDict
 from typing import Any, Protocol, runtime_checkable
 
-from ..core._numpy import np  # one-thread BLAS (v1.333.0)
-
 # Importing the cache module registers EmbeddingRecord on SQLModel.metadata BEFORE
 # init_db runs (the platform imports this module early). Keep this import here so
 # the persistent embedding table exists wherever embeddings are used.
@@ -36,6 +34,38 @@ from .embedding_cache import EmbeddingRecord, EmbeddingStore  # noqa: F401
 
 EMBED_DIM = 64
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])[a-z0-9]+(?:-[a-z0-9]+)+(?![a-z0-9])")
+
+#: Common English stopwords stripped by :class:`MockEmbedder` so high-frequency
+#: function words ("the", "is", "for", "what", "in", "this") never drown exact
+#: client/code/fact tokens (H8).
+_MOCK_STOPWORDS: frozenset[str] = frozenset(
+    """a about all am an and any are as at be been being both but by can could
+    did do does doing down each few for from further get got had has have having
+    he her here hers herself him himself his how i if in into is it its itself
+    just me more most my myself no nor not now of off on once only or other our
+    ours ourselves out over own please same she should show so some such tell
+    than that the their theirs them themselves then there these they this those
+    through to too under until up us very was we were what whats when where
+    which while who whom why will with would you your yours yourself yourselves""".split()
+)
+
+
+def _mock_content_tokens(text: str) -> list[str]:
+    """Extract informative tokens for offline lexical hashing (H8): preserves
+    hyphenated form/id codes (``k-1``, ``w-2``, ``1120-s``, ``82-4193021``)
+    alongside non-stopword terms; falls back to raw tokens when a string holds
+    only stopwords so short probes never embed to the zero vector."""
+    low = (text or "").lower()
+    codes = [
+        m.group(0)
+        for m in _CODE_TOKEN_RE.finditer(low)
+        if any(len(p) == 1 or any(ch.isdigit() for ch in p) for p in m.group(0).split("-"))
+    ]
+    raw = _TOKEN_RE.findall(low)
+    filtered = [t for t in raw if t not in _MOCK_STOPWORDS and (len(t) >= 2 or t.isdigit())]
+    tokens = codes + filtered
+    return tokens if tokens else raw
 
 #: Default local embedding model served by Ollama.
 DEFAULT_OLLAMA_EMBED_MODEL = "nomic-embed-text"
@@ -80,7 +110,14 @@ def _validate_vector(vec: Any, label: str) -> list[float]:
 
 
 class MockEmbedder:
-    """Deterministic bag-of-hashed-tokens embedder; offline, no network (§22)."""
+    """Deterministic feature-hashing embedder; offline, no network (§22).
+
+    H8 / PERF-7: strips English stopwords, preserves hyphenated tax/form/id
+    codes (``K-1``, ``W-2``, ``82-4193021``) with boosted weight, keeps
+    unsigned buckets (100% cosine-compatible with persisted ``v1.830.0``
+    64-dim ``model="mock"`` vectors across ``ProjectKnowledge`` and
+    ``MemoryRecord`` on upgrade), and avoids importing ``numpy`` on daemon
+    boot (pure stdlib math)."""
 
     #: Embedder identity used as a cache key (vectors of different models differ
     #: in meaning AND dimensionality, so they must never be mixed in the cache).
@@ -90,19 +127,22 @@ class MockEmbedder:
         self.dim = dim
 
     def _tokens(self, text: str) -> list[str]:
-        return _TOKEN_RE.findall(text.lower())
+        return _mock_content_tokens(text)
 
     def embed(self, text: str) -> list[float]:
-        """Hash tokens into buckets, then L2-normalize to a unit vector."""
-        vec = np.zeros(self.dim, dtype=np.float64)
+        """Hash informative tokens into unsigned buckets, then L2-normalize."""
+        dim = self.dim
+        vec = [0.0] * dim
         for token in self._tokens(text):
             digest = hashlib.sha1(token.encode("utf-8")).digest()
-            bucket = int.from_bytes(digest[:8], "big") % self.dim
-            vec[bucket] += 1.0
-        norm = float(np.linalg.norm(vec))
+            bucket = int.from_bytes(digest[:8], "big") % dim
+            weight = 1.5 if ("-" in token or any(ch.isdigit() for ch in token)) else 1.0
+            vec[bucket] += weight
+        norm = math.sqrt(sum(v * v for v in vec))
         if norm > 0.0:
-            vec /= norm
-        return vec.tolist()
+            inv = 1.0 / norm
+            vec = [v * inv for v in vec]
+        return vec
 
     def embed_many(self, texts: list[str]) -> list[list[float]]:
         return [self.embed(t) for t in texts]

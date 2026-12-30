@@ -5238,10 +5238,13 @@ async def chat_stream(
     model_choice = (body.model or "").strip() or (
         (resolved_proj.default_model or "").strip() if resolved_proj else ""
     )
+    _budget_prov, _budget_model = _chat_turn._resolve_auto_budget_pair(
+        d.platform, body, provider_choice, model_choice, coding=harness is not None
+    )
     _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
         d,
-        provider_choice or d.platform.config.default_provider,
-        model_choice or d.platform.config.default_model,
+        _budget_prov or d.platform.config.default_provider,
+        _budget_model or d.platform.config.default_model,
     )
     _prep_group = prep if prep is not None else _chat_turn._PrepGroup()
     from ...documents.sources import SourceTurn
@@ -5286,7 +5289,7 @@ async def chat_stream(
     if _skill_early is not None:
         _prep_group.start("skill", asyncio.to_thread(
             _chat_turn.skill_playbook, d.platform, body, _skill_early,
-            _chat_turn._context_window(d, provider_choice, model_choice),
+            _chat_turn._context_window(d, _budget_prov, _budget_model),
         ))
     if (getattr(body, "workspace_dir", "") or "").strip():
         _prep_group.start("workspace", _chat_turn._none_on_error(asyncio.to_thread(
@@ -5436,7 +5439,7 @@ async def chat_stream(
 
     _understood = _Understood()
     _is_route_local, _, _ = _local_tuning_mod.is_verified_local_coding_target(
-        d.platform, provider_choice, model_choice
+        d.platform, provider_choice, model_choice, coding=_harness is not None
     )
     if _harness is not None and bool(getattr(_harness, "is_local", True)) and _is_route_local:
         # v1.804.0: skip redundant capability_search.route_request LLM round-trip
@@ -5627,9 +5630,9 @@ async def chat_stream(
     _system_before_compaction = _prompt.whole()
     # v1.630.0: the blocks sent again beside earlier messages are part of how
     # full the chat is. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-    _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
+    _held_beside = await _stable.held_beside(d, body, _budget_prov, _budget_model)
     _compaction = asyncio.ensure_future(_apply_compaction(
-        d, body, _prompt.whole(), provider_choice, model_choice,
+        d, body, _prompt.whole(), _budget_prov, _budget_model,
         on_summarize=_summarizing.set, riders=_held_beside,
     ))
     _said_summarizing = False
@@ -5674,7 +5677,7 @@ async def chat_stream(
     if await _stop():
         return
     plan = _plan_context(
-        d, body, _prompt.whole(), provider_choice, model_choice, messages=_ctx_messages
+        d, body, _prompt.whole(), _budget_prov, _budget_model, messages=_ctx_messages
     )
     # Release 6: the size of each part of this reply's prompt, as it began
     # (it reads; nothing sent changes). MIRROR NOTE (lock-step): chat_turn.
@@ -6930,7 +6933,7 @@ async def chat_stream(
 
         _is_local_target, _eff_prov_tuning, _eff_model_tuning = (
             _local_tuning.is_verified_local_coding_target(
-                d.platform, provider_choice, model_choice
+                d.platform, provider_choice, model_choice, coding=_harness is not None
             )
         )
         _is_local_coding = (
@@ -7096,7 +7099,7 @@ async def chat_stream(
                 )
                 _comp_before = _active_compactor.compactions if _active_compactor is not None else 0
                 _send, _send_system = _fit_turn_transcript(
-                    d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
+                    d, _eff_msgs, _eff_system, _budget_prov, _budget_model, head=_head,
                     tools=tool_specs,
                     **({"compactor": _active_compactor} if _active_compactor is not None else {}),
                 )
@@ -7142,7 +7145,7 @@ async def chat_stream(
                             # the first word is shrunk and tried ONCE more
                             # (lock-step: chat_turn's _complete_refitting).
                             refit=_chat_turn._overflow_refit(
-                                d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
+                                d, _eff_msgs, _eff_system, _budget_prov, _budget_model, head=_head,
                                 record=_refit_note, tools=tool_specs,
                             ),
                             # 20-c review 5: what the model is handed is recorded

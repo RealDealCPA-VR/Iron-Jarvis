@@ -361,6 +361,50 @@ class GoogleAdapter(LLMAdapter):
         return contents
 
     @staticmethod
+    def _sanitize_gemini_schema(schema: Any) -> Any:
+        """Ensure array properties carry a Gemini-compatible ``items`` schema
+        (missing ``items`` or untyped ``anyOf`` inside ``items`` is rejected
+        with HTTP 400 by Gemini's function_declarations validator, M2)."""
+        if not isinstance(schema, dict):
+            return schema
+        changed = False
+        out: dict[str, Any] = dict(schema)
+        if out.get("type") == "array":
+            raw_items = out.get("items")
+            if not isinstance(raw_items, dict) or not raw_items:
+                out["items"] = {"type": "string"}
+                changed = True
+            elif "anyOf" in raw_items and "type" not in raw_items:
+                fallback_item: dict[str, Any] = {"type": "string"}
+                if isinstance(raw_items.get("description"), str) and raw_items["description"]:
+                    fallback_item["description"] = raw_items["description"]
+                out["items"] = fallback_item
+                changed = True
+            else:
+                sanitized_items = GoogleAdapter._sanitize_gemini_schema(raw_items)
+                if sanitized_items is not raw_items:
+                    out["items"] = sanitized_items
+                    changed = True
+        elif isinstance(out.get("items"), dict):
+            sanitized_items = GoogleAdapter._sanitize_gemini_schema(out["items"])
+            if sanitized_items is not out["items"]:
+                out["items"] = sanitized_items
+                changed = True
+        props = out.get("properties")
+        if isinstance(props, dict):
+            new_props: dict[str, Any] = {}
+            props_changed = False
+            for k, v in props.items():
+                nv = GoogleAdapter._sanitize_gemini_schema(v)
+                new_props[k] = nv
+                if nv is not v:
+                    props_changed = True
+            if props_changed:
+                out["properties"] = new_props
+                changed = True
+        return out if changed else schema
+
+    @staticmethod
     def _to_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
             {
@@ -368,7 +412,9 @@ class GoogleAdapter(LLMAdapter):
                     {
                         "name": t["name"],
                         "description": t.get("description", ""),
-                        "parameters": t.get("input_schema", {}),
+                        "parameters": GoogleAdapter._sanitize_gemini_schema(
+                            t.get("input_schema", {})
+                        ),
                     }
                     for t in tools
                 ]

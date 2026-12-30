@@ -34,7 +34,7 @@ import json
 import re
 from typing import Any
 
-from ..context.budget import estimate_tokens
+from ..context.budget import IMAGE_TOKENS, estimate_tokens
 from ..providers.adapters.base import LLMMessage
 
 #: Compact when total demand exceeds this fraction of available budget.
@@ -182,15 +182,42 @@ def _symbol_caps_for_budget(max_checkpoint_chars: int) -> tuple[int, int]:
 
 
 def _msg_tokens(msg: Any, ratio: float | None = None) -> int:
-    """Rough token estimate for one LLMMessage (content + tool_calls)."""
-    total = estimate_tokens(str(getattr(msg, "content", "") or ""), ratio) + 6
-    calls = getattr(msg, "tool_calls", None) or []
-    for tc in calls:
-        total += estimate_tokens(str(getattr(tc, "name", "") or ""), ratio)
+    """Rough token estimate for one LLMMessage (content + images + tool_calls)."""
+    is_dict = isinstance(msg, dict)
+    content = msg.get("content") if is_dict else getattr(msg, "content", "")
+    images = msg.get("images") if is_dict else getattr(msg, "images", None)
+    calls = (msg.get("tool_calls") if is_dict else getattr(msg, "tool_calls", None)) or []
+
+    total = 6
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                btype = block.get("type")
+                if btype in ("image", "image_url", "input_image"):
+                    total += IMAGE_TOKENS
+                else:
+                    text = block.get("text")
+                    if text:
+                        total += estimate_tokens(str(text), ratio)
+            elif isinstance(block, str) and block:
+                total += estimate_tokens(block, ratio)
+    else:
+        total += estimate_tokens(str(content or ""), ratio)
+
+    if images:
         try:
-            args_str = json.dumps(getattr(tc, "arguments", {}) or {}, ensure_ascii=False, default=str)
+            total += len(images) * IMAGE_TOKENS
+        except TypeError:
+            pass
+
+    for tc in calls:
+        tc_name = tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+        tc_args = tc.get("arguments", {}) if isinstance(tc, dict) else getattr(tc, "arguments", {})
+        total += estimate_tokens(str(tc_name or ""), ratio)
+        try:
+            args_str = json.dumps(tc_args or {}, ensure_ascii=False, default=str)
         except Exception:  # noqa: BLE001
-            args_str = str(getattr(tc, "arguments", ""))
+            args_str = str(tc_args)
         total += estimate_tokens(args_str, ratio) + 8
     return total
 

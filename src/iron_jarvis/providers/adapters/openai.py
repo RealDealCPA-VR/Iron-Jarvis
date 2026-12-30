@@ -200,7 +200,7 @@ _NO_REPLAY_REASONING_MODELS: set[tuple[str, str]] = set()
 _OPENAI_REASONING_BLOCK = "openai_reasoning_content"
 
 _REPLAY_REASONING_RE = re.compile(
-    r"deepseek|glm[-_]?4\.[567]|glm[-_]?5|qwen[-_]?[34]|qwq|kimi-k2|[-_]thinking",
+    r"deepseek|glm[-_]?4\.[567]|glm[-_]?5|qwen[-_]?[34]|qwq|kimi-k2|gemma[-_]?4|gpt[-_]?oss|[-_]thinking",
     re.I,
 )
 
@@ -213,7 +213,8 @@ def _replays_reasoning_content(model: str) -> bool:
     """True for reasoning/agentic families whose tool-call chat templates expect
     (or benefit from KV-cache-preserving) ``reasoning_content`` replayed on
     assistant ``tool_calls`` turns within an active tool loop (DeepSeek V3/V4/R1,
-    GLM-4.5+/GLM-5 Preserved Thinking, Qwen3/Qwen4/QwQ, Kimi-K2)."""
+    GLM-4.5+/GLM-5 Preserved Thinking, Qwen3/Qwen4/QwQ, Kimi-K2, Gemma 4,
+    gpt-oss)."""
     return bool(_REPLAY_REASONING_RE.search(str(model or "")))
 
 
@@ -1533,6 +1534,39 @@ class OpenAIAdapter(LLMAdapter):
         return out
 
     @staticmethod
+    def _sanitize_tool_schema(schema: Any) -> Any:
+        """Ensure every ``{"type": "array"}`` schema carries an ``items``
+        declaration so strict OpenAI/vLLM gateways never reject a tool schema
+        with HTTP 400 (M2 defense-in-depth; valid schemas stay unchanged)."""
+        if not isinstance(schema, dict):
+            return schema
+        changed = False
+        out: dict[str, Any] = dict(schema)
+        if out.get("type") == "array" and (
+            "items" not in out or not isinstance(out.get("items"), dict) or not out.get("items")
+        ):
+            out["items"] = {"type": "string"}
+            changed = True
+        elif isinstance(out.get("items"), dict):
+            new_items = OpenAIAdapter._sanitize_tool_schema(out["items"])
+            if new_items is not out["items"]:
+                out["items"] = new_items
+                changed = True
+        props = out.get("properties")
+        if isinstance(props, dict):
+            new_props: dict[str, Any] = {}
+            props_changed = False
+            for k, v in props.items():
+                nv = OpenAIAdapter._sanitize_tool_schema(v)
+                new_props[k] = nv
+                if nv is not v:
+                    props_changed = True
+            if props_changed:
+                out["properties"] = new_props
+                changed = True
+        return out if changed else schema
+
+    @staticmethod
     def _to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
             {
@@ -1540,7 +1574,9 @@ class OpenAIAdapter(LLMAdapter):
                 "function": {
                     "name": t["name"],
                     "description": t.get("description", ""),
-                    "parameters": t.get("input_schema", {}),
+                    "parameters": OpenAIAdapter._sanitize_tool_schema(
+                        t.get("input_schema", {})
+                    ),
                 },
             }
             for t in tools
@@ -1762,7 +1798,9 @@ class OpenAIAdapter(LLMAdapter):
                 "type": "function",
                 "name": t["name"],
                 "description": t.get("description", ""),
-                "parameters": t.get("input_schema", {}),
+                "parameters": OpenAIAdapter._sanitize_tool_schema(
+                    t.get("input_schema", {})
+                ),
             }
             for t in tools
         ]

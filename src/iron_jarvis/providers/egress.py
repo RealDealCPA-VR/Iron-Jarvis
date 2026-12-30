@@ -1555,12 +1555,69 @@ def may_recall_local_only_chats() -> bool:
     return bool(sc.on and not sc.allowed_once)
 
 
+import threading as _lo_threading
+import weakref as _lo_weakref
+
+_LO_CACHE_LOCK = _lo_threading.Lock()
+_LO_CONN_SEQ = 0
+_LO_CACHE_MAX_CONNS = 32
+# Per-engine -> {conn_id: ((total_changes, data_version, schema_version), frozenset[str])}
+# Keying by conn_id avoids QueuePool round-robin thrashing across pooled
+# connections while guaranteeing immediate invalidation on same-connection
+# writes (`total_changes`), cross-connection/process writes (`data_version`),
+# and DDL/table drops (`schema_version`).
+_LO_CACHE: "_lo_weakref.WeakKeyDictionary[Any, dict[int, tuple[tuple[int, int, int], frozenset[str]]]]" = (
+    _lo_weakref.WeakKeyDictionary()
+)
+
+
+def _local_only_cache_stamp(db: Any) -> "tuple[int, tuple[int, int, int]] | None":
+    """O(1) SQLite freshness stamp for :func:`local_only_thread_ids` (PERF-5):
+    returns ``(conn_id, (total_changes, data_version, schema_version))`` in ONE
+    lightweight SQLite header query, or ``None`` for non-SQLite connections."""
+    global _LO_CONN_SEQ
+    sa_conn = db.connection()
+    raw = sa_conn.connection
+    driver = getattr(raw, "driver_connection", None) or raw
+    total_changes = getattr(driver, "total_changes", None)
+    info = getattr(raw, "info", None)
+    if total_changes is None or not isinstance(info, dict):
+        return None
+    cid = info.get("_ij_lo_cid")
+    if cid is None:
+        with _LO_CACHE_LOCK:
+            _LO_CONN_SEQ += 1
+            cid = _LO_CONN_SEQ
+        info["_ij_lo_cid"] = cid
+    row = sa_conn.exec_driver_sql(
+        "SELECT data_version, schema_version FROM pragma_data_version, pragma_schema_version"
+    ).first()
+    dv = int(row[0]) if row is not None else 0
+    sv = int(row[1]) if row is not None else 0
+    return int(cid), (int(total_changes), dv, sv)
+
+
+def invalidate_local_only_cache(engine: Any = None) -> None:
+    """Drop cached :func:`local_only_thread_ids` entries (all or one engine)."""
+    with _LO_CACHE_LOCK:
+        if engine is None:
+            _LO_CACHE.clear()
+        else:
+            try:
+                _LO_CACHE.pop(engine, None)
+            except TypeError:
+                pass
+
+
 def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
     """The ids of every saved chat switched to local only (v1.332.0), or
     ``None`` when the store cannot be read (the caller then leaves past chats
     out entirely: fail closed). A chat whose saved setup cannot be parsed is
     IN the set (H-17: fail closed; every caller keeps the set's chats home).
-    Blocking: one indexed read, off the loop."""
+    Cached per engine + pooled connection against SQLite ``PRAGMA data_version``
+    + ``schema_version`` + ``total_changes`` so unchanged repeated reads skip
+    scanning ``chatthreadrecord`` while any write or DB error invalidates /
+    fails closed. Blocking: call off the loop."""
     if engine is None:
         return None
     try:
@@ -1571,6 +1628,17 @@ def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
         from ..core.models import ChatThreadRecord as T
 
         with session_scope(engine) as db:
+            stamp = _local_only_cache_stamp(db)
+            if stamp is not None:
+                cid, token = stamp
+                with _LO_CACHE_LOCK:
+                    try:
+                        per_eng = _LO_CACHE.get(engine)
+                    except TypeError:
+                        per_eng = None
+                    cached = per_eng.get(cid) if per_eng is not None else None
+                if cached is not None and cached[0] == token:
+                    return cached[1]
             rows = list(db.exec(
                 select(T.id, T.setup_json).where(or_(
                     T.setup_json.contains("local_only"),  # type: ignore[union-attr]
@@ -1584,8 +1652,23 @@ def local_only_thread_ids(engine: Any) -> "frozenset[str] | None":
                         | (func.substr(func.trim(T.setup_json), 1, 1) != "{")),
                 ))
             ))
-        return frozenset(tid for tid, setup in rows if setup_local_only_or_unread(setup))
+            result = frozenset(tid for tid, setup in rows if setup_local_only_or_unread(setup))
+            if stamp is not None:
+                cid, token = stamp
+                with _LO_CACHE_LOCK:
+                    try:
+                        per_eng = _LO_CACHE.get(engine)
+                        if per_eng is None:
+                            per_eng = {}
+                            _LO_CACHE[engine] = per_eng
+                        if len(per_eng) >= _LO_CACHE_MAX_CONNS and cid not in per_eng:
+                            per_eng.pop(next(iter(per_eng)), None)
+                        per_eng[cid] = (token, result)
+                    except TypeError:
+                        pass
+            return result
     except Exception:  # noqa: BLE001 — unreadable: the caller fails closed
+        invalidate_local_only_cache(engine)
         return None
 
 

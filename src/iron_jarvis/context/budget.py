@@ -75,8 +75,21 @@ DEFAULT_WINDOW = 32_000
 #: to a mangled question is worse than an honest "this does not fit".
 MIN_LAST_MESSAGE_CHARS = 400
 
-#: Per-message hard cap, unchanged from the pre-v1.146.0 slice.
+#: Per-message hard cap on small/medium windows (``<= 65,536`` tokens),
+#: unchanged from the pre-v1.146.0 slice.
 MAX_MESSAGE_CHARS = 12_000
+
+#: Windows at or below this threshold preserve the historical 12,000-char
+#: per-message slice and 60-message cap byte-identically.
+SMALL_WINDOW_MAX = 65_536
+
+#: Upper char cap for the newest user message on large (128k–256k) and
+#: ultra-large (>= 512k) context windows.
+MAX_LAST_MESSAGE_CHARS_LARGE = 240_000
+MAX_LAST_MESSAGE_CHARS_ULTRA = 480_000
+
+#: Upper char cap for older history turns on large (>= 128k) windows.
+MAX_HISTORY_MESSAGE_CHARS_LARGE = 60_000
 
 #: Tool results from rounds older than this many messages back are replaced by
 #: a marker. Two rounds is what a follow-up question realistically refers to.
@@ -395,16 +408,59 @@ def _coarse_cut(first_kept: int, costs: "list[int]", step: int, allowance: float
     return 0
 
 
-#: Upper bound on messages considered, whatever the window says.
-#:
-#: This used to be 30 and it used to be the ONLY limit — a count standing in for
-#: a size. Now that the real constraint is measured in tokens, the count's only
-#: remaining job is to stop a pathological replay (a client sending back a
-#: thousand turns) from costing a thousand token estimates. 60 is deliberately
-#: above what any window under ~32k will actually admit, so on a small model the
-#: BUDGET decides — while a large-window model now keeps twice the conversation
-#: it used to, which is the whole point of measuring instead of guessing.
-MAX_MESSAGES = 60
+#: Upper bound on messages considered for small windows (``<= 65,536`` tokens),
+#: preserving the historical 60-turn replay guard byte-identically.
+MAX_MESSAGES_SMALL = 60
+
+#: Intermediate message cap for ~128k windows (``65,536 < window < 200,000``).
+MAX_MESSAGES_MEDIUM = 120
+
+#: Upper bound on messages considered on large windows (``>= 200,000`` tokens:
+#: 200k–1M models). Still bounds pathological replays (e.g. 400 turns) without
+#: prematurely slicing a 75-turn chat on a 256k–1M window.
+MAX_MESSAGES = 200
+
+
+def effective_max_messages(window: int, max_messages: int | None = None) -> int:
+    """Resolve the history message count cap scaled to *window*.
+
+    An explicit ``max_messages`` argument is always honored. When omitted
+    (``None``): ``60`` for ``<= 65,536``, ``120`` for ``< 200,000``, and
+    :data:`MAX_MESSAGES` (``200``) for ``>= 200,000``."""
+    if max_messages is not None:
+        return int(max_messages)
+    if window <= SMALL_WINDOW_MAX:
+        return MAX_MESSAGES_SMALL
+    if window < 200_000:
+        return MAX_MESSAGES_MEDIUM
+    return MAX_MESSAGES
+
+
+def _large_message_caps(win: int, budget: int) -> tuple[int, int]:
+    """Return ``(history_cap, last_cap)`` character caps for ``win > SMALL_WINDOW_MAX``."""
+    history_cap = min(
+        MAX_HISTORY_MESSAGE_CHARS_LARGE,
+        max(MAX_MESSAGE_CHARS, int(win * 0.25)),
+    )
+    ceiling = MAX_LAST_MESSAGE_CHARS_ULTRA if win >= 512_000 else MAX_LAST_MESSAGE_CHARS_LARGE
+    budget_chars = max(MAX_MESSAGE_CHARS, int(max(0, budget) * 3))
+    last_cap = min(budget_chars, ceiling)
+    return history_cap, last_cap
+
+
+def _clip_with_marker(text: str, cap: int) -> str:
+    """Clip *text* to at most *cap* chars with an explicit truncation note."""
+    if len(text) <= cap:
+        return text
+    lost = len(text) - cap
+    marker = f"\n[... {lost} chars truncated]"
+    if cap <= len(marker) + 32:
+        return text[:cap]
+    keep = cap - len(marker)
+    lost_exact = len(text) - keep
+    marker = f"\n[... {lost_exact} chars truncated]"
+    keep = max(0, cap - len(marker))
+    return text[:keep] + marker
 
 
 def plan_history(
@@ -412,7 +468,7 @@ def plan_history(
     *,
     window: int | None,
     system_text: str = "",
-    max_messages: int = MAX_MESSAGES,
+    max_messages: int | None = None,
     chars_per_token: float | None = None,
     reserve: int | None = None,
     riders: "list[str] | None" = None,
@@ -490,11 +546,18 @@ def plan_history(
     # spent on it, so a plan without riders or definitions is the one it
     # always was (a task door's room is held to the token).
     r7_room = max(0, int(fixed_tokens or 0)) + (_est(newest_rider) if newest_rider else 0)
+    large_window = win > SMALL_WINDOW_MAX
+    eff_max_messages = effective_max_messages(win, max_messages)
+    if large_window:
+        history_char_cap, last_char_cap = _large_message_caps(win, budget)
+    else:
+        history_char_cap = last_char_cap = MAX_MESSAGE_CHARS
+
     # ...and only when that sends the words WHOLE. A newest message longer
-    # than :data:`MAX_MESSAGE_CHARS` is cut whatever gives way, so nothing
+    # than the active per-message cap is cut whatever gives way, so nothing
     # gives way for it: the block beside it rides whole and the cut takes
     # the room the block leaves (as before release 7).
-    if messages and len(_content_of(messages[-1])) > MAX_MESSAGE_CHARS:
+    if messages and len(_content_of(messages[-1])) > last_char_cap:
         r7_room = 0
 
     plan = HistoryPlan(window=win, history_budget=max(0, budget))
@@ -507,9 +570,9 @@ def plan_history(
         plan.used_tokens = system_tokens
         return plan
 
-    # The count cap still applies as a cheap upper bound — a 200k window does
-    # not make a 400-message replay a good idea.
-    recent = list(messages)[-max_messages:]
+    # The count cap still applies as a cheap upper bound — scaled to window size
+    # so 128k–1M models keep long conversations without pathological replay cost.
+    recent = list(messages)[-eff_max_messages:]
     older = list(messages)[: max(0, len(messages) - len(recent))]
     beside_recent = beside[len(older):len(messages)]
 
@@ -517,9 +580,20 @@ def plan_history(
     # thing in a transcript, and losing it costs less than losing a user turn.
     prepared: list[dict[str, str]] = []
     tools_trimmed = 0
+    pre_clipped_last = False
+    last_idx = len(recent) - 1
     for i, m in enumerate(recent):
         role = _role_of(m)
-        content = _content_of(m)[:MAX_MESSAGE_CHARS]
+        raw_content = _content_of(m)
+        if i == last_idx and large_window:
+            if len(raw_content) > last_char_cap:
+                content = _clip_with_marker(raw_content, last_char_cap)
+                pre_clipped_last = True
+            else:
+                content = raw_content
+        else:
+            cap = history_char_cap if large_window else MAX_MESSAGE_CHARS
+            content = raw_content[:cap]
         if role == "tool" and (len(recent) - i) > STALE_TOOL_AFTER:
             content = _TOOL_TRIMMED
             tools_trimmed += 1
@@ -557,7 +631,7 @@ def plan_history(
         if budget + r7_room >= _est(last["content"]) + 4:
             keep = len(last["content"])
         plan.messages = [_with_rider({"role": last["role"], "content": last["content"][:keep]})]
-        plan.clipped_last = len(last["content"]) > keep
+        plan.clipped_last = pre_clipped_last or len(last["content"]) > keep
         plan.dropped = len(messages) - 1
         plan.recap = build_recap(list(older) + list(recent[:-1]))
         plan.suggest_larger = True
@@ -598,9 +672,13 @@ def plan_history(
             # (the task door) would overflow its room.
             if budget + r7_room >= _est(m["content"]) + 4:
                 room_chars = len(m["content"])
-            clipped = m["content"][:room_chars]
+            clipped = (
+                _clip_with_marker(m["content"], room_chars)
+                if (large_window and len(m["content"]) > room_chars)
+                else m["content"][:room_chars]
+            )
             kept.append(_with_rider({"role": m["role"], "content": clipped}))
-            plan.clipped_last = len(m["content"]) > len(clipped)
+            plan.clipped_last = pre_clipped_last or len(m["content"]) > len(clipped)
             plan.suggest_larger = True
             used += _est(clipped) + 4
             break
@@ -625,8 +703,14 @@ def plan_history(
     plan.dropped = len(dropped_msgs)
     plan.recap = build_recap(dropped_msgs)
     plan.used_tokens = system_tokens + used + _est(plan.recap) + (_est(newest_rider) if newest_rider else 0)
+    if pre_clipped_last:
+        plan.clipped_last = True
+        plan.suggest_larger = True
+
     # A conversation that had to shed turns fits better on a bigger model — say
-    # so once, not on every trim of a stale tool result.
-    if plan.dropped:
+    # so once, not on every trim of a stale tool result. On large windows
+    # (> 65,536), never claim a bigger window is needed when raw demand is well
+    # under half the window (e.g. hitting only the replay message-count cap).
+    if plan.dropped and (not large_window or plan.raw_tokens >= int(win * 0.5)):
         plan.suggest_larger = True
     return plan

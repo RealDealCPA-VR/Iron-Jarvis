@@ -8599,14 +8599,76 @@ def harness_turn_knobs(
     return (round_budget if round_budget is not None else HARNESS_DEFAULT_ROUNDS), True
 
 
+def _body_has_images(body: Any) -> bool:
+    """True when *body* carries image attachments or inline message images."""
+    for att in getattr(body, "attachments", None) or ():
+        mime = str(
+            (att.get("media_type") if isinstance(att, dict) else getattr(att, "media_type", ""))
+            or (att.get("content_type") if isinstance(att, dict) else getattr(att, "content_type", ""))
+            or ""
+        ).lower()
+        name = str(
+            (att.get("name") if isinstance(att, dict) else getattr(att, "name", ""))
+            or (att.get("filename") if isinstance(att, dict) else getattr(att, "filename", ""))
+            or ""
+        ).lower()
+        if mime.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+            return True
+    for m in getattr(body, "messages", None) or ():
+        imgs = m.get("images") if isinstance(m, dict) else getattr(m, "images", None)
+        if imgs:
+            return True
+    return False
+
+
+def _resolve_auto_budget_pair(
+    platform: Any,
+    body: Any,
+    provider_choice: str,
+    model_choice: str,
+    *,
+    coding: bool = False,
+) -> tuple[str, str]:
+    """Resolve ``provider="auto"`` (or empty when ``default_provider == "auto"``)
+    through ``config.model_roles`` for budgeting, compaction, and context-window
+    sizing without mutating the ``provider_choice`` handed to ``ModelRouter``."""
+    cfg = getattr(platform, "config", None)
+    eff_raw = (provider_choice or "").strip() or str(
+        getattr(cfg, "default_provider", "") or ""
+    ).strip()
+    if eff_raw.lower() != "auto":
+        return provider_choice, model_choice
+    from ..harness.local_tuning import resolve_effective_provider_model
+
+    prov, mod = resolve_effective_provider_model(
+        platform,
+        provider_choice,
+        model_choice,
+        has_images=_body_has_images(body),
+        coding=coding,
+    )
+    if prov and prov.lower() != "auto":
+        return prov, mod
+    return provider_choice, model_choice
+
+
 def _harness_model(platform, provider: str, model: str) -> tuple[str, str]:
     """The (provider, model) a harness turn's FAMILY is read off: the turn's
-    choice, else the configured default; a provider picked without a model
+    choice, else the configured default; ``auto`` resolves via
+    ``config.model_roles`` (``code`` role); a provider picked without a model
     answers with its own configured model (``custom_model``,
     ``ollama_model``)."""
     cfg = getattr(platform, "config", None)
     prov = (provider or "").strip() or str(getattr(cfg, "default_provider", "") or "")
     mod = (model or "").strip()
+    if prov.lower() == "auto":
+        from ..harness.local_tuning import resolve_effective_provider_model
+
+        resolved_p, resolved_m = resolve_effective_provider_model(
+            platform, provider, model, coding=True
+        )
+        if resolved_p and resolved_p.lower() != "auto":
+            return resolved_p, resolved_m
     if not mod:
         if (provider or "").strip():
             mod = str(getattr(cfg, f"{prov.replace('-', '_')}_model", "") or "")
@@ -11805,6 +11867,17 @@ def _ladder_window_source(d, provider: str, model: str) -> "tuple[int | None, st
     model = (model or "").strip() or str(
         getattr(d.platform.config, "default_model", "") or ""
     )
+    if provider.lower() == "auto":
+        try:
+            from ..harness.local_tuning import resolve_effective_provider_model
+
+            eff_p, eff_m = resolve_effective_provider_model(
+                getattr(d, "platform", None), provider, model
+            )
+            if eff_p and eff_p.lower() != "auto":
+                provider, model = eff_p, eff_m
+        except Exception:  # noqa: BLE001 — fall through to default ladder
+            pass
     cfg = getattr(d.platform.config, "model_context_windows", None) or {}
     for key in (f"{provider}::{model}", model, provider):
         if key and key in cfg:
@@ -11894,12 +11967,19 @@ def _ladder_window_source(d, provider: str, model: str) -> "tuple[int | None, st
 def _attachment_budgets(d, provider: str, model: str) -> tuple[int, int, int]:
     """(inline_chars, rag_char_budget, rag_k) for this turn's attachments,
     scaled to the answering model's context window when it is known — a 128k
-    local model gets whole documents inline; an 8k one gets retrieval instead
-    of overflow. Unknown window = the long-standing conservative defaults."""
+    local model gets whole documents inline; a 256k–1M model scales up to
+    240k–360k inline chars; an 8k one gets retrieval instead of overflow.
+    Unknown window = the long-standing conservative defaults."""
     ctx = _context_window(d, provider, model)
     if not ctx:
         return _ATTACH_EXTRACT_CHARS, 2400, 6
     chars = ctx * 4  # ≈ chars per token
+    if ctx >= 200_000:
+        inline_cap = 360_000 if ctx >= 500_000 else 240_000
+        inline = max(60_000, min(inline_cap, int(chars * 0.30)))
+        rag = max(20_000, min(48_000, int(chars * 0.15)))
+        k = 20 if ctx >= 500_000 else 18
+        return inline, rag, k
     inline = max(_ATTACH_EXTRACT_CHARS, min(60_000, int(chars * 0.30)))
     rag = max(2400, min(20_000, int(chars * 0.15)))
     k = 10 if ctx >= 32_000 else 6
@@ -15039,10 +15119,13 @@ async def run_chat_turn(
     model_choice = (body.model or "").strip() or (
         (resolved_proj.default_model or "").strip() if resolved_proj else ""
     )
+    _budget_prov, _budget_model = _resolve_auto_budget_pair(
+        d.platform, body, provider_choice, model_choice, coding=harness is not None
+    )
     _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
         d,
-        provider_choice or d.platform.config.default_provider,
-        model_choice or d.platform.config.default_model,
+        _budget_prov or d.platform.config.default_provider,
+        _budget_model or d.platform.config.default_model,
     )
     _prep = _PREP_GROUP.get() or _PrepGroup()
     from ..documents.sources import SourceTurn
@@ -15076,7 +15159,7 @@ async def run_chat_turn(
     if _skill_early is not None:
         _prep.start("skill", asyncio.to_thread(
             skill_playbook, d.platform, body, _skill_early,
-            _context_window(d, provider_choice, model_choice),
+            _context_window(d, _budget_prov, _budget_model),
         ))
     if (getattr(body, "workspace_dir", "") or "").strip():
         _prep.start("workspace", _none_on_error(asyncio.to_thread(
@@ -15226,7 +15309,7 @@ async def run_chat_turn(
 
     _understood = _Understood()
     _is_route_local, _, _ = _local_tuning_mod.is_verified_local_coding_target(
-        d.platform, provider_choice, model_choice
+        d.platform, provider_choice, model_choice, coding=_harness is not None
     )
     if _harness is not None and bool(getattr(_harness, "is_local", True)) and _is_route_local:
         # v1.804.0: skip redundant capability_search.route_request LLM round-trip
@@ -15387,13 +15470,13 @@ async def run_chat_turn(
     _system_before_compaction = _prompt.whole()
     # v1.630.0: the blocks sent again beside earlier messages are part of how
     # full the chat is. MIRROR NOTE (lock-step): the stream lane.
-    _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
+    _held_beside = await _stable.held_beside(d, body, _budget_prov, _budget_model)
     _ctx_system, _ctx_messages, context_report = await _apply_compaction(
-        d, body, _prompt.whole(), provider_choice, model_choice, riders=_held_beside,
+        d, body, _prompt.whole(), _budget_prov, _budget_model, riders=_held_beside,
     )
     _prompt.split(_ctx_system)
     plan = _plan_context(
-        d, body, _prompt.whole(), provider_choice, model_choice, messages=_ctx_messages
+        d, body, _prompt.whole(), _budget_prov, _budget_model, messages=_ctx_messages
     )
     # Release 6: the size of each part of this reply's prompt, as it began
     # (it reads; nothing sent changes). MIRROR NOTE (lock-step): routes/chat.py.
@@ -16081,7 +16164,7 @@ async def run_chat_turn(
 
     _is_local_target, _eff_prov_tuning, _eff_model_tuning = (
         _local_tuning.is_verified_local_coding_target(
-            d.platform, provider_choice, model_choice
+            d.platform, provider_choice, model_choice, coding=_harness is not None
         )
     )
     _is_local_coding = (
@@ -16124,7 +16207,7 @@ async def run_chat_turn(
             # MIRROR NOTE (lock-step): the stream lane's round call.
             _comp_before = _compactor.compactions if _compactor is not None else 0
             _send, _send_system = _fit_turn_transcript(
-                d, msgs, system, provider_choice, model_choice, head=_head,
+                d, msgs, system, _budget_prov, _budget_model, head=_head,
                 tools=tool_specs,
                 **({"compactor": _compactor} if _compactor is not None else {}),
             )
@@ -16170,7 +16253,7 @@ async def run_chat_turn(
                     lambda: _complete_refitting(
                         d.platform.router,
                         refit=_overflow_refit(
-                            d, msgs, system, provider_choice, model_choice, head=_head,
+                            d, msgs, system, _budget_prov, _budget_model, head=_head,
                             record=_refit_note, tools=tool_specs,
                         ),
                         # 20-c review 5: what the model is handed is recorded for

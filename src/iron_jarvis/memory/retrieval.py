@@ -27,18 +27,25 @@ per search plus writes from a read. Rows repair themselves as they are rewritten
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from datetime import datetime, timezone
+from typing import Any
 
-from ..core._numpy import np  # one-thread BLAS (v1.333.0)
 from sqlalchemy import Engine, func
 from sqlmodel import select
 
 from ..core.db import session_scope
 from ..core.logging import get_logger
-from .embeddings import Embedder, embed_query_with_model, embed_with_model
+from .embeddings import (
+    Embedder,
+    _mock_content_tokens,
+    embed_query_with_model,
+    embed_with_model,
+)
 from .models import MemoryRecord
 
 _log = get_logger("retrieval")
@@ -151,7 +158,29 @@ def _mismatch_note(
     )
 
 
-def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+def _recency_multiplier(created_at: Any, *, now: datetime | None = None) -> float:
+    """Gentle exponential recency multiplier in ``[0.75, 1.0]`` (half-life ~60d)
+    so fresh corrections beat stale superseded facts on close relevance while
+    freshly written memories keep multiplier ``1.0`` (H8)."""
+    if not isinstance(created_at, datetime):
+        return 0.90
+    dt = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+    ref = now or datetime.now(timezone.utc)
+    age_days = max(0.0, (ref - dt).total_seconds() / 86_400.0)
+    return 0.75 + 0.25 * math.exp(-age_days / 60.0)
+
+
+def _stem_match(tok: str, doc_tokens: set[str], doc_stems: set[str]) -> bool:
+    if tok in doc_tokens:
+        return True
+    if "-" not in tok and len(tok) >= 5 and tok[:5] in doc_stems:
+        return True
+    return False
+
+
+def _cosine(a: Any, b: Any) -> float:
+    from ..core._numpy import np  # lazy one-thread BLAS (PERF-7)
+
     na = float(np.linalg.norm(a))
     nb = float(np.linalg.norm(b))
     if na == 0.0 or nb == 0.0:
@@ -204,7 +233,8 @@ class SqliteVectorRetriever(Retriever):
         self._conn_seq = 0
         self._conn_info_key = f"_ij_vec_cid_{_next_retriever_id()}"
         # (layer, scope_id, q_model, q_dim) ->
-        #   (fast_token, sig, total_rows, keep, normed_f32_or_None, orphans)
+        #   (fast_token, sig, total_rows, keep, normed_f32_or_None, orphans,
+        #    mock_tok_cache_or_None)
         self._matrix_cache: OrderedDict[
             tuple[str | None, str | None, str, int],
             tuple[
@@ -212,8 +242,9 @@ class SqliteVectorRetriever(Retriever):
                 tuple[object, ...],
                 int,
                 list[MemoryRecord],
-                np.ndarray | None,
+                Any,
                 list[tuple[MemoryRecord, str]],
+                tuple[list[frozenset[str]], list[frozenset[str]]] | None,
             ],
         ] = OrderedDict()
 
@@ -307,6 +338,8 @@ class SqliteVectorRetriever(Retriever):
         keyword fallback rescued — so a caller can tell the user "12 memories are
         here but unrankable" instead of showing them an empty result.
         """
+        from ..core._numpy import np  # lazy one-thread BLAS (PERF-7)
+
         q_vec, q_model = embed_query_with_model(self.embedder, query)
         q = np.asarray(q_vec, dtype=np.float32)
         qn = float(np.linalg.norm(q))
@@ -329,13 +362,13 @@ class SqliteVectorRetriever(Retriever):
                     else:
                         entry_for_sig = entry
             if cached is not None:
-                _ft, _sig, total_rows, keep, normed, orphans = cached
+                _ft, _sig, total_rows, keep, normed, orphans, mock_tok_cache = cached
             else:
                 sig = self._scope_signature(db, layer, scope_id)
                 if sig[0] == 0:
                     return [], ""
                 if entry_for_sig is not None and entry_for_sig[1] == sig:
-                    _old_ft, _sig, total_rows, keep, normed, orphans = entry_for_sig
+                    _old_ft, _sig, total_rows, keep, normed, orphans, mock_tok_cache = entry_for_sig
                     with self._cache_lock:
                         self._matrix_cache[cache_key] = (
                             fast_tok,
@@ -344,6 +377,7 @@ class SqliteVectorRetriever(Retriever):
                             keep,
                             normed,
                             orphans,
+                            mock_tok_cache,
                         )
                         self._matrix_cache.move_to_end(cache_key)
                 else:
@@ -377,6 +411,15 @@ class SqliteVectorRetriever(Retriever):
                         normed = matrix / norms
                     else:
                         normed = None
+                    if q_model == "mock" and keep:
+                        doc_tsets = [frozenset(_mock_content_tokens(r.text)) for r in keep]
+                        doc_ssets = [
+                            frozenset(t[:5] for t in ts if "-" not in t and len(t) >= 5)
+                            for ts in doc_tsets
+                        ]
+                        mock_tok_cache = (doc_tsets, doc_ssets)
+                    else:
+                        mock_tok_cache = None
                     with self._cache_lock:
                         self._matrix_cache[cache_key] = (
                             fast_tok,
@@ -385,15 +428,60 @@ class SqliteVectorRetriever(Retriever):
                             keep,
                             normed,
                             orphans,
+                            mock_tok_cache,
                         )
                         self._matrix_cache.move_to_end(cache_key)
                         while len(self._matrix_cache) > _MATRIX_CACHE_MAX:
                             self._matrix_cache.popitem(last=False)
         scored: list[tuple[MemoryRecord, float]] = []
+        now_utc = datetime.now(timezone.utc)
         if normed is not None and keep:
             q_unit = q / qn
             sims = normed @ q_unit
-            scored = [(keep[i], float(sims[i])) for i in range(len(keep))]
+            if q_model == "mock":
+                # H8: In offline MockEmbedder mode, combine signed hash cosine
+                # with IDF-weighted stopword-stripped lexical overlap so exact
+                # facts/codes never drown in 64-dim collisions and disjoint
+                # memories stay well below ground()'s 0.05 floor.
+                q_list = list(dict.fromkeys(_mock_content_tokens(query)))
+                if mock_tok_cache is not None:
+                    doc_token_sets, doc_stem_sets = mock_tok_cache
+                else:
+                    doc_token_sets = [frozenset(_mock_content_tokens(r.text)) for r in keep]
+                    doc_stem_sets = [
+                        frozenset(t[:5] for t in ts if "-" not in t and len(t) >= 5)
+                        for ts in doc_token_sets
+                    ]
+                n_docs = len(keep)
+                idf: dict[str, float] = {}
+                for qt in q_list:
+                    df = sum(
+                        1
+                        for ts, ss in zip(doc_token_sets, doc_stem_sets)
+                        if _stem_match(qt, ts, ss)
+                    )
+                    base_idf = math.log((n_docs + 1.5) / (df + 0.5)) + 1.0
+                    if "-" in qt or any(ch.isdigit() for ch in qt):
+                        base_idf *= 1.35
+                    idf[qt] = base_idf
+                denom = sum(idf.values()) or 1.0
+                for i, row in enumerate(keep):
+                    cos = max(0.0, float(sims[i]))
+                    ts, ss = doc_token_sets[i], doc_stem_sets[i]
+                    lex = (
+                        sum(idf[qt] for qt in q_list if _stem_match(qt, ts, ss)) / denom
+                        if q_list
+                        else 0.0
+                    )
+                    base = (0.45 * cos + 0.55 * lex) if lex > 0.0 else (cos * 0.10)
+                    rec = _recency_multiplier(row.created_at, now=now_utc)
+                    scored.append((row, base * rec))
+            else:
+                for i, row in enumerate(keep):
+                    sim = float(sims[i])
+                    if sim > 0.0:
+                        sim *= _recency_multiplier(row.created_at, now=now_utc)
+                    scored.append((row, sim))
         note = ""
         if orphans:
             # These rows are NOT gone — they simply carry a vector this embedder
@@ -405,7 +493,8 @@ class SqliteVectorRetriever(Retriever):
                 rel = _lexical(qtokens, row.text)
                 if rel <= 0.0:
                     continue
-                scored.append((row, rel * _ORPHAN_DAMP))
+                rec = _recency_multiplier(row.created_at, now=now_utc)
+                scored.append((row, rel * _ORPHAN_DAMP * rec))
                 rescued += 1
             note = _mismatch_note(orphans, total_rows, rescued, q_model, q_dim)
             _log.warning("memory recall degraded: %s", note)
