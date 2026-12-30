@@ -129,6 +129,26 @@ def test_all_335_pc_only_routes_and_all_10_fresh_routes_stay_green(tmp_path: Pat
         app.state.platform.engine.dispose()
 
 
+def test_live_phone_shell_and_chat_project_routes_remain_allowlisted():
+    """Live ``/`` & ``/chat`` shell routes (``NotificationBell`` polled status
+    counts, ``KnowledgePanel`` CRUD, and ``ProjectTasks`` deliverable/task/plan
+    actions mounted directly on ``/chat``) stay in ``census.ALLOWED`` and
+    outside ``phone/allowed.REFUSED``."""
+    required_live_ui = (
+        ("GET", "/computeruse"),
+        ("GET", "/diagnostics"),
+        ("GET", "/projects/{project_id}/deliverable"),
+        ("GET", "/projects/{project_id}/knowledge/{knowledge_id}"),
+        ("PATCH", "/projects/{project_id}/knowledge/{knowledge_id}"),
+        ("DELETE", "/projects/{project_id}/knowledge/{knowledge_id}"),
+        ("POST", "/projects/{project_id}/task"),
+        ("POST", "/projects/{project_id}/task/plan"),
+    )
+    for rt in required_live_ui:
+        assert rt in census.ALLOWED, f"live phone UI route accidentally pruned: {rt}"
+        assert A.refusal_for(*rt) is None, f"live phone UI route unexpectedly refused: {rt}"
+
+
 # --------------------------------------------------------------------------- #
 # 2. Live synthetic FastAPI route defaults to 403 from paired phone
 # --------------------------------------------------------------------------- #
