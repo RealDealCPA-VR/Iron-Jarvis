@@ -7126,8 +7126,11 @@ async def chat_stream(
                         reasoning_level=str(getattr(body, "reasoning", "") or ""),
                         prev_rounds=_round_summaries,
                         slot_id=_lead_slot_id,
+                        effort_config=getattr(d.platform.config, "local_reasoning_effort", None),
                     )
-                    _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+                    _step_r_kw = _local_tuning.effective_reasoning_kw(
+                        _reasoning_kw(body), _step_tuning, router=d.platform.router
+                    )
                     _step_local_kw = _local_tuning.router_kwargs_for_router(
                         d.platform.router, _step_tuning
                     )

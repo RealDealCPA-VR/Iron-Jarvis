@@ -231,6 +231,111 @@ class Facts:
     #: (``chat_turn._claimed_write_names``).
     written: "list[str] | None" = None
     workspace: Any = None
+    engine: Any = None
+    session_id: str = ""
+    config: Any = None
+
+
+_CONTENT_READERS: frozenset[str] = frozenset({
+    "read_file",
+    "read_document",
+    "extract_pdf",
+    "excel_read",
+    "excel_query",
+    "excel_profile",
+    "docx_edit",
+    "compare_documents",
+    "pdf_form_fields",
+})
+_CONTENT_READ_OR_EXEC: frozenset[str] = _CONTENT_READERS | frozenset({
+    "grep",
+    "code_search",
+    "file_outline",
+    "symbol_info",
+    "tool_script",
+    "repl",
+    "run_data_script",
+    "shell",
+    "process_start",
+})
+_NAMED_WORKSPACE_FILE_RX = re.compile(
+    r"(?<![A-Za-z0-9_./\\:-])"
+    r"([A-Za-z0-9_][A-Za-z0-9_./\\-]{0,120}\."
+    r"(?:pdf|docx|xlsx|xls|csv|tsv|txt|md|json|toml|yaml|yml|py|js|ts|tsx|sql|html|xml))"
+    r"(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+
+
+def _ungrounded_workspace_files(f: Facts) -> list[str]:
+    """Structural grounding check (opt-in under ``config.strict_abstention``):
+    when an existing readable source file inside ``f.workspace`` is cited in
+    ``f.reply`` or requested in ``f.request`` while reader tools are armed,
+    ZERO content-read tools ran in ``f.tools_used``, and the file was not
+    created/written in this turn, return those unread filenames so ``until_done``
+    sends the model back to read them instead of guessing."""
+    if not bool(getattr(f.config, "strict_abstention", False)):
+        return []
+    ws_raw = str(f.workspace or "").strip()
+    if not ws_raw or ws_raw.startswith(("\\\\", "//")):
+        return []
+    armed = set(f.armed or ())
+    if not (armed & _CONTENT_READERS):
+        return []
+    if set(f.tools_used or ()) & _CONTENT_READ_OR_EXEC:
+        return []
+    reply = str(f.reply or "").strip()
+    if not reply or _ends_on_question(reply) or _BLOCKED_LINE_RX.search(reply) or said_no(f.request):
+        return []
+    from pathlib import Path
+    from . import chat_turn as CT
+    from ..tools.base import safe_path
+
+    ws = Path(ws_raw)
+    if not ws.is_dir():
+        return []
+    tools_set = set(f.tools_used or ())
+    writer_ran = bool(tools_set & CT._FILE_CHANGING_TOOLS) or CT._ran_writer(
+        f.ran_writer, list(f.tools_used or ()), f.custom_tools
+    )
+    if writer_ran and f.written is None:
+        return []
+    written_resolved: set[Path] = set()
+    written_names: set[str] = set()
+    for wp in f.written or ():
+        try:
+            p = Path(str(wp))
+            written_names.add(p.name.lower())
+            written_resolved.add(p.resolve())
+        except Exception:  # noqa: BLE001
+            continue
+    req_files = {
+        m.group(1).replace("\\", "/").lstrip("./")
+        for m in _NAMED_WORKSPACE_FILE_RX.finditer(str(f.request or "")[:4000])
+    }
+    reply_files = [
+        m.group(1).replace("\\", "/").lstrip("./")
+        for m in _NAMED_WORKSPACE_FILE_RX.finditer(reply[:8000])
+    ]
+    candidates = list(dict.fromkeys([*reply_files, *sorted(req_files)]))
+    unread: list[str] = []
+    for rel in candidates:
+        if not rel or ".." in rel.split("/"):
+            continue
+        try:
+            target = safe_path(ws, rel)
+        except Exception:  # noqa: BLE001
+            continue
+        if not target.is_file():
+            continue
+        try:
+            if target.resolve() in written_resolved or target.name.lower() in written_names:
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        if rel not in unread:
+            unread.append(rel)
+    return unread[:5]
 
 
 def find_problems(f: Facts) -> list[Problem]:
@@ -367,6 +472,30 @@ def find_problems(f: Facts) -> list[Problem]:
                 out.append(Problem("deliverables:" + sig, lines))
         except Exception:  # noqa: BLE001
             log.debug("until-done: the deliverables could not be read", exc_info=True)
+    if f.engine is not None and f.session_id and (armed & {"shell", "process_start", "read_file"}):
+        try:
+            from ..agents.outcome import check_post_edit_verification
+
+            v_ok, v_why = check_post_edit_verification(
+                f.engine, f.session_id, f.workspace, config=f.config
+            )
+            if not v_ok and v_why:
+                out.append(Problem("unverified_edits", v_why))
+        except Exception:  # noqa: BLE001
+            log.debug("until-done: post-edit verification check failed", exc_info=True)
+    try:
+        unread_files = _ungrounded_workspace_files(f)
+        if unread_files:
+            readers = sorted(armed & _CONTENT_READERS)
+            one = len(unread_files) == 1
+            out.append(Problem(
+                "ungrounded_file:" + "|".join(sorted(unread_files)),
+                f"The request asks about {_names(unread_files)} in this folder, and your answer "
+                f"makes claims without reading {'it' if one else 'them'} first. Read "
+                f"{'it' if one else 'them'} now with {', '.join(readers[:4])} to ground your answer.",
+            ))
+    except Exception:  # noqa: BLE001
+        log.debug("until-done: ungrounded workspace file check failed", exc_info=True)
     return out
 
 

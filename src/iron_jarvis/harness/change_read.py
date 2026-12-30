@@ -94,15 +94,45 @@ class ChangeRead:
 
     def _pick(self, provider: str, model: str, pin: Any, local_only: bool) -> "dict[str, Any] | None":
         """BLOCKING. The reviewer for a fresh read, or None (the helper
-        review stands): the session's model must stay on this network and the
-        picked reviewer must not."""
+        review stands): either an opt-in standalone diff critic
+        (``config.finish_diff_review`` via ``model_roles['review'/'judge']`` or
+        a Model Team reviewer), or a local session paired with a cloud team
+        reviewer."""
         from ..agents import model_team as MT
         from ..providers.egress import stays_on_this_network
 
         c = self.check
         platform = c.platform
-        if not stays_on_this_network(provider, getattr(platform, "providers", None),
-                                     getattr(platform, "config", None), model):
+        cfg = getattr(platform, "config", None)
+        providers = getattr(platform, "providers", None)
+        standalone_diff = bool(getattr(cfg, "finish_diff_review", False))
+        if standalone_diff:
+            from ..providers.roles import resolve_role
+
+            res = resolve_role(
+                cfg,
+                providers,
+                "review",
+                fallback_provider=provider or None,
+                fallback_model=model or None,
+            )
+            if res.applied:
+                crit_prov = str(res.provider or provider or "").strip()
+                crit_mod = str(res.model or "").strip()
+                if crit_prov and (crit_prov, crit_mod) != (provider, model):
+                    if local_only and not stays_on_this_network(crit_prov, providers, cfg, crit_mod):
+                        return None
+                    return {
+                        "name": crit_mod or crit_prov or "diff critic",
+                        "provider": crit_prov,
+                        "model": crit_mod,
+                        "pin": None,
+                    }
+            picked_team = c.plan_read._pick(provider, model, pin, local_only)
+            if picked_team and "record" in picked_team:
+                return picked_team
+            return None
+        if not stays_on_this_network(provider, providers, cfg, model):
             return None
         picked = c.plan_read._pick(provider, model, pin, local_only)
         if not picked or "record" not in picked:

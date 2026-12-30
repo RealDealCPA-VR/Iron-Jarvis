@@ -3993,11 +3993,42 @@ class FinishCheck:
 
     # -- the team's review (v1.401.0) --------------------------------------- #
 
+    def _role_diff_critic_exists(self) -> bool:
+        """True when standalone ``config.finish_diff_review`` is enabled and
+        ``model_roles['review'/'judge']`` resolves a critic distinct from the
+        session's serving model. Pure/cached; never raises."""
+        if self.platform is None:
+            return False
+        try:
+            cfg = getattr(self.platform, "config", None)
+            if not bool(getattr(cfg, "finish_diff_review", False)):
+                return False
+            from ..providers.roles import resolve_role
+
+            lane_prov, lane_mod = self._lane_model
+            res = resolve_role(
+                cfg,
+                getattr(self.platform, "providers", None),
+                REVIEW_ROLE,
+                fallback_provider=lane_prov or None,
+                fallback_model=lane_mod or None,
+            )
+            if not res.applied:
+                return False
+            crit_prov = str(res.provider or lane_prov or "").strip()
+            crit_mod = str(res.model or "").strip()
+            return bool(crit_prov) and (crit_prov, crit_mod) != (lane_prov, lane_mod)
+        except Exception:  # noqa: BLE001
+            return False
+
     def _reviewer_exists(self) -> bool:
-        """Does a member of the user's model team hold the Review role?
+        """Does a member of the user's model team hold the Review role (or does
+        standalone ``finish_diff_review`` resolve a role critic)?
         BLOCKING (the agents registry is a database read); never raises."""
         if self.platform is None:
             return False
+        if self._role_diff_critic_exists():
+            return True
         try:
             from ..agents import model_team as MT
 
@@ -4016,10 +4047,11 @@ class FinishCheck:
 
     async def _decide_review(self, *, low_trust: bool) -> None:
         """Does the team's review apply to this reply, and may it run? It
-        APPLIES when "Hand work to my team first" was on when the reply began,
-        the folder did not turn it off (``finish.toml``: ``review = false``),
-        the turn may start a helper (``delegate`` in its gate) and a member
-        holds the Review role. Then it RUNS unless the reply is in low trust
+        APPLIES when "Hand work to my team first" (or ``finish_diff_review``)
+        was on when the reply began, the folder did not turn it off
+        (``finish.toml``: ``review = false``), the turn may start a helper
+        (``delegate`` in its gate, or a 1-call role diff critic is configured)
+        and a reviewer exists. Then it RUNS unless the reply is in low trust
         (said on the record: a low-trust reply hands nothing out). Cheap: no
         routing, no network — the team router decides at the call."""
         # v1.805.0 (Native Swarm): when the active Swarm already completed a
@@ -4039,9 +4071,12 @@ class FinishCheck:
                     "verdict": "" if low_trust else str(_sw_rev.get("verdict") or VERDICT_APPROVED),
                 }
                 return
-        if not (self.team_review and self.config.review) or REVIEW_TOOL not in self.gate:
+        role_critic = await asyncio.to_thread(self._role_diff_critic_exists)
+        if not (self.team_review and self.config.review) or (
+            REVIEW_TOOL not in self.gate and not role_critic
+        ):
             return
-        if not await asyncio.to_thread(self._reviewer_exists):
+        if not (role_critic or await asyncio.to_thread(self._reviewer_exists)):
             return
         if low_trust:
             self.review = {

@@ -45,15 +45,17 @@ from ..providers.local import is_local_provider
 _MAX_SESSIONS = 128
 _LOCK = threading.Lock()
 _INITIAL_MAPS: "OrderedDict[tuple[str, str], str]" = OrderedDict()
+_INITIAL_TEAMS: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 
 #: Marker separating the user's message from per-turn dynamic context.
 TURN_CONTEXT_HEADER = "[Turn context — current state for this turn]"
 
 
 def clear_session_maps() -> None:
-    """Test helper: clear cached initial project maps."""
+    """Test helper: clear cached initial project maps and team sections."""
     with _LOCK:
         _INITIAL_MAPS.clear()
+        _INITIAL_TEAMS.clear()
 
 
 def _workspace_hash(harness: Any) -> str:
@@ -80,6 +82,24 @@ def _session_initial_map(session_key: str, current_map: str, *, workspace_hash: 
             while len(_INITIAL_MAPS) > _MAX_SESSIONS:
                 _INITIAL_MAPS.popitem(last=False)
         return current_map
+
+
+def _session_initial_team(session_key: str, current_team: str, *, workspace_hash: str = "") -> str:
+    """Return the initial team section recorded for ``(session_key, workspace_hash)``
+    so live ticking usage percentages never evict the static ``system`` KV prefix."""
+    key = str(session_key or "").strip()
+    if not key:
+        return current_team
+    full_key = (key, workspace_hash)
+    with _LOCK:
+        if full_key in _INITIAL_TEAMS:
+            _INITIAL_TEAMS.move_to_end(full_key)
+            return _INITIAL_TEAMS[full_key]
+        if current_team:
+            _INITIAL_TEAMS[full_key] = current_team
+            while len(_INITIAL_TEAMS) > _MAX_SESSIONS:
+                _INITIAL_TEAMS.popitem(last=False)
+        return current_team
 
 
 def compute_map_delta(initial_map: str, current_map: str) -> str:
@@ -182,14 +202,30 @@ def _collect_dynamic_fragments(
     except Exception:  # noqa: BLE001
         pass
 
-    # 5. Project map: keep turn-1 initial map byte-identical in `system`, and
+    # 5. Model team section: pin turn-1 `team_section` in `system` so ticking
+    # plan-window usage percentages (`42% -> 45%`) never bust the system KV
+    # cache; move any refreshed team status to the user-turn tail notes.
+    ws_hash = _workspace_hash(harness)
+    cur_team = str(getattr(harness, "team_section", "") or "")
+    if cur_team:
+        initial_team = _session_initial_team(
+            session_key, cur_team, workspace_hash=ws_hash
+        )
+        if initial_team and initial_team != cur_team:
+            team_needle = "\n\n" + cur_team
+            if team_needle in out_sys:
+                out_sys = out_sys.replace(team_needle, "\n\n" + initial_team, 1)
+            elif cur_team in out_sys:
+                out_sys = out_sys.replace(cur_team, initial_team, 1)
+            notes.append("Updated model team status:\n" + cur_team.strip())
+
+    # 6. Project map: keep turn-1 initial map byte-identical in `system`, and
     # move only subsequent refreshes as a delta note on the user turn.
-    # (`team_section` stays static in `system` for the session.)
     _pm = getattr(harness, "project_map", None)
     cur_map = _pm if isinstance(_pm, str) else str(getattr(_pm, "text", "") or "")
     if cur_map:
         initial_map = _session_initial_map(
-            session_key, cur_map, workspace_hash=_workspace_hash(harness)
+            session_key, cur_map, workspace_hash=ws_hash
         )
         if initial_map and initial_map != cur_map:
             delta = compute_map_delta(initial_map, cur_map)

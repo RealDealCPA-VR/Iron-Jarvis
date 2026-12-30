@@ -189,15 +189,20 @@ def local_ladder(provider_manager: Any, config: Any) -> list[dict[str, Any]]:
 
 
 #: Thinking-phase model-family hints that prefer warmer ``temperature=0.60``
-#: exploration (Qwen3, QwQ, DeepSeek-R1 — matches upstream vendor cards).
+#: exploration (Qwen3/Qwen4, QwQ, DeepSeek-R1/V4 — matches upstream vendor cards).
 _WARM_THINKING_HINTS = (
     "qwen3",
     "qwen-3",
     "qwen_3",
+    "qwen4",
+    "qwen-4",
+    "qwen_4",
     "qwq",
     "deepseek-r1",
     "deepseek_r1",
     "deepseekr1",
+    "deepseek-v4",
+    "deepseek_v4",
 )
 _DEEPSEEK_R1_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])r1(?:[^a-z0-9]|$)")
 

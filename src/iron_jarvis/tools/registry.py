@@ -951,6 +951,34 @@ def _wrote_of(tool: Any, args: Any, result: "ToolResult | None") -> str:
     return path if path and os.path.isabs(path) else ""
 
 
+def _canonical_json_obj(value: Any) -> Any:
+    """Recursively sort mapping keys (and string-only ``required`` arrays) so
+    dynamic/MCP JSON schemas serialize with deterministic byte-stable order
+    across process restarts and async server reconnects."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k in sorted(value, key=str):
+            v = value[k]
+            if k == "required" and isinstance(v, list) and all(isinstance(x, str) for x in v):
+                out[k] = sorted(dict.fromkeys(v))
+            else:
+                out[k] = _canonical_json_obj(v)
+        return out
+    if isinstance(value, list):
+        return [_canonical_json_obj(v) for v in value]
+    return value
+
+
+def _canonicalize_dynamic_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a custom or MCP tool spec's schema key ordering without
+    touching built-in tool specs (which preserve their literal order)."""
+    out = dict(spec)
+    for schema_key in ("input_schema", "parameters"):
+        if isinstance(out.get(schema_key), dict):
+            out[schema_key] = _canonical_json_obj(out[schema_key])
+    return out
+
+
 def _record_fill(tool: Any, undo: "dict[str, Any] | None") -> "Callable[[], None] | None":
     """Next leaps 40-b review 3: for a ``record_restore`` row, the blocking
     step that adds what the change LEFT (``settings.records.settle_left``) to
@@ -1179,6 +1207,18 @@ class ToolRegistry:
         # can see it and choose to delete it. Grounded in a live task where a
         # dead `rename_real_file` was advertised forever and failed 22/22.
         tools = [t for t in tools if not self._unavailable_custom(t)]
+        # KV-CACHE DETERMINISM: keep built-in tools in their canonical boot
+        # registration order first, and sort dynamic custom/MCP tools by name
+        # so async MCP discovery arrival order never permutes the tools prefix.
+        builtins_ordered = [
+            t for t in tools if t.name not in self._custom and t.name not in self._mcp
+        ]
+        dynamic_ordered = sorted(
+            (t for t in tools if t.name in self._custom or t.name in self._mcp),
+            key=lambda t: (0 if t.name in self._custom else 1, t.name),
+        )
+        tools = builtins_ordered + dynamic_ordered
+        dynamic_names = self._custom | self._mcp
         # A TURN THAT HAS THE SCRIPT TOOL (v1.473.0): its file tools say they
         # can take a value a script kept (`_from_script`), and the script
         # tool's own description names `apply_changes` only when that tool is
@@ -1193,13 +1233,22 @@ class ToolRegistry:
         )
         if allowed is not None and "tool_script" in names:
             batch = "apply_changes" in names
-            return [
+            raw_specs = [
                 self._spec_for_scripts(t, batch, with_store_as=with_store_as)
                 for t in tools
             ]
-        if with_store_as:
-            return [self._spec_with_store_as(t) for t in tools]
-        return [t.spec() for t in tools]
+        elif with_store_as:
+            raw_specs = [self._spec_with_store_as(t) for t in tools]
+        else:
+            raw_specs = [t.spec() for t in tools]
+        if not (names & dynamic_names):
+            return raw_specs
+        return [
+            _canonicalize_dynamic_spec(s)
+            if isinstance(s, dict) and s.get("name") in dynamic_names
+            else s
+            for s in raw_specs
+        ]
 
     def add_script_tool(self, specs: list) -> list:
         """*specs* with `tool_script` added, for a caller that arms it PART

@@ -161,19 +161,27 @@ def derive_outcome(
         # Next leaps 07-c: it stopped in the Jarvis browser at a site's
         # consent (or a flag nobody was there to answer); the person decides.
         return OUTCOME_NEEDS_YOU
+    if int(result.get("abstained_asks") or 0) > 0:
+        # Ledger-recorded grounded abstention (ask_user with nobody watching
+        # after grounding checks); surfaces unresolvable uncertainty honestly.
+        return OUTCOME_NEEDS_YOU
     if int(result.get("tools_failed_mutating") or 0) > 0:
         return OUTCOME_WITH_FAILURES
     if int(result.get("plan_steps_failed") or 0) > 0:
+        return OUTCOME_WITH_FAILURES
+    if int(result.get("unverified_edits") or 0) > 0:
         return OUTCOME_WITH_FAILURES
     if not result.get("tools_used") and did_nothing_door(origin):
         return OUTCOME_DID_NOTHING
     return OUTCOME_COMPLETED
 
 
-def session_outcome(engine, session_id: str, status: Any = None) -> str | None:
+def session_outcome(
+    engine, session_id: str, status: Any = None, *, config: Any = None
+) -> str | None:
     """``derive_outcome`` over a fresh ledger read — the finalize-time call.
     BLOCKING (SQLite reads); the orchestrator runs it off the loop."""
-    return derive_outcome(session_result(engine, session_id), status)
+    return derive_outcome(session_result(engine, session_id, config=config), status)
 
 
 # --- the ONE reading of a finished run (v1.503.0, north-star 3.1) ------------
@@ -807,6 +815,144 @@ def home_saved_run_lines(engine: Any, thread_id: str, messages: Any, before: Any
         return 0
 
 
+_VERIFY_CODE_SUFFIXES = frozenset({
+    ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts",
+    ".json", ".toml", ".rs", ".go",
+})
+
+
+def check_post_edit_verification_rows(
+    invocations: list[ToolInvocation],
+    journals: dict[str, UndoJournal],
+    workspace: str,
+    *,
+    config: Any = None,
+) -> tuple[bool, str]:
+    """Pure ledger gate: check whether code mutations recorded in ``journals``
+    have a fresh passing verification ``ToolInvocation`` AFTER the final code
+    mutation whenever verification is required (explicit
+    ``config.require_post_edit_verify``, applicable ``.ironjarvis/harness/
+    plugins.toml`` checks, or an earlier test/checker command in this session).
+    """
+    from ..harness import local_tuning as _lt
+
+    last_code_edit_idx = -1
+    edited_rels: list[str] = []
+    for idx, inv in enumerate(invocations):
+        if inv.undo_of or getattr(inv, "rehearsed", False) or inv.undone_at is not None or not inv.ok:
+            continue
+        journal = journals.get(inv.id)
+        if journal is None:
+            continue
+        made, edited = _journal_files(journal)
+        for p in (*made, *edited):
+            if Path(str(p)).suffix.lower() in _VERIFY_CODE_SUFFIXES:
+                last_code_edit_idx = idx
+                rp = _rel(p, workspace) or Path(str(p)).name
+                if rp not in edited_rels:
+                    edited_rels.append(rp)
+    if last_code_edit_idx < 0:
+        return True, ""
+
+    strict_cfg = bool(getattr(config, "require_post_edit_verify", False))
+    folder_checks: list[str] = []
+    if workspace:
+        try:
+            from ..harness.components import read_project_layer
+            from ..harness.finish import _applies
+
+            layer, _err = read_project_layer(Path(workspace))
+            for chk in getattr(getattr(layer, "plugins", None), "checks", ()) or ():
+                if _applies(chk, edited_rels):
+                    folder_checks.append(str(chk.command))
+        except Exception:  # noqa: BLE001
+            folder_checks = []
+
+    def _cmd_of(inv: ToolInvocation) -> str:
+        if inv.tool not in ("shell", "process_start"):
+            return ""
+        try:
+            parsed = json.loads(inv.args_json or "{}")
+            return str(parsed.get("command") or "") if isinstance(parsed, dict) else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _is_verify_cmd(cmd: str) -> bool:
+        if not cmd:
+            return False
+        if any(fc and fc in cmd for fc in folder_checks):
+            return True
+        return bool(_lt._VERIFY_CMD_RE.search(cmd))
+
+    saw_earlier_verify_cmd = any(
+        _is_verify_cmd(_cmd_of(inv))
+        for inv in invocations[: last_code_edit_idx + 1]
+        if not inv.undo_of and not getattr(inv, "rehearsed", False)
+    )
+    if not (strict_cfg or folder_checks or saw_earlier_verify_cmd):
+        return True, ""
+
+    later = [
+        inv for inv in invocations[last_code_edit_idx + 1 :]
+        if not inv.undo_of and not getattr(inv, "rehearsed", False)
+    ]
+    for inv in later:
+        cmd = _cmd_of(inv)
+        if _is_verify_cmd(cmd) and inv.ok and not _lt._content_has_command_error(str(inv.output or "")):
+            return True, ""
+    # When strict_cfg is on in a tool-restricted session with no folder checks
+    # and no prior test command, a clean post-edit re-read/outline of the edited
+    # code file also satisfies verification when no shell command ran.
+    if strict_cfg and not folder_checks and not saw_earlier_verify_cmd:
+        if not any(inv.tool in ("shell", "process_start") for inv in invocations):
+            for inv in later:
+                if inv.ok and inv.tool in ("read_file", "file_outline", "symbol_info"):
+                    return True, ""
+    shown = ", ".join(f"`{r}`" for r in edited_rels[:3])
+    return (
+        False,
+        f"You edited {shown} without a passing verification check recorded after your latest edit. "
+        "Run the tests, typechecker, or verification read now before finishing.",
+    )
+
+
+def check_post_edit_verification(
+    engine: Any,
+    session_id: str,
+    workspace: Any,
+    *,
+    config: Any = None,
+) -> tuple[bool, str]:
+    """Read ``ToolInvocation`` + ``UndoJournal`` for ``session_id`` and run
+    :func:`check_post_edit_verification_rows`. BLOCKING (SQLite); never raises."""
+    if engine is None or not session_id:
+        return True, ""
+    try:
+        with session_scope(engine) as db:
+            invocations = list(
+                db.exec(
+                    select(ToolInvocation)
+                    .where(ToolInvocation.session_id == str(session_id))
+                    .order_by(ToolInvocation.created_at)  # type: ignore[arg-type]
+                )
+            )
+            journals = {
+                j.action_id: j
+                for j in db.exec(
+                    select(UndoJournal).where(
+                        UndoJournal.action_id.in_(  # type: ignore[union-attr]
+                            [i.id for i in invocations] or [""]
+                        )
+                    )
+                )
+            }
+        return check_post_edit_verification_rows(
+            invocations, journals, str(workspace or ""), config=config
+        )
+    except Exception:  # noqa: BLE001
+        return True, ""
+
+
 def without_home_lines(result: dict[str, Any]) -> dict[str, Any]:
     """``result`` without :data:`HOME_LINE_KEYS` (a new dict). Pure."""
     return {k: v for k, v in result.items() if k not in HOME_LINE_KEYS}
@@ -976,6 +1122,8 @@ def session_result(
             # are an ordinary failure.
             jarvis_run = _jarvis_run(session)
             jarvis_stopped = 0
+            abstained_asks = 0
+            from ..harness.session_tools import NOBODY_TO_ASK, UNANSWERED_AT_NIGHT
             # v1.465.0: whether the LAST call that changes something failed
             # (None = the run made no such call). A coding helper's verdict
             # reads this: see Orchestrator._settle_finished_run.
@@ -994,6 +1142,15 @@ def session_result(
                     continue
                 name = inv.tool or "(unknown)"
                 used[name] = used.get(name, 0) + 1
+                if (
+                    name == "ask_user"
+                    and not str(session_id or "").startswith("build:")
+                ):
+                    out_txt = str(inv.output or "")
+                    if (inv.ok and out_txt.startswith(UNANSWERED_AT_NIGHT[:24])) or (
+                        not inv.ok and out_txt.startswith(NOBODY_TO_ASK[:24])
+                    ):
+                        abstained_asks += 1
                 if (inv.reversibility or "").lower() != Reversibility.READONLY.value:
                     last_change_ok = bool(inv.ok)
                 if not inv.ok:
@@ -1086,6 +1243,14 @@ def session_result(
             if jarvis_stopped:
                 # Next leaps 07-c: the key is there only for such a run.
                 out["jarvis_stopped"] = jarvis_stopped
+            if abstained_asks:
+                out["abstained_asks"] = abstained_asks
+            if not str(session_id or "").startswith("build:"):
+                v_ok, _v_why = check_post_edit_verification_rows(
+                    invocations, journals, workspace, config=config
+                )
+                if not v_ok:
+                    out["unverified_edits"] = 1
             out["ended_on_failed_change"] = last_change_ok is False
             # v1.503.0 (north-star 3.3): the steps of the run's kept PLAN
             # that were attempted and failed their check (a decomposed run;

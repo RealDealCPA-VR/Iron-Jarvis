@@ -2824,6 +2824,8 @@ class AgentRuntime:
                 request=str(getattr(task[0], "content", "") or "") if task else "",
                 custom_tools=custom, ran_writer=ran_local_writer(self.p, used, custom),
                 figures_ctx=SimpleNamespace(session_id=session.id), chat=False,
+                workspace=getattr(session, "workspace_path", None) or None,
+                engine=self.p.engine, session_id=session.id, config=self.p.config,
             )
             note = await until.check(
                 facts, round_index=0, rounds=int(steps_left) + 1,
@@ -4821,14 +4823,22 @@ class AgentRuntime:
                     tool_specs = list(tool_specs) + self.p.registry.specs(_add)
         if _mem_index:
             system_prompt += "\n\n" + _mem_index
+        if bool(getattr(self.p.config, "strict_abstention", False)):
+            _have_tools = {s.get("name") for s in tool_specs if isinstance(s, dict)}
+            if "ask_user" not in _have_tools and self.p.registry.get("ask_user") is not None:
+                tool_specs = list(tool_specs) + self.p.registry.specs(["ask_user"])
+            system_prompt += (
+                "\n\n# Grounding and uncertainty\n"
+                "Verify factual and document claims with your reading or search tools before "
+                "answering. If required facts remain unresolvable after checking your tools, "
+                "call `ask_user` with the specific missing question instead of guessing."
+            )
         # Release 6: the client block, earlier work, the profile and voice,
         # the brain's block and the memory index, all told above.
         _sent_parts.claim("memory", system_prompt)
         if _roster:
             system_prompt += "\n\n" + _roster
-        if _team:
-            system_prompt += "\n\n" + _team
-        _sent_parts.skip(system_prompt)  # the roster and the team: instructions
+        _sent_parts.skip(system_prompt)  # the roster: instructions
         if _project_text:
             system_prompt += _project_text
             if _project_hop is not None:
@@ -4886,8 +4896,11 @@ class AgentRuntime:
                 )
         except Exception:  # noqa: BLE001
             pass
-        # Release 6: the folder's rules file, then the guide's base and the
-        # environment lines (instructions).
+        # Release 6: the folder's rules file, then the guide's base, the
+        # environment lines, and volatile per-run teammates/mail at the tail
+        # before query-specific memory fabric (preserving static prefix reuse).
+        if _team:
+            system_prompt += "\n\n" + _team
         _sent_parts.skip(system_prompt)
         if _grounding_text:
             system_prompt += _grounding_text
@@ -6969,8 +6982,12 @@ class AgentRuntime:
                 plan_mode=False,
                 prev_rounds=_rt_round_summaries,
                 slot_id=0,
+                effort_config=getattr(self.p.config, "local_reasoning_effort", None),
             )
-            _rt_tuning_kw = _local_tuning.router_kwargs_for_router(self.p.router, _rt_tuning)
+            _rt_tuning_kw = {
+                **_local_tuning.router_kwargs_for_router(self.p.router, _rt_tuning),
+                **_local_tuning.effective_reasoning_kw({}, _rt_tuning, router=self.p.router),
+            }
             stream = self._route_stream(
                 provider=session.provider,
                 model=session.model,

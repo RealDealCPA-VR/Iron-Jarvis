@@ -1444,6 +1444,28 @@ class Config(BaseModel):
     # with this dict empty (the default; a persisted config without the key
     # loads cleanly to {}) the feature is fully dormant.
     model_roles: dict[str, str] = Field(default_factory=dict)
+    #: When True, any unavailable provider named in ``model_roles`` refuses by
+    #: name instead of falling back (local providers already refuse by name
+    #: whenever ``local_primary_policy == "refuse"``).
+    model_roles_strict: bool = False
+    #: Opt-in standalone cross-model diff critic at FinishCheck for solo Build
+    #: coding turns (uses model_roles["review"/"judge"] or a Model Team reviewer
+    #: in one diff-only call without requiring team_first lead-only mode).
+    finish_diff_review: bool = False
+    #: Opt-in strict post-edit verification gate requiring a ledger-recorded
+    #: verification pass (test/checker command, or re-read when no shell is
+    #: armed) after the final code mutation before OUTCOME_COMPLETED.
+    require_post_edit_verify: bool = False
+    #: Opt-in strict abstention mode for AgentRuntime runs: arms ask_user,
+    #: requires at least one grounding tool call when readers are armed before
+    #: abstaining, and derives OUTCOME_NEEDS_YOU from the ToolInvocation ledger.
+    strict_abstention: bool = False
+    #: Optional per-phase reasoning_effort overrides for local coding turns
+    #: (keys: "planning", "recovery", "routine"; values: "low" | "medium" | "high",
+    #: with "max" normalized to "high"). Empty = built-in adaptive defaults
+    #: ("high" on plan mode & error recovery, "low" on routine mechanical rounds
+    #: for OpenAI-compatible local reasoning endpoints).
+    local_reasoning_effort: dict[str, str] = Field(default_factory=dict)
     # SHORT-HORIZON DECOMPOSITION (v1.132.0) — when a run's model is a local
     # text-only adapter served via the prompted-tools scaffold, a plausibly
     # multi-step task is split into plan → execute → verify → assemble

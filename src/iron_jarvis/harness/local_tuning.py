@@ -22,7 +22,7 @@ from typing import Any, Sequence
 from ..fleet.library import is_cloud_name
 from ..providers import own_work as _own_work
 from ..providers.local import coding_sampling_defaults, is_local_provider
-from ..providers.reasoning import reasoning_levels
+from ..providers.reasoning import normalize_level, reasoning_levels, supports
 from ..providers.router import sampling_kw_for, slot_kw_for, think_kw_for
 
 #: Local model-id substrings that indicate native reasoning/thinking support
@@ -32,11 +32,17 @@ _LOCAL_THINKING_HINTS = (
     "qwen3",
     "qwen-3",
     "qwen_3",
+    "qwen4",
+    "qwen-4",
+    "qwen_4",
     "qwq",
     "deepseek-r1",
     "deepseek_r1",
     "deepseek-reasoner",
     "deepseek-v3.1",
+    "deepseek-v3.2",
+    "deepseek-v4",
+    "deepseek_v4",
     "gpt-oss",
     "gpt_oss",
     "glm-4.5",
@@ -45,9 +51,12 @@ _LOCAL_THINKING_HINTS = (
     "glm4.5",
     "glm4.6",
     "glm4.7",
+    "glm-5",
+    "glm5",
     "gemma4",
     "gemma-4",
     "kimi-k2-thinking",
+    "kimi-k2.5",
     "magistral",
     "-thinking",
     "_thinking",
@@ -321,6 +330,7 @@ class LocalStepTuning:
     sampling: dict[str, Any] | None = None
     slot_id: int | None = None
     reason: str = "inactive"
+    reasoning_effort: str = ""
 
 
 def _content_has_edit_check_error(content: str) -> bool:
@@ -407,10 +417,58 @@ def _is_explicit_think_off(explicit_think: bool | str | None) -> bool:
 def _low_think_knob(model: str) -> bool | str:
     """Adapter-appropriate dialed-down thinking knob for ``model``: ``"low"``
     for ``gpt-oss`` (Ollama rejects boolean ``false``), ``False`` for
-    Qwen3 / DeepSeek-R1 / QwQ / GLM / Gemma4 / general thinking models."""
+    Qwen3/Qwen4 / DeepSeek-R1/V4 / QwQ / GLM / Gemma4 / general thinking models."""
     if _GPT_OSS_RE.search(str(model or "")):
         return "low"
     return False
+
+
+def _normalize_local_effort(raw: Any) -> str:
+    """Normalize a configured local reasoning effort level into Iron Jarvis's
+    canonical vocabulary (``low`` / ``medium`` / ``high``), mapping ``max`` or
+    ``xhigh`` to ``high`` for local OpenAI-compatible servers."""
+    text = str(raw or "").strip().lower()
+    if text in ("max", "xhigh"):
+        return "high"
+    return normalize_level(text)
+
+
+def _supports_wire_reasoning_effort(provider: str, model: str) -> bool:
+    """True when ``(provider, model)`` speaks discrete ``reasoning_effort``
+    levels on the wire without fighting Ollama's boolean ``think`` flag.
+
+    OpenAI-compatible local gateways (``custom``, ``fleet-*``) and Ollama
+    ``gpt-oss`` take ``low`` / ``medium`` / ``high`` directly; non-``gpt-oss``
+    Ollama models use boolean ``think`` (where ``OllamaAdapter`` maps any
+    non-empty ``reasoning`` string to ``think=True``)."""
+    prov = str(provider or "").strip().lower()
+    if not supports(prov, model, "high"):
+        return False
+    if prov == "ollama" and not _GPT_OSS_RE.search(str(model or "")):
+        return False
+    return True
+
+
+def _effort_for_phase(
+    provider: str,
+    model: str,
+    phase: str,
+    effort_config: dict[str, str] | None = None,
+) -> str:
+    """Resolve dynamic ``reasoning_effort`` for ``phase`` on a local reasoning
+    endpoint, honoring optional ``config.local_reasoning_effort`` overrides."""
+    if not _supports_wire_reasoning_effort(provider, model):
+        return ""
+    cfg = effort_config if isinstance(effort_config, dict) else {}
+    if phase == "planning":
+        return _normalize_local_effort(cfg.get("planning")) or "high"
+    if phase == "recovery":
+        return _normalize_local_effort(cfg.get("recovery")) or "high"
+    if phase == "routine":
+        return _normalize_local_effort(cfg.get("routine")) or "low"
+    if phase == "initial":
+        return _normalize_local_effort(cfg.get("planning"))
+    return ""
 
 
 def select_local_step_tuning(
@@ -424,6 +482,7 @@ def select_local_step_tuning(
     reasoning_level: str = "",
     prev_rounds: Sequence[StepRoundSummary] = (),
     slot_id: int = 0,
+    effort_config: dict[str, str] | None = None,
 ) -> LocalStepTuning:
     """Choose adaptive thinking effort, family coding sampling, and KV ``slot_id``
     for one step of a local coding harness turn. Pure and never raises.
@@ -472,16 +531,6 @@ def select_local_step_tuning(
 
     # Thinking-capable local model on an active local coding harness turn.
     keep_think_val = explicit_think if explicit_think is not None else None
-    if round_index <= 0 or not prev_rounds:
-        return LocalStepTuning(
-            active=True,
-            think=keep_think_val,
-            thinking_enabled=True,
-            sampling=coding_sampling_defaults(model, thinking=True),
-            slot_id=slot_id,
-            reason="step_1",
-        )
-
     if plan_mode:
         return LocalStepTuning(
             active=True,
@@ -490,6 +539,18 @@ def select_local_step_tuning(
             sampling=coding_sampling_defaults(model, thinking=True),
             slot_id=slot_id,
             reason="plan_mode",
+            reasoning_effort=_effort_for_phase(provider, model, "planning", effort_config),
+        )
+
+    if round_index <= 0 or not prev_rounds:
+        return LocalStepTuning(
+            active=True,
+            think=keep_think_val,
+            thinking_enabled=True,
+            sampling=coding_sampling_defaults(model, thinking=True),
+            slot_id=slot_id,
+            reason="step_1",
+            reasoning_effort=_effort_for_phase(provider, model, "initial", effort_config),
         )
 
     prev = prev_rounds[-1]
@@ -501,6 +562,7 @@ def select_local_step_tuning(
             sampling=coding_sampling_defaults(model, thinking=True),
             slot_id=slot_id,
             reason="error_recovery",
+            reasoning_effort=_effort_for_phase(provider, model, "recovery", effort_config),
         )
 
     # Clean edit (+ 0 syntax/lint errors) or clean verification pass wrap-up:
@@ -513,6 +575,7 @@ def select_local_step_tuning(
             sampling=coding_sampling_defaults(model, thinking=False),
             slot_id=slot_id,
             reason="clean_verify_wrapup" if prev.had_clean_verify else "clean_edit_followup",
+            reasoning_effort=_effort_for_phase(provider, model, "routine", effort_config),
         )
 
     # Initial code-inspection-to-edit planning (read/search with no edit yet):
@@ -525,6 +588,7 @@ def select_local_step_tuning(
             sampling=coding_sampling_defaults(model, thinking=True),
             slot_id=slot_id,
             reason="inspect_to_edit",
+            reasoning_effort=_effort_for_phase(provider, model, "initial", effort_config),
         )
 
     # Other clean mechanical follow-up rounds (e.g. plan_update, clean shell
@@ -537,6 +601,7 @@ def select_local_step_tuning(
             sampling=coding_sampling_defaults(model, thinking=False),
             slot_id=slot_id,
             reason="mechanical_followup",
+            reasoning_effort=_effort_for_phase(provider, model, "routine", effort_config),
         )
 
     # Default conservatively to keeping full thinking on unfamiliar early rounds.
@@ -548,6 +613,7 @@ def select_local_step_tuning(
         sampling=coding_sampling_defaults(model, thinking=True),
         slot_id=slot_id,
         reason="default_think",
+        reasoning_effort=_effort_for_phase(provider, model, "initial", effort_config),
     )
 
 
@@ -584,15 +650,57 @@ def router_kwargs_for_router(
     return router_kwargs_for_fn(target, tuning)
 
 
-def effective_reasoning_kw(base_reasoning_kw: dict[str, Any], tuning: LocalStepTuning) -> dict[str, Any]:
-    """Keep user ``reasoning`` unchanged when full thinking is enabled or
-    inactive; avoid sending high ``reasoning`` when adaptive tuning dialed
-    thinking down on a clean mechanical follow-up round."""
-    if not tuning.active or tuning.thinking_enabled:
+def _accepts_reasoning(fn: Any) -> bool:
+    if fn is None:
+        return False
+    try:
+        import inspect
+
+        sig = inspect.signature(fn)
+        return "reasoning" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def effective_reasoning_kw(
+    base_reasoning_kw: dict[str, Any],
+    tuning: LocalStepTuning,
+    *,
+    router: Any = None,
+    method: str = "",
+) -> dict[str, Any]:
+    """Keep explicit user ``reasoning`` unchanged when full thinking is enabled
+    or inactive; apply adaptive ``tuning.reasoning_effort`` (e.g. ``"high"`` on
+    planning / failure recovery, ``"low"`` on routine mechanical follow-ups)
+    when the user left Reasoning on Default and the serving local endpoint
+    supports discrete effort levels."""
+    if not tuning.active:
         return dict(base_reasoning_kw)
-    if tuning.think == "low" and base_reasoning_kw:
-        return {"reasoning": "low"}
-    return {}
+    if tuning.reason == "explicit_off":
+        return {}
+    chosen = ""
+    if tuning.thinking_enabled:
+        if base_reasoning_kw:
+            return dict(base_reasoning_kw)
+        chosen = tuning.reasoning_effort
+    else:
+        if tuning.reasoning_effort:
+            chosen = tuning.reasoning_effort
+        elif tuning.think == "low" and base_reasoning_kw:
+            chosen = "low"
+    if not chosen:
+        return {}
+    if router is not None:
+        target = (
+            getattr(router, method, None)
+            if method
+            else (getattr(router, "stream", None) or getattr(router, "complete", None))
+        )
+        if not _accepts_reasoning(target):
+            return {}
+    return {"reasoning": chosen}
 
 
 __all__ = [

@@ -10315,7 +10315,10 @@ async def finish_for_turn(d, body, harness_turn, *, tool_session: str, tool_ws,
         turn_id=str(getattr(body, "turn_id", "") or ""),
         continues=continues,
         platform=d.platform,
-        team_review=_team_first_on(d.platform) and not _in_nightly_test(),
+        team_review=(
+            _team_first_on(d.platform)
+            or bool(getattr(getattr(d.platform, "config", None), "finish_diff_review", False))
+        ) and not _in_nightly_test(),
     )
     if check is not None and is_resume and _finish.noted_in(resumed_tail):
         # Second review D3 (v1.513.0): the cut part already HAD its check and
@@ -16154,8 +16157,11 @@ async def run_chat_turn(
                     reasoning_level=str(getattr(body, "reasoning", "") or ""),
                     prev_rounds=_round_summaries,
                     slot_id=_lead_slot_id,
+                    effort_config=getattr(d.platform.config, "local_reasoning_effort", None),
                 )
-                _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+                _step_r_kw = _local_tuning.effective_reasoning_kw(
+                    _reasoning_kw(body), _step_tuning, router=d.platform.router, method="complete"
+                )
                 _step_local_kw = _local_tuning.router_kwargs_for_router(
                     d.platform.router, _step_tuning, method="complete"
                 )

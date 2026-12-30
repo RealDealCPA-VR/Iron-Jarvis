@@ -64,6 +64,32 @@ UNANSWERED_AT_NIGHT = (
     "Nobody answered: this task runs at night with nobody watching. Do not ask again. Decide "
     "yourself, carry on with the rest of the task, and say at the end what you assumed."
 )
+#: Refusal when an AgentRuntime run calls ``ask_user`` before trying any of its
+#: armed reading/search tools (enforcing grounding before abstention).
+GROUND_FIRST_REFUSAL = (
+    "Check your armed reading or search tools first to verify the available files "
+    "and records before stopping to ask the user."
+)
+GROUNDING_READER_TOOLS: frozenset[str] = frozenset({
+    "read_file",
+    "read_document",
+    "extract_pdf",
+    "excel_read",
+    "excel_query",
+    "excel_profile",
+    "list_files",
+    "list_folder",
+    "grep",
+    "glob",
+    "file_search",
+    "code_search",
+    "recall",
+    "ltm_search",
+    "memory_search",
+    "memory_read",
+    "web_search",
+    "web_fetch",
+})
 #: What exit_plan_mode's result tells the model after the user's Allow.
 #: v1.402.0: the approval STARTS the work — as soon as this turn ends,
 #: Iron Jarvis carries the plan out in act mode by itself, with no new
@@ -235,6 +261,32 @@ class AskUserTool(Tool):
         scope = current_scope()
         ask = getattr(scope, "ask", None) if scope is not None else None
         if ask is None:
+            sid = str(getattr(ctx, "session_id", "") or "")
+            if ctx.engine is not None and sid and not sid.startswith("build:"):
+                from ..tools.registry import current_call_scope
+
+                call_scope = current_call_scope()
+                armed = set(getattr(call_scope, "allowed_names", None) or ())
+                if armed & GROUNDING_READER_TOOLS:
+                    import asyncio
+                    from sqlmodel import select
+                    from ..core.db import session_scope
+                    from ..core.models import ToolInvocation
+
+                    def _has_grounding_call() -> bool:
+                        with session_scope(ctx.engine) as db:
+                            row = db.exec(
+                                select(ToolInvocation.id)
+                                .where(
+                                    ToolInvocation.session_id == sid,
+                                    ToolInvocation.tool.in_(list(GROUNDING_READER_TOOLS)),  # type: ignore[attr-defined]
+                                )
+                                .limit(1)
+                            ).first()
+                            return row is not None
+
+                    if not await asyncio.to_thread(_has_grounding_call):
+                        return ToolResult(ok=False, error=GROUND_FIRST_REFUSAL)
             return ToolResult(ok=False, error=NOBODY_TO_ASK)
         outcome, answer = await ask(questions)
         if outcome == "answered":

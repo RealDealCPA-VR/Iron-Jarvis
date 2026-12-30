@@ -57,8 +57,10 @@ _GEMINI_THINKING = re.compile(r"gemini-(2\.5|3)", re.I)
 #: Reasoning families an OpenAI-compatible endpoint (Ollama, vLLM, LiteLLM, a
 #: fleet node) may serve. Matched anywhere in the id, case-insensitively.
 _LOCAL_REASONING = re.compile(
-    r"gpt-oss|deepseek-r1|deepseek-reasoner|deepseek-v3\.1|qwen3|qwq|magistral"
-    r"|glm-4\.[56]|kimi-k2-thinking|-thinking|nemotron.*reason|\bo[13](-mini)?\b|gpt-5|gpt-6",
+    r"gpt[-_]oss|deepseek[-_]r1|deepseek-reasoner|deepseek[-_]v3\.[12]|deepseek[-_]v4"
+    r"|qwen[-_]?3|qwen[-_]?4|qwq|magistral|glm[-_]?4\.[567]"
+    r"|gemma[-_]?4|kimi-k2(?:\.5|-thinking)|[-_]thinking|nemotron.*reason"
+    r"|\bo[1345](-mini)?\b|gpt-5|gpt-6",
     re.I,
 )
 

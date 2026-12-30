@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -193,14 +194,27 @@ _NO_SLOT_MODELS: set[tuple[str, str]] = set()
 _NO_RESPONSE_FORMAT_MODELS: set[tuple[str, str]] = set()
 _NO_REPLAY_REASONING_MODELS: set[tuple[str, str]] = set()
 
-#: Raw-block marker carrying DeepSeek's ``reasoning_content`` across rounds of
+#: Raw-block marker carrying interleaved ``reasoning_content`` across rounds of
 #: the SAME tool-calling turn (matching Anthropic's ``raw_blocks`` contract:
 #: replayed only inside an active tool loop, never persisted to chat history).
 _OPENAI_REASONING_BLOCK = "openai_reasoning_content"
 
+_REPLAY_REASONING_RE = re.compile(
+    r"deepseek|glm[-_]?4\.[567]|glm[-_]?5|qwen[-_]?[34]|qwq|kimi-k2|[-_]thinking",
+    re.I,
+)
+
 
 def _is_deepseek_model(model: str) -> bool:
     return "deepseek" in str(model or "").lower()
+
+
+def _replays_reasoning_content(model: str) -> bool:
+    """True for reasoning/agentic families whose tool-call chat templates expect
+    (or benefit from KV-cache-preserving) ``reasoning_content`` replayed on
+    assistant ``tool_calls`` turns within an active tool loop (DeepSeek V3/V4/R1,
+    GLM-4.5+/GLM-5 Preserved Thinking, Qwen3/Qwen4/QwQ, Kimi-K2)."""
+    return bool(_REPLAY_REASONING_RE.search(str(model or "")))
 
 
 def _rejects_reasoning_content(detail: str) -> bool:
@@ -1515,7 +1529,7 @@ class OpenAIAdapter(LLMAdapter):
         thinking = _reasoning_of(message)
         raw_blocks: list[dict[str, Any]] = (
             [{"type": _OPENAI_REASONING_BLOCK, "reasoning_content": thinking}]
-            if (thinking and tool_calls and _is_deepseek_model(model))
+            if (thinking and tool_calls and _replays_reasoning_content(model))
             else []
         )
         return LLMResponse(
@@ -1983,7 +1997,7 @@ class OpenAIAdapter(LLMAdapter):
                 "OpenAIAdapter: no API key (set api_key= or wire a credential())"
             )
         replay_rc = (
-            _is_deepseek_model(self.model)
+            _replays_reasoning_content(self.model)
             and (self._endpoint, self.model) not in _NO_REPLAY_REASONING_MODELS
         )
         wire = self._to_openai_messages(system, messages, replay_reasoning=replay_rc)
@@ -2279,7 +2293,7 @@ class OpenAIAdapter(LLMAdapter):
                 "OpenAIAdapter: no API key (set api_key= or wire a credential())"
             )
         replay_rc = (
-            _is_deepseek_model(self.model)
+            _replays_reasoning_content(self.model)
             and (self._endpoint, self.model) not in _NO_REPLAY_REASONING_MODELS
         )
         wire = self._to_openai_messages(system, messages, replay_reasoning=replay_rc)

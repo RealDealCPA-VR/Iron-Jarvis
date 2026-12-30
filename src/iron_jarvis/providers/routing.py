@@ -83,6 +83,25 @@ _SUGGEST_PREFERENCE = (
 )
 
 
+#: Frontier MoE families whose "-flash" variants are large multi-expert coding
+#: or multimodal models rather than 7B/8B mini models (preventing ``("flash", 1)``
+#: from ranking ``deepseek-v4.1-flash`` or ``glm-5.3-flash`` below 35B models).
+_FRONTIER_MOE_HEAVY_RE = re.compile(r"deepseek[-_](?:v4|v3|r1)|kimi[-_]k2", re.I)
+_FRONTIER_MOE_STANDARD_RE = re.compile(r"glm[-_]?5|glm[-_]?4\.[567]", re.I)
+
+
+def _local_unstated_capability_tier(model: str) -> int:
+    """Tie-breaker among local models that omit an explicit ``<N>b`` parameter
+    count in their ID: ``0`` generic, ``1`` multimodal mid-frontier (GLM-5),
+    ``2`` heavy coding/reasoning frontier MoE (DeepSeek-V4/V3/R1, Kimi-K2)."""
+    low = str(model or "").lower()
+    if _FRONTIER_MOE_HEAVY_RE.search(low):
+        return 2
+    if _FRONTIER_MOE_STANDARD_RE.search(low):
+        return 1
+    return 0
+
+
 def model_rank(provider: str, model: str) -> int:
     """Cost/capability rank of a ``(provider, model)`` — lower is cheaper/lighter.
 
@@ -91,9 +110,28 @@ def model_rank(provider: str, model: str) -> int:
     rank among every matched token: "gpt-4o-mini" matches both "gpt-4o" (2) and
     "mini" (1) → 1, while a bare "gpt-4o" stays 2.
 
+    Exception: frontier MoE families whose flagship open/agentic releases carry
+    ``-flash`` (e.g. ``deepseek-v4.1-flash``, ``glm-5.3-flash``) rank by their
+    true capability tier (3 and 2 respectively) rather than 7B/8B mini tier 1.
+
     When no token rule matches, fall back to parameter-count buckets for local
-    models (e.g. 3b/4b/9b -> 1, 14b/24b/27b/32b -> 2, 70b/72b/120b -> 3).
+    models (e.g. 3b/4b/9b -> 1, 14b/24b/27b/32b/35b -> 2, 70b/72b/120b -> 3).
     """
+    m_low = str(model or "").lower()
+    if _FRONTIER_MOE_HEAVY_RE.search(m_low):
+        try:
+            from .local import model_size_b
+
+            sz = model_size_b(model)
+            if sz is not None and sz <= 16.0:
+                return 1
+            if sz is not None and sz <= 35.0:
+                return 2
+        except Exception:  # noqa: BLE001
+            pass
+        return 3
+    if _FRONTIER_MOE_STANDARD_RE.search(m_low):
+        return 2
     hay = f"{provider} {model}".lower()
     matched = [rank for token, rank in _RANK_RULES if token in hay]
     if matched:
@@ -401,26 +439,28 @@ def derive_tiers(
                 locals_only.append(pm)
         if locals_only:
             # Smallest first; an unstated size sorts last rather than being
-            # guessed at (see providers.local.model_size_b). Among equal-size
-            # local models, measured faster latency breaks ties.
+            # guessed at (see providers.local.model_size_b). Among unstated-size
+            # frontier MoE models, _local_unstated_capability_tier orders
+            # multimodal mid-frontier (glm-5.3-flash) before heavy coding MoEs
+            # (deepseek-v4.1-flash); measured faster latency breaks remaining ties.
+            def _local_key(pm: tuple[str, str]) -> tuple[bool, float, int]:
+                sz = model_size_b(pm[1])
+                return (
+                    sz is None,
+                    sz or 0.0,
+                    _local_unstated_capability_tier(pm[1]) if sz is None else 0,
+                )
+
             ordered = sorted(
                 locals_only,
-                key=lambda pm: (
-                    model_size_b(pm[1]) is None,
-                    model_size_b(pm[1]) or 0.0,
-                    _lat(pm),
-                    pm[1],
-                ),
+                key=lambda pm: (*_local_key(pm), _lat(pm), pm[1]),
             )
             light = ordered[0]
             if latency is None:
                 heavy = ordered[-1]
             else:
-                max_size_key = (model_size_b(ordered[-1][1]) is None, model_size_b(ordered[-1][1]) or 0.0)
-                heavies = [
-                    pm for pm in ordered
-                    if (model_size_b(pm[1]) is None, model_size_b(pm[1]) or 0.0) == max_size_key
-                ]
+                max_size_key = _local_key(ordered[-1])
+                heavies = [pm for pm in ordered if _local_key(pm) == max_size_key]
                 heavy = heavies[0]
             standard = ordered[len(ordered) // 2] if len(ordered) > 2 else heavy
             return {"light": light, "standard": standard, "heavy": heavy}

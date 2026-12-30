@@ -2377,7 +2377,7 @@ class Orchestrator:
         # An id-less run (a test double) releases every run of the session.
         self._release_worklist_claims(session.id, [run_id] if run_id else None)
         try:
-            result = session_result(self.p.engine, session.id)
+            result = session_result(self.p.engine, session.id, config=self.p.config)
         except Exception:  # noqa: BLE001 — the card must never break the run
             log.exception("ledger read failed at finalize for %s", session.id)
             return [], None

@@ -94,9 +94,17 @@ _OLLAMA_SAMPLING_KEYS: frozenset[str] = frozenset({
 #: Model name fragments that support Ollama's native ``think`` flag.
 _THINKING_MODEL_HINTS = (
     "qwen3",
+    "qwen-3",
+    "qwen_3",
+    "qwen4",
+    "qwen-4",
+    "qwen_4",
     "qwq",
     "deepseek-r1",
     "deepseek_r1",
+    "deepseek-v3.2",
+    "deepseek-v4",
+    "deepseek_v4",
     "r1",
     "gpt-oss",
     "gpt_oss",
@@ -105,6 +113,10 @@ _THINKING_MODEL_HINTS = (
     "thinking",
     "glm-4",
     "glm4",
+    "glm-5",
+    "glm5",
+    "gemma4",
+    "gemma-4",
 )
 
 

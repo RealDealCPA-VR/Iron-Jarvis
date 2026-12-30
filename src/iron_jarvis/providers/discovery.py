@@ -491,11 +491,20 @@ def _record_window_hints(base_url: str, rows: Any, *, provider: str = "") -> Non
         if not mid:
             continue
         top_provider = m.get("top_provider")
+        meta = m.get("meta")
         win = (
             _positive_window(m.get("loaded_context_length"))
             or _positive_window(m.get("max_model_len"))
             or _positive_window(m.get("max_context_length"))
             or _positive_window(m.get("context_length"))
+            or _positive_window(m.get("context_window"))
+            or _positive_window(m.get("max_input_tokens"))
+            or _positive_window(m.get("n_ctx"))
+            or (
+                _positive_window(meta.get("n_ctx_train"))
+                if isinstance(meta, dict)
+                else None
+            )
             or (
                 _positive_window(top_provider.get("context_length"))
                 if isinstance(top_provider, dict)

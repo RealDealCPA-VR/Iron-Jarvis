@@ -1053,8 +1053,37 @@ def build_platform(
         ``{provider, model, tier, classifier}`` or ``None`` to let the router fall
         back. Never raises — the router treats a raised/None result as fallback."""
         from .providers import egress as _egress
+        from .providers import roles as _roles
         from .providers import routing as _routing
         from .providers.adapters.base import LLMMessage
+
+        _scope = _egress.current_scope()
+        _local_only = _scope.on and not _egress.is_allowed_once(_scope, "auto")
+        # Explicit opt-in role routing (`config.model_roles`): when the user
+        # mapped turn roles (fast/triage -> qwen4-35b-a3b, vision -> glm-5.3-flash,
+        # code/plan -> deepseek-v4.1-flash), honor them directly under Auto
+        # without silent cloud failover when local_primary_policy == "refuse".
+        if getattr(config, "model_roles", None):
+            _def_prov = str(getattr(config, "default_provider", "") or "").strip()
+            _fb_prov = _def_prov if _def_prov not in ("", "auto", "mock") else None
+            _turn_role = _roles.infer_turn_role(messages, tools, task_class)
+            _role_res = _roles.resolve_role(
+                config,
+                providers,
+                _turn_role,
+                fallback_provider=_fb_prov,
+                fallback_model=None,
+            )
+            if _role_res.applied and _role_res.provider:
+                if not _local_only or _egress.stays_on_this_network(
+                    _role_res.provider, providers, config, str(_role_res.model or "")
+                ):
+                    return {
+                        "provider": _role_res.provider,
+                        "model": _role_res.model or "",
+                        "tier": f"role:{_turn_role}",
+                        "classifier": "",
+                    }
 
         connected = _routing.connected_real_models(providers, config)
         # LOCAL ONLY (v1.332.0): under the chat's toggle Auto chooses only
@@ -1063,8 +1092,6 @@ def build_platform(
         # when IT stays on this network too; otherwise the zero-cost
         # heuristic decides. The classifier is called DIRECTLY (not through
         # the router), so this is its only guard.
-        _scope = _egress.current_scope()
-        _local_only = _scope.on and not _egress.is_allowed_once(_scope, "auto")
         if _local_only:
             connected = [
                 e for e in connected
