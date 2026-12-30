@@ -94,6 +94,43 @@ def masked_action_json(action_json: str) -> str:
     return json.dumps(data, default=str)
 
 
+def _normalize_page_binding(page_url: str | None) -> str:
+    """Normalize *page_url* to ``scheme://host[:port]/path`` (stripping query
+    and fragment) so approvals stay bound to the exact origin+page without
+    persisting sensitive query parameters (C22-C7)."""
+    raw = str(page_url or "").strip()
+    if not raw:
+        return ""
+    from urllib.parse import urlsplit
+    from ..browser import url_host
+
+    cleaned = url_host.clean(raw)
+    parsed = url_host.parse(cleaned)
+    if parsed.scheme in ("http", "https") and parsed.host and not parsed.bad_port:
+        host = f"[{parsed.host}]" if ":" in parsed.host else parsed.host
+        origin = (
+            f"{parsed.scheme}://{host}:{parsed.port}"
+            if parsed.port is not None
+            else f"{parsed.scheme}://{host}"
+        )
+        path = urlsplit(cleaned).path or "/"
+        return f"{origin}{path}"
+    if parsed.scheme == "file":
+        path = urlsplit(cleaned).path or "/"
+        return f"file://{parsed.host}{path}"
+    return cleaned.split("#", 1)[0].split("?", 1)[0]
+
+
+def _action_signature(action: Action, *, page_url: str = "") -> str:
+    """Canonical JSON signature for matching an approval to its action and
+    optional page context (C22-C7)."""
+    payload = stored_action(action).to_dict()
+    bound = _normalize_page_binding(page_url)
+    if bound:
+        payload["_page_url"] = bound
+    return json.dumps(payload, default=str)
+
+
 class ApprovalQueue:
     """Persistence-backed queue of human-approval requests."""
 
@@ -101,15 +138,23 @@ class ApprovalQueue:
         self.engine = engine
 
     def create_request(
-        self, run_id: str, action: Action, reason: str, *, screenshot_b64: str = ""
+        self,
+        run_id: str,
+        action: Action,
+        reason: str,
+        *,
+        screenshot_b64: str = "",
+        page_url: str = "",
     ) -> ApprovalRequest:
         """Create a *pending* approval request for ``action`` and persist it.
 
         ``screenshot_b64``: what the page looked like at request time, so the
-        human approves with eyes on the actual screen."""
+        human approves with eyes on the actual screen. ``page_url`` binds the
+        approval to the current page origin+path so it cannot be replayed on
+        another site or endpoint (C22-C7)."""
         req = ApprovalRequest(
             run_id=run_id,
-            action_json=json.dumps(stored_action(action).to_dict(), default=str),
+            action_json=_action_signature(action, page_url=page_url),
             reason=reason,
             status="pending",
             screenshot_b64=screenshot_b64,
@@ -160,14 +205,17 @@ class ApprovalQueue:
         action: Action,
         *,
         max_age_s: float | None = APPROVAL_MAX_AGE_S,
+        page_url: str = "",
+        reason: str = "",
     ) -> ApprovalRequest | None:
         """Most recent *approved*, not-yet-consumed, UNEXPIRED request for
-        ``run_id`` + ``action``.
+        ``run_id`` + ``action`` (and ``page_url`` + ``reason`` when supplied).
 
-        The action signature is the same ``json.dumps(action.to_dict())`` stored by
+        The action signature is the same :func:`_action_signature` stored by
         :meth:`create_request`, so a dashboard approval of the FIRST (pending) call
-        unblocks the NEXT identical call (consume-on-use). Returns ``None`` when no
-        such approval exists (so a consumed approval can never be replayed).
+        unblocks the NEXT identical call on the same page/reason (consume-on-use).
+        Returns ``None`` when no such approval exists (so a consumed approval or
+        an approval from another origin/page/reason can never be replayed, C22-C7).
 
         ``max_age_s`` (v1.237.0) bounds how old that approval may be — see
         :data:`APPROVAL_MAX_AGE_S` for the conversation-crossing replay it
@@ -179,7 +227,8 @@ class ApprovalQueue:
         naive column against an aware ``utcnow()`` is exactly the silent
         always-true / always-false comparison an expiry must not have.
         """
-        signature = json.dumps(stored_action(action).to_dict(), default=str)
+        signature = _action_signature(action, page_url=page_url)
+        want_reason = str(reason or "").strip().lower()
         with session_scope(self.engine) as db:
             rows = db.exec(
                 select(ApprovalRequest)
@@ -189,6 +238,8 @@ class ApprovalQueue:
                 .order_by(ApprovalRequest.created_at.desc())
             )
             for req in rows:
+                if want_reason and str(req.reason or "").strip().lower() != want_reason:
+                    continue
                 if max_age_s is None or self._age_s(req) <= float(max_age_s):
                     return req
             return None

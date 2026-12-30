@@ -48,6 +48,7 @@ import inspect
 import logging
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,9 +67,36 @@ _EXCERPT_CHARS = 80
 _PARA_SEP = re.compile(r"(\n[ \t]*\n+)")
 #: Sentence / line boundaries inside an oversized paragraph, captured too.
 _SENT_SEP = re.compile(r"((?<=[.!?])[ \t]+|\n)")
+#: Invisible/format characters allowed between fence-marker letters (C22-C8).
+_INVISIBLE_FENCE_RE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e"
+    r"\u2060-\u206f\u3164\ufeff\ufe00-\ufe0f\uffa0"
+    r"\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+
+
+def _fence_word_pat(word: str) -> str:
+    invis = _INVISIBLE_FENCE_RE.pattern + "*"
+    return invis.join(
+        f"[{ch}{ch.lower()}{chr(ord(ch) + 0xFEE0)}{chr(ord(ch.lower()) + 0xFEE0)}]"
+        for ch in word.upper()
+    )
+
+
 #: The fence markers the app's own untrusted wrapper uses (``computeruse/
-#: safety.wrap_untrusted``); kept in lockstep with ``computeruse/safety._FENCE_MARKER``.
-_FENCE_MARKER = re.compile(r"\[[\s_]*(?:/[\s_]*)?(?:END[\s_]+)?UNTRUSTED[\s_]+CONTENT", re.IGNORECASE)
+#: safety.wrap_untrusted``); kept in lockstep with ``computeruse/safety._FENCE_MARKER``
+#: including fullwidth brackets/letters and embedded invisible characters (C22-C8).
+_FENCE_SEP = r"(?:[\s_\uff3f\u3000]|" + _INVISIBLE_FENCE_RE.pattern + r")"
+_FENCE_MARKER = re.compile(
+    r"[\[\uff3b]"
+    + _FENCE_SEP + r"*"
+    + r"(?:[/\uff0f]" + _FENCE_SEP + r"*)?"
+    + r"(?:" + _fence_word_pat("END") + _FENCE_SEP + r"+)?"
+    + _fence_word_pat("UNTRUSTED")
+    + _FENCE_SEP + r"+"
+    + _fence_word_pat("CONTENT"),
+    re.IGNORECASE,
+)
 #: What a removed piece reads as.
 _PLACEHOLDER = "[BLOCKED: {category} — removed from {source}]"
 
@@ -136,9 +164,17 @@ def cap_text(text: str, cap: int | None = CONTEXT_CAP) -> tuple[str, bool]:
 
 def defang(text: str) -> str:
     """Neutralise fence markers and app-prefix delimiters inside context text:
-    ``[`` → ``(`` on each marker. Nothing is hidden; the marker just stops
-    being a delimiter (C21-C10)."""
-    out = _FENCE_MARKER.sub(lambda m: "(" + m.group(0)[1:], text or "")
+    ``[`` / ``［`` → ``(`` on each marker and strip embedded invisible chars
+    inside matched markers. Nothing is hidden; the marker just stops being a
+    delimiter (C21-C10, C22-C8)."""
+    def _replace(m: re.Match[str]) -> str:
+        body = "".join(
+            ch for ch in m.group(0)[1:]
+            if unicodedata.category(ch) != "Cf" and not _INVISIBLE_FENCE_RE.match(ch)
+        )
+        return "(" + body
+
+    out = _FENCE_MARKER.sub(_replace, text or "")
     try:
         from ..computeruse.safety import defang_fence_markers
 

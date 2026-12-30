@@ -277,7 +277,23 @@ def host_and_port(url: object) -> tuple[str, int | None] | None:
     (``localhost:3000``) is also read as ``http://`` the way a person typing
     it means it."""
     text = unwrap_nested(url)
-    readings = [text] if "//" in text else [text, f"http://{text}"]
+    if not text:
+        return None
+    has_scheme = bool(_SCHEME.match(text))
+    if not has_scheme and text.startswith(("/", "\\")):
+        # C22-C5: single-slash root-relative (`/etc/passwd`) and triple-slash
+        # (`///etc/passwd`) paths name local paths rather than a host authority;
+        # protocol-relative (`//host:port/...`) and UNC/mixed-slash (`\\host\...`,
+        # `\/host/...`, `/\host/...`) evaluate as `http:` so `own_app_page` and
+        # `local_page_kind` always extract the true authority.
+        if not text.startswith(("//", "\\\\", "\\/", "/\\")) or (len(text) >= 3 and text[2] in "/\\"):
+            return None
+        stripped = text.lstrip("/\\")
+        readings = [f"http:{text}", f"http://{stripped}"] if stripped else [text]
+    elif "//" in text:
+        readings = [text]
+    else:
+        readings = [text, f"http://{text}"]
     for reading in readings:
         found = parse(reading)
         if not found.host or found.bad_port:

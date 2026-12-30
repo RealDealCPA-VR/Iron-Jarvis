@@ -293,6 +293,17 @@ REFUSED: tuple[Refusal, ...] = (
        "Skill bundles are installed and removed on your PC. Open this on your PC: Skills.", "/skills"),
     _r("apps", {"POST"}, r"^/(capability|skills)/proposals/\{proposal_id\}/approve$",
        "Capability and skill proposals are approved on your PC. Open this on your PC: Skills.", "/skills"),
+    # C22-C15: close paired-phone census drift across MCP elicitation/sampling,
+    # skill own-model promotion, build session check commands, and fleet VRAM
+    # load/unload & network detect/verify probes.
+    _r("apps", {"POST"}, r"^/chat/mcp/(elicitations|sampling)/\{ask_id\}$",
+       "App prompts and model requests are answered on your PC. Open this on your PC: Apps.", "/connections"),
+    _r("apps", {"POST"}, r"^/skills/proposals/\{proposal_id\}/own-model/accept$",
+       "Skill proposals are accepted on your PC. Open this on your PC: Skills.", "/skills"),
+    _r("programs", {"POST"}, r"^/build/app/sessions/\{sid\}/checks$",
+       "Session check commands are set and run on your PC only. Open this on your PC: Build.", "/terminals?view=code"),
+    _r("model_servers", {"POST"}, r"^/fleet/(nodes/\{node_id\}/(models/(load|unload)|detect|verify)|verify-all)$",
+       "Model servers are loaded, unloaded and checked on your PC. Open this on your PC: Model servers.", "/fleet"),
     _r("programs", {"GET"}, r"^/(audit|sessions/\{session_id\})/export$",
        "Audit and session exports are downloaded on your PC only. Open this on your PC: Settings.", "/settings"),
     # C18-C3: close paired-phone census drift across public CDN publish, host

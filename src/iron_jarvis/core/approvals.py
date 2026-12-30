@@ -480,6 +480,13 @@ class ChatApprovals:
             # ``actor="phone"``) is refused just like a paired phone's. Deny is
             # answered anywhere.
             return False
+        if decision != "deny" and self._destination_safety_or_priced(approval_id, actor):
+            # C22-C10: Remote messaging destinations (Slack, Telegram, email —
+            # away without a paired-phone UI context) cannot approve
+            # SAFETY_REASONS or priced (cost_note) cards. Deny remains allowed
+            # everywhere; paired-phone UI answers stay governed by _waits_for_pc
+            # and _pc_only_card_away.
+            return False
         if decision != "deny" and self._held_away(approval_id, actor):
             # Next leaps 11-a (fourth, sixth and seventh review): a card for a
             # tool held for the PC is allowed on the PC only. A paired phone,
@@ -567,6 +574,33 @@ class ChatApprovals:
             return _answer_is_away(actor)
         except Exception:  # noqa: BLE001 — fail closed
             return True
+
+    def _destination_safety_or_priced(self, approval_id: str, actor: Any) -> bool:
+        """C22-C10: True when a remote messaging destination (away from this PC
+        and NOT in a paired-phone HTTP context ``from_phone()``) attempts to
+        approve a ``SAFETY_REASONS`` card or a priced (``cost_note``) card.
+        Fails closed if away/phone context checks raise."""
+        meta = self._meta.get(str(approval_id or ""))
+        if meta is None:
+            return False
+        once_reason = str(meta.get("once_reason") or "").strip().lower()
+        is_safety = meta.get("once_only") is True and once_reason in SAFETY_REASONS
+        is_priced = bool(meta.get("cost_note"))
+        if not (is_safety or is_priced):
+            return False
+        try:
+            if not _answer_is_away(actor):
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+        try:
+            from ..phone.context import from_phone
+
+            if from_phone():
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+        return True
 
     def _waits_for_pc(self, approval_id: str, decision: str) -> bool:
         """Next leaps 11-b: does an answer to this card pressed on a paired

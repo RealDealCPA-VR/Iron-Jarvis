@@ -96,7 +96,8 @@ class SentinelAddTool(Tool):
         from ..providers.egress import local_only_now
 
         try:
-            rec = self.platform.sentinels.add(
+            rec = await asyncio.to_thread(
+                self.platform.sentinels.add,
                 args.get("name") or "",
                 path=args.get("path"),
                 glob=args.get("glob"),

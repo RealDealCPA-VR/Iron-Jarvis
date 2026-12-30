@@ -302,9 +302,9 @@ def _brain_profile_shape(value: Any) -> None:
 
 
 def _browsing_preferences_text(value: Any) -> None:
-    """v1.454.0: the browsing preferences reach every browser turn's prompt,
-    and from chat a model writes them, so they are capped in words and scanned
-    for an instruction planted for the assistant (the formatting rules' rule)."""
+    """v1.454.0 / C22-C9: the browsing preferences reach every browser turn's
+    prompt, and from chat a model writes them, so they are capped in words and
+    strict-scanned fail-closed for an instruction planted for the assistant."""
     from ..core.config import BROWSING_PREFERENCES_MAX
 
     text = str(value or "")
@@ -313,11 +313,47 @@ def _browsing_preferences_text(value: Any) -> None:
     if text.strip():
         from ..core.promptguard import scan_context
 
-        if scan_context(text, source="browsing preferences", cap=None).blocked:
+        try:
+            blocked = bool(
+                scan_context(text, source="browsing preferences", cap=None, strict=True).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
             raise ValueError(
                 "read like an instruction planted for the assistant, so they were not saved; "
                 "write them in your own words"
             )
+
+
+def _persona_setting_text(value: Any) -> None:
+    """C22-C9: cap and strict-promptguard-scan ``default_persona`` and
+    ``device.chat_persona`` fail-closed (free-text values are injected verbatim
+    as the system prompt via ``personas.store.resolve_prompt``)."""
+    from ..core.promptguard import scan_context
+    from .records_self import PERSONA_TEXT_MAX
+
+    text = str("" if value is None else value)
+    if len(text) > PERSONA_TEXT_MAX:
+        raise ValueError(
+            f"must be at most {PERSONA_TEXT_MAX} characters (these are {len(text)})"
+        )
+    cleaned = text.strip()
+    if not cleaned:
+        return
+    if re.fullmatch(r"[a-z0-9_-]{1,64}", cleaned):
+        return
+    try:
+        blocked = bool(
+            scan_context(cleaned, source="persona", cap=None, strict=True).blocked
+        )
+    except Exception:  # noqa: BLE001 — fail closed on scan error
+        blocked = True
+    if blocked:
+        raise ValueError(
+            "read like an instruction planted for the assistant, so it was not saved; "
+            "write it in your own words"
+        )
 
 
 def _profile_about_text(value: Any) -> None:
@@ -395,11 +431,10 @@ def _profile_accessibility_value(value: Any) -> None:
 
 
 def _profile_rules_text(value: Any) -> None:
-    """v1.438.0 (Wave 4 group C): "Formatting rules" reach EVERY prompt (the
-    profile block), and from chat a model writes them — so they are capped in
-    words (the store would cut them silently) and scanned for an instruction
-    planted for the assistant, as a kept preference is
-    (``learning.preferences.clean_text``)."""
+    """v1.438.0 / C22-C9 (Wave 4 group C): "Formatting rules" reach EVERY
+    prompt (the profile block), and from chat a model writes them — so they
+    are capped in words (the store would cut them silently) and strict-scanned
+    fail-closed for an instruction planted for the assistant."""
     from ..profile.store import _LIMITS
 
     text = str(value or "")
@@ -409,7 +444,13 @@ def _profile_rules_text(value: Any) -> None:
     if text.strip():
         from ..core.promptguard import scan_context
 
-        if scan_context(text, source="formatting rules", cap=None).blocked:
+        try:
+            blocked = bool(
+                scan_context(text, source="formatting rules", cap=None, strict=True).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
             raise ValueError(
                 "read like an instruction planted for the assistant, so they were not saved; "
                 "write them in your own words"
@@ -417,7 +458,8 @@ def _profile_rules_text(value: Any) -> None:
 
 
 def _profile_voice_card_text(value: Any) -> None:
-    """Cap and promptguard-scan ``profile.voice_card`` (reaches every prompt)."""
+    """Cap and strict-promptguard-scan ``profile.voice_card`` fail-closed
+    (reaches every prompt, C22-C9)."""
     from ..profile.store import _LIMITS
 
     text = str(value or "")
@@ -427,7 +469,13 @@ def _profile_voice_card_text(value: Any) -> None:
     if text.strip():
         from ..core.promptguard import scan_context
 
-        if scan_context(text, source="voice card", cap=None).blocked:
+        try:
+            blocked = bool(
+                scan_context(text, source="voice card", cap=None, strict=True).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
             raise ValueError(
                 "read like an instruction planted for the assistant, so it was not saved; "
                 "write it in your own words"
@@ -567,7 +615,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("default_persona", "How the assistant talks by default", "models", "string",
       "The persona (the assistant's voice and manner) used whenever a chat doesn't pick one, "
       "including from your phone. A chat can change it from its ⋯ menu.", tier="allow",
-      aliases=("persona", "default persona", "assistant style")),
+      aliases=("persona", "default persona", "assistant style"),
+      check=_persona_setting_text),
     S("chat_followups", "Suggest follow-up questions", "models", "bool",
       "Show up to three short questions you might ask next under a reply. "
       "This makes one extra short call to the same model after each reply.",
@@ -1994,7 +2043,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("text size", "font size", "font sizes", "size of the text", "bigger text",
                "larger text", "smaller text", "text bigger", "text larger", "text smaller")),
     S("device.chat_persona", "Chat persona", "appearance", "string",
-      "The persona new chats start with on this device.", tier="allow", store="device"),
+      "The persona new chats start with on this device.", tier="allow", store="device",
+      check=_persona_setting_text),
     S("device.auto_tools", "Auto tools in chat", "permissions", "bool",
       "Let chat arm the tools a message needs.", tier="allow", store="device"),
     S("device.read_aloud", "Read replies aloud", "appearance", "bool",
