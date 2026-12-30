@@ -6,7 +6,7 @@ Enforces Pattern 1 across ``src/iron_jarvis/``:
 * No raw ``urllib.request.urlopen`` calls outside ``core/http.py``,
   ``daemon/serve_fast.py``, and ``mcpserver/stdio_shim.py``.
 * No duplicate ``{8787, 8788, 8765}`` control-port sets outside ``core/http.py``
-  (with a tiny temporary 2-file allowlist for ``kits/{contract,door}.py``).
+  (empty allowlist: every caller routes through ``core.http.reserved_control_ports()``).
 * No ``zlib.decompressobj`` HTTP stream decoders outside ``core/http.py``.
 * ``core/http.py`` keeps top-level imports strictly stdlib-only so ``core`` has
   zero eager third-party or cross-package imports.
@@ -62,12 +62,7 @@ URLOPEN_ALLOWLIST = frozenset({
     "daemon/serve_fast.py",
     "mcpserver/stdio_shim.py",
 })
-CONTROL_PORT_SET_ALLOWLIST = frozenset({
-    "core/http.py",
-    # Stage 2 wire migrates kits/{contract,door}.py
-    "kits/contract.py",
-    "kits/door.py",
-})
+CONTROL_PORT_SET_ALLOWLIST: frozenset[str] = frozenset()
 ZLIB_DECOMPRESSOBJ_ALLOWLIST = frozenset({"core/http.py"})
 
 _CONTROL_PORTS_TRIPLE = frozenset({8787, 8788, 8765})
@@ -238,7 +233,7 @@ def test_no_raw_urlopen_outside_allowlist():
 def test_no_duplicate_control_port_sets_outside_core_http():
     violations: list[str] = []
     for rel, tree in _parsed_prod_files():
-        if rel in CONTROL_PORT_SET_ALLOWLIST:
+        if rel == "core/http.py" or rel in CONTROL_PORT_SET_ALLOWLIST:
             continue
         for lineno, vals in _find_control_port_sets(filename=rel, tree=tree):
             violations.append(f"src/iron_jarvis/{rel}:{lineno}: {vals}")

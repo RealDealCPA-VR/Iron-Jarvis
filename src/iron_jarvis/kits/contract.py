@@ -143,10 +143,22 @@ _PLACE_RX = re.compile(PLACE_PATTERN)
 _OWN_PAGE_RX = re.compile(OWN_PAGE_PATTERN)
 _OWN_PAGE_PORT_RX = re.compile(r"^http://127\.0\.0\.1:([1-9][0-9]{1,4})(?:/[A-Za-z0-9._~/-]*)?$")
 
+def _default_control_ports() -> frozenset[int]:
+    from ..core.http import CONTROL_PORTS
+
+    return CONTROL_PORTS
+
+
+def _reserved_own_page_ports() -> frozenset[int]:
+    from ..core.http import reserved_control_ports
+
+    return reserved_control_ports()
+
+
 #: C14-A6: Loopback ports reserved by Iron Jarvis itself (daemon, dashboard,
 #: Iron-Proxy) that a plug-in's ``own_page`` same-origin iframe must never target.
-RESERVED_OWN_PAGE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
-_MANIFEST_RESERVED_OWN_PAGE_PORTS: frozenset[int] = frozenset({8787, 8788})
+RESERVED_OWN_PAGE_PORTS: frozenset[int] = _default_control_ports()
+_MANIFEST_RESERVED_OWN_PAGE_PORTS: frozenset[int] = RESERVED_OWN_PAGE_PORTS - frozenset({8765})
 
 
 def valid_own_page_url(
@@ -158,7 +170,7 @@ def valid_own_page_url(
     """True when ``url`` is a valid ``http://127.0.0.1:<port>/...`` plug-in
     own-page address with an unprivileged TCP port ``1024 <= port <= 65535``
     and not targeting Iron Jarvis's reserved loopback ports (8787, 8788, 8765,
-    or any caller-supplied ``extra_reserved_ports``). Pure."""
+    env overrides, or any caller-supplied ``extra_reserved_ports``)."""
     if not isinstance(url, str):
         return False
     m = _OWN_PAGE_PORT_RX.fullmatch(url)
@@ -167,7 +179,9 @@ def valid_own_page_url(
     port = int(m.group(1))
     if not (1024 <= port <= 65535):
         return False
-    blocked = set(RESERVED_OWN_PAGE_PORTS if reserved_ports is None else (int(p) for p in reserved_ports))
+    blocked = set(
+        _reserved_own_page_ports() if reserved_ports is None else (int(p) for p in reserved_ports)
+    )
     for extra in extra_reserved_ports or ():
         try:
             val = int(extra)

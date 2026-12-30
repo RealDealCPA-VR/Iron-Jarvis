@@ -61,6 +61,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.safe_paths import is_link_or_junction as _is_link_path
 from ..providers import subscription_clis as _SUBS
 from .client import IronProxyClient
 
@@ -118,20 +119,6 @@ _SECRET_VALUE_RX = re.compile(
     r"|\bnpm_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{30,}"
     r"|\bxox[baprs]-[0-9A-Za-z-]{10,}|\bAKIA[0-9A-Z]{16}\b"
 )
-
-
-def _is_link_path(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
-    try:
-        if path.is_symlink():
-            return True
-        if os.name == "nt" and os.path.lexists(path):
-            st = os.lstat(path)
-            if bool(getattr(st, "st_file_attributes", 0) & 0x400):
-                return True
-    except OSError:
-        return True
-    return False
 
 
 def _is_secret_proxy_env_name(name: str) -> bool:

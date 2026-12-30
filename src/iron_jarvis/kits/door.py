@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from ..core.http import reserved_control_ports as _control_plane_ports
 from .inspect import inspect_target
 from .lifecycle import (
     KITS_DIR,
@@ -96,23 +97,6 @@ _EMBEDDED_V4_NETS: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("64:ff9b::/96"),
     ipaddress.IPv6Network("64:ff9b:1::/48"),
 )
-
-
-def _control_plane_ports() -> frozenset[int]:
-    ports = {8787, 8788, 8765}
-    for key in (
-        "IRONJARVIS_PORT",
-        "IRONJARVIS_DASHBOARD_PORT",
-        "IRON_PROXY_PORT",
-        "IJ_DAEMON_PORT",
-        "IJ_DASHBOARD_PORT",
-    ):
-        raw = str(os.environ.get(key) or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
 
 
 _NUMERIC_LABEL_RX = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)

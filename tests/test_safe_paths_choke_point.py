@@ -65,8 +65,6 @@ REPARSE_METADATA_ALLOWLIST: frozenset[str] = frozenset({
     "terminals/app_alias.py",
     # In-process C-function audit hook closure (deliberately zero module imports).
     "documents/data_sandbox.py",
-    # Stage 2 wire migrates iron_proxy/service.py (owned by W2-A in Stage 1).
-    "iron_proxy/service.py",
 })
 
 
