@@ -154,53 +154,11 @@ def _norm(text: str | None) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
-_IPV4_PART_RX = re.compile(r"0[xX][0-9A-Fa-f]+|[0-9]+")
-
-
 def _parse_numeric_ipv4(host: str) -> "ipaddress.IPv4Address | None":
     """C16-A5 (P1): Parse 1-to-4-part legacy/shorthand/hex/octal IPv4 literals."""
-    pieces = str(host or "").split(".")
-    if not (1 <= len(pieces) <= 4):
-        return None
-    vals: list[int] = []
-    for part in pieces:
-        if not part or not part.isascii() or not _IPV4_PART_RX.fullmatch(part):
-            return None
-        try:
-            if part[:2].lower() == "0x":
-                v = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                if any(ch not in "01234567" for ch in part):
-                    return None
-                v = int(part, 8)
-            else:
-                v = int(part, 10)
-        except ValueError:
-            return None
-        vals.append(v)
-    try:
-        if len(vals) == 1:
-            num = vals[0]
-            if not (0 <= num <= 0xFFFFFFFF):
-                return None
-        elif len(vals) == 2:
-            a, b = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
-                return None
-            num = (a << 24) | b
-        elif len(vals) == 3:
-            a, b, c = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
-                return None
-            num = (a << 24) | (b << 16) | c
-        else:
-            a, b, c, d = vals
-            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
-                return None
-            num = (a << 24) | (b << 16) | (c << 8) | d
-        return ipaddress.IPv4Address(num)
-    except (ValueError, ipaddress.AddressValueError):
-        return None
+    from ..core import http as _http
+
+    return _http.parse_lenient_ipv4(host)
 
 
 def _refusal_reason(url: str) -> str | None:
@@ -263,24 +221,20 @@ def _redact_url_credentials(url: str) -> str:
 
 def _ip_refusal(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> str | None:
     """Why ``ip`` must not be connected to (``None`` = globally routable)."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        # An IPv6 address that CARRIES an IPv4 one is judged by that IPv4:
-        # ::ffff:127.0.0.1 reaches loopback on a dual-stack socket.
-        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
-        if inner is not None:
-            why = _ip_refusal(inner)
-            if why:
-                return f"{why} (via {ip})"
-    if ip.is_loopback:
-        return "private/loopback/link-local (loopback)"
-    if ip.is_link_local:
-        return "private/loopback/link-local (link-local, incl. cloud metadata)"
-    if ip.is_unspecified:
-        return "private/loopback/link-local (unspecified)"
-    if ip.is_multicast:
-        return "private/loopback/link-local (multicast)"
-    if ip.is_private or ip.is_reserved or not ip.is_global:
-        return "private/loopback/link-local (not publicly routable)"
+    from ..core import http as _http
+
+    for cand in _http.ip_candidates(ip):
+        suffix = f" (via {ip})" if cand != ip else ""
+        if cand.is_loopback:
+            return f"private/loopback/link-local (loopback){suffix}"
+        if cand.is_link_local:
+            return f"private/loopback/link-local (link-local, incl. cloud metadata){suffix}"
+        if cand.is_unspecified:
+            return f"private/loopback/link-local (unspecified){suffix}"
+        if cand.is_multicast:
+            return f"private/loopback/link-local (multicast){suffix}"
+        if _http.is_private_or_reserved_ip(cand):
+            return f"private/loopback/link-local (not publicly routable){suffix}"
     return None
 
 
@@ -789,13 +743,16 @@ class WebFetchTool(Tool):
             if target.scheme == "https":
                 extensions["sni_hostname"] = target.raw_host.decode("ascii")
             target = target.copy_with(host=ip)
+        from ..core import http as _http
+
         client_kw: dict[str, Any] = {
             "follow_redirects": False,
             "timeout": httpx.Timeout(20.0, connect=5.0),
+            "trust_env": True,
         }
         if self._transport is not None:
             client_kw["transport"] = self._transport
-        with httpx.Client(**client_kw) as client:
+        with _http.client(**client_kw) as client:
             with client.stream("GET", target, headers=headers, extensions=extensions) as resp:
                 status = resp.status_code
                 resp_headers = resp.headers

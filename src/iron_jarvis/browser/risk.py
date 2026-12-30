@@ -208,18 +208,17 @@ INJECTION_JUSTIFICATION_REASON = (
 #: ``{where}`` is ``host:port`` or "a file on this computer".
 LOCAL_PAGE_REASON = "this is a page on your own computer ({where})"
 
+from ..core import http as _core_http
+
 #: v1.511.0 (B10) + C13-C8: Iron Jarvis's own ports when nothing moved them:
 #: the daemon (8787), the dashboard (8788), the Phone Door (8789), and
 #: Iron-Proxy (8765). Env overrides and active runtime ports are added on top;
 #: the defaults are never dropped.
-OWN_APP_DEFAULT_PORTS: tuple[int, ...] = (8787, 8788, 8789, 8765)
+OWN_APP_DEFAULT_PORTS: tuple[int, ...] = tuple(sorted(_core_http.CONTROL_PORTS | {8789}))
 OWN_APP_PORT_ENV: tuple[str, ...] = (
-    "IJ_DAEMON_PORT",
-    "IJ_DASHBOARD_PORT",
-    "IRONJARVIS_PORT",
+    *_core_http.CONTROL_PORT_ENV_VARS,
     "IRONJARVIS_PHONE_PORT",
     "IJ_PHONE_PORT",
-    "IRON_PROXY_PORT",
 )
 _LIVE_OWN_APP_PORTS: set[int] = set()
 
@@ -293,13 +292,12 @@ def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
     passes ``True`` so browser actions also refuse any custom ``phone_port``
     and the live Code Host ephemeral port recorded under ``config.home``.
     """
-    ports = set(OWN_APP_DEFAULT_PORTS) | set(_LIVE_OWN_APP_PORTS)
-    for name in OWN_APP_PORT_ENV:
-        raw = str(os.environ.get(name) or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 0 < val <= 65535:
-                ports.add(val)
+    ports = set(
+        _core_http.reserved_control_ports(
+            extra_ports=(8789,),
+            extra_env_vars=("IRONJARVIS_PHONE_PORT", "IJ_PHONE_PORT"),
+        )
+    ) | set(_LIVE_OWN_APP_PORTS)
     if include_configured_phone:
         # Include the active configured phone_port and live Code Host port when
         # a live Config is bound.

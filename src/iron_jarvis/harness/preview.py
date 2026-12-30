@@ -19,12 +19,12 @@ Only an address on this PC or the user's own network is ever accepted
 from __future__ import annotations
 
 import ipaddress
-import os
 import re
 from contextvars import ContextVar, Token
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core import http as _http
 from ..providers.egress import current_scope, private_host
 
 #: The Browser pane's address for this turn; "" = none was sent.
@@ -34,21 +34,6 @@ PREVIEW_ADDRESS: ContextVar[str] = ContextVar("ij_preview_address", default="")
 MAX_ADDRESS_CHARS = 2000
 
 
-#: C14-A13: Cloud metadata hostnames and Iron Jarvis's own control-plane ports
-#: that neither the Browser pane nor the agent browser may ever target.
-_IMDS_HOSTS: frozenset[str] = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "metadata.local",
-    "metadata.internal",
-    "instance-data.local",
-    "metadata",
-    "instance-data",
-    "169.254.169.254",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
 _BLOCKED_ALIAS_HOSTS: frozenset[str] = frozenset({
     "ip6-localhost",
     "ip6-loopback",
@@ -56,86 +41,33 @@ _BLOCKED_ALIAS_HOSTS: frozenset[str] = frozenset({
     "gateway.docker.internal",
     "host.containers.internal",
 })
-_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({
-    "localhost",
-    "localhost.localdomain",
-    "ip6-localhost",
-    "ip6-loopback",
-})
-_CONTROL_PLANE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
 
 
 def _reserved_control_ports() -> frozenset[int]:
-    ports = set(_CONTROL_PLANE_PORTS)
-    for key in (
-        "IRONJARVIS_PORT",
-        "IRONJARVIS_DASHBOARD_PORT",
-        "IRON_PROXY_PORT",
-        "IJ_DAEMON_PORT",
-        "IJ_DASHBOARD_PORT",
-    ):
-        raw = str(os.environ.get(key) or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
+    return _http.reserved_control_ports()
 
 
 _NUMERIC_LABEL_RX = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
 
 
 def _parse_lenient_ipv4(host: str) -> tuple[ipaddress.IPv4Address | None, bool]:
-    """Parse WHATWG/``inet_aton`` non-canonical IPv4 spellings (decimal/hex/octal
-    integers and 2/3/4-part shorthand/octal/hex forms like ``2852039166``,
-    ``0xa9fea9fe``, ``025177524776``, ``169.254.43518``, ``127.1``,
-    ``0177.0.0.1``, ``0``). Returns ``(ipv4_or_none, malformed_numeric)``."""
+    """Parse WHATWG/``inet_aton`` non-canonical IPv4 spellings via ``core.http``.
+    Returns ``(ipv4_or_none, malformed_numeric)``."""
     if not host or ":" in host:
         return None, False
     labels = host.split(".")
     if not labels or not all(_NUMERIC_LABEL_RX.fullmatch(lbl) for lbl in labels):
         return None, False
-    if len(labels) > 4:
+    parsed = _http.parse_lenient_ipv4(host)
+    if parsed is None:
         return None, True
-    vals: list[int] = []
-    for lbl in labels:
-        low = lbl.lower()
-        try:
-            if low.startswith("0x"):
-                if len(low) <= 2:
-                    return None, True
-                val = int(low, 16)
-            elif len(low) > 1 and low.startswith("0"):
-                if any(ch not in "01234567" for ch in low):
-                    return None, True
-                val = int(low, 8)
-            else:
-                val = int(low, 10)
-        except ValueError:
-            return None, True
-        vals.append(val)
-    for v in vals[:-1]:
-        if v < 0 or v > 255:
-            return None, True
-    last_bits = 8 * (5 - len(vals))
-    if vals[-1] < 0 or vals[-1] >= (1 << last_bits):
-        return None, True
-    acc = 0
-    for v in vals[:-1]:
-        acc = (acc << 8) | v
-    acc = (acc << last_bits) | vals[-1]
-    return ipaddress.IPv4Address(acc), False
+    return parsed, False
 
 
 def _embedded_ipv4s(ip: ipaddress.IPv6Address) -> tuple[ipaddress.IPv4Address, ...]:
-    out: list[ipaddress.IPv4Address] = []
-    for candidate in (ip.ipv4_mapped, ip.sixtofour):
-        if candidate is not None:
-            out.append(candidate)
-    teredo = ip.teredo
-    if teredo is not None:
-        out.extend(teredo)
-    return tuple(out)
+    return tuple(
+        c for c in _http.ip_candidates(ip)[1:] if isinstance(c, ipaddress.IPv4Address)
+    )
 
 
 def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = True) -> bool:
@@ -149,7 +81,7 @@ def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = T
     if has_zone and ":" not in host:
         return True
     bare_host = host.split("%", 1)[0]
-    if bare_host in _IMDS_HOSTS or bare_host in _BLOCKED_ALIAS_HOSTS:
+    if bare_host in _http.METADATA_HOSTNAMES or bare_host in _BLOCKED_ALIAS_HOSTS:
         return True
     if (
         bare_host == "ipv6-literal.net"
@@ -186,22 +118,20 @@ def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = T
                 ip = ip.ipv4_mapped
             else:
                 for emb in _embedded_ipv4s(ip):
-                    if emb.is_link_local or emb.is_multicast or emb.is_unspecified or str(emb) in _IMDS_HOSTS:
+                    if _http.is_always_blocked_ip(emb):
                         return True
                     if emb.is_loopback and eff_port in _reserved_control_ports():
                         return True
-        if ip.is_multicast or ip.is_unspecified or str(ip) in _IMDS_HOSTS:
-            return True
-        if isinstance(ip, ipaddress.IPv4Address) and ip.is_link_local:
-            return True
         if isinstance(ip, ipaddress.IPv6Address) and ip.is_link_local:
             if not allow_ipv6_zone_link_local or not has_zone:
                 return True
             if eff_port in _reserved_control_ports():
                 return True
-        if ip.is_loopback and eff_port in _reserved_control_ports():
+        elif _http.is_always_blocked_ip(ip):
             return True
-    elif (bare_host in _LOOPBACK_HOSTNAMES or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
+        if _http.is_loopback_ip(ip) and eff_port in _reserved_control_ports():
+            return True
+    elif (bare_host in _http.LOOPBACK_HOSTNAMES or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
         return True
     return False
 

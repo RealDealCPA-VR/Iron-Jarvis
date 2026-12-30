@@ -88,82 +88,23 @@ _SENSITIVE_QUERY_KEYS = frozenset({
     "secret", "client_secret", "password", "passwd", "pwd", "auth",
     "authorization", "sig", "signature", "private_key",
 })
-_DAEMON_LOOPBACK_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
-
-
 def _assert_safe_integration_url(url: str, *, allow_internal: bool) -> None:
     """Enforce ``assert_safe_webhook_url`` PLUS RFC 8215 NAT64 (``64:ff9b:1::/48``)
     and Iron Jarvis loopback control-port blocks ({8787, 8788, 8765}) even when
     ``allow_internal=True`` (C19-B2)."""
-    import ipaddress
-    import socket
-    from urllib.parse import urlsplit
-
+    from ..core import http as _http
     from ..webhooks.validate import assert_safe_webhook_url
 
     assert_safe_webhook_url(url, allow_internal=allow_internal)
-    parts = urlsplit(str(url or "").strip())
-    scheme = (parts.scheme or "").lower()
-    host = (parts.hostname or "").strip().rstrip(".").lower()
-    port = parts.port
-    eff_port = port if port is not None else (443 if scheme == "https" else 80)
-
-    nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
-    ipv4_compat = ipaddress.IPv6Network("::/96")
-    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
-    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
-    unspec_v6 = ipaddress.IPv6Address("::")
-    loopback_v6 = ipaddress.IPv6Address("::1")
-
-    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
-        cands: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip_obj]
-        if isinstance(ip_obj, ipaddress.IPv6Address):
-            if ip_obj in nat64_local:
-                raise ValueError("integration url targets a blocked RFC 8215 NAT64 address")
-            if ip_obj.ipv4_mapped is not None:
-                cands.append(ip_obj.ipv4_mapped)
-            if ip_obj.sixtofour is not None:
-                cands.append(ip_obj.sixtofour)
-            if ip_obj.teredo is not None:
-                cands.extend(ip_obj.teredo)
-            if (
-                (ip_obj in ipv4_compat and ip_obj not in (unspec_v6, loopback_v6))
-                or ip_obj in siit_net
-                or ip_obj in nat64_wk
-            ):
-                cands.append(ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF))
-        if eff_port in _DAEMON_LOOPBACK_PORTS and any(c.is_loopback for c in cands):
-            raise ValueError(
-                f"integration url targets a blocked local control port ({eff_port})"
-            )
-
-    if (host == "localhost" or host.endswith(".localhost")) and eff_port in _DAEMON_LOOPBACK_PORTS:
-        raise ValueError(
-            f"integration url targets a blocked local control port ({eff_port})"
-        )
-    bare = host.split("%", 1)[0] if ":" in host else host
-    try:
-        lit = ipaddress.ip_address(bare)
-    except ValueError:
-        lit = None
-    if lit is not None:
-        _check_ip(lit)
-        return
-    gai_mod = getattr(socket.getaddrinfo, "__module__", "") or ""
-    if allow_internal and (gai_mod.endswith(".no_network") or gai_mod == "no_network"):
-        return
-    try:
-        infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
-    except OSError:
-        return
-    for info in infos:
-        raw_ip = str(info[4][0]).split("%", 1)[0]
-        try:
-            _check_ip(ipaddress.ip_address(raw_ip))
-        except ValueError as exc:
-            if "blocked" in str(exc):
-                raise
-            raise ValueError("integration url resolved to an invalid IP address") from exc
+    _http.validate_outbound_url(
+        url,
+        policy="allow_private" if allow_internal else "public",
+        block_control_ports=True,
+        resolve_dns=True,
+        allow_userinfo=True,
+        fail_closed_dns=False,
+        respect_dns_guard=allow_internal,
+    )
 
 
 def is_allowed_integration_secret_name(
@@ -254,51 +195,21 @@ def _httpx_get(
     *,
     max_bytes: int = _HEALTH_GET_MAX_BYTES,
 ) -> dict:
-    """Default real HTTP GET wrapper (imported lazily to keep import cheap).
+    """Default real HTTP GET wrapper via ``core.http`` (C12-A8)."""
+    from ..core import http as _http
 
-    C12-A8 (P1): Hardened with ``trust_env=False`` (ambient proxy cannot hijack
-    vaulted auth headers), ``follow_redirects=False`` (redirects cannot bypass
-    SSRF validation), and a bounded streaming read (``max_bytes``, default 64 KiB).
-    Falls back ONLY for monkeypatched non-httpx test doubles that omit those kwargs.
-    """
-    import httpx
-
-    target = httpx.Client
-    is_real = getattr(target, "__module__", "").startswith("httpx")
-    kw: dict[str, Any] = {
-        "timeout": 10.0,
-        "trust_env": False,
-        "follow_redirects": False,
-    }
-    try:
-        client_cm = target(**kw)
-    except TypeError:
-        if is_real:
-            raise
-        kw.pop("trust_env", None)
-        kw.pop("follow_redirects", None)
-        client_cm = target(**kw)
-    with client_cm as client:
+    with _http.client(
+        timeout=10.0, trust_env=False, follow_redirects=False
+    ) as client:
         stream_fn = getattr(client, "stream", None)
         if callable(stream_fn):
             with stream_fn("GET", url, headers=headers or {}) as resp:
-                chunks: list[bytes] = []
-                total = 0
-                iter_bytes = getattr(resp, "iter_bytes", None)
-                if callable(iter_bytes):
-                    for chunk in iter_bytes():
-                        if not chunk:
-                            continue
-                        room = max_bytes - total
-                        if room <= 0:
-                            break
-                        piece = chunk[:room]
-                        chunks.append(piece)
-                        total += len(piece)
-                        if total >= max_bytes:
-                            break
-                    body = b"".join(chunks).decode("utf-8", errors="replace")
-                else:
+                try:
+                    raw, _, _ = _http.read_bounded_bytes(
+                        resp, max_bytes, truncate=True
+                    )
+                    body = raw.decode("utf-8", errors="replace")
+                except AttributeError:
                     body = str(getattr(resp, "text", "") or "")[:max_bytes]
                 return {
                     "ok": bool(resp.is_success),

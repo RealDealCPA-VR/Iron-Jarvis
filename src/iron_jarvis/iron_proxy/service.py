@@ -61,8 +61,6 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
-
 from ..providers import subscription_clis as _SUBS
 from .client import IronProxyClient
 
@@ -214,7 +212,11 @@ def _health(url: str, timeout: float = HEALTH_TIMEOUT_S) -> dict[str, Any] | Non
     Unauthenticated by design (Iron-Proxy serves health without a token), so
     the token never travels on a probe."""
     try:
-        resp = httpx.get(url.rstrip("/") + "/iron/health", timeout=timeout, trust_env=False)
+        from ..core import http as _http
+
+        resp = _http.get(
+            url.rstrip("/") + "/iron/health", timeout=timeout, trust_env=False
+        )
         if resp.status_code != 200:
             return None
         doc = resp.json()

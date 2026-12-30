@@ -22,7 +22,6 @@ from __future__ import annotations
 import atexit
 import ipaddress
 import math
-import os
 import re
 import threading
 import time
@@ -134,138 +133,14 @@ def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
     """Read a streaming fleet probe response while enforcing both
     :data:`MAX_PROBE_BYTES` (on compressed wire bytes AND decompressed payload
     bytes, blocking gzip/deflate decompression bombs, C10-B12) and *deadline*."""
-    import httpx
-    import zlib
+    from ..core import http as _http
 
-    headers_raw = getattr(resp, "headers", None) or {}
-    req = getattr(resp, "request", None)
-
-    def _hdr(name: str) -> str:
-        low = name.lower()
-        if hasattr(headers_raw, "get"):
-            val = headers_raw.get(name)
-            if val is None:
-                val = headers_raw.get(low)
-            if val is not None:
-                return str(val)
-        try:
-            for k, v in dict(headers_raw).items():
-                if str(k).lower() == low:
-                    return str(v)
-        except Exception:  # noqa: BLE001
-            pass
-        return ""
-
-    def _too_large() -> Any:
-        return httpx.ReadError(
-            f"probe response exceeded {MAX_PROBE_BYTES} bytes",
-            request=req,
-        )
-
-    def _check_deadline() -> None:
-        if time.monotonic() > deadline:
-            raise httpx.ReadTimeout(
-                f"the answer took longer than {GET_TOTAL_S:g} seconds",
-                request=req,
-            )
-
-    declared = _hdr("content-length").strip()
-    if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
-        raise _too_large()
-
-    ce_raw = _hdr("content-encoding").strip().lower()
-    encodings = [
-        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
-    ]
-    decoded_here = False
-    body = bytearray()
-
-    if not encodings:
-        # Plain identity body (and iter_raw-only test doubles).
-        for chunk in resp.iter_raw():
-            if len(body) + len(chunk) > MAX_PROBE_BYTES:
-                raise _too_large()
-            body.extend(chunk)
-            _check_deadline()
-    elif len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
-        # Bounded incremental zlib decompression with max_length so even a tiny
-        # compressed bomb cannot expand in RAM past MAX_PROBE_BYTES.
-        enc = encodings[0]
-        is_gzip = enc in ("gzip", "x-gzip")
-        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
-        decomp = zlib.decompressobj(wbits)
-        raw_fallback_tried = False
-        raw_total = 0
-
-        def _feed_zlib(data_chunk: bytes) -> None:
-            nonlocal decomp, raw_fallback_tried
-            pending = data_chunk
-            while pending:
-                remaining = MAX_PROBE_BYTES - len(body)
-                try:
-                    out = decomp.decompress(pending, remaining + 1)
-                except zlib.error as exc:
-                    if not is_gzip and not raw_fallback_tried and not body:
-                        raw_fallback_tried = True
-                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
-                        try:
-                            out = decomp.decompress(pending, remaining + 1)
-                        except zlib.error as exc2:
-                            raise httpx.DecodingError(str(exc2), request=req) from exc2
-                    else:
-                        raise httpx.DecodingError(str(exc), request=req) from exc
-                if len(body) + len(out) > MAX_PROBE_BYTES or decomp.unconsumed_tail:
-                    raise _too_large()
-                body.extend(out)
-                if is_gzip and decomp.eof and decomp.unused_data:
-                    pending = decomp.unused_data
-                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                else:
-                    pending = b""
-
-        for chunk in resp.iter_raw():
-            raw_total += len(chunk)
-            if raw_total > MAX_PROBE_BYTES:
-                raise _too_large()
-            if chunk:
-                _feed_zlib(chunk)
-            _check_deadline()
-        try:
-            tail = decomp.flush(max(1, MAX_PROBE_BYTES - len(body) + 1))
-        except zlib.error as exc:
-            raise httpx.DecodingError(str(exc), request=req) from exc
-        if len(body) + len(tail) > MAX_PROBE_BYTES:
-            raise _too_large()
-        body.extend(tail)
-        decoded_here = True
-    else:
-        # Refuse stacked encodings (e.g. "gzip, gzip") and non-zlib encodings
-        # (br, zstd) BEFORE decompressing so httpx's MultiDecoder cannot expand
-        # an unbounded decompression bomb in RAM (C10-B12).
-        raise httpx.ReadError(
-            f"unsupported or stacked Content-Encoding: {ce_raw}",
-            request=req,
-        )
-
-    if decoded_here:
-        raw_items = (
-            headers_raw.multi_items()
-            if hasattr(headers_raw, "multi_items")
-            else dict(headers_raw).items()
-        )
-        out_headers: Any = [
-            (k, v)
-            for k, v in raw_items
-            if str(k).lower() not in ("content-encoding", "content-length")
-        ]
-    else:
-        out_headers = resp.headers
-
-    return httpx.Response(
-        resp.status_code,
-        headers=out_headers,
-        content=bytes(body),
-        request=req,
+    return _http.read_bounded_response(
+        resp,
+        MAX_PROBE_BYTES,
+        deadline=deadline,
+        timeout_message=f"the answer took longer than {GET_TOTAL_S:g} seconds",
+        overflow_message=f"probe response exceeded {MAX_PROBE_BYTES} bytes",
     )
 
 
@@ -275,137 +150,25 @@ def _read_bounded_raw_bytes(resp: Any, max_bytes: int) -> bytes:
     (preventing gzip/deflate decompression bombs from expanding in RAM,
     C22-B2). Raises :class:`ValueError` on overflow or unsupported/stacked
     ``Content-Encoding``."""
-    import zlib
+    import httpx
 
-    headers_raw = getattr(resp, "headers", None) or {}
+    from ..core import http as _http
 
-    def _hdr(name: str) -> str:
-        low = name.lower()
-        if hasattr(headers_raw, "get"):
-            val = headers_raw.get(name)
-            if val is None:
-                val = headers_raw.get(low)
-            if val is not None:
-                return str(val)
-        try:
-            for k, v in dict(headers_raw).items():
-                if str(k).lower() == low:
-                    return str(v)
-        except Exception:  # noqa: BLE001
-            pass
-        return ""
-
-    declared = _hdr("content-length").strip()
-    if declared.isdigit() and int(declared) > max_bytes:
-        raise ValueError(f"response exceeded {max_bytes} bytes")
-
-    if getattr(resp, "is_stream_consumed", False):
-        raw_content = getattr(resp, "_content", None)
-        if not isinstance(raw_content, (bytes, bytearray)):
-            raw_content = getattr(resp, "content", b"")
-        if isinstance(raw_content, (bytes, bytearray)):
-            if len(raw_content) > max_bytes:
-                raise ValueError(f"response exceeded {max_bytes} bytes")
-            return bytes(raw_content)
-        return b""
-
-    ce_raw = _hdr("content-encoding").strip().lower()
-    encodings = [
-        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
-    ]
-    iter_raw = getattr(resp, "iter_raw", None)
-    if callable(iter_raw):
-        try:
-            raw_chunks = iter_raw(chunk_size=65_536)
-        except TypeError:
-            raw_chunks = iter_raw()
-        body = bytearray()
-        if not encodings:
-            for chunk in raw_chunks:
-                if not chunk:
-                    continue
-                if len(body) + len(chunk) > max_bytes:
-                    raise ValueError(f"response exceeded {max_bytes} bytes")
-                body.extend(chunk)
-            return bytes(body)
-        if len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
-            enc = encodings[0]
-            is_gzip = enc in ("gzip", "x-gzip")
-            wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
-            decomp = zlib.decompressobj(wbits)
-            raw_fallback_tried = False
-            raw_total = 0
-
-            def _feed(data_chunk: bytes) -> None:
-                nonlocal decomp, raw_fallback_tried
-                pending = data_chunk
-                while pending:
-                    remaining = max_bytes - len(body)
-                    try:
-                        out = decomp.decompress(pending, remaining + 1)
-                    except zlib.error as exc:
-                        if not is_gzip and not raw_fallback_tried and not body:
-                            raw_fallback_tried = True
-                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
-                            try:
-                                out = decomp.decompress(pending, remaining + 1)
-                            except zlib.error as exc2:
-                                raise ValueError(f"invalid compressed response: {exc2}") from exc2
-                        else:
-                            raise ValueError(f"invalid compressed response: {exc}") from exc
-                    if len(body) + len(out) > max_bytes or decomp.unconsumed_tail:
-                        raise ValueError(f"response exceeded {max_bytes} bytes")
-                    body.extend(out)
-                    if is_gzip and decomp.eof and decomp.unused_data:
-                        pending = decomp.unused_data
-                        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    else:
-                        pending = b""
-
-            for chunk in raw_chunks:
-                if not chunk:
-                    continue
-                raw_total += len(chunk)
-                if raw_total > max_bytes:
-                    raise ValueError(f"response exceeded {max_bytes} bytes")
-                _feed(chunk)
-            try:
-                tail = decomp.flush(max(1, max_bytes - len(body) + 1))
-            except zlib.error as exc:
-                raise ValueError(f"invalid compressed response: {exc}") from exc
-            if len(body) + len(tail) > max_bytes:
-                raise ValueError(f"response exceeded {max_bytes} bytes")
-            body.extend(tail)
-            return bytes(body)
-        raise ValueError(f"unsupported or stacked Content-Encoding: {ce_raw}")
-
-    iter_bytes = getattr(resp, "iter_bytes", None)
-    if callable(iter_bytes):
-        body = bytearray()
-        try:
-            chunks = iter_bytes(chunk_size=65_536)
-        except TypeError:
-            chunks = iter_bytes()
-        for chunk in chunks:
-            if not chunk:
-                continue
-            if len(body) + len(chunk) > max_bytes:
-                raise ValueError(f"response exceeded {max_bytes} bytes")
-            body.extend(chunk)
-        return bytes(body)
-    raw_content = getattr(resp, "content", None)
-    if isinstance(raw_content, (bytes, bytearray)):
-        if len(raw_content) > max_bytes:
-            raise ValueError(f"response exceeded {max_bytes} bytes")
-        return bytes(raw_content)
-    return b""
+    try:
+        body, _, _ = _http.read_bounded_bytes(
+            resp, max_bytes, allow_non_streaming=True
+        )
+        return body
+    except httpx.DecodingError as exc:
+        raise ValueError(f"invalid compressed response: {exc}") from exc
+    except httpx.ReadError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _probe_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    merged = dict(headers or {})
-    if not any(str(k).lower() == "accept-encoding" for k in merged):
-        merged["Accept-Encoding"] = "gzip, deflate"
-    return merged
+    from ..core import http as _http
+
+    return _http.bounded_accept_encoding_headers(headers)
 
 
 def _get(url: str, headers: dict[str, str] | None = None) -> Any:
@@ -1008,145 +771,64 @@ def _is_private_host(host: str) -> bool:
     return addr.is_private or addr.is_loopback or addr.is_link_local
 
 
-#: C16-B4 (P0): Cloud metadata and link-local addresses/hostnames refused for
-#: fleet probing and LiteLLM proxy-reported child backends (mirrors
-#: ``daemon/routes/fleet.py:_is_metadata_or_link_local_host``).
-_PROBE_METADATA_HOSTS = frozenset({
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-_PROBE_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
-_PROBE_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-_PROBE_UNSPEC_V6 = ipaddress.IPv6Address("::")
-_PROBE_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
-_PROBE_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
-_PROBE_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_PROBE_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
-_PROBE_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
-_PROBE_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
-
-
 def _probe_dns_guard_active() -> bool:
-    import socket
+    from ..core import http as _http
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod.endswith(".no_network") or mod == "no_network"
+    return _http.dns_guard_active()
 
 
 def _probe_dns_is_custom_stub() -> bool:
-    import socket
+    from ..core import http as _http
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod not in ("socket", "_socket") and not _probe_dns_guard_active()
+    return _http.dns_is_custom_stub()
 
 
 def _is_metadata_or_link_local_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-        if (
-            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
-            or ip in _PROBE_SIIT_NET
-            or ip in _PROBE_NAT64_WK
-            or ip in _PROBE_NAT64_LOCAL
-        ):
-            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        if ip in _PROBE_NAT64_LOCAL:
-            return True
-    for cand in candidates:
-        if (
-            cand.is_link_local
-            or cand.is_multicast
-            or cand.is_unspecified
-            or cand == _PROBE_IMDS_V6
-            or cand == _PROBE_ALIBABA_IMDS_V4
-            or (isinstance(cand, ipaddress.IPv4Address) and cand in _PROBE_THIS_NET_V4)
-        ):
-            return True
-    return False
+    from ..core import http as _http
+
+    return _http.is_always_blocked_ip(ip)
 
 
 def _is_noncanonical_ipv4(host: str) -> bool:
-    if not host or ":" in host:
-        return False
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for p in parts:
-        if not p:
-            return False
-        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
-            continue
-        return False
-    if len(parts) != 4:
-        return True
-    return any(
-        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
-        for p in parts
-    )
+    from ..core import http as _http
+
+    return _http.is_noncanonical_ipv4(host)
 
 
 def _is_metadata_or_link_local_host(host: str) -> bool:
-    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
-    ``fe80::/10``), ``fd00:ec2::254``, ``100.100.100.200``,
-    ``*.ipv6-literal.net``, unspecified / multicast / ``0.0.0.0/8``,
-    IPv6-transition encodings of them, or non-canonical IPv4 literals
-    (C16-B4, C17-B4)."""
+    """True for cloud IMDS hosts, link-local ranges, ``*.ipv6-literal.net``,
+    unspecified/multicast/``0.0.0.0/8``, IPv6-transition encodings of them, or
+    non-canonical IPv4 literals (C16-B4, C17-B4)."""
+    from ..core import http as _http
+
+    if _http.is_always_blocked_hostname(host):
+        return True
     h = (host or "").strip().rstrip(".").lower()
-    if not h:
-        return True
-    if (
-        h in _PROBE_METADATA_HOSTS
-        or h == "ipv6-literal.net"
-        or h.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
-        return True
-    if _is_noncanonical_ipv4(h):
-        return True
     bare = h.split("%", 1)[0] if ":" in h else h
     try:
         ip = ipaddress.ip_address(bare)
     except ValueError:
         return False
-    return _is_metadata_or_link_local_ip(ip)
+    return _http.is_always_blocked_ip(ip)
 
 
 def _is_blocked_probe_host(host: str, *, resolve_dns: bool = True) -> bool:
     """Literal/hostname + DNS-rebinding IMDS/link-local guard (C17-B4)."""
+    from ..core import http as _http
+
     if _is_metadata_or_link_local_host(host):
         return True
-    if not resolve_dns or _probe_dns_guard_active():
+    if not resolve_dns or _http.dns_guard_active():
         return False
     h = (host or "").strip().rstrip(".").lower()
-    if h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
+    if _http.is_loopback_host(h):
         return False
     bare = h.split("%", 1)[0] if ":" in h else h
     try:
         ipaddress.ip_address(bare)
-        return False  # literal IP already verified above
+        return False
     except ValueError:
         pass
     import socket
@@ -1161,7 +843,7 @@ def _is_blocked_probe_host(host: str, *, resolve_dns: bool = True) -> bool:
             ip = ipaddress.ip_address(raw_ip)
         except ValueError:
             return True
-        if _is_metadata_or_link_local_ip(ip):
+        if _http.is_always_blocked_ip(ip):
             return True
     return False
 
@@ -1178,70 +860,31 @@ def _url_host(url: str) -> str:
         return ""
 
 
-_RESERVED_CONTROL_PORTS = frozenset({8787, 8788, 8765})
-_CONTROL_PORT_ENV_VARS = (
-    "IRONJARVIS_PORT",
-    "IRONJARVIS_DAEMON_PORT",
-    "IRONJARVIS_DASHBOARD_PORT",
-    "IRONJARVIS_PROXY_PORT",
-    "IRON_PROXY_PORT",
-)
-
-
 def _reserved_control_ports() -> frozenset[int]:
-    """Reserved Iron Jarvis loopback control-plane ports (daemon, dashboard,
-    iron-proxy) plus any configured env overrides (C22-B1)."""
-    ports = set(_RESERVED_CONTROL_PORTS)
-    for var in _CONTROL_PORT_ENV_VARS:
-        raw = str(os.environ.get(var, "") or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
+    """Reserved Iron Jarvis loopback control-plane ports plus env overrides (C22-B1)."""
+    from ..core import http as _http
+
+    return _http.reserved_control_ports()
 
 
 def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """True for IPv4/IPv6 loopback addresses and IPv6-embedded loopback IPv4."""
-    if ip.is_loopback:
-        return True
-    if isinstance(ip, ipaddress.IPv6Address):
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if mapped is not None and mapped.is_loopback:
-            return True
-        if ip.sixtofour is not None and ip.sixtofour.is_loopback:
-            return True
-        if ip.teredo is not None and any(a.is_loopback for a in ip.teredo):
-            return True
-        if (
-            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
-            or ip in _PROBE_SIIT_NET
-            or ip in _PROBE_NAT64_WK
-            or ip in _PROBE_NAT64_LOCAL
-        ):
-            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF).is_loopback
-    return False
+    from ..core import http as _http
+
+    return _http.is_loopback_ip(ip)
 
 
 def _is_loopback_host_literal(host: str) -> bool:
-    """True for localhost/loopback hostnames or literal loopback IP addresses."""
-    h = (host or "").strip().rstrip(".").lower()
-    if not h:
-        return False
-    if h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
-        return True
-    bare = h.split("%", 1)[0] if ":" in h else h
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
-    return _is_loopback_ip(ip)
+    from ..core import http as _http
+
+    return _http.is_loopback_host(host)
 
 
 def _is_reserved_control_target(url: str, *, resolve_dns: bool = False) -> bool:
     """True when *url* targets a reserved Iron Jarvis control-plane port on
     loopback/localhost (or a hostname resolving to loopback when *resolve_dns*
     is True, C22-B1). Non-control loopback/LAN ports always return False."""
+    from ..core import http as _http
+
     try:
         raw = str(url or "").strip()
         if not raw:
@@ -1257,16 +900,16 @@ def _is_reserved_control_target(url: str, *, resolve_dns: bool = False) -> bool:
     if not host:
         return False
     eff_port = port if port is not None else (443 if scheme == "https" else 80)
-    if eff_port not in _reserved_control_ports():
+    if eff_port not in _http.reserved_control_ports():
         return False
-    if _is_loopback_host_literal(host):
+    if _http.is_loopback_host(host):
         return True
-    if not resolve_dns or _probe_dns_guard_active():
+    if not resolve_dns or _http.dns_guard_active():
         return False
     bare = host.split("%", 1)[0] if ":" in host else host
     try:
         ipaddress.ip_address(bare)
-        return False  # non-loopback literal IP
+        return False
     except ValueError:
         pass
     import socket
@@ -1281,7 +924,7 @@ def _is_reserved_control_target(url: str, *, resolve_dns: bool = False) -> bool:
             ip = ipaddress.ip_address(raw_ip)
         except ValueError:
             continue
-        if _is_loopback_ip(ip):
+        if _http.is_loopback_ip(ip):
             return True
     return False
 

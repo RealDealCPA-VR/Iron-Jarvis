@@ -28,28 +28,13 @@ import contextvars
 import ipaddress
 import json
 import re
-import socket
+import socket  # noqa: F401 — monkeypatched via iron_jarvis.ltm.mcp_brain.socket in tests
 import threading
 import time
 from typing import Any, Callable
-from urllib.parse import urlparse
 
+from ..core import http as _http
 from .base import LTMConnector, LTMWriteRefused, _mask_ltm_text
-from .cloud_base import _is_noncanonical_ipv4_host
-from .http_rag import (
-    _ALIBABA_IMDS_V4,
-    _AWS_IPV6_IMDS,
-    _CGNAT_NET_V4,
-    _ECS_IMDS_V4,
-    _IPV4_COMPAT_NET,
-    _LOOPBACK_V6,
-    _METADATA_HOSTS,
-    _NAT64_WK_NET,
-    _SIIT_NET,
-    _THIS_NET_V4,
-    _UNSPEC_V6,
-    _daemon_ports,
-)
 
 
 def _resolve_maybe_async(value: Any) -> Any:
@@ -296,68 +281,6 @@ def _hits_from_text(text: str, source: str, k: int) -> list[dict[str, Any]]:
     return hits
 
 
-#: Iron Jarvis local proxy port (never a valid MCP brain target).
-_MCP_BLOCKED_LOOPBACK_PORTS: frozenset[int] = frozenset({8765})
-
-
-def _check_mcp_ip(
-    ip: Any,
-    *,
-    port: int | None,
-    allow_local: bool,
-    require_private: bool = False,
-) -> str | None:
-    """Return a refusal reason if *ip* is disallowed for an HTTP MCP brain, else None."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip == _AWS_IPV6_IMDS:
-            return "cloud metadata address is blocked"
-        embedded: list[ipaddress.IPv4Address] = []
-        if ip.ipv4_mapped is not None:
-            embedded.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            embedded.append(ip.sixtofour)
-        if ip.teredo is not None:
-            embedded.extend(ip.teredo)
-        if (
-            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
-            or ip in _SIIT_NET
-            or ip in _NAT64_WK_NET
-        ):
-            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        for inner in embedded:
-            why = _check_mcp_ip(
-                inner,
-                port=port,
-                allow_local=allow_local,
-                require_private=require_private,
-            )
-            if why:
-                return f"{why} (via {ip})"
-    if ip == _ECS_IMDS_V4 or ip == _ALIBABA_IMDS_V4 or ip.is_link_local:
-        return "link-local/cloud metadata address is blocked"
-    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
-        return "unspecified/this-network address is blocked"
-    if ip.is_multicast:
-        return "multicast address is blocked"
-    if ip.is_loopback:
-        blocked_ports = _daemon_ports() | _MCP_BLOCKED_LOOPBACK_PORTS
-        if port in blocked_ports:
-            return "daemon/proxy loopback port is blocked"
-        # Legitimate local non-daemon loopback MCP brain servers are permitted.
-        return None
-    if ip.is_reserved:
-        return "reserved address is blocked"
-    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
-    is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
-    if is_private_or_local:
-        if not allow_local:
-            return "private/LAN/CGNAT address requires explicit allow_local=True"
-        return None
-    if require_private:
-        return "public IP is blocked while Local only is active"
-    return None
-
-
 def validate_mcp_brain_url(
     url: str,
     *,
@@ -366,120 +289,33 @@ def validate_mcp_brain_url(
     resolve_dns: bool = True,
     resolver: "Callable[[str], list[str]] | None" = None,
 ) -> str:
-    """C12-A5 (P0): Validate an HTTP MCP brain endpoint URL.
-
-    * Allows only ``http://`` and ``https://`` schemes.
-    * Rejects control characters, backslashes in authority, and non-canonical
-      IPv4 literals (hex/octal/shorthand/integer).
-    * Always blocks cloud metadata / link-local (``169.254.0.0/16``,
-      ``fe80::/10``, ``metadata.google.internal``), ``0.0.0.0/8``, ``::``,
-      multicast, reserved, and Iron Jarvis daemon/dashboard/proxy loopback
-      ports (``8787``, ``8788``, ``8765``, ``IRONJARVIS_PORT``).
-    * Blocks RFC1918, ULA, and CGNAT (``100.64.0.0/10``) LAN addresses unless
-      ``allow_local=True``, while permitting legitimate local non-daemon
-      loopback MCP brain servers.
-    * When ``require_private=True`` (Local only), rejects public IPs.
-    * When ``resolve_dns=True``, resolves hostnames and enforces the same IP
-      checks on every returned address to prevent DNS-rebinding SSRF.
-    """
-    raw = str(url or "").strip()
-    if not raw:
-        raise ValueError("MCP memory base URL is required")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError("MCP memory base URL contains control characters")
-    if "://" not in raw:
-        raise ValueError("MCP memory base URL must include http:// or https:// scheme")
-    after_scheme = raw.split("://", 1)[1]
-    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
-    if "\\" in authority:
-        raise ValueError("MCP memory base URL authority contains backslash")
-    parsed = urlparse(raw)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(
-            f"MCP memory base URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
-        )
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("MCP memory base URL has no host")
+    """C12-A5 (P0): Validate an HTTP MCP brain endpoint URL."""
     try:
-        port = parsed.port
+        ips = _http.validate_outbound_url(
+            str(url or ""),
+            policy="allow_private" if allow_local else "loopback_ok",
+            block_control_ports=True,
+            resolve_dns=resolve_dns,
+            allow_userinfo=True,
+            resolver=resolver,
+            fail_closed_dns=True,
+            respect_dns_guard=False,
+        )
     except ValueError as exc:
-        raise ValueError(f"MCP memory base URL has invalid port: {exc}") from exc
-    eff_port = port if port is not None else (443 if scheme == "https" else 80)
-
-    if (
-        host in _METADATA_HOSTS
-        or host == "ipv6-literal.net"
-        or host.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
-        raise ValueError(f"MCP memory base URL host {host!r} is a blocked metadata host")
-    if _is_noncanonical_ipv4_host(host):
-        raise ValueError(f"MCP memory base URL uses non-canonical IPv4 host {host!r}")
-
-    if host == "localhost" or host.endswith(".localhost"):
-        why = _check_mcp_ip(
-            ipaddress.IPv4Address("127.0.0.1"),
-            port=eff_port,
-            allow_local=allow_local,
-            require_private=require_private,
-        )
-        if why:
-            raise ValueError(f"MCP memory base URL host {host!r} refused: {why}")
-        return raw
-
-    bare_host = host.split("%", 1)[0] if ":" in host else host
-    try:
-        literal = ipaddress.ip_address(bare_host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        why = _check_mcp_ip(
-            literal,
-            port=eff_port,
-            allow_local=allow_local,
-            require_private=require_private,
-        )
-        if why:
-            raise ValueError(f"MCP memory base URL IP {host!r} refused: {why}")
-        return raw
-
-    if not resolve_dns:
-        return raw
-
-    try:
-        if resolver is not None:
-            addrs = list(resolver(host))
-        else:
-            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
-            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
-    except OSError as exc:
-        raise ValueError(f"could not resolve MCP memory base host {host!r}: {exc}") from exc
-    if not addrs:
-        raise ValueError(f"MCP memory base host {host!r} resolved to no addresses")
-    for raw_addr in addrs:
-        try:
-            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
-        except ValueError as exc:
+        if "reserved local control port" in str(exc):
             raise ValueError(
-                f"MCP memory base host {host!r} resolved to invalid IP {raw_addr!r}"
+                f"MCP memory base URL refused: daemon/proxy loopback port is blocked ({exc})"
             ) from exc
-        why = _check_mcp_ip(
-            ip,
-            port=eff_port,
-            allow_local=allow_local,
-            require_private=require_private,
+        raise
+    if require_private and any(
+        not _http.is_private_or_reserved_ip(c)
+        for a in ips
+        for c in _http.ip_candidates(ipaddress.ip_address(a))
+    ):
+        raise ValueError(
+            "MCP memory base URL refused: public IP is blocked while Local only is active"
         )
-        if why:
-            raise ValueError(f"MCP memory base host {host!r} resolves to refused IP {ip}: {why}")
-    return raw
+    return str(url).strip()
 
 
 class McpBrainConnector(LTMConnector):
@@ -585,7 +421,7 @@ class McpBrainConnector(LTMConnector):
                 def _mcp_http_client_factory() -> Any:
                     import httpx
 
-                    return httpx.Client(
+                    return _http.client(
                         timeout=httpx.Timeout(30.0, connect=HTTP_CONNECT_TIMEOUT_S),
                         trust_env=False,
                         follow_redirects=False,

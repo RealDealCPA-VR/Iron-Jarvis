@@ -339,96 +339,28 @@ _FORBIDDEN_REPLY_HOSTS = frozenset({
 
 
 def _parse_numeric_ipv4(host: str) -> Any:
-    """Parse 1-to-4-part BSD ``inet_aton`` IPv4 spellings (decimal, ``0x`` hex,
-    and ``0`` octal) such as ``127.1``, ``0177.0.0.1``, ``0x7f.0.0.1``,
-    ``169.254.43518``, ``2130706433``, or ``0x7f000001``."""
-    import ipaddress
+    """Parse 1-to-4-part BSD ``inet_aton`` IPv4 spellings via ``core.http``."""
+    from ..core import http as _http
 
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return None
-    vals: list[int] = []
-    for part in parts:
-        if not part or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", part):
-            return None
-        try:
-            if part.startswith("0x"):
-                v = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                if any(ch not in "01234567" for ch in part):
-                    return None
-                v = int(part, 8)
-            else:
-                v = int(part, 10)
-        except ValueError:
-            return None
-        vals.append(v)
-    try:
-        if len(vals) == 1:
-            num = vals[0]
-            if not (0 <= num <= 0xFFFFFFFF):
-                return None
-        elif len(vals) == 2:
-            a, b = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
-                return None
-            num = (a << 24) | b
-        elif len(vals) == 3:
-            a, b, c = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
-                return None
-            num = (a << 24) | (b << 16) | c
-        else:
-            a, b, c, d = vals
-            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
-                return None
-            num = (a << 24) | (b << 16) | (c << 8) | d
-        return ipaddress.IPv4Address(num)
-    except (ValueError, ipaddress.AddressValueError):
-        return None
+    return _http.parse_lenient_ipv4(host)
 
 
 def _is_forbidden_reply_ip(ip: Any) -> bool:
-    """True for addresses a task-door reply must NEVER reach: loopback
-    (this computer's own listener), ``0.0.0.0/8`` / ``::`` unspecified,
-    link-local and cloud metadata (``169.254.0.0/16``, ``fe80::/10``),
-    multicast, reserved, and IPv6 transition spellings (``ipv4_mapped``,
-    ``sixtofour``, ``teredo``) wrapping any of them. Paired LAN peers
-    (RFC1918) and Tailscale peers (``100.64.0.0/10``) stay allowed."""
-    import ipaddress
+    """True for addresses a task-door reply must NEVER reach: loopback,
+    ``0.0.0.0/8`` / ``::`` unspecified, link-local / cloud metadata,
+    multicast, reserved, and IPv6 transition spellings wrapping any of them.
+    Paired LAN peers (RFC1918) and Tailscale peers (``100.64.0.0/10``) stay allowed."""
+    from ..core import http as _http
 
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None and _is_forbidden_reply_ip(ip.ipv4_mapped):
-            return True
-        if ip.sixtofour is not None and _is_forbidden_reply_ip(ip.sixtofour):
-            return True
-        teredo = ip.teredo
-        if teredo is not None and (
-            _is_forbidden_reply_ip(teredo[0]) or _is_forbidden_reply_ip(teredo[1])
-        ):
-            return True
-    elif isinstance(ip, ipaddress.IPv4Address):
-        if int(ip) >> 24 == 0:  # 0.0.0.0/8 ("this host on this network")
-            return True
-    return bool(
-        ip.is_loopback
-        or ip.is_unspecified
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-    )
+    return _http.is_always_blocked_ip(ip) or _http.is_loopback_ip(ip)
 
 
 def _httpx_async_client_patched() -> bool:
     """True only when ``httpx.AsyncClient`` (or its ``__init__``) has been
     monkeypatched by a test double; mirrors ``agents/remote.py``."""
-    import httpx
+    from ..core import http as _http
 
-    real_cls = getattr(getattr(httpx, "_client", None), "AsyncClient", None)
-    if real_cls is None or httpx.AsyncClient is not real_cls:
-        return True
-    init_mod = getattr(httpx.AsyncClient.__init__, "__module__", "")
-    return init_mod not in ("httpx._client", "httpx")
+    return not _http.is_real_httpx_async_client()
 
 
 def _resolve_reply_target(
@@ -485,16 +417,11 @@ def _resolve_reply_target(
             return "the reply address points to a loopback, link-local, or reserved address", []
         return "", [str(ip_obj)]
 
-    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    dns_custom_stub = (
-        dns_mod not in ("socket", "_socket")
-        and not dns_mod.endswith(".no_network")
-        and dns_mod != "no_network"
-    )
-    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
+    from ..core import http as _http
+
     resolved_ips: list[str] = []
     seen: set[str] = set()
-    if dns_custom_stub or (resolve_dns and not dns_no_net_guard):
+    if _http.dns_is_custom_stub() or (resolve_dns and not _http.dns_guard_active()):
         try:
             infos = socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)
         except socket.gaierror:
@@ -1708,8 +1635,6 @@ async def _bounded_post(
     with the key it gave: ``(status, text, exc, timed_out)``. The answer's
     call (:func:`send_reply`) and, since next leaps 41-b, a question back
     (``agents/remote_ask``) both go through it. Never raises."""
-    import socket
-
     import httpx
 
     status = 0
@@ -1719,15 +1644,11 @@ async def _bounded_post(
     headers = {"Authorization": f"Bearer {token}"}
     # C11-B4: re-validate target immediately before POST (defeats loopback
     # self-injection, link-local/metadata SSRF, and TOCTOU DNS rebinding).
-    client_patched = _httpx_async_client_patched()
-    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    dns_custom_stub = (
-        dns_mod not in ("socket", "_socket")
-        and not dns_mod.endswith(".no_network")
-        and dns_mod != "no_network"
+    from ..core import http as _http
+
+    resolve_dns = _http.dns_is_custom_stub() or (
+        not _httpx_async_client_patched() and not _http.dns_guard_active()
     )
-    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
-    resolve_dns = dns_custom_stub or (not client_patched and not dns_no_net_guard)
     problem, pinned_ips = await asyncio.to_thread(
         _resolve_reply_target,
         target,

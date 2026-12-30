@@ -62,17 +62,9 @@ def default_http(
 
 
 def _header_get(headers: Any, name: str) -> str:
-    if not headers:
-        return ""
-    want = name.lower()
-    try:
-        items = headers.items() if hasattr(headers, "items") else dict(headers).items()
-        for k, v in items:
-            if str(k).lower() == want:
-                return str(v)
-    except Exception:  # noqa: BLE001
-        return ""
-    return ""
+    from ..core import http as _http
+
+    return _http.header_value(headers, name)
 
 
 def _validate_public_url(url: str, *, resolve_dns: bool) -> None:
@@ -206,21 +198,16 @@ def fetch_public(
                         continue
                     if not 200 <= status < 300:
                         raise MediaError("provider_error", f"the output download failed ({status})")
-                    declared = str(resp.headers.get("content-length") or "").strip()
-                    if declared.isdigit() and int(declared) > max_bytes:
-                        raise MediaError(
-                            "provider_error",
-                            f"the output download exceeds the {max_bytes} byte limit",
+                    try:
+                        data, _, _ = _http.read_bounded_bytes(
+                            resp,
+                            max_bytes,
+                            overflow_message=f"the output download exceeds the {max_bytes} byte limit",
+                            allow_non_streaming=True,
                         )
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if len(buf) + len(chunk) > max_bytes:
-                            raise MediaError(
-                                "provider_error",
-                                f"the output download exceeds the {max_bytes} byte limit",
-                            )
-                        buf.extend(chunk)
-                    return bytes(buf)
+                        return data
+                    except (httpx.ReadError, httpx.DecodingError) as exc:
+                        raise MediaError("provider_error", str(exc)) from exc
             except MediaError:
                 raise
             except httpx.HTTPError as exc:

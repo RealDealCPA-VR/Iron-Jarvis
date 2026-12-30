@@ -83,7 +83,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -110,238 +109,65 @@ from .base import (
 
 #: C18-B8 (P1): Hard cap on accumulated SSE bytes in ``_stream_sse``.
 _MAX_SSE_BYTES = 16 * 1024 * 1024
-_GROK_BLOCKED_HOSTS = frozenset(
-    {
-        "localhost",
-        "localhost.localdomain",
-        "ip6-localhost",
-        "ip6-loopback",
-        "metadata",
-        "metadata.google.internal",
-        "metadata.goog",
-        "metadata.azure.internal",
-        "instance-data",
-        "instance-data.ec2.internal",
-        "ipv6-literal.net",
-    }
-)
-_GROK_BLOCKED_SUFFIXES = (
-    ".localhost",
-    ".local",
-    ".lan",
-    ".internal",
-    ".home.arpa",
-    ".ts.net",
-    ".ipv6-literal.net",
-    ".metadata.google.internal",
-    ".metadata.goog",
-    ".metadata.azure.internal",
-)
-_GROK_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")
-_GROK_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
-_GROK_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-_GROK_AWS_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
-_GROK_IPV4_COMPAT_V6 = ipaddress.IPv6Network("::/96")
-_GROK_SIIT_V6 = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_GROK_NAT64_V6 = ipaddress.IPv6Network("64:ff9b::/96")
-_GROK_NAT64_LOCAL_V6 = ipaddress.IPv6Network("64:ff9b:1::/48")
 
 
 def _grok_is_noncanonical_ipv4(host: str) -> bool:
-    if not host or ":" in host:
-        return False
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for p in parts:
-        if not p:
-            return False
-        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
-            continue
-        return False
-    if len(parts) != 4:
-        return True
-    return any(
-        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
-        for p in parts
-    )
+    from ...core import http as _http
+
+    return _http.is_noncanonical_ipv4(host)
 
 
 def _grok_is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-        if (
-            (ip in _GROK_IPV4_COMPAT_V6 and ip != ipaddress.IPv6Address("::"))
-            or ip in _GROK_SIIT_V6
-            or ip in _GROK_NAT64_V6
-            or ip in _GROK_NAT64_LOCAL_V6
-        ):
-            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    for cand in candidates:
-        if (
-            cand.is_private
-            or cand.is_loopback
-            or cand.is_link_local
-            or cand.is_multicast
-            or cand.is_reserved
-            or cand.is_unspecified
-            or cand == _GROK_AWS_IMDS_V6
-            or cand == _GROK_ALIBABA_IMDS_V4
-            or (
-                isinstance(cand, ipaddress.IPv4Address)
-                and (cand in _GROK_CGNAT_V4 or cand in _GROK_THIS_NET_V4)
-            )
-        ):
-            return True
-    return False
+    from ...core import http as _http
+
+    return _http.is_private_or_reserved_ip(ip)
 
 
 def _grok_dns_guard_active() -> bool:
-    import socket
+    from ...core import http as _http
 
-    fn = socket.getaddrinfo
-    mod = str(getattr(fn, "__module__", "") or "")
-    name = str(getattr(fn, "__name__", "") or "")
-    return (
-        mod.endswith(".no_network")
-        or mod == "no_network"
-        or (name == "loopback_only" and (mod.startswith("tests.") or mod.startswith("test_")))
-    )
+    return _http.dns_guard_active()
 
 
 def _grok_dns_is_custom_stub() -> bool:
-    import socket
+    from ...core import http as _http
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod not in ("socket", "_socket") and not _grok_dns_guard_active()
+    return _http.dns_is_custom_stub()
 
 
 def _grok_should_resolve_dns(owns_http: bool) -> bool:
-    """Resolve DNS in production and whenever a test monkeypatches
-    ``socket.getaddrinfo``, while avoiding live network DNS lookups during
-    offline tests with injected ``http`` doubles, patched ``core.http.async_client``,
-    or pytest's ``no_network`` guard (C21-B15)."""
-    from ...core import http as _core_http
+    from ...core import http as _http
 
-    if _grok_dns_is_custom_stub():
-        return True
-    if not owns_http or _grok_dns_guard_active():
-        return False
-    import httpx
-
-    if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
-        return False
-    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
-    if not (ac_mod.endswith(".http") or ac_mod == "http"):
-        return False
-    return True
+    return _http.should_resolve_dns(owns_http=owns_http, is_async=True)
 
 
 def _validate_grok_base_url(base_url: Any, *, resolve_dns: bool = True) -> str:
     """Validate Grok CLI session ``base_url`` before sending Bearer tokens
-    (C18-B8, C21-B15).
+    (C18-B8, C21-B15)."""
+    from ...core import http as _http
 
-    Requires ``https://``, rejects control chars/whitespace/backslashes,
-    URL credentials, query/fragment, IMDS/link-local/private/loopback/internal
-    targets, non-canonical IPv4 spellings, and (when *resolve_dns* is True)
-    DNS-rebound or unresolvable hostnames. Never echoes the URL or resolved
-    IPs in errors.
-    """
     raw = str(base_url or "").strip()
-    if (
-        not raw
-        or "\\" in raw
-        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw)
-    ):
-        raise ProviderError(
-            "grok-cli: refusing invalid or unsafe session base_url",
-            transient=False,
-        )
     try:
         parts = urlsplit(raw)
-        has_name = parts.username is not None or parts.password is not None
-        port = parts.port
         host = (parts.hostname or "").strip().lower().rstrip(".")
+        if host.endswith(".ts.net") or ("." not in host and ":" not in host):
+            raise ValueError("internal or single-label host")
+        _http.validate_outbound_url(
+            raw,
+            policy="public",
+            block_control_ports=True,
+            resolve_dns=resolve_dns,
+            allowed_schemes=("https",),
+            allow_userinfo=False,
+            allow_query_or_fragment=False,
+            fail_closed_dns=True,
+            respect_dns_guard=True,
+        )
     except ValueError:
         raise ProviderError(
             "grok-cli: refusing invalid or unsafe session base_url",
             transient=False,
         ) from None
-    if (
-        parts.scheme.lower() != "https"
-        or not host
-        or has_name
-        or "@" in parts.netloc
-        or parts.query
-        or parts.fragment
-        or "?" in raw
-        or "#" in raw
-    ):
-        raise ProviderError(
-            "grok-cli: refusing invalid or unsafe session base_url",
-            transient=False,
-        )
-    if (
-        host in _GROK_BLOCKED_HOSTS
-        or host.endswith(_GROK_BLOCKED_SUFFIXES)
-        or _grok_is_noncanonical_ipv4(host)
-    ):
-        raise ProviderError(
-            "grok-cli: refusing invalid or unsafe session base_url",
-            transient=False,
-        )
-    bare = host.split("%", 1)[0] if ":" in host else host
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        ip = None
-    if ip is not None:
-        if _grok_is_blocked_ip(ip):
-            raise ProviderError(
-                "grok-cli: refusing invalid or unsafe session base_url",
-                transient=False,
-            )
-    elif "." not in host:
-        # Reject single-label LAN/internal hostnames for cloud Grok Bearer auth.
-        raise ProviderError(
-            "grok-cli: refusing invalid or unsafe session base_url",
-            transient=False,
-        )
-    elif resolve_dns and not _grok_dns_guard_active():
-        import socket
-
-        try:
-            infos = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
-        except OSError:
-            raise ProviderError(
-                "grok-cli: refusing invalid or unsafe session base_url",
-                transient=False,
-            ) from None
-        if not infos:
-            raise ProviderError(
-                "grok-cli: refusing invalid or unsafe session base_url",
-                transient=False,
-            )
-        for info in infos:
-            raw_ip = str(info[4][0]).split("%", 1)[0]
-            try:
-                resolved = ipaddress.ip_address(raw_ip)
-            except ValueError:
-                raise ProviderError(
-                    "grok-cli: refusing invalid or unsafe session base_url",
-                    transient=False,
-                ) from None
-            if _grok_is_blocked_ip(resolved):
-                raise ProviderError(
-                    "grok-cli: refusing invalid or unsafe session base_url",
-                    transient=False,
-                )
     return raw.rstrip("/")
 
 

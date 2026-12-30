@@ -481,71 +481,21 @@ _INTERNAL_WEBHOOK_SUFFIXES = (
 
 
 def _parse_numeric_ipv4(host: str) -> Any:
-    """Parse 1-to-4-part BSD ``inet_aton`` IPv4 spellings (decimal, ``0x`` hex,
-    and ``0`` octal) such as ``127.1``, ``0177.0.0.1``, ``0x7f.0.0.1``,
-    ``169.254.43518``, ``10.1``, ``192.168.1``, ``2130706433``, or
-    ``0x7f000001`` into an ``IPv4Address``, or return ``None``."""
-    import ipaddress
+    from ..core import http as _http
 
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return None
-    vals: list[int] = []
-    for part in parts:
-        if not part or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", part):
-            return None
-        try:
-            if part.startswith("0x"):
-                v = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                if any(ch not in "01234567" for ch in part):
-                    return None
-                v = int(part, 8)
-            else:
-                v = int(part, 10)
-        except ValueError:
-            return None
-        vals.append(v)
-    try:
-        if len(vals) == 1:
-            num = vals[0]
-            if not (0 <= num <= 0xFFFFFFFF):
-                return None
-        elif len(vals) == 2:
-            a, b = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
-                return None
-            num = (a << 24) | b
-        elif len(vals) == 3:
-            a, b, c = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
-                return None
-            num = (a << 24) | (b << 16) | c
-        else:
-            a, b, c, d = vals
-            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
-                return None
-            num = (a << 24) | (b << 16) | (c << 8) | d
-        return ipaddress.IPv4Address(num)
-    except (ValueError, ipaddress.AddressValueError):
-        return None
+    return _http.parse_lenient_ipv4(host)
 
 
 def _dns_is_custom_stub() -> bool:
-    """True when a test explicitly monkeypatched ``socket.getaddrinfo``
-    (excluding pytest's global ``no_network`` guard)."""
-    import socket
+    from ..core import http as _http
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod not in ("socket", "_socket") and not mod.endswith(".no_network") and mod != "no_network"
+    return _http.dns_is_custom_stub()
 
 
 def _dns_guard_active() -> bool:
-    """True when pytest's global ``no_network`` DNS guard is installed."""
-    import socket
+    from ..core import http as _http
 
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    return mod.endswith(".no_network") or mod == "no_network"
+    return _http.dns_guard_active()
 
 
 def validate_channel_webhook_url(
@@ -708,43 +658,10 @@ _MAX_FILE_REDIRECTS = 5
 _FILE_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
-_COMM_METADATA_HOSTS = frozenset({
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-
-
 def _comm_is_noncanonical_ipv4(host: str) -> bool:
-    """True for hex, octal, short-form dotted, or integer IPv4 spellings
-    (e.g. ``0xa9fea9fe``, ``0177.0.0.1``, ``2130706433``) (C21-B15)."""
-    import re as _re
+    from ..core import http as _http
 
-    if not host or ":" in host:
-        return False
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for p in parts:
-        if not p:
-            return False
-        if _re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
-            continue
-        return False
-    if len(parts) != 4:
-        return True
-    return any(
-        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
-        for p in parts
-    )
+    return _http.is_noncanonical_ipv4(host)
 
 
 def _validate_comm_download_url(
@@ -762,8 +679,9 @@ def _validate_comm_download_url(
     import ipaddress
     from urllib.parse import unquote, urlsplit
 
+    from ..core import http as _http
     from ..providers.egress import private_host
-    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+    from ..webhooks.validate import assert_safe_webhook_url
 
     parts = urlsplit(target)
     scheme = (parts.scheme or "").lower()
@@ -781,19 +699,7 @@ def _validate_comm_download_url(
 
     # C21-B15: unconditionally reject non-canonical IPv4 spellings and cloud
     # metadata hostnames even when resolve_dns=False.
-    if (
-        host in _COMM_METADATA_HOSTS
-        or host == "ipv6-literal.net"
-        or host.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-        or _comm_is_noncanonical_ipv4(host)
-    ):
+    if _http.is_always_blocked_hostname(host):
         raise FileNotTaken("the service sent an unsafe download address")
 
     # Telegram file downloads must stay on Telegram's API host AND stay within
@@ -832,7 +738,7 @@ def _validate_comm_download_url(
         except ValueError:
             ip = None
         if ip is not None:
-            if _is_blocked_ip(ip):
+            if _http.is_private_or_reserved_ip(ip):
                 raise FileNotTaken("the service sent a private download address")
         elif private_host(target):
             raise FileNotTaken("the service sent a private download address")
@@ -910,12 +816,17 @@ def httpx_get_bytes(url: str, headers: "dict[str, str] | None", max_bytes: int) 
                 declared = resp.headers.get("content-length")
                 if declared and declared.isdigit() and int(declared) > max_bytes:
                     raise FileTooLarge(too_large_words(int(declared), max_bytes))
-                buf = bytearray()
-                for chunk in resp.iter_bytes():
-                    buf += chunk
-                    if len(buf) > max_bytes:
-                        raise FileTooLarge(too_large_words(None, max_bytes))
-                return bytes(buf)
+                from ..core import http as _http
+
+                try:
+                    data, _, _ = _http.read_bounded_bytes(
+                        resp, max_bytes, allow_non_streaming=True
+                    )
+                    return data
+                except (httpx.ReadError, httpx.DecodingError) as exc:
+                    if "exceeded" in str(exc):
+                        raise FileTooLarge(too_large_words(None, max_bytes)) from None
+                    raise FileNotTaken(download_failed_words(exc)) from None
         raise FileNotTaken("the service redirected too many times")
     except FileNotTaken:
         raise

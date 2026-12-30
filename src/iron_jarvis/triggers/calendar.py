@@ -94,7 +94,8 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
     import ipaddress
     from urllib.parse import urlsplit
 
-    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+    from ..core import http as _http
+    from ..webhooks.validate import assert_safe_webhook_url
 
     raw_text = str(url or "")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_text):
@@ -115,26 +116,17 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
         raise ValueError("calendar feed URL has an invalid host or port") from exc
     if not host:
         raise ValueError("calendar feed URL has no host")
-    if host in ("localhost", "ipv6-literal.net") or host.endswith(
-        (".localhost", ".local", ".internal", ".ipv6-literal.net")
+    if (
+        _http.is_always_blocked_hostname(host)
+        or _http.is_loopback_host(host)
+        or host.endswith(_http.INTERNAL_HOST_SUFFIXES)
     ):
         raise ValueError("calendar feed URL must not target a local/private host")
-    # Legacy inet_aton IPv4 forms (e.g. 127.1, 0177.0.0.1, 0x7f000001, 2130706433).
-    labels = host.split(".")
-    if labels and all(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", lbl) for lbl in labels):
-        import socket as _socket
-
-        try:
-            v4 = ipaddress.IPv4Address(_socket.inet_aton(host))
-        except (OSError, ValueError, ipaddress.AddressValueError) as exc:
-            raise ValueError("calendar feed URL has an invalid IP host") from exc
-        if _is_blocked_ip(v4):
-            raise ValueError("calendar feed URL must not target a private or loopback address")
     try:
         ip = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
-        ip = None
-    if ip is not None and _is_blocked_ip(ip):
+        ip = _http.parse_lenient_ipv4(host)
+    if ip is not None and _http.is_private_or_reserved_ip(ip):
         raise ValueError("calendar feed URL must not target a private or loopback address")
     if resolve_dns:
         assert_safe_webhook_url(normalized, allow_internal=False)

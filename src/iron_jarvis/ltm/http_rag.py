@@ -37,47 +37,18 @@ import inspect
 import ipaddress
 import json as _json
 import logging
-import os
-import re
-import socket
 from dataclasses import dataclass, field, fields
 from typing import Any, Callable
-from urllib.parse import urlparse
 
+from ..core import http as _http
 from .base import LTMConnector, _mask_ltm_text
-from .cloud_base import _is_noncanonical_ipv4_host
 
 log = logging.getLogger(__name__)
 
 #: C11-A7 (P1): Hard cap on HTTP RAG response payloads (4 MiB).
 MAX_RAG_RESPONSE_BYTES = 4 * 1024 * 1024
-#: Loopback daemon/dashboard/proxy ports that an HTTP RAG source may never target (C22-B3).
-_DAEMON_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
-#: Cloud metadata hostnames always blocked regardless of configuration.
-_METADATA_HOSTS: frozenset[str] = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "metadata",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-#: Special IPv4/IPv6 ranges and cloud IMDS endpoints always/conditionally gated (C16-B5, C17-B4).
-_THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
-_CGNAT_NET_V4 = ipaddress.ip_network("100.64.0.0/10")
-_AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
-_ECS_IMDS_V4 = ipaddress.IPv4Address("169.254.170.2")
-_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-_UNSPEC_V6 = ipaddress.IPv6Address("::")
-_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
-_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
-_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_METADATA_HOSTS = _http.METADATA_HOSTNAMES
+_THIS_NET_V4 = _http.THIS_NET_V4
 #: Auth-bearing header names checked in extra_headers and resolved request headers.
 _AUTH_HEADER_NAMES: frozenset[str] = frozenset({
     "authorization",
@@ -112,87 +83,7 @@ def has_auth_headers(
 
 
 def _daemon_ports() -> frozenset[int]:
-    ports = set(_DAEMON_PORTS)
-    for var in (
-        "IRONJARVIS_PORT",
-        "IRONJARVIS_DAEMON_PORT",
-        "IRONJARVIS_DASHBOARD_PORT",
-        "IRONJARVIS_PROXY_PORT",
-        "IRON_PROXY_PORT",
-    ):
-        raw = os.environ.get(var, "").strip()
-        if raw:
-            try:
-                p = int(raw)
-                if 1 <= p <= 65535:
-                    ports.add(p)
-            except ValueError:
-                pass
-    return frozenset(ports)
-
-
-def _check_rag_ip(
-    ip: Any,
-    *,
-    port: int | None,
-    allow_local: bool,
-    has_auth: bool,
-    require_private: bool = False,
-) -> str | None:
-    """Return a refusal reason if *ip* is disallowed for HTTP RAG, else None."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip == _AWS_IPV6_IMDS:
-            return "cloud metadata address is blocked"
-        embedded: list[ipaddress.IPv4Address] = []
-        if ip.ipv4_mapped is not None:
-            embedded.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            embedded.append(ip.sixtofour)
-        if ip.teredo is not None:
-            embedded.extend(ip.teredo)
-        if (
-            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
-            or ip in _SIIT_NET
-            or ip in _NAT64_WK_NET
-        ):
-            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        for inner in embedded:
-            why = _check_rag_ip(
-                inner,
-                port=port,
-                allow_local=allow_local,
-                has_auth=has_auth,
-                require_private=require_private,
-            )
-            if why:
-                return f"{why} (via {ip})"
-    if ip == _ECS_IMDS_V4 or ip == _ALIBABA_IMDS_V4 or ip.is_link_local:
-        return "link-local/cloud metadata address is blocked"
-    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
-        return "unspecified/this-network address is blocked"
-    if ip.is_multicast:
-        return "multicast address is blocked"
-    # C22-B3: Check loopback BEFORE is_reserved (Python 3.12 marks IPv6 ::1 as
-    # both is_loopback and is_reserved, mirroring ltm/mcp_brain.py).
-    if ip.is_loopback:
-        if port in _daemon_ports():
-            return "daemon loopback port is blocked"
-        if not allow_local:
-            return "loopback address requires explicit allow_local=True"
-        if has_auth:
-            return "loopback address is blocked when authentication credentials are attached"
-        return None
-    if ip.is_reserved:
-        return "reserved address is blocked"
-    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
-    is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
-    if is_private_or_local:
-        if not allow_local:
-            return "private/LAN/CGNAT address requires explicit allow_local=True"
-        return None
-    if require_private:
-        return "public IP is blocked while Local only is active"
-    return None
+    return _http.reserved_control_ports()
 
 
 def validate_rag_url(
@@ -204,142 +95,37 @@ def validate_rag_url(
     resolve_dns: bool = True,
     resolver: Callable[[str], list[str]] | None = None,
 ) -> str:
-    """C11-A7 (P1): Validate an ``http_rag`` endpoint or ingest URL.
-
-    * Allows only ``http://`` and ``https://`` schemes.
-    * Rejects backslashes in the authority, control characters, and
-      non-canonical IPv4 literals (hex/octal/shorthand/integer).
-    * Always blocks cloud metadata / link-local (``169.254.0.0/16``,
-      ``fe80::/10``, ``metadata.google.internal``), ``0.0.0.0/8``, ``::``,
-      multicast, reserved, and daemon loopback ports (``8787``, ``8788``).
-    * Blocks loopback, RFC1918, ULA, and CGNAT (``100.64.0.0/10``) unless
-      ``allow_local=True`` (and blocks loopback whenever auth credentials are
-      attached).
-    * When ``require_private=True`` (Local only), rejects any resolved public
-      IP to prevent ``.local``/LAN DNS-rebinding egress.
-    * When ``resolve_dns=True``, resolves hostnames and enforces the same IP
-      checks on every returned address to prevent DNS-rebinding SSRF.
-    """
-    raw = str(url or "").strip()
-    if not raw:
-        raise ValueError("HTTP RAG URL is required")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError("HTTP RAG URL contains control characters")
-    if "://" not in raw:
-        raise ValueError("HTTP RAG URL must include http:// or https:// scheme")
-    after_scheme = raw.split("://", 1)[1]
-    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
-    if "\\" in authority:
-        raise ValueError("HTTP RAG URL authority contains backslash")
-    parsed = urlparse(raw)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(
-            f"HTTP RAG URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
-        )
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("HTTP RAG URL has no host")
+    """C11-A7 (P1): Validate an ``http_rag`` endpoint or ingest URL."""
     try:
-        port = parsed.port
+        ips = _http.validate_outbound_url(
+            str(url or ""),
+            policy="allow_private" if allow_local else "public",
+            block_control_ports=True,
+            resolve_dns=resolve_dns,
+            allow_userinfo=True,
+            resolver=resolver,
+            fail_closed_dns=True,
+            respect_dns_guard=False,
+        )
     except ValueError as exc:
-        raise ValueError(f"HTTP RAG URL has invalid port: {exc}") from exc
-    eff_port = port if port is not None else (443 if scheme == "https" else 80)
-
-    if (
-        host in _METADATA_HOSTS
-        or host == "ipv6-literal.net"
-        or host.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
+        if "reserved local control port" in str(exc):
+            raise ValueError(f"HTTP RAG URL refused: daemon loopback port is blocked ({exc})") from exc
+        raise
+    if has_auth and any(_http.is_loopback_ip(ipaddress.ip_address(a)) for a in ips):
+        raise ValueError(
+            "HTTP RAG URL refused: loopback address is blocked when authentication credentials are attached"
         )
+    if require_private and any(
+        not _http.is_private_or_reserved_ip(c)
+        for a in ips
+        for c in _http.ip_candidates(ipaddress.ip_address(a))
     ):
-        raise ValueError(f"HTTP RAG URL host {host!r} is a blocked metadata host")
-    if _is_noncanonical_ipv4_host(host):
-        raise ValueError(f"HTTP RAG URL uses non-canonical IPv4 host {host!r}")
-
-    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
-        why = _check_rag_ip(
-            ipaddress.IPv4Address("127.0.0.1"),
-            port=eff_port,
-            allow_local=allow_local,
-            has_auth=has_auth,
-            require_private=require_private,
-        )
-        if why:
-            raise ValueError(f"HTTP RAG URL host {host!r} refused: {why}")
-        return raw
-
-    bare_host = host.split("%", 1)[0] if ":" in host else host
-    try:
-        literal = ipaddress.ip_address(bare_host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        why = _check_rag_ip(
-            literal,
-            port=eff_port,
-            allow_local=allow_local,
-            has_auth=has_auth,
-            require_private=require_private,
-        )
-        if why:
-            raise ValueError(f"HTTP RAG URL IP {host!r} refused: {why}")
-        return raw
-
-    if not resolve_dns:
-        return raw
-
-    try:
-        if resolver is not None:
-            addrs = list(resolver(host))
-        else:
-            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
-            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
-    except OSError as exc:
-        raise ValueError(f"could not resolve HTTP RAG host {host!r}: {exc}") from exc
-    if not addrs:
-        raise ValueError(f"HTTP RAG host {host!r} resolved to no addresses")
-    for raw_addr in addrs:
-        try:
-            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
-        except ValueError as exc:
-            raise ValueError(
-                f"HTTP RAG host {host!r} resolved to invalid IP {raw_addr!r}"
-            ) from exc
-        why = _check_rag_ip(
-            ip,
-            port=eff_port,
-            allow_local=allow_local,
-            has_auth=has_auth,
-            require_private=require_private,
-        )
-        if why:
-            raise ValueError(f"HTTP RAG host {host!r} resolves to refused IP {ip}: {why}")
-    return raw
+        raise ValueError("HTTP RAG URL refused: public IP is blocked while Local only is active")
+    return str(url).strip()
 
 
 def _uses_mock_or_double_client(client: Any) -> bool:
-    """True only for offline ``httpx.MockTransport`` or non-httpx test doubles,
-    NEVER for a real network ``httpx.Client`` or ``httpx.AsyncClient``."""
-    try:
-        import httpx
-
-        transport = getattr(client, "_transport", None)
-        if isinstance(transport, httpx.MockTransport):
-            return True
-        real_sync = getattr(getattr(httpx, "_client", None), "Client", None)
-        real_async = getattr(getattr(httpx, "_client", None), "AsyncClient", None)
-        real_types = tuple(t for t in (real_sync, real_async) if t is not None)
-        if real_types and not isinstance(client, real_types):
-            return True
-    except Exception:  # noqa: BLE001
-        return False
-    return False
+    return _http.is_mock_transport_or_double(client)
 
 
 class _BoundedResponse:
@@ -666,6 +452,8 @@ class HttpRagConnector(LTMConnector):
                 cm = stream_fn(method, url, **stream_kw)
             if hasattr(cm, "__aenter__"):
                 async def _read_async() -> _BoundedResponse:
+                    import httpx as _httpx
+
                     async with cm as resp:
                         status = int(getattr(resp, "status_code", 200) or 200)
                         resp_headers = getattr(resp, "headers", None) or {}
@@ -673,20 +461,21 @@ class HttpRagConnector(LTMConnector):
                             raise ValueError(
                                 f"http_rag redirects are disabled (HTTP {status})"
                             )
-                        self._check_content_length(resp_headers)
-                        buf = bytearray()
-                        async for chunk in resp.aiter_bytes():
-                            if not chunk:
-                                continue
-                            if len(buf) + len(chunk) > MAX_RAG_RESPONSE_BYTES:
-                                raise ValueError(
-                                    f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
-                                )
-                            buf.extend(chunk)
-                        return _BoundedResponse(status, resp_headers, bytes(buf))
+                        try:
+                            body, _, _ = await _http.aread_bounded_bytes(
+                                resp,
+                                MAX_RAG_RESPONSE_BYTES,
+                                overflow_message=f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap",
+                                allow_non_streaming=True,
+                            )
+                        except (_httpx.ReadError, _httpx.DecodingError) as exc:
+                            raise ValueError(str(exc)) from exc
+                        return _BoundedResponse(status, resp_headers, body)
 
                 return self._drive(_read_async())
             if hasattr(cm, "__enter__"):
+                import httpx as _httpx
+
                 with cm as resp:
                     status = int(getattr(resp, "status_code", 200) or 200)
                     resp_headers = getattr(resp, "headers", None) or {}
@@ -694,17 +483,16 @@ class HttpRagConnector(LTMConnector):
                         raise ValueError(
                             f"http_rag redirects are disabled (HTTP {status})"
                         )
-                    self._check_content_length(resp_headers)
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if not chunk:
-                            continue
-                        if len(buf) + len(chunk) > MAX_RAG_RESPONSE_BYTES:
-                            raise ValueError(
-                                f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
-                            )
-                        buf.extend(chunk)
-                    return _BoundedResponse(status, resp_headers, bytes(buf))
+                    try:
+                        body, _, _ = _http.read_bounded_bytes(
+                            resp,
+                            MAX_RAG_RESPONSE_BYTES,
+                            overflow_message=f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap",
+                            allow_non_streaming=True,
+                        )
+                    except (_httpx.ReadError, _httpx.DecodingError) as exc:
+                        raise ValueError(str(exc)) from exc
+                    return _BoundedResponse(status, resp_headers, body)
 
         raw = self._call(client, method, url, json=json, params=params, headers=headers)
         resp = self._drive(raw)

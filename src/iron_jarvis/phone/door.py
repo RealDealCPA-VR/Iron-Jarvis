@@ -69,8 +69,7 @@ from .context import as_phone
 log = logging.getLogger("iron_jarvis.phone")
 
 DEFAULT_PORT = 8789
-#: Ports the door never takes: the daemon, the dashboard, the Iron-Proxy.
-RESERVED_PORTS = frozenset({8787, 8788, 8765})
+from ..core.http import CONTROL_PORTS as RESERVED_PORTS
 #: The largest pairing form read.
 PAIR_MAX_BODY = 4096
 #: Seconds the door waits for its server to start or stop.
@@ -740,8 +739,14 @@ class PhoneDoor:
             proxy_headers=False, server_header=False, date_header=False, ws_max_size=16 * 1024 * 1024,
         )
         server = _quiet_server_class()(config)
-        self._http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{_dashboard_port()}", timeout=30.0,
-                                       follow_redirects=False, trust_env=False)
+        from ..core import http as _http
+
+        self._http = _http.async_client(
+            base_url=f"http://127.0.0.1:{_dashboard_port()}",
+            timeout=httpx.Timeout(30.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
 
         async def _serve() -> None:
             try:

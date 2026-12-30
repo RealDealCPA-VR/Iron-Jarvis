@@ -405,19 +405,20 @@ def search_existing(report: PR.Report) -> str:
     (a generic client name, no user details). Called only after a press."""
     import httpx
 
+    from ..core import http as _http
+
     req_url = "https://api.github.com/search/issues"
     req_params = {"q": PR.github_search_query(report), "per_page": "1"}
     req_headers = {"Accept": "application/vnd.github+json", "User-Agent": "Iron-Jarvis"}
     try:
         real_get = getattr(getattr(httpx, "_api", None), "get", None)
-        real_client = getattr(getattr(httpx, "_client", None), "Client", None)
-        if real_get is not None and httpx.get is real_get and real_client is not None and httpx.Client is real_client:
-            with httpx.Client(
+        if real_get is not None and httpx.get is real_get and _http.is_real_httpx_client():
+            with _http.client(
                 trust_env=False, follow_redirects=False, timeout=SEARCH_TIMEOUT_S
             ) as client:
                 got = client.get(req_url, params=req_params, headers=req_headers)
         else:
-            got = httpx.get(
+            got = _http.get(
                 req_url,
                 params=req_params,
                 headers=req_headers,

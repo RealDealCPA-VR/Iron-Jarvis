@@ -385,49 +385,23 @@ def _default_latest_fetcher(tool_id: str, npm_package: str) -> str:
     """
     if not AUTO_NETWORK_CHECK or not npm_package:
         return ""
-    import inspect
-
-    import httpx
+    from ..core import http as _http
 
     quoted = urllib.parse.quote(npm_package, safe="@")
     url = f"https://registry.npmjs.org/-/package/{quoted}/dist-tags"
     headers = {"Accept": "application/json", "User-Agent": "Iron-Jarvis"}
     try:
-        cls = httpx.Client
-        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
-        if real_cls is not None and cls is real_cls:
-            client_cm = cls(timeout=LATEST_TIMEOUT_S, follow_redirects=False, trust_env=False)
-        else:
-            try:
-                sig_params = inspect.signature(cls).parameters
-                has_varkw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                )
-                extra: dict[str, Any] = {}
-                if has_varkw or "follow_redirects" in sig_params:
-                    extra["follow_redirects"] = False
-                if has_varkw or "trust_env" in sig_params:
-                    extra["trust_env"] = False
-                client_cm = cls(timeout=LATEST_TIMEOUT_S, **extra)
-            except (TypeError, ValueError):
-                client_cm = cls(timeout=LATEST_TIMEOUT_S)
-        with client_cm as client:
+        with _http.client(
+            timeout=LATEST_TIMEOUT_S, follow_redirects=False, trust_env=False
+        ) as client:
             stream_fn = getattr(client, "stream", None)
             if callable(stream_fn):
                 with stream_fn("GET", url, headers=headers) as resp:
                     if not (200 <= int(getattr(resp, "status_code", 0)) < 300):
                         return ""
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if not chunk:
-                            continue
-                        need = LATEST_MAX_BYTES - len(buf)
-                        if need <= 0:
-                            break
-                        buf.extend(chunk[:need])
-                        if len(buf) >= LATEST_MAX_BYTES:
-                            break
-                    raw = bytes(buf)
+                    raw, _, _ = _http.read_bounded_bytes(
+                        resp, LATEST_MAX_BYTES, truncate=True, allow_non_streaming=True
+                    )
             else:
                 resp = client.get(url, headers=headers)
                 if not (200 <= int(getattr(resp, "status_code", 0)) < 300):

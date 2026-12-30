@@ -67,106 +67,6 @@ MAX_CLOUD_FILE_BYTES = 10 * 1024 * 1024
 #: C10-A7 (P1): Maximum manually-validated HTTPS redirect hops for downloads.
 MAX_CLOUD_REDIRECTS = 2
 
-_CGNAT_NET: Any = None
-_CLOUD_METADATA_HOSTS: frozenset[str] = frozenset({
-    "metadata",
-    "metadata.goog",
-    "metadata.google.internal",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "ipv6-literal.net",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-_CLOUD_METADATA_SUFFIXES: tuple[str, ...] = (
-    ".metadata.google.internal",
-    ".metadata.goog",
-    ".metadata.azure.internal",
-    ".ipv6-literal.net",
-)
-
-
-def _ip_refusal_cloud(ip: Any) -> str | None:
-    """Return why ``ip`` is not globally routable, or ``None`` if public."""
-    import ipaddress
-
-    global _CGNAT_NET
-    if _CGNAT_NET is None:
-        _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
-    aws_v6 = ipaddress.IPv6Address("fd00:ec2::254")
-    alibaba_v4 = ipaddress.IPv4Address("100.100.100.200")
-    ecs_v4 = ipaddress.IPv4Address("169.254.170.2")
-    this_net = ipaddress.IPv4Network("0.0.0.0/8")
-    unspec_v6 = ipaddress.IPv6Address("::")
-    loopback_v6 = ipaddress.IPv6Address("::1")
-    ipv4_compat = ipaddress.IPv6Network("::/96")
-    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
-    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip == aws_v6:
-            return "cloud metadata address"
-        embedded: list[ipaddress.IPv4Address] = []
-        if ip.ipv4_mapped is not None:
-            embedded.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            embedded.append(ip.sixtofour)
-        if ip.teredo is not None:
-            embedded.extend(ip.teredo)
-        if (
-            (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
-            or ip in siit_net
-            or ip in nat64_wk
-        ):
-            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        for inner in embedded:
-            why = _ip_refusal_cloud(inner)
-            if why:
-                return f"{why} (via {ip})"
-    if ip == ecs_v4 or ip == alibaba_v4 or ip.is_link_local:
-        return "link-local/metadata address"
-    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
-        return "CGNAT/shared address space"
-    if ip.is_loopback:
-        return "loopback address"
-    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in this_net):
-        return "unspecified address"
-    if ip.is_multicast:
-        return "multicast address"
-    if ip.is_private or ip.is_reserved or not ip.is_global:
-        return "non-public address"
-    return None
-
-
-def _is_noncanonical_ipv4_host(host: str) -> bool:
-    """Return True if ``host`` looks like a non-canonical IPv4 literal
-    (hex ``0x7f000001``, octal ``0177.0.0.1``, shorthand ``127.1`` or
-    ``169.254.43518``, decimal integer ``2130706433``)."""
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for part in parts:
-        if not part:
-            return False
-        low = part.lower()
-        if low.startswith("0x"):
-            digits = low[2:]
-            if not digits or not all(c in "0123456789abcdef" for c in digits):
-                return False
-        elif all(c in "0123456789" for c in low):
-            continue
-        else:
-            return False
-    # Standard 4-part decimal dotted-quad without leading zeros is canonical.
-    if len(parts) == 4 and all(
-        p.isdigit() and (p == "0" or not p.startswith("0")) for p in parts
-    ):
-        return False
-    return True
-
 
 def validate_public_https_url(
     url: str,
@@ -174,19 +74,8 @@ def validate_public_https_url(
     resolve_dns: bool = True,
     resolver: Callable[[str], list[str]] | None = None,
 ) -> str:
-    """C10-A7 (P1): Strictly validate that ``url`` is a public ``https://`` URL.
-
-    Rejects non-HTTPS schemes, backslash-containing authorities,
-    localhost/``.local``/``.localhost``/``.internal`` hosts, non-canonical IPv4
-    literals (hex/octal/shorthand/decimal), loopback/private/link-local/CGNAT/
-    metadata IP literals (including IPv4-mapped IPv6), and (when
-    ``resolve_dns=True``) any hostname resolving to a non-public IP. Raises
-    :class:`ValueError` on any refusal.
-    """
-    import ipaddress
-    import re
-    import socket
-    from urllib.parse import urlparse
+    """C10-A7 (P1): Strictly validate that ``url`` is a public ``https://`` URL."""
+    from ..core import http as _http
 
     raw_in = str(url or "")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_in):
@@ -194,80 +83,24 @@ def validate_public_https_url(
     raw = raw_in.strip()
     if not raw:
         raise ValueError("empty download URL")
-    if any(ch.isspace() for ch in raw):
-        raise ValueError("download URL contains whitespace")
-    if "://" not in raw:
-        raise ValueError("download URL missing scheme separator")
-    after_scheme = raw.split("://", 1)[1]
-    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
-    if "\\" in authority:
-        raise ValueError("download URL authority contains backslash")
-    parsed = urlparse(raw)
-    if parsed.scheme.lower() != "https":
-        raise ValueError(
-            f"download URL scheme {parsed.scheme or '(none)'!r} is not allowed (https only)"
-        )
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("download URL has no host")
-    if host in _CLOUD_METADATA_HOSTS or host.endswith(_CLOUD_METADATA_SUFFIXES):
-        raise ValueError(f"download URL host {host!r} is a blocked metadata host")
-    if host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
-        raise ValueError(f"download URL host {host!r} is local/private")
-    if _is_noncanonical_ipv4_host(host):
-        raise ValueError(f"download URL uses non-canonical IPv4 host {host!r}")
-    bare_host = host.split("%", 1)[0] if ":" in host else host
-    try:
-        literal = ipaddress.ip_address(bare_host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        why = _ip_refusal_cloud(literal)
-        if why:
-            raise ValueError(f"download URL IP {host!r} is refused ({why})")
-        return raw
-    if not resolve_dns:
-        return raw
-    try:
-        if resolver is not None:
-            addrs = list(resolver(host))
-        else:
-            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
-    except OSError as exc:
-        raise ValueError(f"could not resolve download URL host {host!r}: {exc}") from exc
-    if not addrs:
-        raise ValueError(f"download URL host {host!r} resolved to no addresses")
-    for raw_addr in addrs:
-        try:
-            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
-        except ValueError as exc:
-            raise ValueError(
-                f"download URL host {host!r} resolved to invalid IP {raw_addr!r}"
-            ) from exc
-        why = _ip_refusal_cloud(ip)
-        if why:
-            raise ValueError(
-                f"download URL host {host!r} resolves to refused IP {ip} ({why})"
-            )
+    _http.validate_outbound_url(
+        raw,
+        policy="public",
+        block_control_ports=True,
+        resolve_dns=resolve_dns,
+        allowed_schemes=("https",),
+        allow_userinfo=True,
+        resolver=resolver,
+        fail_closed_dns=True,
+        respect_dns_guard=False,
+    )
     return raw
 
 
 def _uses_mock_transport(client: Any) -> bool:
-    """True only for offline ``httpx.MockTransport`` or non-httpx test doubles,
-    NEVER for a real network ``httpx.Client``."""
-    try:
-        import httpx
+    from ..core import http as _http
 
-        transport = getattr(client, "_transport", None)
-        if isinstance(transport, httpx.MockTransport):
-            return True
-        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
-        if real_cls is not None and not isinstance(client, real_cls):
-            return True
-    except Exception:  # noqa: BLE001
-        return False
-    return False
+    return _http.is_mock_transport_or_double(client)
 
 
 def _origin_of(url: str) -> tuple[str, str, int]:
@@ -383,26 +216,11 @@ class CloudDriveConnector(LTMConnector):
     # -- HTTP + auth ------------------------------------------------------
     def _client(self) -> Any:
         if self._http is None:
-            import inspect
+            from ..core import http as _http
 
-            import httpx  # lazy: keep the import off the offline/mock path
-
-            cls = httpx.Client
-            real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
-            if real_cls is not None and cls is real_cls:
-                self._http = cls(timeout=30.0, follow_redirects=False, trust_env=False)
-            else:
-                try:
-                    params = inspect.signature(cls).parameters
-                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                    extra: dict[str, Any] = {}
-                    if has_varkw or "trust_env" in params:
-                        extra["trust_env"] = False
-                    if has_varkw or "follow_redirects" in params:
-                        extra["follow_redirects"] = False
-                    self._http = cls(timeout=30.0, **extra)
-                except (TypeError, ValueError):
-                    self._http = cls(timeout=30.0)
+            self._http = _http.client(
+                timeout=30.0, follow_redirects=False, trust_env=False
+            )
         return self._http
 
     def _auth_headers(self, token: str) -> dict[str, str]:
@@ -491,23 +309,20 @@ class CloudDriveConnector(LTMConnector):
                         verb = "GET"
                         continue
                     self._raise(resp)
-                    resp_headers = getattr(resp, "headers", None) or {}
-                    cl_raw = resp_headers.get("content-length") or resp_headers.get("Content-Length")
-                    if cl_raw is not None:
-                        try:
-                            cl_val = int(str(cl_raw).strip())
-                        except ValueError:
-                            cl_val = -1
-                        if cl_val > byte_cap:
-                            raise ValueError(f"cloud file exceeds {byte_cap} byte cap")
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if not chunk:
-                            continue
-                        if len(buf) + len(chunk) > byte_cap:
-                            raise ValueError(f"cloud file exceeds {byte_cap} byte cap")
-                        buf.extend(chunk)
-                    return bytes(buf)
+                    import httpx as _httpx
+
+                    from ..core import http as _http
+
+                    try:
+                        data, _, _ = _http.read_bounded_bytes(
+                            resp,
+                            byte_cap,
+                            overflow_message=f"cloud file exceeds {byte_cap} byte cap",
+                            allow_non_streaming=True,
+                        )
+                        return data
+                    except (_httpx.ReadError, _httpx.DecodingError) as exc:
+                        raise ValueError(str(exc)) from exc
             else:
                 if verb == "POST":
                     p_kw: dict[str, Any] = {

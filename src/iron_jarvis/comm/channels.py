@@ -14,7 +14,6 @@ import ipaddress
 import json
 import math
 import mimetypes
-import os
 import re
 import socket
 from pathlib import Path
@@ -859,99 +858,37 @@ def _accepts_kwarg(fn: Any, name: str, *, default: bool = False) -> bool:
 
 
 #: C16-B3 (P0): Mail server host/port SSRF & internal TCP oracle validation.
-_ORIG_GETADDRINFO = socket.getaddrinfo
-
-
 def _dns_is_custom_mock() -> bool:
-    """True when a caller monkeypatched ``socket.getaddrinfo`` with a test
-    resolver (distinct from real ``socket.getaddrinfo`` and the test suite's
-    ``no_network`` guard wrapper)."""
-    fn = socket.getaddrinfo
-    mod = getattr(fn, "__module__", "") or ""
-    if fn is _ORIG_GETADDRINFO or mod == "socket" or mod.endswith(".no_network"):
-        return False
-    return True
+    from ..core import http as _http
+
+    return _http.dns_is_custom_stub()
+
+
 _TG_FILE_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 
 _MAIL_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*$"
 )
-_MAIL_METADATA_HOSTS = frozenset({
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-_MAIL_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
-_MAIL_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-_MAIL_UNSPEC_V6 = ipaddress.IPv6Address("::")
-_MAIL_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
-_MAIL_IPV4_COMPAT = ipaddress.IPv6Network("::/96")
-_MAIL_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_MAIL_NAT64_WK = ipaddress.IPv6Network("64:ff9b::/96")
-_MAIL_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
-_MAIL_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
-_MAIL_CGNAT_V4 = ipaddress.IPv4Network("100.64.0.0/10")
-_MAIL_DAEMON_PORTS = frozenset({8787, 8788, 8765})
 
 
 def _mail_daemon_ports() -> frozenset[int]:
-    ports = set(_MAIL_DAEMON_PORTS)
-    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
-        raw = str(os.environ.get(var, "") or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
+    from ..core import http as _http
+
+    return _http.reserved_control_ports()
 
 
 def _is_noncanonical_mail_ipv4(host: str) -> bool:
-    if not host or ":" in host:
-        return False
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for p in parts:
-        if not p:
-            return False
-        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
-            continue
-        return False
-    if len(parts) != 4:
-        return True
-    return any(
-        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
-        for p in parts
-    )
+    from ..core import http as _http
+
+    return _http.is_noncanonical_ipv4(host)
 
 
 def _mail_ip_candidates(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    cands: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            cands.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            cands.append(ip.sixtofour)
-        if ip.teredo is not None:
-            cands.extend(ip.teredo)
-        if (
-            (ip in _MAIL_IPV4_COMPAT and ip not in (_MAIL_UNSPEC_V6, _MAIL_LOOPBACK_V6))
-            or ip in _MAIL_SIIT_NET
-            or ip in _MAIL_NAT64_WK
-            or ip in _MAIL_NAT64_LOCAL
-        ):
-            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    return cands
+    from ..core import http as _http
+
+    return _http.ip_candidates(ip)
 
 
 def _check_mail_ip(
@@ -960,21 +897,23 @@ def _check_mail_ip(
     port: int,
     allow_private: bool,
 ) -> str | None:
-    daemon_ports = _mail_daemon_ports()
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _MAIL_NAT64_LOCAL:
+    from ..core import http as _http
+
+    daemon_ports = _http.reserved_control_ports()
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _http.NAT64_LOCAL_NET:
         return "cloud metadata or link-local address is not allowed"
-    for cand in _mail_ip_candidates(ip):
-        if cand == _MAIL_IMDS_V6 or cand == _MAIL_ALIBABA_IMDS_V4 or cand.is_link_local:
+    for cand in _http.ip_candidates(ip):
+        if cand == _http.IMDS_V6 or cand == _http.ALIBABA_IMDS_V4 or cand.is_link_local:
             return "cloud metadata or link-local address is not allowed"
         if cand.is_loopback:
             return "loopback address is not allowed for a mail server"
         if cand.is_unspecified or (
-            isinstance(cand, ipaddress.IPv4Address) and cand in _MAIL_THIS_NET_V4
+            isinstance(cand, ipaddress.IPv4Address) and cand in _http.THIS_NET_V4
         ):
             return "unspecified address is not allowed for a mail server"
         if cand.is_multicast or cand.is_reserved:
             return "reserved or multicast address is not allowed for a mail server"
-        is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _MAIL_CGNAT_V4
+        is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _http.CGNAT_NET_V4
         if port in daemon_ports and (cand.is_private or is_cgnat or not cand.is_global):
             return "that local port cannot be used as a mail server"
         if not allow_private and (cand.is_private or is_cgnat or not cand.is_global):
@@ -994,6 +933,8 @@ def validate_mail_host_port(
     """Validate an SMTP/IMAP server host and port against SSRF, cloud IMDS,
     loopback/daemon ports, link-local, non-canonical IPv4, IPv6-transition
     embeddings, and DNS rebinding (C16-B3). Returns ``(clean_host, port)``."""
+    from ..core import http as _http
+
     raw_host = str(host or "").strip() if isinstance(host, str) else ""
     if not raw_host:
         raise ValueError("mail server host is required")
@@ -1021,23 +962,12 @@ def validate_mail_host_port(
     low_host = unbracketed.lower().rstrip(".")
     if not low_host:
         raise ValueError("mail server host is invalid")
-    if (
-        low_host in _MAIL_METADATA_HOSTS
-        or low_host == "ipv6-literal.net"
-        or low_host.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
+    if _http.is_noncanonical_ipv4(low_host):
+        raise ValueError("non-canonical IP address is not allowed for a mail server")
+    if _http.is_always_blocked_hostname(low_host):
         raise ValueError("cloud metadata host is not allowed for a mail server")
     if low_host == "localhost" or low_host.endswith(".localhost"):
         raise ValueError("loopback host is not allowed for a mail server")
-    if _is_noncanonical_mail_ipv4(low_host):
-        raise ValueError("non-canonical IP address is not allowed for a mail server")
 
     bare = low_host.split("%", 1)[0] if ":" in low_host else low_host
     try:

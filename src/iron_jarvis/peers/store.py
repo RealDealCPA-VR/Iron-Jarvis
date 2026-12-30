@@ -282,11 +282,13 @@ def validate_peer_address_target(address: str) -> None:
     if not host:
         raise AddressProblem("Type the other computer's address, shown on its pairing screen.")
     clean = host.rstrip(".")
-    if clean == "localhost" or clean.endswith(".localhost"):
+    from ..core import http as _http
+
+    if _http.is_loopback_host(clean):
         raise AddressProblem("Use the other computer's network or Tailscale address, not localhost.")
     ip = _plain_ip(host)
     if ip is not None:
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        if _http.is_always_blocked_ip(ip) or _http.is_loopback_ip(ip):
             raise AddressProblem(
                 "That address is loopback or link-local. Type the other computer's private network or Tailscale address."
             )
@@ -295,7 +297,7 @@ def validate_peer_address_target(address: str) -> None:
                 "Only private network addresses (10.x, 172.16-31.x, 192.168.x) and Tailscale addresses are allowed."
             )
         return
-    if _OBFUSCATED_IP_RX.match(clean):
+    if _http.is_noncanonical_ipv4(clean) or _OBFUSCATED_IP_RX.match(clean):
         raise AddressProblem(
             "Use a standard private network IP address (for example 192.168.1.20) or a Tailscale name."
         )

@@ -146,9 +146,11 @@ class IronProxyClient:
         self._bind(url, token)
 
     def _bind(self, url: str, token: str) -> None:
+        from ..core import http as _http
+
         self.url = url.rstrip("/")
         self._token = token
-        self._http = httpx.Client(
+        self._http = _http.client(
             base_url=self.url,
             timeout=self.timeout,
             headers={"authorization": f"Bearer {token}"},

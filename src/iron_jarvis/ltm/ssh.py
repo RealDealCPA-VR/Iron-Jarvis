@@ -22,6 +22,7 @@ import socket
 import types
 from typing import Any, Callable
 
+from ..core import http as _http
 from .base import (
     LTMConnector,
     LTMWriteRefused,
@@ -30,8 +31,6 @@ from .base import (
     _snippet,
     slugify,
 )
-from .cloud_base import _is_noncanonical_ipv4_host
-from .http_rag import _METADATA_HOSTS, _THIS_NET_V4
 
 #: C14-B7 (P1): Hard bounds on SFTP directory listing and single note reads.
 _MAX_SSH_FILES = 500
@@ -57,49 +56,23 @@ def _scrub_ssh_error(exc: BaseException, *, limit: int = 300) -> str:
     return cleaned[:limit]
 
 
-#: AWS IPv6 IMDS endpoint and IPv6-transition networks (always blocked, C14-B7 / C16-B5).
-_AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
-_UNSPEC_V6 = ipaddress.IPv6Address("::")
-_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
-_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
-_SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
-_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
-_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-
-
 def _ssh_ip_candidates(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-        if (
-            (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
-            or ip in _SIIT_NET
-            or ip in _NAT64_WK_NET
-            or ip in _NAT64_LOCAL_NET
-        ):
-            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    return candidates
+    return _http.ip_candidates(ip)
 
 
 def _check_ssh_ip(ip: Any) -> str | None:
     """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_LOCAL_NET:
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _http.NAT64_LOCAL_NET:
         return "NAT64 address is blocked"
-    for cand in _ssh_ip_candidates(ip):
+    for cand in _http.ip_candidates(ip):
         suffix = f" (via {ip})" if cand != ip else ""
-        if cand == _AWS_IPV6_IMDS or cand == _ALIBABA_IMDS_V4:
+        if cand in (_http.IMDS_V6, _http.ALIBABA_IMDS_V4):
             return f"cloud metadata address is blocked{suffix}"
         if cand.is_link_local:
             return f"link-local or cloud metadata address is blocked{suffix}"
-        if cand.is_unspecified or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4):
+        if cand.is_unspecified or (isinstance(cand, ipaddress.IPv4Address) and cand in _http.THIS_NET_V4):
             return f"unspecified or this-network address is blocked{suffix}"
         if cand.is_loopback:
             return f"loopback address is blocked{suffix}"
@@ -191,23 +164,12 @@ def validate_ssh_source(
     low_host = unbracketed.lower().rstrip(".")
     if not low_host:
         raise ValueError("SSH host is invalid")
-    if (
-        low_host in _METADATA_HOSTS
-        or low_host == "ipv6-literal.net"
-        or low_host.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
+    if _http.is_noncanonical_ipv4(low_host):
+        raise ValueError(f"SSH host {raw_host!r} uses a non-canonical IPv4 address")
+    if _http.is_always_blocked_hostname(low_host):
         raise ValueError(f"SSH host {raw_host!r} is a blocked metadata host")
     if low_host == "localhost" or low_host.endswith(".localhost"):
         raise ValueError(f"SSH host {raw_host!r} is a blocked loopback host")
-    if _is_noncanonical_ipv4_host(low_host):
-        raise ValueError(f"SSH host {raw_host!r} uses a non-canonical IPv4 address")
 
     bare_ip_host = low_host.split("%", 1)[0] if ":" in low_host else low_host
     try:

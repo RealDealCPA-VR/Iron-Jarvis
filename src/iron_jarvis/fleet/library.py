@@ -39,7 +39,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
-import os
 import re
 import threading
 import time
@@ -644,44 +643,31 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 def _open_http_client(timeout: float) -> Any:
     """Open a bounded HTTP client with ``trust_env=False`` and
-    ``follow_redirects=False`` (C9-B5). Only relaxes kwargs on TypeError when
-    ``httpx.Client`` has been replaced by a test double."""
-    import httpx
-
+    ``follow_redirects=False`` (C9-B5)."""
     from ..core import http as _http
 
-    try:
-        return _http.client(timeout=timeout, follow_redirects=False, trust_env=False)
-    except TypeError:
-        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
-            raise
-        return _http.client(timeout=timeout)
+    return _http.client(timeout=timeout, follow_redirects=False, trust_env=False)
 
 
 def _read_json_capped(resp: Any, max_bytes: int) -> Any:
     """Read and parse a JSON HTTP response up to *max_bytes* (C9-B5)."""
     import json as _json
 
-    headers = getattr(resp, "headers", None)
-    if headers:
-        try:
-            cl = int(headers.get("content-length") or 0)
-        except (TypeError, ValueError):
-            cl = 0
-        if cl > max_bytes:
-            raise ValueError(f"response exceeded {max_bytes} byte cap")
-    if hasattr(resp, "iter_bytes"):
-        buf = bytearray()
-        for chunk in resp.iter_bytes():
-            if not chunk:
-                continue
-            buf.extend(chunk)
-            if len(buf) > max_bytes:
-                raise ValueError(f"response exceeded {max_bytes} byte cap")
-        return _json.loads(bytes(buf) or b"{}")
-    raw = getattr(resp, "content", None)
-    if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
-        raise ValueError(f"response exceeded {max_bytes} byte cap")
+    import httpx
+
+    from ..core import http as _http
+
+    try:
+        data, _, _ = _http.read_bounded_bytes(
+            resp,
+            max_bytes,
+            overflow_message=f"response exceeded {max_bytes} byte cap",
+            allow_non_streaming=True,
+        )
+    except (httpx.ReadError, httpx.DecodingError) as exc:
+        raise ValueError(str(exc)) from exc
+    if data or callable(getattr(resp, "iter_bytes", None)) or callable(getattr(resp, "iter_raw", None)):
+        return _json.loads(data or b"{}")
     return resp.json()
 
 
@@ -784,39 +770,24 @@ def server_root(base_url: str) -> str:
 
 #: Hard cap on bytes buffered from a single fleet library HTTP response (C21-B11).
 _MAX_LIBRARY_RESPONSE_BYTES = 4 * 1024 * 1024
-_LIBRARY_RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
 
 
 def _library_reserved_loopback_ports() -> frozenset[int]:
-    ports = set(_LIBRARY_RESERVED_LOOPBACK_PORTS)
-    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
-        raw = str(os.environ.get(var, "") or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
+    from ..core import http as _http
+
+    return _http.reserved_control_ports()
 
 
 def _library_is_loopback_literal(url: str) -> bool:
-    import ipaddress
     from urllib.parse import urlsplit
+
+    from ..core import http as _http
 
     try:
         host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
     except ValueError:
         return False
-    if not host:
-        return False
-    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
-        return True
-    bare = host.split("%", 1)[0] if ":" in host else host
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+    return _http.is_loopback_host(host)
 
 
 def _library_address_problem(
@@ -825,192 +796,33 @@ def _library_address_problem(
     """Validate a fleet library / pull target root against IMDS, link-local,
     DNS rebinding, reserved control-plane loopback ports, and plaintext keys
     over non-local HTTP before opening any socket (C21-B11)."""
-    import ipaddress
-    import socket
-    from urllib.parse import urlsplit
-
     from ..core import http as _http
     from .anthropic_compat import address_problem
-    from .probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+    from .probes import _is_reserved_control_target
 
     if resolve_dns is None:
-        if _library_is_loopback_literal(root):
-            eff_dns = False
-        elif _probe_dns_is_custom_stub():
-            eff_dns = True
-        elif _probe_dns_guard_active():
-            eff_dns = False
-        else:
-            import httpx as _httpx
-
-            client_mod = str(getattr(_http.client, "__module__", "") or "")
-            httpx_ok = str(getattr(_httpx.Client, "__module__", "") or "").startswith("httpx")
-            eff_dns = httpx_ok and (client_mod.endswith(".http") or client_mod == "http")
+        eff_dns = (
+            False
+            if _library_is_loopback_literal(root)
+            else _http.should_resolve_dns(owns_http=True, is_async=False)
+        )
     else:
         eff_dns = bool(resolve_dns)
 
     problem = address_problem(root, keyed=keyed, resolve_dns=eff_dns)
     if problem:
         return problem
-    try:
-        parts = urlsplit(str(root or "").strip())
-        host = (parts.hostname or "").strip().lower().rstrip(".")
-        port = parts.port
-    except ValueError:
-        return "That is not a web address this app can open."
-    if port is not None and port in _library_reserved_loopback_ports():
-        if _library_is_loopback_literal(root):
-            return "That local port is reserved by Iron Jarvis and cannot be used here."
-        if eff_dns and not _probe_dns_guard_active():
-            bare = host.split("%", 1)[0] if ":" in host else host
-            is_lit = False
-            try:
-                ipaddress.ip_address(bare)
-                is_lit = True
-            except ValueError:
-                pass
-            if not is_lit and host:
-                try:
-                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-                except OSError:
-                    infos = []
-                for info in infos:
-                    raw_ip = str(info[4][0]).split("%", 1)[0]
-                    try:
-                        ip = ipaddress.ip_address(raw_ip)
-                    except ValueError:
-                        continue
-                    mapped = getattr(ip, "ipv4_mapped", None)
-                    if ip.is_loopback or (mapped is not None and mapped.is_loopback):
-                        return "That local port is reserved by Iron Jarvis and cannot be used here."
-    return ""
-
-
-def _hdr_value(headers_raw: Any, name: str) -> str:
-    low = name.lower()
-    if hasattr(headers_raw, "get"):
-        val = headers_raw.get(name)
-        if val is None:
-            val = headers_raw.get(low)
-        if val is not None:
-            return str(val)
-    try:
-        for k, v in dict(headers_raw or {}).items():
-            if str(k).lower() == low:
-                return str(v)
-    except Exception:  # noqa: BLE001
-        pass
+    if _is_reserved_control_target(root, resolve_dns=eff_dns):
+        return "That local port is reserved by Iron Jarvis and cannot be used here."
     return ""
 
 
 def _read_bounded_sync_response(resp: Any, max_bytes: int) -> Any:
     """Read a streaming sync HTTP response capping BOTH compressed wire bytes
-    and incrementally decompressed gzip/deflate bytes at *max_bytes* so a tiny
-    gzip bomb cannot spike RAM before hitting the limit (C21-B11)."""
-    import httpx
-    import zlib
+    and incrementally decompressed gzip/deflate bytes at *max_bytes* (C21-B11)."""
+    from ..core import http as _http
 
-    hdrs = getattr(resp, "headers", None) or {}
-    req = getattr(resp, "request", None)
-    status = int(getattr(resp, "status_code", 200))
-
-    def _too_large() -> Any:
-        return httpx.ReadError(f"response exceeded {max_bytes} bytes", request=req)
-
-    declared = _hdr_value(hdrs, "content-length").strip()
-    if declared.isdigit() and int(declared) > max_bytes:
-        raise _too_large()
-
-    ce_raw = _hdr_value(hdrs, "content-encoding").strip().lower()
-    encodings = [p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"]
-
-    iter_raw_fn = getattr(resp, "iter_raw", None)
-    iter_bytes_fn = getattr(resp, "iter_bytes", None)
-    body = bytearray()
-    decoded_here = False
-    already_buffered = (
-        bool(getattr(resp, "is_stream_consumed", False))
-        and isinstance(getattr(resp, "_content", None), (bytes, bytearray))
-    )
-
-    if encodings and not (len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate")):
-        raise httpx.ReadError(
-            f"unsupported or stacked Content-Encoding: {ce_raw}", request=req
-        )
-    if already_buffered:
-        cached = getattr(resp, "_content")
-        if len(cached) > max_bytes:
-            raise _too_large()
-        body.extend(cached)
-        decoded_here = bool(encodings)
-    elif not encodings:
-        src_iter = iter_raw_fn if callable(iter_raw_fn) else iter_bytes_fn
-        if not callable(src_iter):
-            raise AttributeError("response lacks streaming iterator")
-        for chunk in src_iter():
-            if len(body) + len(chunk) > max_bytes:
-                raise _too_large()
-            body.extend(chunk)
-    else:
-        if not callable(iter_raw_fn):
-            raise httpx.ReadError("cannot safely bound compressed response without iter_raw", request=req)
-        is_gzip = encodings[0] in ("gzip", "x-gzip")
-        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
-        decomp = zlib.decompressobj(wbits)
-        raw_fallback_tried = False
-        raw_total = 0
-
-        def _feed_zlib(data_chunk: bytes) -> None:
-            nonlocal decomp, raw_fallback_tried
-            pending = data_chunk
-            while pending:
-                remaining = max_bytes - len(body)
-                try:
-                    out = decomp.decompress(pending, remaining + 1)
-                except zlib.error as exc:
-                    if not is_gzip and not raw_fallback_tried and not body:
-                        raw_fallback_tried = True
-                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
-                        try:
-                            out = decomp.decompress(pending, remaining + 1)
-                        except zlib.error as exc2:
-                            raise httpx.DecodingError(str(exc2), request=req) from exc2
-                    else:
-                        raise httpx.DecodingError(str(exc), request=req) from exc
-                if len(body) + len(out) > max_bytes or decomp.unconsumed_tail:
-                    raise _too_large()
-                body.extend(out)
-                if is_gzip and decomp.eof and decomp.unused_data:
-                    pending = decomp.unused_data
-                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                else:
-                    pending = b""
-
-        for chunk in iter_raw_fn():
-            raw_total += len(chunk)
-            if raw_total > max_bytes:
-                raise _too_large()
-            if chunk:
-                _feed_zlib(chunk)
-        try:
-            tail = decomp.flush(max(1, max_bytes - len(body) + 1))
-        except zlib.error as exc:
-            raise httpx.DecodingError(str(exc), request=req) from exc
-        if len(body) + len(tail) > max_bytes:
-            raise _too_large()
-        body.extend(tail)
-        decoded_here = True
-
-    if decoded_here:
-        raw_items = hdrs.multi_items() if hasattr(hdrs, "multi_items") else dict(hdrs).items()
-        out_headers: Any = [
-            (k, v)
-            for k, v in raw_items
-            if str(k).lower() not in ("content-encoding", "content-length")
-        ]
-    else:
-        out_headers = hdrs
-    return httpx.Response(status, headers=out_headers, content=bytes(body), request=req)
+    return _http.read_bounded_response(resp, max_bytes)
 
 
 def _bounded_library_http(
@@ -1027,9 +839,9 @@ def _bounded_library_http(
     RAM (C21-B11)."""
     import httpx
 
-    req_headers = dict(headers or {})
-    if not any(str(k).lower() == "accept-encoding" for k in req_headers):
-        req_headers["Accept-Encoding"] = "gzip, deflate"
+    from ..core import http as _http
+
+    req_headers = _http.bounded_accept_encoding_headers(headers)
     kw: dict[str, Any] = {"headers": req_headers}
     if json_body is not None:
         kw["json"] = json_body

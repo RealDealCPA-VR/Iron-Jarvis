@@ -56,11 +56,11 @@ CLIENT: Callable[[], Any] | None = None
 
 
 def _client() -> Any:
-    import httpx
-
     if CLIENT is not None:
         return CLIENT()
-    return httpx.AsyncClient(
+    from ..core import http as _http
+
+    return _http.async_client(
         timeout=PAIR_TIMEOUT_S, follow_redirects=False, trust_env=False
     )
 
@@ -200,15 +200,13 @@ async def _request(method: str, url: str, *, address: str, token: str = "", body
     try:
         async with deadline:
             async with _client() as client:
+                from ..core import http as _http
+
                 async with client.stream(method, url, json=body, headers=headers) as resp:
-                    raw = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        raw += chunk
-                        if len(raw) >= max_bytes:
-                            break
-                    return int(resp.status_code), bytes(raw[:max_bytes]).decode(
-                        "utf-8", errors="replace"
+                    raw, _, _ = await _http.aread_bounded_bytes(
+                        resp, max_bytes, truncate=True, allow_non_streaming=True
                     )
+                    return int(resp.status_code), raw.decode("utf-8", errors="replace")
     except TimeoutError as err:
         exc = err
         if deadline.expired():

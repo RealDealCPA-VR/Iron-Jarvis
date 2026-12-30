@@ -539,148 +539,28 @@ KEY_NAME_NOT_FOR_MODEL_SERVER = (
     "key under an endpoint key name instead."
 )
 
-_FLEET_METADATA_HOSTS = frozenset({
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "169.254.169.254",
-    "169.254.170.2",
-    "169.254.169.253",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-
-
 def _is_noncanonical_ipv4(host: str) -> bool:
-    """True for hex/octal/integer/shorthand IPv4 spellings (C15-B4)."""
-    if not host or ":" in host:
-        return False
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4):
-        return False
-    for p in parts:
-        if not p:
-            return False
-        if re.fullmatch(r"0[xX][0-9a-fA-F]+", p) or p.isdigit():
-            continue
-        return False
-    if len(parts) != 4:
-        return True
-    return any(
-        p.lower().startswith("0x") or (len(p) > 1 and p.startswith("0"))
-        for p in parts
-    )
+    from ...core import http as _http
+
+    return _http.is_noncanonical_ipv4(host)
 
 
 def _is_metadata_or_link_local_ip(ip: Any) -> bool:
-    import ipaddress
+    from ...core import http as _http
 
-    imds_v6 = ipaddress.IPv6Address("fd00:ec2::254")
-    alibaba_v4 = ipaddress.IPv4Address("100.100.100.200")
-    unspec_v6 = ipaddress.IPv6Address("::")
-    loopback_v6 = ipaddress.IPv6Address("::1")
-    ipv4_compat = ipaddress.IPv6Network("::/96")
-    siit_net = ipaddress.IPv6Network("::ffff:0:0:0/96")
-    nat64_wk = ipaddress.IPv6Network("64:ff9b::/96")
-    nat64_local = ipaddress.IPv6Network("64:ff9b:1::/48")
-    this_net = ipaddress.IPv4Network("0.0.0.0/8")
-    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            candidates.append(ip.ipv4_mapped)
-        if ip.sixtofour is not None:
-            candidates.append(ip.sixtofour)
-        if ip.teredo is not None:
-            candidates.extend(ip.teredo)
-        if (
-            (ip in ipv4_compat and ip not in (unspec_v6, loopback_v6))
-            or ip in siit_net
-            or ip in nat64_wk
-            or ip in nat64_local
-        ):
-            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    for cand in candidates:
-        if (
-            cand.is_link_local
-            or cand.is_multicast
-            or cand.is_unspecified
-            or cand == imds_v6
-            or cand == alibaba_v4
-            or (isinstance(cand, ipaddress.IPv4Address) and cand in this_net)
-        ):
-            return True
-    return False
+    return _http.is_always_blocked_ip(ip)
 
 
 def _is_metadata_or_link_local_host(host: str) -> bool:
-    """True for cloud IMDS hosts, link-local ranges (``169.254.0.0/16``,
-    ``fe80::/10``), ``fd00:ec2::254``, ``100.100.100.200``, Windows
-    ``.ipv6-literal.net``, IPv6-transition encodings of link-local/IMDS/
-    unspecified IPv4, unspecified/multicast, or non-canonical IPv4 literals
-    (C15-B4, C17-B4)."""
-    import ipaddress
+    from ...fleet.probes import _is_metadata_or_link_local_host as _probe_meta_host
 
-    h = (host or "").strip().rstrip(".").lower()
-    if not h:
-        return True
-    if (
-        h in _FLEET_METADATA_HOSTS
-        or h == "ipv6-literal.net"
-        or h.endswith(
-            (
-                ".metadata.google.internal",
-                ".metadata.goog",
-                ".metadata.azure.internal",
-                ".ipv6-literal.net",
-            )
-        )
-    ):
-        return True
-    if _is_noncanonical_ipv4(h):
-        return True
-    bare = h.split("%", 1)[0] if ":" in h else h
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
-    return _is_metadata_or_link_local_ip(ip)
+    return _probe_meta_host(host)
 
 
 def _resolves_to_metadata_or_link_local(host: str) -> bool:
-    """DNS-rebinding IMDS guard for ``model_server_address_problem`` (C17-B4).
-    Respects pytest's ``no_network`` DNS guard and skips literal/loopback
-    spellings already checked offline."""
-    import ipaddress
-    import socket
+    from ...fleet.probes import _is_blocked_probe_host
 
-    h = (host or "").strip().rstrip(".").lower()
-    if not h or h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
-        return False
-    bare = h.split("%", 1)[0] if ":" in h else h
-    try:
-        ipaddress.ip_address(bare)
-        return False
-    except ValueError:
-        pass
-    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
-    if mod.endswith(".no_network") or mod == "no_network":
-        return False
-    try:
-        infos = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    for info in infos:
-        raw_ip = str(info[4][0]).split("%", 1)[0]
-        try:
-            ip = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            return True
-        if _is_metadata_or_link_local_ip(ip):
-            return True
-    return False
+    return _is_blocked_probe_host(host, resolve_dns=True)
 
 
 def _api_key_name_or_400(key_name: Any, *, existing: str = "") -> str:

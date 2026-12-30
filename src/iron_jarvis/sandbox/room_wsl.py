@@ -1350,77 +1350,45 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 def _is_blocked_download_ip(ip: Any) -> bool:
-    import ipaddress  # noqa: PLC0415
+    from ..core import http as _http  # noqa: PLC0415
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        if _is_blocked_download_ip(ip.ipv4_mapped):
-            return True
-    return (
-        not ip.is_global
-        or ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
+    return _http.is_private_or_reserved_ip(ip)
 
 
 def _assert_safe_download_url(url: str) -> None:
     """Validate an Alpine base-archive download URL (initial and every redirect
     hop): HTTPS-only, no userinfo, no local/private/loopback/metadata hosts or
     resolved IPs (C15-C10)."""
-    import ipaddress  # noqa: PLC0415
-    import socket  # noqa: PLC0415
-    from urllib.parse import urlsplit  # noqa: PLC0415
+    from ..core import http as _http  # noqa: PLC0415
 
-    from ..core.fs_policy import _is_loopback_or_unspecified_host, _parse_lenient_ipv4  # noqa: PLC0415
-
-    parts = urlsplit(str(url or "").strip())
-    if (parts.scheme or "").lower() != "https":
-        raise SetupRefused("the small Linux download address must use https")
-    if parts.username is not None or parts.password is not None:
-        raise SetupRefused("the small Linux download address must not carry a sign-in")
     try:
-        host = (parts.hostname or "").strip().lower().rstrip(".")
-        port = parts.port or 443
-    except ValueError:
-        raise SetupRefused("the small Linux download address is invalid") from None
-    if not host:
-        raise SetupRefused("the small Linux download address has no host")
-    if (
-        host == "localhost"
-        or host.endswith((".localhost", ".local", ".internal", ".ipv6-literal.net"))
-        or _is_loopback_or_unspecified_host(host)
-    ):
-        raise SetupRefused("the small Linux download address must not point to this PC or private network")
-    lenient_v4 = _parse_lenient_ipv4(host)
-    if lenient_v4 is not None:
-        if _is_blocked_download_ip(lenient_v4):
-            raise SetupRefused("the small Linux download address must not point to this PC or private network")
-        return
-    try:
-        literal_ip = ipaddress.ip_address(host.split("%", 1)[0])
-    except ValueError:
-        literal_ip = None
-    if literal_ip is not None:
-        if _is_blocked_download_ip(literal_ip):
-            raise SetupRefused("the small Linux download address must not point to this PC or private network")
-        return
-    try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except (socket.gaierror, OSError):
-        raise SetupRefused("Alpine Linux's download host could not be resolved") from None
-    if not infos:
-        raise SetupRefused("Alpine Linux's download host could not be resolved")
-    for info in infos:
-        raw_ip = info[4][0]
-        try:
-            ip = ipaddress.ip_address(str(raw_ip).split("%", 1)[0])
-        except ValueError:
+        _http.validate_outbound_url(
+            str(url or ""),
+            policy="public",
+            block_control_ports=True,
+            resolve_dns=True,
+            allowed_schemes=("https",),
+            allow_userinfo=False,
+            fail_closed_dns=True,
+            respect_dns_guard=False,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "scheme" in msg:
+            raise SetupRefused("the small Linux download address must use https") from None
+        if "credentials" in msg:
+            raise SetupRefused("the small Linux download address must not carry a sign-in") from None
+        if "no host" in msg:
+            raise SetupRefused("the small Linux download address has no host") from None
+        if "could not be resolved" in msg:
+            raise SetupRefused("Alpine Linux's download host could not be resolved") from None
+        if "non-ip" in msg:
             raise SetupRefused("Alpine Linux's download host resolved to an invalid address") from None
-        if _is_blocked_download_ip(ip):
-            raise SetupRefused("the small Linux download address must not point to this PC or private network")
+        if "invalid" in msg:
+            raise SetupRefused("the small Linux download address is invalid") from None
+        raise SetupRefused(
+            "the small Linux download address must not point to this PC or private network"
+        ) from None
 
 
 class _HttpxStreamReader:
