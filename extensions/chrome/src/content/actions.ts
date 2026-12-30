@@ -721,7 +721,7 @@ function chooseOption(node: HTMLSelectElement, text: string): void {
     })
     .join(", ");
   throw new BridgeError("EXTENSION_ERROR", {
-    detail: `this list has no enabled option matching the requested label${
+    detail: `this list has no option matching the requested label${
       shown ? `; its options are ${shown}` : ""
     }`,
   });

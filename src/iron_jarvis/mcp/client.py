@@ -3591,10 +3591,16 @@ class LegacySseTransport(HttpTransport):
             post_budget = None if deadline is None else max(0.05, deadline - time.monotonic())
             headers = self._base_headers(bearer, session_id=None)
             limit = max(1, int(MAX_HTTP_RESPONSE_BYTES))
+            import httpx
+
             stream_fn = getattr(client, "stream", None)
+            use_stream_post = callable(stream_fn) and (
+                isinstance(client, httpx.Client)
+                or not callable(getattr(client, "post", None))
+            )
 
             def _do_post() -> tuple[int, bytes, Any]:
-                if callable(stream_fn):
+                if use_stream_post:
                     with stream_fn(
                         "POST",
                         post_url,
@@ -3622,7 +3628,9 @@ class LegacySseTransport(HttpTransport):
                                         f"(>{limit // (1024 * 1024)} MB)"
                                     )
                             return int(getattr(resp, "status_code", 202) or 202), bytes(buf), None
-                        resp.read()
+                        read_fn = getattr(resp, "read", None)
+                        if callable(read_fn):
+                            read_fn()
                         self._check_unstreamed_body_size(resp, limit)
                         return int(getattr(resp, "status_code", 202) or 202), b"", resp
                 resp = client.post(

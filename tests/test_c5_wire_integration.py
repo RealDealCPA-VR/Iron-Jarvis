@@ -1041,8 +1041,8 @@ def test_c5_c1_c4_wire_persistence_durability_batcher_and_backup_restore(
             dst_p = Path(dst)
             src_p = Path(src)
             if dst_p.parent.name == ".live-sidecars":
-                staged_sidecars.append(src_p.name)
                 real_replace(src, dst)
+                staged_sidecars.append(src_p.name)
                 return
             if dst_p == frozen_db:
                 raise PermissionError("simulated WinError 32: database file locked")

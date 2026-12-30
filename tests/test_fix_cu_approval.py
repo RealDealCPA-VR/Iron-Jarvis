@@ -140,6 +140,7 @@ async def test_resolverless_dashboard_approval_unblocks_next_call(
         getattr(ctx, "agent_run_id", "ad-hoc"),
         Action(kind="type", selector=Selector(css="#password"), value="hunter2", fallback=False),
         rows[0].reason,
+        page_url="https://example.com/login",
     ).id
     approvals.approve(req_id)
 

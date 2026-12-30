@@ -1747,7 +1747,7 @@ def test_c10_wire_desktop_iron_proxy_chrome_dashboard_and_addon_hygiene() -> Non
         ("components/activity/DayRewind.tsx", ("undoingRef.current", "viewKeyRef.current")),
         ("components/clients/ClientPage.tsx", ("pressSeqRef.current", "key={`header:${c.id}`}")),
         ("components/harness/HarnessBranch.tsx", ("actSeqRef.current", "useDaemonEpoch")),
-        ("components/fleet/ModelLibrary.tsx", ("startedNode", "if (nodeRef.current === startedNode) setSize(null)")),
+        ("components/fleet/ModelLibrary.tsx", ("startedNode", "nodeRef.current !== startedNode", "nodeRef.current === startedNode", "setSize(null)")),
         ("components/connections/IronProxyCard.tsx", ("busyRef.current", "if (ok || !busyRef.current)")),
         ("components/chat/LiveRunCard.tsx", ("useDaemonEpoch", "runKey: string")),
     ):

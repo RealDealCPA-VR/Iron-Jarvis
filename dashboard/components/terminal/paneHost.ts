@@ -306,12 +306,19 @@ export function isTerminalReport(data: string): boolean {
   return REPORT_RE.test(data);
 }
 
+/** Cross-realm ArrayBuffer check (works across iframes, workers, and jsdom). */
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (typeof ArrayBuffer === "undefined") return false;
+  return (
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
+}
+
 /** The daemon's end-of-replay frame: one EMPTY binary frame. PTY output is
  *  never empty, so nothing else has this shape. */
 export function isReplayEnd(data: unknown): boolean {
-  return (
-    typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer && data.byteLength === 0
-  );
+  return isArrayBuffer(data) && data.byteLength === 0;
 }
 
 /** xterm theme tuned to the arc-reactor cyan / near-black aesthetic. */
@@ -845,24 +852,6 @@ export class PaneHost {
     this.view?.onConn(state, lostLink);
   }
 
-  private scheduleReconnect(): void {
-    const delay = terminalReconnectDelayMs(this.attempts, this.daemonOnline);
-    if (delay !== null) {
-      this.attempts += 1;
-      this.setConn("reconnecting", false);
-      if (this.reconnectTimer !== null) {
-        clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this.connect();
-      }, delay);
-    } else {
-      this.setConn("closed", true);
-    }
-  }
-
   private connect(): void {
     if (this.disposed) return;
     // A new socket is a new stream: the daemon starts it unpaused, and bytes
@@ -904,7 +893,7 @@ export class PaneHost {
       // Server -> client: PTY output as binary (ArrayBuffer); text just in case.
       if (typeof data === "string") {
         this.writeCounted(data, data.length);
-      } else if (data instanceof ArrayBuffer) {
+      } else if (isArrayBuffer(data)) {
         this.writeCounted(new Uint8Array(data), data.byteLength);
       } else if (ArrayBuffer.isView(data)) {
         this.writeCounted(
@@ -951,6 +940,24 @@ export class PaneHost {
         /* noop */
       }
     };
+  }
+
+  private scheduleReconnect(): void {
+    const delay = terminalReconnectDelayMs(this.attempts, this.daemonOnline);
+    if (delay !== null) {
+      this.attempts += 1;
+      this.setConn("reconnecting", false);
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connect();
+      }, delay);
+    } else {
+      this.setConn("closed", true);
+    }
   }
 
   /** A 1013 while hidden (v1.333.0): no timer, no replay — one listener
