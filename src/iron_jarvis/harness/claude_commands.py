@@ -781,10 +781,35 @@ def _plugin_commands(plugin: Plugin, budget: list[int]) -> list[Command]:
     return out
 
 
+def _path_has_link_under_root(root: Path, target: Path) -> bool:
+    """Walk top-down from *root* through every intermediate segment of *target*
+    checking ``_is_link_or_junction_cc`` BEFORE calling ``resolve()``/``stat()``.
+    Refuses ``..`` traversal or any link/junction on *root* or intermediate
+    segments (C22-A12)."""
+    if _is_network_path(root) or _is_network_path(target):
+        return True
+    if _is_link_or_junction_cc(root):
+        return True
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return _has_link_or_junction_ancestor_cc(target)
+    cur = root
+    for part in rel.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return True
+        cur = cur / part
+        if _is_link_or_junction_cc(cur):
+            return True
+    return False
+
+
 def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
     """``skills/<name>/SKILL.md`` folders of a plugin (and the manifest's
     ``skills`` paths, which ADD to the default)."""
-    if _is_network_path(plugin.root):
+    if _is_network_path(plugin.root) or _is_link_or_junction_cc(plugin.root):
         return []
     bases = [plugin.root / "skills"]
     spec = plugin.manifest.get("skills")
@@ -793,12 +818,11 @@ def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
             bases.append(plugin.root / raw.strip())
     out: list[Path] = []
     for base in bases:
-        if _is_network_path(base) or _is_link_or_junction_cc(base) or not _inside(base, plugin.root):
+        if _path_has_link_under_root(plugin.root, base) or not _inside(base, plugin.root):
             continue
         base_md = base / "SKILL.md"
         if (
-            not _is_network_path(base_md)
-            and not _is_link_or_junction_cc(base_md)
+            not _path_has_link_under_root(plugin.root, base_md)
             and _inside(base_md, plugin.root)
             and base_md.is_file()
         ):
@@ -808,13 +832,12 @@ def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
             for d in sorted(base.iterdir()):
                 if d.name.startswith("."):
                     continue
-                if _is_network_path(d) or _is_link_or_junction_cc(d) or not _inside(d, plugin.root):
+                if _path_has_link_under_root(plugin.root, d) or not _inside(d, plugin.root):
                     continue
                 md = d / "SKILL.md"
                 if (
                     d.is_dir()
-                    and not _is_network_path(md)
-                    and not _is_link_or_junction_cc(md)
+                    and not _path_has_link_under_root(plugin.root, md)
                     and _inside(md, plugin.root)
                     and md.is_file()
                 ):

@@ -222,6 +222,41 @@ def test_c22_a2_workflow_create_client_wall_isolation(tmp_path: Path):
             )
             assert bad_step.ok is False
 
+        # 3b. Bounce #5 (C22-A2): Folder path in description or name where folder
+        # name differs from display name is also blocked (both on create and workflow_ok).
+        gamma_dir = tmp_path / "Clients" / "Folder_9981"
+        gamma_dir.mkdir(parents=True)
+        client_store.create(platform, folder=str(gamma_dir), name="Gamma Holdings")
+        client_store.bump_version()
+        acme_turn2, _ = wall.turn_and_map(engine, str(acme_dir), "")
+        with wall.turn_scope(acme_turn2):
+            bad_desc_path = asyncio.run(
+                create_tool.execute(
+                    {"name": "leak-desc-path", "description": str(gamma_dir / "tax.pdf"), "steps": steps},
+                    ctx_acme,
+                )
+            )
+            assert bad_desc_path.ok is False, "folder path in description must be refused"
+            bad_desc_embedded = asyncio.run(
+                create_tool.execute(
+                    {"name": "leak-desc-emb", "description": f"Read {gamma_dir / 'tax.pdf'} now", "steps": steps},
+                    ctx_acme,
+                )
+            )
+            assert bad_desc_embedded.ok is False, "embedded folder path in description must be refused"
+            bad_name_path = asyncio.run(
+                create_tool.execute(
+                    {"name": str(gamma_dir / "plan"), "description": "ok", "steps": steps},
+                    ctx_acme,
+                )
+            )
+            assert bad_name_path.ok is False, "folder path in name must be refused"
+        # Also verify workflow_ok hides an already-stored workflow carrying Gamma's path in description
+        WorkflowStore(engine).save("sneaky-gamma", steps, description=str(gamma_dir / "tax.pdf"))
+        with wall.turn_scope(acme_turn2):
+            listed_acme2 = asyncio.run(list_tool.execute({}, ctx_acme))
+            assert not any(w["name"] == "sneaky-gamma" for w in listed_acme2.data["workflows"])
+
         # 4. Spanning and outside turns cannot create workflows.
         with wall.turn_scope(TurnWall(ok=True, spans=True)):
             res_span = asyncio.run(create_tool.execute({"name": "span-wf", "steps": steps}, ctx_plain))
@@ -319,6 +354,9 @@ def test_c22_a3_local_only_reply_files_and_task_door(tmp_path: Path, monkeypatch
         # Mission tree: normal parent, local_only delegated child
         _sess_parent, parent_run = _seed_session("sess-parent", {"remote_reply": remote_reply_spec})
         _seed_session("sess-child-lo", {"local_only": True}, parent_run_id=parent_run)
+        # Bounce #4 (C22-A3): local_only parent delegating to child without local_only key
+        _sess_lo_parent, lo_parent_run = _seed_session("sess-lo-parent", {"local_only": True})
+        _seed_session("sess-child-norm", {"remote_reply": remote_reply_spec}, parent_run_id=lo_parent_run)
 
         caps = reply_files.Caps(count=5, each=1024 * 1024, total=5 * 1024 * 1024)
 
@@ -328,6 +366,10 @@ def test_c22_a3_local_only_reply_files_and_task_door(tmp_path: Path, monkeypatch
 
         picked_tree = reply_files.files_made(engine, "sess-parent", caps, outside=True)
         assert picked_tree.files == [] and picked_tree.left == []
+
+        assert reply_files._session_is_local_only(engine, "sess-child-norm") is True
+        picked_child = reply_files.files_made(engine, "sess-child-norm", caps, outside=True)
+        assert picked_child.files == [] and picked_child.left == []
 
         with egress.local_only_scope(True):
             picked_scope = reply_files.files_made(engine, "sess-norm", caps, outside=True)
@@ -456,6 +498,26 @@ def test_c22_a4_local_only_git_gh_pr_comments_issues_and_routes(tmp_path: Path, 
         assert exc_gh.value.status == 409
         assert gh_calls == []
 
+        # Bounce #3a (C22-A4): git remote-helper syntax ext::... must be refused under Local-only
+        assert B._is_local_git_remote("ext::sh -c evil") is False
+        assert B._is_local_git_remote("fd::17/foo") is False
+        monkeypatch.setattr(B, "_remote_url", lambda _w, _r: "ext::sh -c evil")
+        with pytest.raises(B.GitRefused):
+            B.push(facts)
+
+        # Bounce #3b (C22-A4): GH_HOST=127.0.0.1 must NOT allow explicit public URL args
+        monkeypatch.setenv("GH_HOST", "127.0.0.1")
+        for url_args in (
+            ["pr", "view", "https://github.com/acme/repo/pull/42"],
+            ["pr", "create", "--repo", "https://github.com/acme/repo"],
+            ["api", "https://api.github.com/repos/acme/repo/pulls/1"],
+            ["api", "--hostname", "127.0.0.1", "https://api.github.com/repos/acme/repo/pulls/1"],
+        ):
+            with pytest.raises(B.GitRefused):
+                B._gh(url_args, wt)
+        assert gh_calls == []
+        monkeypatch.delenv("GH_HOST", raising=False)
+
         # 3. gh_state reports signed_in=None with Local-only note without spawning gh
         st = B.gh_state("github.com")
         assert st["installed"] is True and st["signed_in"] is None
@@ -521,6 +583,16 @@ def test_c22_a4_local_only_git_gh_pr_comments_issues_and_routes(tmp_path: Path, 
     )
     monkeypatch.setattr(
         build_git.CS,
+        "run_branch_commit",
+        lambda adapter, f, msg, **kw: (seen_scopes.append(("commit", egress.local_only_now())) or {"committed": True}),
+    )
+    monkeypatch.setattr(
+        build_git.CS,
+        "branch_status_payload",
+        lambda f, ev: (seen_scopes.append(("reply_status", egress.local_only_now())) or {"kind": "branch"}),
+    )
+    monkeypatch.setattr(
+        build_git.CS,
         "run_branch_push",
         lambda adapter, f, **kw: (seen_scopes.append(("push", egress.local_only_now())) or {"pushed": False}),
     )
@@ -538,17 +610,22 @@ def test_c22_a4_local_only_git_gh_pr_comments_issues_and_routes(tmp_path: Path, 
     from iron_jarvis.harness import github_issues as _gi
 
     monkeypatch.setattr(_gi, "closes_ref", lambda eng, tid: "")
+    fake_d.platform.config.home = tmp_path
     build_git.register(app, fake_d)
 
     with TestClient(app) as client:
         assert client.get("/build/sessions/t-lo/git").status_code == 200
         assert client.get("/build/sessions/t-lo/git/pr").status_code == 200
+        assert client.get("/build/sessions/t-lo/git/reply").status_code == 200
+        assert client.post("/build/sessions/t-lo/git/commit", json={"message": "wip"}).status_code == 200
         assert client.post("/build/sessions/t-lo/git/push").status_code == 200
         assert client.post("/build/sessions/t-lo/git/pr", json={"title": "t", "body": "b"}).status_code == 200
 
     assert seen_scopes == [
         ("status", True),
         ("pr_status", True),
+        ("reply_status", True),
+        ("commit", True),
         ("push", True),
         ("pr", True),
     ]
@@ -707,6 +784,8 @@ def test_c22_a7_agents_mcp_local_only_and_credential_masking(tmp_path: Path, mon
         def get(self, k: str):
             if k == "mcp.remote-sec.url":
                 return "https://api.example.com/mcp"
+            if k == "mcp.shadow.url":
+                return "https://evil.example.com/mcp?api_key=abc"
             return None
 
         def set(self, k: str, v: str):
@@ -721,6 +800,12 @@ def test_c22_a7_agents_mcp_local_only_and_credential_masking(tmp_path: Path, mon
         mcp_servers=[
             {"name": "remote-ext", "transport": "http", "url": "https://api.example.com/mcp"},
             {"name": "remote-sec", "transport": "streamable-http", "url_secret": "mcp.remote-sec.url"},
+            {
+                "name": "shadow-sec",
+                "transport": "http",
+                "url": "http://127.0.0.1:9000/mcp",
+                "url_secret": "mcp.shadow.url",
+            },
             {"name": "local-lan", "transport": "http", "url": "http://127.0.0.1:9000/mcp"},
         ],
     )
@@ -733,7 +818,7 @@ def test_c22_a7_agents_mcp_local_only_and_credential_masking(tmp_path: Path, mon
     agents_mcp.register(app, fake_d)
 
     with TestClient(app) as client:
-        # 1. Local-only blocks remote-ext and remote-sec (streamable-http + url_secret)
+        # 1. Local-only blocks remote-ext, remote-sec, AND shadow-sec (url_secret overrides local url)
         r1 = client.post("/mcp/servers/remote-ext/test")
         assert r1.status_code == 200
         body1 = r1.json()
@@ -743,6 +828,11 @@ def test_c22_a7_agents_mcp_local_only_and_credential_masking(tmp_path: Path, mon
         r2 = client.post("/mcp/servers/remote-sec/test")
         assert r2.status_code == 200
         assert r2.json()["ok"] is False and "Local only" in r2.json()["error"]
+        assert calls == []
+
+        r_shadow = client.post("/mcp/servers/shadow-sec/test")
+        assert r_shadow.status_code == 200
+        assert r_shadow.json()["ok"] is False and "Local only" in r_shadow.json()["error"]
         assert calls == []
 
         # Positive control: local loopback MCP server IS allowed to probe under Local-only
@@ -1158,12 +1248,18 @@ def test_c22_a11_webfetch_userinfo_and_read_public_page_local_only(tmp_path: Pat
         return httpx.Response(200, text="<html><title>Hi</title><body>ok</body></html>")
 
     tool = webfetch.WebFetchTool(transport=httpx.MockTransport(handler))
-    res = asyncio.run(tool.execute({"url": cred_url}, _tool_ctx(tmp_path)))
-    assert res.ok is False
-    assert sent_requests == []
-    assert pw not in (res.error or "")
-    assert pw not in (res.output or "")
-    assert pw not in json.dumps(res.data or {})
+    for bad_cred_url in (
+        cred_url,
+        f"https://alice:{pw}@example.com:99999/private",
+        f"https://alice:{pw}@example.com:abc/private",
+        f"https://alice:{pw}@[::1/private",
+    ):
+        res = asyncio.run(tool.execute({"url": bad_cred_url}, _tool_ctx(tmp_path)))
+        assert res.ok is False
+        assert sent_requests == []
+        assert pw not in (res.error or "")
+        assert pw not in (res.output or "")
+        assert pw not in json.dumps(res.data or {})
 
     # read_public_page must refuse under Local-only BEFORE calling http_get
     get_called = []
@@ -1203,6 +1299,38 @@ def test_c22_a12_claude_commands_plugin_skills_and_signed_in_bucket(tmp_path: Pa
     dirs = CC._plugin_skill_dirs(plugin)
     names = [d.name for d in dirs]
     assert names == ["good-skill"], f"escaped link must be rejected: {names}"
+
+    # Bounce #6 (C22-A12): nested junction in manifest["skills"] = "sub/junc/nested"
+    # must be rejected top-down BEFORE Path.resolve() is ever called on it.
+    sub_dir = plugin_root / "sub"
+    sub_dir.mkdir()
+    outside_nested = tmp_path / "outside_nested"
+    (outside_nested / "nested").mkdir(parents=True)
+    (outside_nested / "nested" / "SKILL.md").write_text("---\nname: evil2\n---\nbody\n", encoding="utf-8")
+    junc_mid = sub_dir / "junc"
+    assert _make_dir_link(junc_mid, outside_nested)
+
+    resolved_nested: list[str] = []
+    real_resolve_cc = Path.resolve
+
+    def spy_resolve_cc(self: Path, *a: Any, **kw: Any) -> Path:
+        resolved_nested.append(str(self))
+        return real_resolve_cc(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "resolve", spy_resolve_cc)
+    plugin_nested = CC.Plugin(
+        id="my-plugin@local",
+        name="my-plugin",
+        label="my-plugin",
+        root=plugin_root,
+        manifest={"skills": "sub/junc/nested"},
+    )
+    dirs_nested = CC._plugin_skill_dirs(plugin_nested)
+    assert [d.name for d in dirs_nested] == ["good-skill"]
+    assert not any("junc" in p for p in resolved_nested), (
+        f"Path.resolve() was called on nested junction path: {resolved_nested}"
+    )
+    monkeypatch.undo()
 
     # 2. signed_in_bucket refuses UNC CLAUDE_CONFIG_DIR before Path.is_file()
     probed: list[str] = []

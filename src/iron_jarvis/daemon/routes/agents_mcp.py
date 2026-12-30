@@ -60,20 +60,27 @@ def _mcp_pack_blocked_by_local_only(d: Any, cfg: dict[str, Any]) -> bool:
     )
     if not is_remote:
         return False
-    target_url = url
-    if not target_url and url_secret:
+    # mcp.secrets.resolve_url prefers url_secret over literal url: resolve and
+    # enforce url_secret FIRST (fail closed if unreadable/empty), and also
+    # validate literal url whenever present.
+    candidates: list[str] = []
+    if url_secret:
         try:
             secrets = getattr(getattr(d, "platform", None), "secrets", None)
-            if secrets is not None:
-                target_url = str(secrets.get(url_secret) or "").strip()
+            resolved = str(secrets.get(url_secret) or "").strip() if secrets is not None else ""
         except Exception:  # noqa: BLE001 — fail closed
-            target_url = ""
-    if not target_url:
+            return True
+        if not resolved:
+            return True
+        candidates.append(resolved)
+    if url:
+        candidates.append(url)
+    if not candidates:
         return True
     try:
         from ...providers import egress as _egress
 
-        return not _egress.private_host(target_url)
+        return any(not _egress.private_host(u) for u in candidates)
     except Exception:  # noqa: BLE001 — fail closed
         return True
 

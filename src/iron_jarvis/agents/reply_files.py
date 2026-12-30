@@ -468,22 +468,56 @@ def _is_remote_run(engine: Any, session_id: str) -> bool:
 
 
 def _session_is_local_only(engine: Any, session_id: str) -> bool:
-    """True when ``session_id`` or any delegated member in its mission tree has
-    ``options_json["local_only"] is True``. Fails closed (True) on unreadable
-    options or DB errors (C22-A3)."""
+    """True when ``session_id``, any delegated descendant, OR any parent/ancestor
+    session in its delegation chain has ``options_json["local_only"] is True``.
+    Fails closed (True) on unreadable options or DB errors (C22-A3)."""
     if engine is None or not session_id:
         return True
     try:
         import json as _json
 
+        from sqlmodel import select
+
         from ..core.db import session_scope
-        from ..core.models import Session
+        from ..core.models import AgentRun, Session
         from .mission import _walk
 
         with session_scope(engine) as db:
             root = db.get(Session, session_id)
             members, _runs = _walk(db, session_id)
-            rows = ([root] if root is not None else []) + list(members)
+            # Walk upward along AgentRun.parent_id (bounded + cycle-guarded) so
+            # a delegated child inherits its parent/ancestor's local_only=True.
+            ancestors: list[Session] = []
+            seen_sids: set[str] = {session_id}
+            seen_runs: set[str] = set()
+            cur_runs = list(db.exec(select(AgentRun).where(AgentRun.session_id == session_id)))
+            for _depth in range(16):
+                parent_run_ids = [
+                    r.parent_id
+                    for r in cur_runs
+                    if getattr(r, "parent_id", None) and r.parent_id not in seen_runs
+                ]
+                if not parent_run_ids:
+                    break
+                seen_runs.update(parent_run_ids)
+                parent_runs = list(
+                    db.exec(select(AgentRun).where(AgentRun.id.in_(parent_run_ids)))  # type: ignore[attr-defined]
+                )
+                if not parent_runs:
+                    break
+                new_sids = [
+                    r.session_id
+                    for r in parent_runs
+                    if getattr(r, "session_id", None) and r.session_id not in seen_sids
+                ]
+                if new_sids:
+                    seen_sids.update(new_sids)
+                    ancestors.extend(
+                        db.exec(select(Session).where(Session.id.in_(new_sids)))  # type: ignore[attr-defined]
+                    )
+                cur_runs = parent_runs
+
+            rows = ([root] if root is not None else []) + list(members) + ancestors
             for row in rows:
                 raw = getattr(row, "options_json", None)
                 if not raw:

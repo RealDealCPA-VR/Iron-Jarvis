@@ -1674,8 +1674,8 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
 
 def _is_local_git_remote(url: str) -> bool:
     """True only when *url* targets a local filesystem repo or a private-network
-    remote host (LAN/tailnet). Fails closed (False) on empty/unreadable URLs
-    and public internet hosts (C22-A4)."""
+    remote host (LAN/tailnet). Fails closed (False) on empty/unreadable URLs,
+    git remote-helper syntax (``ext::...``), and public internet hosts (C22-A4)."""
     from urllib.parse import urlsplit
 
     from ..providers import egress as _egress
@@ -1683,7 +1683,7 @@ def _is_local_git_remote(url: str) -> bool:
     raw = str(url or "").strip()
     if not raw:
         return False
-    if raw.startswith(("\\\\", "//")):
+    if raw.startswith(("\\\\", "//", "-")) or "::" in raw:
         return False
     if "://" in raw:
         try:
@@ -1716,35 +1716,90 @@ def _check_local_only_remote(remote_url: str, what: str = "contact that remote s
     raise GitRefused(f"Local only is on, so Iron Jarvis will not {what}.", 409)
 
 
-def _gh_target_host(args: list[str]) -> str:
-    """Infer the target GitHub host from ``gh`` CLI arguments (default ``github.com``)."""
+def _gh_target_hosts(args: list[str]) -> list[str]:
+    """Collect every target host named by ``gh`` CLI arguments (explicit
+    ``--hostname``, ``-R``/``--repo`` host or URL, and any ``http(s)://`` URL
+    argument), falling back to ``GH_HOST`` or ``github.com`` when none is given."""
+    from urllib.parse import urlsplit
+
+    hosts: list[str] = []
+
+    def _add_url_host(raw_url: str) -> None:
+        try:
+            parsed = urlsplit(raw_url)
+            host = (parsed.hostname or "").strip()
+        except ValueError:
+            host = ""
+        hosts.append(host or "<invalid-url>")
+
+    def _add_repo_val(val: str) -> None:
+        v = val.strip()
+        if not v:
+            return
+        if "://" in v:
+            _add_url_host(v)
+            return
+        parts = [p for p in v.split("/") if p]
+        if len(parts) >= 3 and "." in parts[0]:
+            hosts.append(parts[0])
+
+    skip_value_flags = frozenset({"-t", "--title", "-b", "--body", "-m", "--message", "-F", "--body-file"})
+    skip_next = False
     for idx, tok in enumerate(args):
-        s = str(tok or "")
+        s = str(tok or "").strip()
+        if skip_next:
+            skip_next = False
+            continue
+        if not s:
+            continue
+        if s in skip_value_flags:
+            skip_next = True
+            continue
         if s == "--hostname" and idx + 1 < len(args):
-            return str(args[idx + 1] or "").strip() or "github.com"
-        if s.startswith("--hostname="):
-            return s.split("=", 1)[1].strip() or "github.com"
-        if s in ("-R", "--repo") and idx + 1 < len(args):
             val = str(args[idx + 1] or "").strip()
-            parts = [p for p in val.split("/") if p]
-            if len(parts) >= 3 and "." in parts[0]:
-                return parts[0]
-        if s.startswith("--repo="):
+            if "://" in val:
+                _add_url_host(val)
+            else:
+                hosts.append(val or "github.com")
+            skip_next = True
+            continue
+        if s.startswith("--hostname="):
             val = s.split("=", 1)[1].strip()
-            parts = [p for p in val.split("/") if p]
-            if len(parts) >= 3 and "." in parts[0]:
-                return parts[0]
-    return os.environ.get("GH_HOST", "").strip() or "github.com"
+            if "://" in val:
+                _add_url_host(val)
+            else:
+                hosts.append(val or "github.com")
+            continue
+        if s in ("-R", "--repo") and idx + 1 < len(args):
+            _add_repo_val(str(args[idx + 1] or ""))
+            skip_next = True
+            continue
+        if s.startswith("--repo="):
+            _add_repo_val(s.split("=", 1)[1])
+            continue
+        if "://" in s and not s.startswith(("--title=", "--body=", "--message=")):
+            candidate = s.split("=", 1)[1] if s.startswith("-") and "=" in s else s
+            if "://" in candidate:
+                _add_url_host(candidate)
+
+    if not hosts:
+        hosts.append(os.environ.get("GH_HOST", "").strip() or "github.com")
+    return hosts
+
+
+def _gh_target_host(args: list[str]) -> str:
+    """Primary target GitHub host inferred from ``gh`` CLI arguments."""
+    return _gh_target_hosts(args)[0]
 
 
 def _check_local_only_gh(args: list[str]) -> None:
-    """Refuse outbound ``gh`` invocations to non-private hosts when Local only is on."""
+    """Refuse outbound ``gh`` invocations to any non-private host when Local only is on."""
     from ..providers import egress as _egress
 
     if not _egress.local_only_now():
         return
-    host = _gh_target_host(args)
-    if _egress.private_host(host):
+    hosts = _gh_target_hosts(args)
+    if hosts and all(_egress.private_host(h) for h in hosts):
         return
     raise GitRefused(
         "Local only is on, so Iron Jarvis will not contact that remote service.",

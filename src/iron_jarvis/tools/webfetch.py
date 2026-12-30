@@ -245,18 +245,19 @@ def _refusal_reason(url: str) -> str | None:
 
 def _redact_url_credentials(url: str) -> str:
     """Strip embedded URL userinfo (``user:pass@``) before placing a URL in tool
-    results or refusal payloads (C22-A11)."""
+    results or refusal payloads, including invalid ports or malformed brackets (C22-A11)."""
     raw = str(url or "")
+    if not raw:
+        return ""
     try:
         parsed = urlparse(raw)
-        if parsed.username is not None or parsed.password is not None:
-            host = parsed.hostname or ""
-            if ":" in host and not host.startswith("["):
-                host = f"[{host}]"
-            port = f":{parsed.port}" if parsed.port is not None else ""
-            return parsed._replace(netloc=f"***@{host}{port}").geturl()
+        if "@" in (parsed.netloc or ""):
+            hostport = parsed.netloc.rpartition("@")[2]
+            return parsed._replace(netloc=f"***@{hostport}").geturl()
     except Exception:  # noqa: BLE001
         pass
+    if "://" in raw and "@" in raw:
+        return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw)
     return raw
 
 

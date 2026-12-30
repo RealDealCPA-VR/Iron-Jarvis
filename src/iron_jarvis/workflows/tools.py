@@ -145,6 +145,36 @@ class _WorkflowWall:
                 pos += 3300
         return True
 
+    def path_text_ok(self, text: str) -> bool:
+        """Validate *text* for both client names AND embedded/bare folder paths
+        against the active Client Wall (C22-A2)."""
+        if not self.ok:
+            return False
+        if self.unrestricted:
+            return True
+        full = str(text or "")
+        if not full.strip():
+            return True
+        if "/" in full or "\\" in full:
+            if not self.wall.may_tell(self.turn, self.cmap, folder=full):
+                return False
+            import re as _re
+
+            # Also check any path-like tokens or drive/root paths embedded in prose.
+            candidates: list[str] = []
+            for m in _re.finditer(r"(?:[A-Za-z]:[/\\]|\\\\|//|/)[^\r\n\"'<>|]+", full):
+                seg = m.group(0).strip().rstrip(".,;:)")
+                if seg:
+                    candidates.append(seg)
+            for tok in full.split():
+                t = tok.strip(" \t\r\n\"'<>|()[]{}.,;:")
+                if ("/" in t or "\\" in t) and t:
+                    candidates.append(t)
+            for cand in dict.fromkeys(candidates):
+                if not self.wall.may_tell(self.turn, self.cmap, folder=cand):
+                    return False
+        return True
+
     def project_ok(self, proj: Any) -> bool:
         if not self.ok:
             return False
@@ -196,18 +226,19 @@ class _WorkflowWall:
             return False
         wf_name = str(getattr(rec, "name", "") or "")
         wf_desc = str(getattr(rec, "description", "") or "")
-        if wf_name and not self.wall.may_tell(self.turn, self.cmap, folder="", title=wf_name):
+        if wf_name and (
+            not self.wall.may_tell(self.turn, self.cmap, folder="", title=wf_name)
+            or not self.path_text_ok(wf_name)
+        ):
             return False
-        if wf_desc and not self.text_ok(wf_desc):
+        if wf_desc and (not self.text_ok(wf_desc) or not self.path_text_ok(wf_desc)):
             return False
         try:
             steps = _json.loads(getattr(rec, "steps_json", "") or "[]")
         except (TypeError, ValueError):
             return False
         for s in _iter_strings(steps):
-            if not self.text_ok(s):
-                return False
-            if ("/" in s or "\\" in s) and not self.wall.may_tell(self.turn, self.cmap, folder=s):
+            if not self.text_ok(s) or not self.path_text_ok(s):
                 return False
         return True
 
@@ -400,16 +431,17 @@ class WorkflowCreateTool(Tool):
                     return None, None, None, "cannot save a workflow from an outside turn"
                 if getattr(wf_wall.turn, "spans", False):
                     return None, None, None, "cannot save a workflow from a turn that spans multiple clients"
-                if name and not wf_wall.wall.may_tell(wf_wall.turn, wf_wall.cmap, folder="", title=name):
+                if name and (
+                    not wf_wall.wall.may_tell(wf_wall.turn, wf_wall.cmap, folder="", title=name)
+                    or not wf_wall.path_text_ok(name)
+                ):
                     return None, None, None, f"cannot save workflow '{name}' from this turn"
-                if desc and not wf_wall.text_ok(desc):
+                if desc and (not wf_wall.text_ok(desc) or not wf_wall.path_text_ok(desc)):
                     return None, None, None, "cannot save workflow whose description references another client"
                 for s in _iter_strings(steps):
                     if not wf_wall.text_ok(s):
                         return None, None, None, "cannot save workflow whose steps reference another client"
-                    if ("/" in s or "\\" in s) and not wf_wall.wall.may_tell(
-                        wf_wall.turn, wf_wall.cmap, folder=s
-                    ):
+                    if not wf_wall.path_text_ok(s):
                         return None, None, None, "cannot save workflow whose steps reference a disallowed folder"
             if requested:
                 pid, err = self._resolve_project(requested, wf_wall=wf_wall)
