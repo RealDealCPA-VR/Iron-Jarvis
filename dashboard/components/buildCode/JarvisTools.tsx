@@ -24,6 +24,7 @@ import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { get, patch, put } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useSafeAction } from "@/lib/useSafeAction";
 import { hasOpenModal } from "@/components/Modal";
 import { PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
 import { getMcpPassthroughSetting } from "@/lib/v1806Client";
@@ -57,37 +58,18 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [passthrough, setPassthrough] = useState<"idle" | "on" | "off" | "err">("idle");
   const epoch = useDaemonEpoch();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
-  const prevSessionIdRef = useRef(session.id);
   const id = useId();
   const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false, delegate: false };
   const keys = jarvisToolKeysFor(session);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevSessionIdRef.current === session.id) return;
-    prevSessionIdRef.current = session.id;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(null);
-    setError(null);
-  }, [session.id]);
+  const action = useSafeAction<keyof JarvisTools>({
+    resetKey: session.id,
+    onReset: () => setError(null),
+  });
 
   // Lazy-read extension passthrough status only when the popover opens,
   // and recover on daemon reconnect.
@@ -128,32 +110,24 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   }, [open]);
 
   const flip = useCallback(
-    async (key: keyof JarvisTools) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
-      const mine = genRef.current;
-      setBusy(key);
-      setError(null);
-      try {
-        const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}`, {
-          capabilities: { [key]: !Boolean(tools[key]) },
-        });
-        if (!mountedRef.current || genRef.current !== mine) return;
-        const next = decodeCodeSession(raw);
-        if (next) onChanged(next);
-        const later = appliedNextWords(raw);
-        if (later) onInfo(later);
-      } catch {
-        if (!mountedRef.current || genRef.current !== mine) return;
-        setError("That did not save. The session keeps the tools it had.");
-      } finally {
-        if (genRef.current === mine) {
-          busyRef.current = false;
-          if (mountedRef.current) setBusy(null);
+    (key: keyof JarvisTools) =>
+      action.run(key, async ({ isCurrent }) => {
+        setError(null);
+        try {
+          const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}`, {
+            capabilities: { [key]: !Boolean(tools[key]) },
+          });
+          if (!isCurrent()) return;
+          const next = decodeCodeSession(raw);
+          if (next) onChanged(next);
+          const later = appliedNextWords(raw);
+          if (later) onInfo(later);
+        } catch {
+          if (!isCurrent()) return;
+          setError("That did not save. The session keeps the tools it had.");
         }
-      }
-    },
-    [session.id, tools, onChanged, onInfo],
+      }),
+    [action.run, session.id, tools, onChanged, onInfo],
   );
 
   // A conversation found on disk (not started here) has no boxes yet.
@@ -196,7 +170,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
                     type="checkbox"
                     data-testid={`code-jarvis-tool-${key}`}
                     checked={Boolean(tools[key])}
-                    disabled={busy !== null}
+                    disabled={action.busy}
                     onChange={() => void flip(key)}
                     className="mt-0.5"
                   />
@@ -259,52 +233,35 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   const epoch = useDaemonEpoch();
   const [row, setRow] = useState<ShareCli | null>(null);
   const [gone, setGone] = useState(() => !cli || (typeof window !== "undefined" && dismissed(cli)));
-  const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
   const loadedForCliRef = useRef<string | null>(null);
-  const prevCliRef = useRef(cli);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevCliRef.current === cli) return;
-    prevCliRef.current = cli;
-    genRef.current += 1;
-    busyRef.current = false;
-    loadedForCliRef.current = null;
-    setRow(null);
-    setGone(!cli || (typeof window !== "undefined" && dismissed(cli)));
-    setBusy(false);
-    setDone(false);
-    setError(null);
-  }, [cli]);
+  const action = useSafeAction({
+    resetKey: cli,
+    onReset: () => {
+      loadedForCliRef.current = null;
+      setRow(null);
+      setGone(!cli || (typeof window !== "undefined" && dismissed(cli)));
+      setDone(false);
+      setError(null);
+    },
+  });
+  const mountedRef = action.mountedRef;
 
   useEffect(() => {
     if (!cli || gone || (typeof window !== "undefined" && dismissed(cli))) return;
     if (loadedForCliRef.current === cli) return;
     let live = true;
-    const mine = genRef.current;
     get<unknown>("/profile/share")
       .then((raw) => {
-        if (!live || !mountedRef.current || genRef.current !== mine) return;
+        if (!live || !mountedRef.current) return;
         const view = decodeShareView(raw);
         loadedForCliRef.current = cli;
         setRow(view?.find((c) => c.cli === cli) ?? null);
       })
       .catch(() => {
         // An older Iron Jarvis (404) or none answering: no offer yet; retry on reconnect epoch.
-        if (live && mountedRef.current && genRef.current === mine) {
+        if (live && mountedRef.current) {
           loadedForCliRef.current = null;
           setRow(null);
         }
@@ -312,47 +269,41 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
     return () => {
       live = false;
     };
-  }, [cli, gone, epoch]);
+  }, [cli, gone, epoch, mountedRef]);
 
-  const share = useCallback(async () => {
-    if (busyRef.current || !cli) return;
-    busyRef.current = true;
-    const mine = genRef.current;
-    setBusy(true);
-    setError(null);
-    try {
-      const raw = await put<unknown>("/profile/share", { cli, on: true });
-      if (!mountedRef.current || genRef.current !== mine) return;
-      // v1.414.0 review: the answer is the view AFTER the write. A file that
-      // could not be written (OpenCode's AGENTS.md while it reads your Claude
-      // Code CLAUDE.md, a linked file, …) is said, never "shared".
-      const after = decodeShareView(raw)?.find((c) => c.cli === cli);
-      const refused = after?.files.map(fileLine).find((line, i) => line && after.files[i].error) ?? null;
-      if (refused) {
-        setError(refused);
-        return;
+  const share = useCallback(() => {
+    if (!cli) return;
+    return action.run(async ({ isCurrent }) => {
+      setError(null);
+      try {
+        const raw = await put<unknown>("/profile/share", { cli, on: true });
+        if (!isCurrent()) return;
+        // v1.414.0 review: the answer is the view AFTER the write. A file that
+        // could not be written (OpenCode's AGENTS.md while it reads your Claude
+        // Code CLAUDE.md, a linked file, …) is said, never "shared".
+        const after = decodeShareView(raw)?.find((c) => c.cli === cli);
+        const refused = after?.files.map(fileLine).find((line, i) => line && after.files[i].error) ?? null;
+        if (refused) {
+          setError(refused);
+          return;
+        }
+        setDone(true);
+      } catch {
+        if (!isCurrent()) return;
+        setError("Sharing did not start. You can turn it on in Settings › Memory & you.");
       }
-      setDone(true);
-    } catch {
-      if (!mountedRef.current || genRef.current !== mine) return;
-      setError("Sharing did not start. You can turn it on in Settings › Memory & you.");
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
-  }, [cli]);
+    });
+  }, [action.run, cli]);
 
   const noThanks = useCallback(() => {
-    if (busyRef.current) return;
+    if (action.isBusy()) return;
     try {
       window.localStorage.setItem(shareOfferDismissKey(cli), "1");
     } catch {
       /* no storage: hidden for this visit */
     }
     setGone(true);
-  }, [cli]);
+  }, [action.isBusy, cli]);
 
   if (
     gone ||
@@ -381,7 +332,7 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
         <button
           type="button"
           data-testid="code-share-offer-yes"
-          disabled={busy}
+          disabled={action.busy}
           onClick={() => void share()}
           className="rounded-md px-2 py-1 text-accent-soft hover:bg-white/[0.06] disabled:opacity-50"
         >
@@ -390,7 +341,7 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
         <button
           type="button"
           data-testid="code-share-offer-no"
-          disabled={busy}
+          disabled={action.busy}
           onClick={noThanks}
           className="rounded-md px-2 py-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
         >

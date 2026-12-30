@@ -22,6 +22,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useKeyedReset } from "@/lib/useKeyedReset";
+import { useSafeAction } from "@/lib/useSafeAction";
 import { Button } from "@/components/ui";
 import { PreviewCard, ResultLine } from "@/components/harness/LastNightMerge";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -92,44 +94,21 @@ export function TonightCard({
 }) {
   const [look, setLook] = useState<TonightLook | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
+  const pressAction = useSafeAction({ resetKey: card.id });
+  const mountedRef = pressAction.mountedRef;
   const seqRef = useRef(0);
-  const pressSeqRef = useRef(0);
-  const prevCardIdRef = useRef(card.id);
-  const cardIdRef = useRef(card.id);
-  cardIdRef.current = card.id;
   const hasLookRef = useRef(false);
   hasLookRef.current = look !== null;
   const problemRef = useRef<string | null>(null);
   problemRef.current = problem;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      seqRef.current += 1;
-      pressSeqRef.current += 1;
-    };
-  }, []);
-
   const epoch = useDaemonEpoch();
-  const seenEpochRef = useRef(epoch);
-  useEffect(() => {
-    if (epoch === seenEpochRef.current) return;
-    seenEpochRef.current = epoch;
+  useKeyedReset(epoch, () => {
     if (!hasLookRef.current && problemRef.current) setRetryNonce((n) => n + 1);
-  }, [epoch]);
+  });
 
   useEffect(() => {
-    if (prevCardIdRef.current !== card.id) {
-      prevCardIdRef.current = card.id;
-      pressSeqRef.current += 1;
-      busyRef.current = false;
-      setBusy(false);
-    }
     const seq = ++seqRef.current;
     setLook(null);
     setProblem(null);
@@ -144,29 +123,21 @@ export function TonightCard({
     return () => {
       seqRef.current += 1;
     };
-  }, [card.id, retryNonce]);
+  }, [card.id, retryNonce, mountedRef]);
 
-  async function press() {
-    if (busyRef.current || busy || !look?.from) return;
-    busyRef.current = true;
-    const startedCard = cardIdRef.current;
-    const myPress = ++pressSeqRef.current;
-    setBusy(true);
-    setProblem(null);
-    try {
-      await queueTonight(look.from);
-      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
-      onDone(TONIGHT_DONE);
-    } catch (e) {
-      if (mountedRef.current && cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
-        setProblem(errorWords(e));
+  function press() {
+    if (!look?.from) return;
+    const from = look.from;
+    return pressAction.run(async ({ isCurrent }) => {
+      setProblem(null);
+      try {
+        await queueTonight(from);
+        if (!isCurrent()) return;
+        onDone(TONIGHT_DONE);
+      } catch (e) {
+        if (isCurrent()) setProblem(errorWords(e));
       }
-    } finally {
-      if (cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
+    });
   }
 
   return (
@@ -196,8 +167,8 @@ export function TonightCard({
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {look && !look.refused && look.from ? (
-          <Button variant="primary" size="sm" data-testid="coding-tonight-confirm" disabled={busy} onClick={press}>
-            {busy ? <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden /> : null}
+          <Button variant="primary" size="sm" data-testid="coding-tonight-confirm" disabled={pressAction.busy} onClick={() => void press()}>
+            {pressAction.busy ? <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden /> : null}
             {TONIGHT_PRESS}
           </Button>
         ) : null}
@@ -231,16 +202,11 @@ export function MergeCard({
 }) {
   const [look, setLook] = useState<MergeLookView | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<MergeRecord | null>(null);
   const [pollStopped, setPollStopped] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
   const seqRef = useRef(0);
-  const pressSeqRef = useRef(0);
   const pollSeqRef = useRef(0);
-  const prevCardIdRef = useRef(card.id);
   const cardIdRef = useRef(card.id);
   cardIdRef.current = card.id;
   const pollInFlightRef = useRef(false);
@@ -251,33 +217,21 @@ export function MergeCard({
   const problemRef = useRef<string | null>(null);
   problemRef.current = problem;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      seqRef.current += 1;
-      pressSeqRef.current += 1;
+  const pressAction = useSafeAction({
+    resetKey: card.id,
+    onReset: () => {
       pollSeqRef.current += 1;
-    };
-  }, []);
+      pollInFlightRef.current = false;
+    },
+  });
+  const mountedRef = pressAction.mountedRef;
 
   const epoch = useDaemonEpoch();
-  const seenEpochRef = useRef(epoch);
-  useEffect(() => {
-    if (epoch === seenEpochRef.current) return;
-    seenEpochRef.current = epoch;
+  useKeyedReset(epoch, () => {
     if (!hasLookRef.current && problemRef.current) setRetryNonce((n) => n + 1);
-  }, [epoch]);
+  });
 
   useEffect(() => {
-    if (prevCardIdRef.current !== card.id) {
-      prevCardIdRef.current = card.id;
-      pressSeqRef.current += 1;
-      pollSeqRef.current += 1;
-      busyRef.current = false;
-      pollInFlightRef.current = false;
-      setBusy(false);
-    }
     const seq = ++seqRef.current;
     setLook(null);
     setProblem(null);
@@ -296,7 +250,7 @@ export function MergeCard({
     return () => {
       seqRef.current += 1;
     };
-  }, [card.id, retryNonce]);
+  }, [card.id, retryNonce, mountedRef]);
 
   const running = mergeRunning(merge) && !pollStopped;
   const poll = useCallback(async () => {
@@ -326,43 +280,36 @@ export function MergeCard({
     } finally {
       if (pollSeq === pollSeqRef.current) pollInFlightRef.current = false;
     }
-  }, [merge, onChanged]);
+  }, [merge, onChanged, mountedRef]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, running);
 
-  async function press() {
-    if (busyRef.current || busy) return;
+  function press() {
     const id = look?.landing?.id;
     if (!id) return;
-    busyRef.current = true;
     const startedCard = cardIdRef.current;
-    const myPress = ++pressSeqRef.current;
-    setBusy(true);
-    setProblem(null);
-    try {
-      const started = await startBoardMerge(startedCard, id);
-      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
-      if (started) {
-        pollFailsRef.current = 0;
-        setPollStopped(false);
-        setMerge(started);
-        if (!mergeRunning(started) && finishedIdRef.current !== started.id) {
-          finishedIdRef.current = started.id;
-          onChanged();
+    return pressAction.run(async ({ isCurrent }) => {
+      setProblem(null);
+      try {
+        const started = await startBoardMerge(startedCard, id);
+        if (!isCurrent()) return;
+        if (started) {
+          pollFailsRef.current = 0;
+          setPollStopped(false);
+          setMerge(started);
+          if (!mergeRunning(started) && finishedIdRef.current !== started.id) {
+            finishedIdRef.current = started.id;
+            onChanged();
+          }
         }
+      } catch (e) {
+        if (!isCurrent()) return;
+        setProblem(errorWords(e));
+        // "Changed since you looked": the card shows what is true now.
+        const body = e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : null;
+        const fresh = body?.preview && typeof body.preview === "object" ? (body.preview as Record<string, unknown>) : null;
+        if (fresh && look) setLook({ ...look, landing: decodeLanding(fresh.landing) });
       }
-    } catch (e) {
-      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
-      setProblem(errorWords(e));
-      // "Changed since you looked": the card shows what is true now.
-      const body = e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : null;
-      const fresh = body?.preview && typeof body.preview === "object" ? (body.preview as Record<string, unknown>) : null;
-      if (fresh && look) setLook({ ...look, landing: decodeLanding(fresh.landing) });
-    } finally {
-      if (cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
+    });
   }
 
   const head = `Merge ${look?.title || card.title}?`;
@@ -406,7 +353,7 @@ export function MergeCard({
               Already merged into {landing.merged[0].into || landing.base}.
             </p>
           ) : null}
-          <PreviewCard landing={landing} busy={busy} onMerge={() => void press()} />
+          <PreviewCard landing={landing} busy={pressAction.busy} onMerge={() => void press()} />
           {look?.merges[0] ? <ResultLine merge={look.merges[0]} onChanged={onChanged} /> : null}
         </>
       ) : null}

@@ -61,7 +61,7 @@ import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { PlanChecklist, useLivePlan } from "@/components/chat/PlanChecklist";
 import { LiveToolRows } from "@/components/chat/WorkLine";
 import { withoutRuntimeNotes } from "@/lib/stepDetail";
-import { secondsText } from "@/components/chat/TurnReceipt";
+import { secondsText } from "@/lib/durationWords";
 import { MemoryUsed } from "@/components/chat/MemoryUsed";
 import { decodeMemoryUsed, decodeUsedMore } from "@/lib/memoryUsed";
 import { SessionFeedback } from "@/components/SessionFeedback";

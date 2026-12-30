@@ -29,6 +29,8 @@ import type { TryOnPick } from "@/lib/buildAttempts";
 import { get } from "@/lib/api";
 import { decodeCodingTools } from "@/lib/buildApp";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useKeyedReset } from "@/lib/useKeyedReset";
+import { useSafeAction } from "@/lib/useSafeAction";
 import {
   councilReadingWords,
   discardCodeCouncil,
@@ -69,31 +71,16 @@ export function CodeCouncilAsk({
   const [tools, setTools] = useState<CouncilTool[]>([]);
   const toolsRead = useRef(false);
   const toolsLoading = useRef(false);
-  const aliveAsk = useRef(true);
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const prevSessionIdRef = useRef(sessionId);
   const [plan, setPlan] = useState<CouncilPlan | null>(null);
-  const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState("");
-
-  useEffect(() => {
-    aliveAsk.current = true;
-    return () => {
-      aliveAsk.current = false;
-      genRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevSessionIdRef.current === sessionId) return;
-    prevSessionIdRef.current = sessionId;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setPlan(null);
-    setRefused("");
-  }, [sessionId]);
+  const action = useSafeAction({
+    resetKey: sessionId,
+    onReset: () => {
+      setPlan(null);
+      setRefused("");
+    },
+  });
+  const aliveAsk = action.mountedRef;
 
   const loadTools = useCallback(() => {
     if (toolsRead.current || toolsLoading.current) return;
@@ -115,56 +102,44 @@ export function CodeCouncilAsk({
       .finally(() => {
         toolsLoading.current = false;
       });
-  }, []);
+  }, [aliveAsk]);
 
-  async function showCard() {
-    if (busyRef.current || busy || !picks.length) return;
-    const mine = genRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setRefused("");
-    try {
-      const got = await planCodeCouncil(sessionId, task.trim(), picks);
-      if (!aliveAsk.current || genRef.current !== mine) return;
-      if (got.plan) setPlan(got.plan);
-      else setRefused(got.refused);
-    } catch (e) {
-      if (!aliveAsk.current || genRef.current !== mine) return;
-      setRefused(e instanceof Error && e.message ? e.message : "The council could not be planned.");
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (aliveAsk.current) setBusy(false);
+  function showCard() {
+    if (!picks.length) return;
+    return action.run(async ({ isCurrent }) => {
+      setRefused("");
+      try {
+        const got = await planCodeCouncil(sessionId, task.trim(), picks);
+        if (!isCurrent()) return;
+        if (got.plan) setPlan(got.plan);
+        else setRefused(got.refused);
+      } catch (e) {
+        if (!isCurrent()) return;
+        setRefused(e instanceof Error && e.message ? e.message : "The council could not be planned.");
       }
-    }
+    });
   }
 
-  async function start(planId: string) {
-    if (busyRef.current || busy || !plan) return;
-    const mine = genRef.current;
+  function start(planId: string) {
+    if (!plan) return;
     const startedTask = plan.task;
-    busyRef.current = true;
-    setBusy(true);
-    setRefused("");
-    try {
-      const got = await startCodeCouncil(sessionId, planId);
-      if (!aliveAsk.current || genRef.current !== mine) return;
-      if (!got.refused) {
-        onStarted({ thread: got.thread, turn: got.turn, task: startedTask });
-        return;
+    return action.run(async ({ isCurrent }) => {
+      setRefused("");
+      try {
+        const got = await startCodeCouncil(sessionId, planId);
+        if (!isCurrent()) return;
+        if (!got.refused) {
+          onStarted({ thread: got.thread, turn: got.turn, task: startedTask });
+          return;
+        }
+        setPlan(null);
+        setRefused(got.refused);
+      } catch (e) {
+        if (!isCurrent()) return;
+        setPlan(null);
+        setRefused(e instanceof Error && e.message ? e.message : "The council could not be started.");
       }
-      setPlan(null);
-      setRefused(got.refused);
-    } catch (e) {
-      if (!aliveAsk.current || genRef.current !== mine) return;
-      setPlan(null);
-      setRefused(e instanceof Error && e.message ? e.message : "The council could not be started.");
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (aliveAsk.current) setBusy(false);
-      }
-    }
+    });
   }
 
   return (
@@ -176,7 +151,7 @@ export function CodeCouncilAsk({
       {plan ? (
         <CouncilStartCard
           plan={plan}
-          busy={busy}
+          busy={action.busy}
           onStart={(id) => void start(id)}
           onCancel={() => setPlan(null)}
           onRepoMade={() => void showCard()}
@@ -204,17 +179,17 @@ export function CodeCouncilAsk({
               onChange={setPicks}
               tools={tools}
               onOpen={loadTools}
-              disabled={busy}
+              disabled={action.busy}
             />
             <button
               type="button"
               data-testid="code-council-show"
-              disabled={busy || !picks.length}
+              disabled={action.busy || !picks.length}
               title={picks.length ? undefined : "Pick the coding tools and models first (Council…)."}
               onClick={() => void showCard()}
               className="inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-3 py-1 text-[12px] font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-50"
             >
-              {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+              {action.busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}
               Show the card
             </button>
             <button
@@ -254,51 +229,33 @@ export function CodeCouncilCard({
   readEveryMs?: number;
 }) {
   const epoch = useDaemonEpoch();
-  const seenEpochRef = useRef(epoch);
   const [view, setView] = useState<CodeCouncilView | null>(null);
   const [unread, setUnread] = useState(false);
-  const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState("");
-  const alive = useRef(true);
   const readSeqRef = useRef(0);
-  const stopBusyRef = useRef(false);
-  const genRef = useRef(0);
   const cardKey = `${sessionId}\0${thread}\0${turn}`;
-  const prevKeyRef = useRef(cardKey);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
+  const stopAction = useSafeAction({
+    resetKey: cardKey,
+    onReset: () => {
       readSeqRef.current += 1;
-      genRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevKeyRef.current === cardKey) return;
-    prevKeyRef.current = cardKey;
-    genRef.current += 1;
-    readSeqRef.current += 1;
-    stopBusyRef.current = false;
-    setView(null);
-    setUnread(false);
-    setStopping(false);
-    setStopError("");
-  }, [cardKey]);
+      setView(null);
+      setUnread(false);
+      setStopError("");
+    },
+  });
+  const alive = stopAction.mountedRef;
 
   const read = useCallback(async () => {
     const seq = ++readSeqRef.current;
-    const myGen = genRef.current;
     const got = await readCodeCouncil(sessionId, thread, turn);
-    if (!alive.current || seq !== readSeqRef.current || myGen !== genRef.current) return;
+    if (!alive.current || seq !== readSeqRef.current) return;
     if (got) {
       setView(got);
       setUnread(false);
     } else {
       setUnread(true);
     }
-  }, [sessionId, thread, turn]);
+  }, [sessionId, thread, turn, alive]);
 
   useEffect(() => {
     void read();
@@ -313,40 +270,32 @@ export function CodeCouncilCard({
 
   // C8-D9: recover automatically on daemon reconnect if the first read failed
   // or the council is still in flight.
-  useEffect(() => {
-    if (epoch === seenEpochRef.current) return;
-    seenEpochRef.current = epoch;
+  useKeyedReset(epoch, () => {
     if (unread || view === null || (view.card === null && view.running)) {
       void read();
     }
-  }, [epoch, unread, view, read]);
+  });
 
   async function stop() {
-    if (stopBusyRef.current || stopping) return;
-    const myGen = genRef.current;
-    stopBusyRef.current = true;
-    setStopping(true);
-    setStopError("");
-    try {
-      const ok = await stopCodeCouncil(turn);
-      if (!alive.current || myGen !== genRef.current) return;
-      if (!ok) {
-        setStopError("The council could not be stopped just now. Try again.");
+    const shouldRead = await stopAction.run(async ({ isCurrent }) => {
+      setStopError("");
+      try {
+        const ok = await stopCodeCouncil(turn);
+        if (!isCurrent()) return false;
+        if (!ok) {
+          setStopError("The council could not be stopped just now. Try again.");
+        }
+      } catch (e) {
+        if (!isCurrent()) return false;
+        setStopError(
+          e instanceof Error && e.message
+            ? e.message
+            : "The council could not be stopped just now. Try again.",
+        );
       }
-    } catch (e) {
-      if (!alive.current || myGen !== genRef.current) return;
-      setStopError(
-        e instanceof Error && e.message
-          ? e.message
-          : "The council could not be stopped just now. Try again.",
-      );
-    } finally {
-      if (myGen === genRef.current) {
-        stopBusyRef.current = false;
-        if (alive.current) setStopping(false);
-      }
-    }
-    if (alive.current && myGen === genRef.current) void read();
+      return isCurrent();
+    });
+    if (shouldRead) void read();
   }
 
   return (
@@ -377,7 +326,7 @@ export function CodeCouncilCard({
               <button
                 type="button"
                 data-testid="code-council-stop"
-                disabled={stopping}
+                disabled={stopAction.busy}
                 onClick={() => void stop()}
                 className="ml-auto shrink-0 rounded-full px-2.5 py-0.5 text-[12px] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
               >

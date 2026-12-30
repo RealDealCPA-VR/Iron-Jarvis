@@ -33,7 +33,7 @@ import { askPhrase } from "@/lib/approvalWords";
 import { ranOnWords, tookMs, type RanOnRow } from "@/lib/ranOnWords";
 import { useModels } from "@/lib/useModels";
 import { statusWords, toneInkClass } from "@/lib/statusWords";
-import { secondsText } from "@/components/chat/TurnReceipt";
+import { secondsText } from "@/lib/durationWords";
 import AgentFace, { type FaceMood } from "@/components/agents/AgentFace";
 import {
   baseName,

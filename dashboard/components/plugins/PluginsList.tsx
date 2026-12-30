@@ -39,6 +39,7 @@
  * written into the page.
  */
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -58,14 +59,24 @@ import {
 } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Modal } from "@/components/Modal";
-import { FilePickerModal } from "@/components/FilePickerModal";
-import { SourcesDoor } from "@/components/tools/AddPack";
+const FilePickerModal = dynamic(
+  () => import("@/components/FilePickerModal").then((m) => ({ default: m.FilePickerModal })),
+  { ssr: false },
+);
+const SourcesDoor = dynamic(
+  () => import("@/components/tools/AddPack").then((m) => ({ default: m.SourcesDoor })),
+  { ssr: false },
+);
 import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
 import { PluginAddBox } from "@/components/plugins/PluginAddBox";
 import { PluginsExtras } from "@/components/plugins/PluginsExtras";
-import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
+import type { PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
+const PluginScreenFrame = dynamic(
+  () => import("@/components/plugins/PluginScreenFrame").then((m) => ({ default: m.PluginScreenFrame })),
+  { ssr: false },
+);
 import { ApiError, get, patch, post } from "@/lib/api";
 import { safeInternalHref } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";

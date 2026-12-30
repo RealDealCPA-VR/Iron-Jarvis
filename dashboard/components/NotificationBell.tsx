@@ -108,7 +108,7 @@ import { uncheckedWords } from "@/lib/statusWords";
 import { EVERYTHING_TAB_EVENT } from "@/lib/surfaces";
 import { pictureHref } from "@/lib/replayPicture";
 // v1.409.0: Build's Code view (a waiting Claude Code / Codex approval).
-import { announceBuildCodeLink, buildCodeHref, toolLabel } from "@/lib/buildApp";
+import { announceBuildCodeLink, buildCodeHref, toolLabel } from "@/lib/buildAppLinks";
 import { CARD_GONE, cardFromSearch, withoutCard } from "@/lib/phoneLinks";
 
 /** v1.355.0 (G32): what a failed pack does NOT take down, said on its row. */

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Bot, History, Images, Music, Play, SquareKanban } from "lucide-react";
@@ -13,8 +14,14 @@ import { sessionHref } from "@/lib/missionLinks";
 import type { SessionView } from "@/lib/types";
 import { Badge, Card, Empty, SkeletonRows } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
-import { KanbanBoard } from "@/components/kanban/KanbanBoard";
-import { CodingBoard } from "@/components/kanban/CodingBoard";
+const KanbanBoard = dynamic(
+  () => import("@/components/kanban/KanbanBoard").then((m) => ({ default: m.KanbanBoard })),
+  { ssr: false },
+);
+const CodingBoard = dynamic(
+  () => import("@/components/kanban/CodingBoard").then((m) => ({ default: m.CodingBoard })),
+  { ssr: false },
+);
 import { ProjectTasks, type TeamAssigneeRow } from "@/components/project/ProjectTasks";
 import { ProjectSchedules } from "@/components/project/ProjectSchedules";
 import { ProjectCodingSessions } from "@/components/project/ProjectCodingSessions";

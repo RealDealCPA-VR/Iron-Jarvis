@@ -27,6 +27,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { GitMerge, Loader2 } from "lucide-react";
 import { Button, ConfirmButton } from "@/components/ui";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useSafeAction } from "@/lib/useSafeAction";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   MERGE_POLL_MS,
@@ -212,27 +213,17 @@ export function ResultLine({
 }) {
   const [plan, setPlan] = useState<MergeRecord | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [undoing, setUndoing] = useState(false);
   const [shownFor, setShownFor] = useState(merge.id);
-  const mountedRef = useRef(true);
   const mergeIdRef = useRef(merge.id);
   mergeIdRef.current = merge.id;
   const readSeqRef = useRef(0);
-  const undoBusyRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      readSeqRef.current += 1;
-    };
-  }, []);
+  const undoAction = useSafeAction({ resetKey: merge.id });
+  const mountedRef = undoAction.mountedRef;
   if (shownFor !== merge.id) {
     setShownFor(merge.id);
     setPlan(null);
     setProblem(null);
-    setUndoing(false);
     readSeqRef.current += 1;
-    undoBusyRef.current = false;
   }
   const read = useCallback(async (): Promise<MergeRecord | null> => {
     const targetId = merge.id;
@@ -247,7 +238,7 @@ export function ResultLine({
       setPlan(null);
       return null;
     }
-  }, [merge.id]);
+  }, [merge.id, mountedRef]);
   useEffect(() => {
     if (merge.state === "merged" && !merge.undone) void read();
   }, [merge.state, merge.undone, read]);
@@ -292,31 +283,26 @@ export function ResultLine({
                   label={undo.button || "Undo"}
                   confirmLabel="Undo this merge?"
                   title={undo.words}
-                  disabled={undoing}
+                  disabled={undoAction.busy}
                   onConfirm={async () => {
-                    if (undoBusyRef.current) return;
                     const targetId = merge.id;
-                    undoBusyRef.current = true;
-                    setUndoing(true);
-                    setProblem(null);
-                    try {
-                      const done = await undoMerge(targetId, undo.how);
-                      if (!mountedRef.current || mergeIdRef.current !== targetId) return;
-                      if (done) setPlan(done);
-                      if (done?.undone) onUndone?.(done);
-                    } catch (e) {
-                      if (!mountedRef.current || mergeIdRef.current !== targetId) return;
-                      setProblem(errorWords(e));
-                      // Undone elsewhere meanwhile (chat, Last night): said too.
-                      const now = await read();
-                      if (mountedRef.current && mergeIdRef.current === targetId && now?.undone) onUndone?.(now);
-                    } finally {
-                      if (mergeIdRef.current === targetId) {
-                        undoBusyRef.current = false;
-                        if (mountedRef.current) setUndoing(false);
+                    const shouldNotify = await undoAction.run(async ({ isCurrent }) => {
+                      setProblem(null);
+                      try {
+                        const done = await undoMerge(targetId, undo.how);
+                        if (!isCurrent()) return false;
+                        if (done) setPlan(done);
+                        if (done?.undone) onUndone?.(done);
+                      } catch (e) {
+                        if (!isCurrent()) return false;
+                        setProblem(errorWords(e));
+                        // Undone elsewhere meanwhile (chat, Last night): said too.
+                        const now = await read();
+                        if (isCurrent() && now?.undone) onUndone?.(now);
                       }
-                    }
-                    if (mountedRef.current && mergeIdRef.current === targetId) onChanged();
+                      return isCurrent();
+                    });
+                    if (shouldNotify) onChanged();
                   }}
                 />
               </span>
@@ -360,18 +346,11 @@ export function SettleIt({
   // The press's own record (and what a running one says on each read) until
   // the preview is read again after it ends.
   const [mine, setMine] = useState<SettleView | null>(null);
-  const [pressing, setPressing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const pressAction = useSafeAction();
+  const mountedRef = pressAction.mountedRef;
   const pollInFlightRef = useRef(false);
   const finishedSettleRef = useRef<string | null>(null);
-  const pressingRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const shown = mine ?? row?.settle ?? null;
   const running = settleRunning(shown);
 
@@ -385,7 +364,7 @@ export function SettleIt({
     } catch {
       return false;
     }
-  }, [took, night]);
+  }, [took, night, mountedRef]);
 
   const poll = useCallback(async () => {
     if (!shown || !running || pollInFlightRef.current) return;
@@ -405,26 +384,25 @@ export function SettleIt({
     } finally {
       pollInFlightRef.current = false;
     }
-  }, [shown, running, lookAgain, onChanged]);
+  }, [shown, running, lookAgain, onChanged, mountedRef]);
   useVisibleInterval(() => void poll(), SETTLE_POLL_MS, running);
 
   async function press() {
-    if (pressingRef.current || pressing || !row?.settleId) return;
-    pressingRef.current = true;
-    setPressing(true);
-    setProblem(null);
-    try {
-      const s = await startSettle(night, taskId, row.settleId);
-      if (mountedRef.current && s) setMine(s);
-    } catch (e) {
-      if (mountedRef.current) setProblem(errorWords(e));
-      // What it would settle changed since it was read: read it again.
-      await lookAgain();
-    } finally {
-      pressingRef.current = false;
-      if (mountedRef.current) setPressing(false);
-    }
-    if (mountedRef.current) onChanged();
+    if (!row?.settleId) return;
+    const settleId = row.settleId;
+    const shouldNotify = await pressAction.run(async ({ isCurrent }) => {
+      setProblem(null);
+      try {
+        const s = await startSettle(night, taskId, settleId);
+        if (isCurrent() && s) setMine(s);
+      } catch (e) {
+        if (isCurrent()) setProblem(errorWords(e));
+        // What it would settle changed since it was read: read it again.
+        await lookAgain();
+      }
+      return isCurrent();
+    });
+    if (shouldNotify) onChanged();
   }
 
   if (!running && !row?.settleId && !shown && !problem) return null;
@@ -452,11 +430,11 @@ export function SettleIt({
             type="button"
             data-testid={`settle-it-${taskId}`}
             className={QUIET_BUTTON}
-            disabled={pressing}
+            disabled={pressAction.busy}
             onClick={() => void press()}
             title={`Merges ${base} into this task's branch in its own copy, has Iron Jarvis settle the clash there, runs the tests and asks a reviewer. Only then is it committed on this branch.`}
           >
-            {pressing ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+            {pressAction.busy ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
             Settle it
           </button>
           <span className="min-w-0 flex-1 break-words text-[12px] text-zinc-500">
@@ -486,21 +464,13 @@ export function LastNightMerge({
   onChanged: () => void;
 }) {
   const [preview, setPreview] = useState<LandPreview | null>(null);
-  const [opening, setOpening] = useState(false);
-  const [merging, setMerging] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [running, setRunning] = useState<MergeRecord | null>(null);
-  const mountedRef = useRef(true);
+  const openAction = useSafeAction();
+  const mergeAction = useSafeAction();
+  const mountedRef = openAction.mountedRef;
   const pollInFlightRef = useRef(false);
   const finishedMergeRef = useRef<string | null>(null);
-  const openingRef = useRef(false);
-  const mergingRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const latest = running ?? land?.merges[0] ?? null;
   const live = mergeRunning(latest);
 
@@ -526,55 +496,48 @@ export function LastNightMerge({
     } finally {
       pollInFlightRef.current = false;
     }
-  }, [running, onChanged]);
+  }, [running, onChanged, mountedRef]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, live);
 
-  async function open() {
-    if (openingRef.current || opening) return;
-    openingRef.current = true;
-    setOpening(true);
-    setProblem(null);
-    try {
-      const p = await readPreview(night);
-      if (!mountedRef.current) return;
-      setPreview(p);
-      look.took(p);
-    } catch (e) {
-      if (mountedRef.current) setProblem(errorWords(e));
-    } finally {
-      openingRef.current = false;
-      if (mountedRef.current) setOpening(false);
-    }
+  function open() {
+    return openAction.run(async ({ isCurrent }) => {
+      setProblem(null);
+      try {
+        const p = await readPreview(night);
+        if (!isCurrent()) return;
+        setPreview(p);
+        look.took(p);
+      } catch (e) {
+        if (isCurrent()) setProblem(errorWords(e));
+      }
+    });
   }
 
   async function merge(l: Landing) {
-    if (mergingRef.current || merging) return;
-    mergingRef.current = true;
-    setMerging(true);
-    setProblem(null);
-    try {
-      const m = await startMerge(night, l.id);
-      if (!mountedRef.current) return;
-      setPreview(null);
-      if (m) setRunning(m);
-    } catch (e) {
-      if (!mountedRef.current) return;
-      setProblem(errorWords(e));
-      // The list changed since it was read: read it again, so the card shows what is true now.
+    const shouldNotify = await mergeAction.run(async ({ isCurrent }) => {
+      setProblem(null);
       try {
-        const p = await readPreview(night);
-        if (mountedRef.current) {
-          setPreview(p);
-          look.took(p);
+        const m = await startMerge(night, l.id);
+        if (!isCurrent()) return false;
+        setPreview(null);
+        if (m) setRunning(m);
+      } catch (e) {
+        if (!isCurrent()) return false;
+        setProblem(errorWords(e));
+        // The list changed since it was read: read it again, so the card shows what is true now.
+        try {
+          const p = await readPreview(night);
+          if (isCurrent()) {
+            setPreview(p);
+            look.took(p);
+          }
+        } catch {
+          // the problem line says enough
         }
-      } catch {
-        // the problem line says enough
       }
-    } finally {
-      mergingRef.current = false;
-      if (mountedRef.current) setMerging(false);
-    }
-    if (mountedRef.current) onChanged();
+      return isCurrent();
+    });
+    if (shouldNotify) onChanged();
   }
 
   const heads = (land?.folders ?? []).filter((f) => f.green > 0 && f.button);
@@ -602,11 +565,11 @@ export function LastNightMerge({
                     variant="primary"
                     size="sm"
                     data-testid="merge-open"
-                    disabled={opening}
+                    disabled={openAction.busy}
                     onClick={() => void open()}
                     title="Shows every branch it would merge, and what each adds, before anything is merged."
                   >
-                    {opening ? <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden /> : null}
+                    {openAction.busy ? <Loader2 size={12} className="mr-1 inline animate-spin" aria-hidden /> : null}
                     {label}
                   </Button>
                 ) : (
@@ -616,10 +579,10 @@ export function LastNightMerge({
                     type="button"
                     data-testid="merge-open"
                     className={QUIET_BUTTON}
-                    disabled={opening}
+                    disabled={openAction.busy}
                     onClick={() => void open()}
                   >
-                    {opening ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+                    {openAction.busy ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
                     Show why
                   </button>
                 )}
@@ -635,7 +598,7 @@ export function LastNightMerge({
             </p>
           ) : null}
           {preview.landings.map((l) => (
-            <PreviewCard key={l.folder} landing={l} busy={merging || preview.emergencyStop} onMerge={(x) => void merge(x)} />
+            <PreviewCard key={l.folder} landing={l} busy={mergeAction.busy || preview.emergencyStop} onMerge={(x) => void merge(x)} />
           ))}
           {!preview.landings.length ? (
             <p className="text-[12px] text-zinc-500">Nothing from this night is ready to merge.</p>

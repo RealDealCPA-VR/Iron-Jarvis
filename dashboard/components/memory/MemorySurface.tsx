@@ -7,6 +7,7 @@
 // that preselect their scope. A List ⇄ Graph toggle swaps the scoped lists
 // for the all-scopes memory graph (`?view=graph`, persisted in localStorage).
 
+import dynamic from "next/dynamic";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -26,9 +27,15 @@ import { WorkingMemory } from "./WorkingMemory";
 import { KnowsAboutYou } from "./KnowsAboutYou";
 import { YourClients } from "./YourClients";
 import { WorkByFolder } from "./WorkByFolder";
-import { Lessons } from "./Lessons";
-import { LongTerm } from "./LongTerm";
-import MemoryGraph from "./MemoryGraph";
+const Lessons = dynamic(
+  () => import("./Lessons").then((m) => ({ default: m.Lessons })),
+  { ssr: false },
+);
+const LongTerm = dynamic(
+  () => import("./LongTerm").then((m) => ({ default: m.LongTerm })),
+  { ssr: false },
+);
+const MemoryGraph = dynamic(() => import("./MemoryGraph"), { ssr: false });
 import { RecallSearch } from "./RecallSearch";
 
 export type MemoryScope = "working" | "lessons" | "longterm";

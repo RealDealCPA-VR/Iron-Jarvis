@@ -35,7 +35,7 @@ import { agentsPath } from "./mission";
 // (where the sessions, Tonight and Last night live now), never Build.
 import { CODE_VIEW_HREF } from "./chatSurface";
 // v1.422.0: Build › Code's own carry-on loop opens Build › Code.
-import { buildCodeHref } from "./buildApp";
+import { buildCodeHref } from "./buildAppLinks";
 
 /** Everything › Status: the page that lists every failing task by name. */
 export const STATUS_HREF = "/everything#status";

@@ -20,6 +20,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, Check, MoreHorizontal, Settings2, Users } from "lucide-react";
 import { post } from "@/lib/api";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
+import { useSafeAction } from "@/lib/useSafeAction";
 import {
   BACKGROUND_KIND_WORDS,
   MCP_ACTION_WORDS,
@@ -130,49 +131,23 @@ export function BackgroundWorkList({
   toolName: string;
   onChanged: () => void;
 }) {
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
-  const prevSessionIdRef = useRef(sessionId);
-  const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const stopAction = useSafeAction<string>({
+    resetKey: sessionId,
+    onReset: () => setProblem(null),
+  });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevSessionIdRef.current === sessionId) return;
-    prevSessionIdRef.current = sessionId;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(null);
-    setProblem(null);
-  }, [sessionId]);
-
-  async function stop(w: BackgroundWork) {
-    if (busyRef.current) return;
+  function stop(w: BackgroundWork) {
     const startSessionId = sessionId;
-    const gen = ++genRef.current;
-    busyRef.current = true;
-    setBusy(w.id);
-    setProblem(null);
-    try {
-      await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
-      if (mountedRef.current && gen === genRef.current) onChanged();
-    } catch (e) {
-      if (mountedRef.current && gen === genRef.current) setProblem(errText(e));
-    } finally {
-      if (gen === genRef.current) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(null);
+    return stopAction.run(w.id, async ({ isCurrent }) => {
+      setProblem(null);
+      try {
+        await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
+        if (isCurrent()) onChanged();
+      } catch (e) {
+        if (isCurrent()) setProblem(errText(e));
       }
-    }
+    });
   }
 
   if (work.length === 0) return null;
@@ -187,13 +162,13 @@ export function BackgroundWorkList({
                 {w.title}
               </span>
               <span className="text-[11px] text-zinc-500">
-                {busy === w.id ? "Stopping…" : BACKGROUND_KIND_WORDS[w.kind] ?? "Task"}
+                {stopAction.tag === w.id ? "Stopping…" : BACKGROUND_KIND_WORDS[w.kind] ?? "Task"}
               </span>
             </span>
             <RowMenu
               label={`More for ${w.title}`}
               testId={`code-session-work-more-${w.id}`}
-              busy={busy !== null}
+              busy={stopAction.busy}
               items={
                 w.canStop
                   ? [{ key: "stop", label: "Stop", title: "Stops only this; the reply goes on.", onPick: () => void stop(w) }]
@@ -226,66 +201,40 @@ export function McpRowMenu({
   toolName: string;
   onChanged: () => void;
 }) {
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
   const key = `${sessionId}\0${server.name}`;
-  const prevKeyRef = useRef(key);
-  const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger"; link?: string } | null>(null);
+  const action = useSafeAction({
+    resetKey: key,
+    onReset: () => setSaid(null),
+  });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevKeyRef.current === key) return;
-    prevKeyRef.current = key;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setSaid(null);
-  }, [key]);
-
-  async function act(action: string) {
-    if (busyRef.current) return;
+  function act(name: string) {
     const startSessionId = sessionId;
     const startServerName = server.name;
-    const gen = ++genRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setSaid(null);
-    try {
-      const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp/${encodeURIComponent(startServerName)}`, {
-        action,
-      })) as { words?: unknown; url?: unknown } | null;
-      if (!mountedRef.current || gen !== genRef.current) return;
-      const words = typeof res?.words === "string" ? res.words : "";
-      const url = openableSignIn(res?.url);
-      if (action === "sign_in" && url) {
-        // window.open with "noopener" always answers null (the HTML spec),
-        // and the desktop app opens it in the browser and answers null too —
-        // so whether a page opened is NOT known here (v1.441.0 review). The
-        // user's own link stays, worded for the case it is for.
-        window.open(url, "_blank", "noopener,noreferrer");
-        setSaid({ text: words || "Finish signing in in your browser.", tone: "quiet", link: url });
-      } else if (words) {
-        setSaid({ text: words, tone: "quiet" });
+    return action.run(async ({ isCurrent }) => {
+      setSaid(null);
+      try {
+        const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp/${encodeURIComponent(startServerName)}`, {
+          action: name,
+        })) as { words?: unknown; url?: unknown } | null;
+        if (!isCurrent()) return;
+        const words = typeof res?.words === "string" ? res.words : "";
+        const url = openableSignIn(res?.url);
+        if (name === "sign_in" && url) {
+          // window.open with "noopener" always answers null (the HTML spec),
+          // and the desktop app opens it in the browser and answers null too —
+          // so whether a page opened is NOT known here (v1.441.0 review). The
+          // user's own link stays, worded for the case it is for.
+          window.open(url, "_blank", "noopener,noreferrer");
+          setSaid({ text: words || "Finish signing in in your browser.", tone: "quiet", link: url });
+        } else if (words) {
+          setSaid({ text: words, tone: "quiet" });
+        }
+        onChanged();
+      } catch (e) {
+        if (isCurrent()) setSaid({ text: errText(e), tone: "danger" });
       }
-      onChanged();
-    } catch (e) {
-      if (mountedRef.current && gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
-    } finally {
-      if (gen === genRef.current) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
+    });
   }
 
   const items = (server.actions ?? []).map((a) => ({
@@ -297,7 +246,7 @@ export function McpRowMenu({
   return (
     <>
       <span className="ml-auto">
-        <RowMenu label={`More for ${server.name}`} testId={`code-session-mcp-more-${server.name}`} busy={busy} items={items} />
+        <RowMenu label={`More for ${server.name}`} testId={`code-session-mcp-more-${server.name}`} busy={action.busy} items={items} />
       </span>
       {said ? (
         <span
@@ -332,54 +281,28 @@ export function McpReloadButton({
   toolName: string;
   onChanged: () => void;
 }) {
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
-  const prevSessionIdRef = useRef(sessionId);
-  const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger" } | null>(null);
+  const action = useSafeAction({
+    resetKey: sessionId,
+    onReset: () => setSaid(null),
+  });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevSessionIdRef.current === sessionId) return;
-    prevSessionIdRef.current = sessionId;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setSaid(null);
-  }, [sessionId]);
-
-  async function reload() {
-    if (busyRef.current) return;
+  function reload() {
     const startSessionId = sessionId;
-    const gen = ++genRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setSaid(null);
-    try {
-      const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp-reload`, {})) as {
-        words?: unknown;
-      } | null;
-      if (!mountedRef.current || gen !== genRef.current) return;
-      const words = typeof res?.words === "string" ? res.words : "";
-      if (words) setSaid({ text: words, tone: "quiet" });
-      onChanged();
-    } catch (e) {
-      if (mountedRef.current && gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
-    } finally {
-      if (gen === genRef.current) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
+    return action.run(async ({ isCurrent }) => {
+      setSaid(null);
+      try {
+        const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp-reload`, {})) as {
+          words?: unknown;
+        } | null;
+        if (!isCurrent()) return;
+        const words = typeof res?.words === "string" ? res.words : "";
+        if (words) setSaid({ text: words, tone: "quiet" });
+        onChanged();
+      } catch (e) {
+        if (isCurrent()) setSaid({ text: errText(e), tone: "danger" });
       }
-    }
+    });
   }
 
   return (
@@ -387,12 +310,12 @@ export function McpReloadButton({
       <button
         type="button"
         data-testid="code-session-mcp-reload"
-        disabled={busy}
+        disabled={action.busy}
         title={mcpReloadTitle(toolName)}
         onClick={() => void reload()}
         className="rounded-lg px-2 py-1 text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
       >
-        {busy ? "Reloading…" : MCP_RELOAD_WORDS}
+        {action.busy ? "Reloading…" : MCP_RELOAD_WORDS}
       </button>
       {said ? (
         <p

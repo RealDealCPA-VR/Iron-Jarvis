@@ -102,7 +102,8 @@ import {
 } from "lucide-react";
 import type { ToolCard } from "@/lib/useChatStream";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
-import { secondsText, type ReceiptStep, type ReceiptTiming } from "@/components/chat/TurnReceipt";
+import { secondsText } from "@/lib/durationWords";
+import type { ReceiptStep, ReceiptTiming } from "@/components/chat/TurnReceipt";
 import { elapsedWords, useNow } from "@/components/chat/TurnClock";
 import { cleanTarget, secretLooking, stepTarget, toolKind, type WorkKind } from "@/lib/workTarget";
 import {

@@ -59,7 +59,8 @@ import { ranOnWords, type RanOnRow } from "@/lib/ranOnWords";
 
 // v1.420.0 (C6.7): local or cloud, by the chat receipt's own rule.
 import { onThisNetworkOf, type WhereRow } from "@/lib/runWhere";
-import { replyWhere, type TurnRoute } from "@/components/chat/TurnReceipt";
+import { replyWhere } from "@/lib/receiptWords";
+import type { TurnRoute } from "@/components/chat/TurnReceipt";
 import { useModels } from "@/lib/useModels";
 import {
   MISSION_TERMINAL,

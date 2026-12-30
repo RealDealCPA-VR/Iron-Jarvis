@@ -45,7 +45,7 @@ import {
   type RunningWorkflowRow,
 } from "@/lib/runningNow";
 import { announceBuildSessionLink } from "@/lib/buildLinks";
-import { announceBuildCodeLink } from "@/lib/buildApp";
+import { announceBuildCodeLink } from "@/lib/buildAppLinks";
 import { announceChatViewLink } from "@/lib/chatSurface";
 
 /** The frames that start or end a run (the run half of the orb's
