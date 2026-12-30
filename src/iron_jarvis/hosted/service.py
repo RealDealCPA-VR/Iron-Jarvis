@@ -308,7 +308,8 @@ EFFORTS: dict[str, tuple[str, ...]] = {
     GROK: G.EFFORTS,
     ANTIGRAVITY: A.EFFORTS,
 }
-_MODEL_RX = re.compile(r"^[A-Za-z0-9._:/\-\[\]]{1,120}$")
+_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]()+@]{0,159}$")
+_SPACED_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]() +@]{0,159}$")
 #: A harness session id typed into a terminal: a UUID (Claude) or Codex's
 #: UUID-shaped thread id — nothing else is ever typed.
 _SID_RX = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -531,9 +532,10 @@ def check_mode(harness: str, mode: str, confirm: bool) -> str:
     return mode
 
 
-def check_model(model: Any) -> str:
+def check_model(model: Any, harness: str = "") -> str:
     text = str(model or "").strip()
-    if text and not _MODEL_RX.match(text):
+    rx = _SPACED_MODEL_RX if harness in (PI, OPENCODE) else _MODEL_RX
+    if text and not rx.match(text):
         raise Refused("That model name has characters a model id never has.", 400)
     return text
 
@@ -2321,7 +2323,7 @@ class HostedService:
                     current=f"“{kept}”" if kept else AGA.DEFAULT_AGENT_WORDS,
                     wanted=AGA.agent_words(mode)), 400, field="mode")
         try:
-            model = check_model(body.get("model"))
+            model = check_model(body.get("model"), harness)
         except Refused as r:
             r.field = r.field or "model"
             raise
@@ -3037,7 +3039,7 @@ class HostedService:
                 problem = AGA.agent_change_problem(row.mode, mode, row.harness_session_id)
                 if problem:
                     raise Refused(problem)
-        model = check_model(body["model"]) if body.get("model") is not None else ""
+        model = check_model(body["model"], row.harness) if body.get("model") is not None else ""
         next_model = model if body.get("model") is not None else row.model
         pi_rows = await asyncio.to_thread(self._models, row.harness) if row.harness in LISTED_MODELS else None
         if row.harness in LISTED_MODELS and (

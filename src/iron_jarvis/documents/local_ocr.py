@@ -665,9 +665,13 @@ def self_test() -> "dict[str, Any]":
             buf = io.BytesIO()
             im.save(buf, format="PNG")
             holder: dict[str, Any] = {}
+            # When languages() just spawned the pool worker it cleared child.fresh,
+            # so the very first WinRT OcrEngine/BitmapDecoder activation still gets
+            # WORKER_START_S + 10 s inside the join(WORKER_START_S + 12) window.
+            first_deadline = 10.0 if _POOL._child is None else (WORKER_START_S + 10.0)
             # A worker thread: this may be asked from inside the event loop.
             worker = threading.Thread(
-                target=lambda: holder.update(text=recognize_png(buf.getvalue(), deadline_s=10)),
+                target=lambda: holder.update(text=recognize_png(buf.getvalue(), deadline_s=first_deadline)),
                 daemon=True,
             )
             worker.start()

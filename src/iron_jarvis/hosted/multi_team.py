@@ -107,7 +107,13 @@ EMERGENCY_POLL_S = 1.0
 
 _PRESET_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SEAT_NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-_MODEL_RX = re.compile(r"^[A-Za-z0-9._:/\-\[\]]{1,120}$")
+_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]()+@]{0,159}$")
+_SPACED_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]() +@]{0,159}$")
+
+
+def _valid_model(model: str, harness: str = "") -> bool:
+    rx = _SPACED_MODEL_RX if harness in ("pi", "opencode") else _MODEL_RX
+    return rx.fullmatch(model) is not None
 _EFFORT_RX = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _ALLOWED_MODES = frozenset({"", "ask", "edits", "plan", "auto", "own"})
 
@@ -376,7 +382,7 @@ def normalize_seat(
         )
     name = _sanitize_seat_name(raw.get("name"), default_name)
     model = str(raw.get("model") or "").strip()
-    if model and not _MODEL_RX.fullmatch(model):
+    if model and not _valid_model(model, harness):
         raise MultiTeamError(f'Invalid model id for {role_label} "{name}".', 400)
     effort = str(raw.get("effort") or "").strip().lower()
     if effort and not _EFFORT_RX.fullmatch(effort):
@@ -2344,7 +2350,7 @@ async def execute_delegate_tool(
         return _mcp_err(exc.sentence)
 
     model = str(args.get("model") or "").strip()
-    if model and not _MODEL_RX.fullmatch(model):
+    if model and not _valid_model(model, target_harness):
         return _mcp_err("Invalid model id.")
     effort = str(args.get("effort") or "").strip().lower()
     if effort and not _EFFORT_RX.fullmatch(effort):

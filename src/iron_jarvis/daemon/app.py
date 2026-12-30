@@ -873,7 +873,7 @@ async def _boot_maintenance_sweep(
         log.debug("boot cleared-records sweep skipped", exc_info=True)
 
 
-async def _kept_results_boot_tidy(platform) -> int:
+async def _kept_results_boot_tidy(platform, *, boot_seq: int | None = None) -> int:
     """ONE pass at start-up over the kept results (``tools/kept_results``),
     off the event loop and off the start-up path. Returns how many were
     removed; never raises."""
@@ -881,7 +881,8 @@ async def _kept_results_boot_tidy(platform) -> int:
 
     try:
         return int(await asyncio.wait_for(
-            asyncio.to_thread(_sweep_kept, platform.config.home, boot=True), _KEPT_TIDY_WAIT_S,
+            asyncio.to_thread(_sweep_kept, platform.config.home, boot=True, boot_seq=boot_seq),
+            _KEPT_TIDY_WAIT_S,
         ))
     except asyncio.CancelledError:
         raise
@@ -2377,7 +2378,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # tidy (what is past its 30 days, and what a reply that never ended
         # left behind) runs BESIDE start-up, never in it: it reads every kept
         # result's record, which took seconds on a large store.
-        bg_tasks["kept_results_tidy"] = asyncio.create_task(_kept_results_boot_tidy(platform))
+        from ..tools.kept_results import write_seq as _kept_write_seq
+
+        bg_tasks["kept_results_tidy"] = asyncio.create_task(
+            _kept_results_boot_tidy(platform, boot_seq=_kept_write_seq())
+        )
         # Next leaps 40-b: the reply stamp's indexes, built beside start-up
         # (the first build on an old install reads the whole tool-call table).
         bg_tasks["turn_stamp_indexes"] = asyncio.create_task(_turn_stamp_indexes_boot(platform))
