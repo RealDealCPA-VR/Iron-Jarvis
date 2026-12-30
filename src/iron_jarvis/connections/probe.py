@@ -171,6 +171,8 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
     url, style = spec
     import httpx  # lazy: only when a real probe runs
 
+    from ..core import http as _http
+
     headers: dict[str, str] = {}
     params: dict[str, str] = {}
     if style == "anthropic":
@@ -185,15 +187,20 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
 
     try:
         if style == "dropbox_post":
-            resp = httpx.post(
+            resp = _http.post(
                 url,
                 headers=headers,
                 json={"path": "", "limit": 1},
                 timeout=_TIMEOUT_SECONDS,
+                trust_env=False,
             )
         else:
-            resp = httpx.get(
-                url, headers=headers, params=params or None, timeout=_TIMEOUT_SECONDS
+            resp = _http.get(
+                url,
+                headers=headers,
+                params=params or None,
+                timeout=_TIMEOUT_SECONDS,
+                trust_env=False,
             )
     except httpx.HTTPError as exc:
         return ProbeResult(

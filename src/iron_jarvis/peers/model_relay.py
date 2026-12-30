@@ -688,7 +688,9 @@ def _client() -> Any:
     timeout = httpx.Timeout(READ_S, connect=CONNECT_S, write=60.0, pool=CONNECT_S)
     if CLIENT is not None:
         return CLIENT(timeout=timeout, follow_redirects=False)
-    return httpx.AsyncClient(
+    from ..core import http as _http
+
+    return _http.async_client(
         timeout=timeout, follow_redirects=False, trust_env=False
     )
 
@@ -893,15 +895,16 @@ async def _read_body(request: Any) -> dict[str, Any]:
 async def _upstream_error(resp: Any, masker: _Masker) -> str:
     """The server's own words for a refusal, read no further than the cap,
     the key taken out."""
-    raw = bytearray()
+    from ..core import http as _http
+
+    raw = b""
     try:
-        async for chunk in resp.aiter_bytes():
-            raw += chunk
-            if len(raw) >= ERROR_BODY_MAX:
-                break
+        raw, _, _ = await _http.aread_bounded_bytes(
+            resp, ERROR_BODY_MAX, truncate=True, allow_non_streaming=True
+        )
     except Exception:  # noqa: BLE001 — what was read is what is said
         pass
-    text = bytes(raw[:ERROR_BODY_MAX]).decode("utf-8", "replace")
+    text = raw.decode("utf-8", "replace")
     try:
         parsed = json.loads(text)
     except ValueError:

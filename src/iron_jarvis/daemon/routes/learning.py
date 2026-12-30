@@ -496,13 +496,13 @@ def register(app: FastAPI, d) -> None:
                     raise HTTPException(
                         status_code=500, detail=f"could not create base '{base}'"
                     )
-            import httpx
+            from ...core import http as _http
 
             d.platform.ltm.register(
                 connector_from_record(
                     rec,
                     secret_resolver=d.platform.secrets.get,
-                    http_factory=lambda: httpx.Client(timeout=30),
+                    http_factory=lambda: _http.client(timeout=30, trust_env=False),
                     embedder=getattr(d.platform, "embedder", None),
                 )
             )

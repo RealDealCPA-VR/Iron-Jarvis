@@ -24,7 +24,6 @@ import contextlib
 import hashlib
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -687,198 +686,45 @@ _MAX_STREAM_ERROR_BYTES = 65_536
 async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYTES) -> bytes:
     """Read at most *limit* bytes from a streaming HTTP error response without
     unbounded ``await resp.aread()`` OR unbounded gzip/deflate decompression
-    buffering (C22-B13). Uses ``aiter_raw`` + incremental ``zlib.decompressobj``
-    with ``max_length`` whenever available so a compressed bomb cannot inflate
-    in RAM."""
-    import zlib
+    buffering (C22-B13)."""
+    from ...core import http as _http
 
-    headers_raw = getattr(resp, "headers", None) or {}
-
-    def _hdr(name: str) -> str:
-        low = name.lower()
-        if hasattr(headers_raw, "get"):
-            val = headers_raw.get(name)
-            if val is None:
-                val = headers_raw.get(low)
-            if val is not None:
-                return str(val)
-        try:
-            for k, v in dict(headers_raw).items():
-                if str(k).lower() == low:
-                    return str(v)
-        except Exception:  # noqa: BLE001
-            pass
-        return ""
-
-    def _store(data: bytes) -> bytes:
-        try:
-            resp._content = data
-        except Exception:  # noqa: BLE001
-            pass
-        return data
-
-    if getattr(resp, "is_stream_consumed", False):
-        raw_content = getattr(resp, "_content", None)
-        if not isinstance(raw_content, (bytes, bytearray)):
-            raw_content = getattr(resp, "content", b"")
-        if isinstance(raw_content, (bytes, bytearray)):
-            return _store(bytes(raw_content[:limit]))
-        return _store(b"")
-
-    ce_raw = _hdr("content-encoding").strip().lower()
-    encodings = [
-        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
-    ]
-    aiter_raw = getattr(resp, "aiter_raw", None)
-    if callable(aiter_raw):
-        try:
-            raw_iter = aiter_raw(chunk_size=16_384)
-        except TypeError:
-            raw_iter = aiter_raw()
-        buf = bytearray()
-        if not encodings:
-            async for chunk in raw_iter:
-                if not chunk:
-                    continue
-                rem = limit - len(buf)
-                if rem <= 0:
-                    break
-                buf.extend(chunk[:rem])
-                if len(buf) >= limit:
-                    break
-            return _store(bytes(buf))
-        if len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
-            enc = encodings[0]
-            is_gzip = enc in ("gzip", "x-gzip")
-            wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
-            decomp = zlib.decompressobj(wbits)
-            raw_fallback_tried = False
-            raw_total = 0
-            async for chunk in raw_iter:
-                if not chunk:
-                    continue
-                raw_total += len(chunk)
-                pending = chunk
-                while pending and len(buf) < limit:
-                    remaining = limit - len(buf)
-                    try:
-                        out = decomp.decompress(pending, remaining)
-                    except zlib.error:
-                        if not is_gzip and not raw_fallback_tried and not buf:
-                            raw_fallback_tried = True
-                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
-                            try:
-                                out = decomp.decompress(pending, remaining)
-                            except zlib.error:
-                                return _store(bytes(buf))
-                        else:
-                            return _store(bytes(buf))
-                    if out:
-                        buf.extend(out[:remaining])
-                    if len(buf) >= limit or decomp.unconsumed_tail:
-                        return _store(bytes(buf[:limit]))
-                    if is_gzip and decomp.eof and decomp.unused_data:
-                        pending = decomp.unused_data
-                        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    else:
-                        pending = b""
-                if len(buf) >= limit or raw_total >= limit:
-                    break
-            if len(buf) < limit:
-                try:
-                    tail = decomp.flush(limit - len(buf))
-                    if tail:
-                        buf.extend(tail[: limit - len(buf)])
-                except zlib.error:
-                    pass
-            return _store(bytes(buf[:limit]))
-        # Stacked or unsupported encoding (e.g. "gzip, gzip", br, zstd): do NOT
-        # hand to httpx's unbounded decoder.
-        return _store(b"")
-
-    aiter = getattr(resp, "aiter_bytes", None)
-    if callable(aiter):
-        buf = bytearray()
-        try:
-            stream_iter = aiter(chunk_size=16_384)
-        except TypeError:
-            stream_iter = aiter()
-        async for chunk in stream_iter:
-            if not chunk:
-                continue
-            rem = limit - len(buf)
-            if rem <= 0:
-                break
-            buf.extend(chunk[:rem])
-            if len(buf) >= limit:
-                break
-        return _store(bytes(buf))
-    aread = getattr(resp, "aread", None)
-    if callable(aread):
-        raw = await aread()
-        if isinstance(raw, (bytes, bytearray)):
-            return bytes(raw[:limit])
-    return b""
-
-
-_RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
+    data, _, _ = await _http.aread_bounded_bytes(
+        resp,
+        limit,
+        truncate=True,
+        chunk_size=16_384,
+        allow_non_streaming=True,
+    )
+    try:
+        resp._content = data
+    except Exception:  # noqa: BLE001
+        pass
+    return data
 
 
 def _reserved_loopback_ports() -> frozenset[int]:
-    ports = set(_RESERVED_LOOPBACK_PORTS)
-    for var in (
-        "IRONJARVIS_PORT",
-        "IRONJARVIS_DAEMON_PORT",
-        "IRONJARVIS_DASHBOARD_PORT",
-        "IRONJARVIS_PROXY_PORT",
-        "IRON_PROXY_PORT",
-    ):
-        raw = str(os.environ.get(var, "") or "").strip()
-        if raw.isdigit():
-            val = int(raw)
-            if 1 <= val <= 65535:
-                ports.add(val)
-    return frozenset(ports)
+    from ...core import http as _http
+
+    return _http.reserved_control_ports()
 
 
 def _is_loopback_literal(url: str) -> bool:
-    import ipaddress
+    from ...core import http as _http
 
     try:
         host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
     except ValueError:
         return False
-    if not host:
-        return False
-    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
-        return True
-    bare = host.split("%", 1)[0] if ":" in host else host
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    return bool(ip.is_loopback or (mapped is not None and mapped.is_loopback))
+    return _http.is_loopback_host(host)
 
 
 def _should_resolve_endpoint_dns(url: str, owns_http: bool) -> bool:
-    from ...core import http as _core_http
-    from ...fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+    from ...core import http as _http
 
     if _is_loopback_literal(url):
         return False
-    if _probe_dns_is_custom_stub():
-        return True
-    if not owns_http or _probe_dns_guard_active():
-        return False
-    import httpx
-
-    if not str(getattr(httpx.AsyncClient, "__module__", "") or "").startswith("httpx"):
-        return False
-    ac_mod = str(getattr(_core_http.async_client, "__module__", "") or "")
-    if not (ac_mod.endswith(".http") or ac_mod == "http"):
-        return False
-    return True
+    return _http.should_resolve_dns(owns_http=owns_http, is_async=True)
 
 
 def _openai_endpoint_problem(
@@ -887,46 +733,14 @@ def _openai_endpoint_problem(
     """Validate an OpenAI/Ollama adapter endpoint against IMDS, link-local,
     DNS-rebinding, reserved control-plane loopback ports, and plaintext keys
     over non-local HTTP (C21-B7)."""
-    import ipaddress
-    import socket
-
     from ...fleet.anthropic_compat import address_problem
-    from ...fleet.probes import _probe_dns_guard_active
+    from ...fleet.probes import _is_reserved_control_target
 
     problem = address_problem(url, keyed=keyed, resolve_dns=resolve_dns)
     if problem:
         return problem
-    try:
-        parts = urlsplit(str(url or "").strip())
-        host = (parts.hostname or "").strip().lower().rstrip(".")
-        port = parts.port
-    except ValueError:
-        return "That is not a web address this app can open."
-    if port is not None and port in _reserved_loopback_ports():
-        if _is_loopback_literal(url):
-            return "That local port is reserved by Iron Jarvis and cannot be used as a model endpoint."
-        if resolve_dns and not _probe_dns_guard_active():
-            bare = host.split("%", 1)[0] if ":" in host else host
-            is_lit = False
-            try:
-                ipaddress.ip_address(bare)
-                is_lit = True
-            except ValueError:
-                pass
-            if not is_lit and host:
-                try:
-                    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-                except OSError:
-                    infos = []
-                for info in infos:
-                    raw_ip = str(info[4][0]).split("%", 1)[0]
-                    try:
-                        ip = ipaddress.ip_address(raw_ip)
-                    except ValueError:
-                        continue
-                    mapped = getattr(ip, "ipv4_mapped", None)
-                    if ip.is_loopback or (mapped is not None and mapped.is_loopback):
-                        return "That local port is reserved by Iron Jarvis and cannot be used as a model endpoint."
+    if _is_reserved_control_target(url, resolve_dns=resolve_dns):
+        return "That local port is reserved by Iron Jarvis and cannot be used as a model endpoint."
     return ""
 
 

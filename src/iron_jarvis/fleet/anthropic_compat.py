@@ -137,9 +137,9 @@ def _new_client() -> Any:
     requests and keys never route through ambient ``HTTP_PROXY``/``HTTPS_PROXY``
     env vars (C7-B1). A module function so a test can hand in a fake transport
     without touching the network."""
-    import httpx
+    from ..core import http as _http
 
-    return httpx.AsyncClient(
+    return _http.async_client(
         timeout=_TIMEOUT_S, follow_redirects=False, trust_env=False
     )
 

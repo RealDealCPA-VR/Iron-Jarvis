@@ -144,12 +144,15 @@ class DaemonClient:
     def _call(
         self, method: str, path: str, *, timeout: float, json: Any | None = None
     ) -> dict[str, Any]:
-        resp = httpx.request(
+        from ..core import http as _http
+
+        resp = _http.request(
             method,
             f"{self.base_url}{path}",
             headers=self._headers(),
             json=json,
             timeout=timeout,
+            trust_env=False,
         )
         return self._unwrap(resp)
 

@@ -2397,9 +2397,9 @@ class HttpTransport:
             if self._client_factory is not None:
                 self._client = self._client_factory()
             else:
-                import httpx  # lazy import — keeps module import cheap/offline
+                from ..core import http as _http
 
-                self._client = httpx.Client(
+                self._client = _http.client(
                     timeout=self._timeout(self.timeout),
                     trust_env=not _is_loopback_or_private_host(self.url),
                 )
@@ -3526,7 +3526,9 @@ class LegacySseTransport(HttpTransport):
         else:
             import httpx
 
-            stream_client = httpx.Client(
+            from ..core import http as _http
+
+            stream_client = _http.client(
                 timeout=httpx.Timeout(None, connect=self.connect_timeout),
                 follow_redirects=False,
                 trust_env=not _is_loopback_or_private_host(self.url),

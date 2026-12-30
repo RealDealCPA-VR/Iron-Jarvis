@@ -317,20 +317,13 @@ class OllamaEmbedder:
         if self._http is None:
             with self._client_lock:
                 if self._http is None:
-                    import httpx  # lazy: keep the import cost off the offline path
-
                     from ..core import http as _http
 
-                    try:
-                        self._http = _http.client(
-                            timeout=self.timeout,
-                            follow_redirects=False,
-                            trust_env=False,
-                        )
-                    except TypeError:
-                        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
-                            raise
-                        self._http = httpx.Client(timeout=self.timeout)
+                    self._http = _http.client(
+                        timeout=self.timeout,
+                        follow_redirects=False,
+                        trust_env=False,
+                    )
         return self._http
 
     @staticmethod
@@ -486,20 +479,13 @@ class OpenAICompatEmbedder:
         if self._http is None:
             with self._client_lock:
                 if self._http is None:
-                    import httpx  # lazy: keep the import cost off the offline path
-
                     from ..core import http as _http
 
-                    try:
-                        self._http = _http.client(
-                            timeout=self.timeout,
-                            follow_redirects=False,
-                            trust_env=False,
-                        )
-                    except TypeError:
-                        if getattr(httpx.Client, "__module__", "").startswith("httpx"):
-                            raise
-                        self._http = httpx.Client(timeout=self.timeout)
+                    self._http = _http.client(
+                        timeout=self.timeout,
+                        follow_redirects=False,
+                        trust_env=False,
+                    )
         return self._http
 
     def _check_egress(self) -> None:

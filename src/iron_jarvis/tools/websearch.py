@@ -318,50 +318,32 @@ class WebSearchTool(Tool):
 
     @staticmethod
     def _read_stream_bounded(resp: Any, limit: int) -> Any:
-        raw_cl = None
+        import httpx
+
+        from ..core import http as _http
+
         try:
-            hdrs = getattr(resp, "headers", None)
-            if hdrs is not None and hasattr(hdrs, "get"):
-                raw_cl = hdrs.get("content-length")
-        except Exception:  # noqa: BLE001
-            raw_cl = None
-        if raw_cl is not None:
-            try:
-                declared = int(str(raw_cl).strip())
-            except ValueError:
-                declared = 0
-            if declared > limit:
-                raise ValueError(f"search response exceeded {limit} bytes")
-        buf = bytearray()
-        for chunk in resp.iter_bytes():
-            if not chunk:
-                continue
-            raw = bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
-            buf.extend(raw)
-            if len(buf) > limit:
-                raise ValueError(f"search response exceeded {limit} bytes")
+            data, _, _ = _http.read_bounded_bytes(
+                resp,
+                limit,
+                overflow_message=f"search response exceeded {limit} bytes",
+                allow_non_streaming=True,
+            )
+        except (httpx.ReadError, httpx.DecodingError) as exc:
+            raise ValueError(str(exc)) from exc
         encoding = getattr(resp, "encoding", None) or "utf-8"
         return SimpleNamespace(
             status_code=getattr(resp, "status_code", 200),
-            text=bytes(buf).decode(encoding, errors="replace"),
+            text=data.decode(encoding, errors="replace"),
         )
 
     @staticmethod
     def _check_unstreamed_size(resp: Any, limit: int) -> Any:
-        raw_cl = None
-        try:
-            hdrs = getattr(resp, "headers", None)
-            if hdrs is not None and hasattr(hdrs, "get"):
-                raw_cl = hdrs.get("content-length")
-        except Exception:  # noqa: BLE001
-            raw_cl = None
-        if raw_cl is not None:
-            try:
-                declared = int(str(raw_cl).strip())
-            except ValueError:
-                declared = 0
-            if declared > limit:
-                raise ValueError(f"search response exceeded {limit} bytes")
+        from ..core import http as _http
+
+        declared = _http.header_value(getattr(resp, "headers", None), "content-length").strip()
+        if declared.isdigit() and int(declared) > limit:
+            raise ValueError(f"search response exceeded {limit} bytes")
         content = getattr(resp, "content", None)
         if isinstance(content, (bytes, bytearray)) and len(content) > limit:
             raise ValueError(f"search response exceeded {limit} bytes")
@@ -378,36 +360,18 @@ class WebSearchTool(Tool):
         brave_key: str | None = None,
     ) -> Any:
         """Production fetch — httpx imported lazily so import stays dependency-light."""
-        import inspect
-
         import httpx
+
+        from ..core import http as _http
 
         limit = max(1, int(MAX_RESPONSE_BYTES))
         headers = {"User-Agent": _UA}
         timeout = httpx.Timeout(15.0, connect=5.0)
         # C8-A13 & C10-A14 (P2): Explicitly disable redirects and ambient proxy
-        # env vars (trust_env=False) so Brave X-Subscription-Token is never
-        # siphoned to HTTP_PROXY/HTTPS_PROXY or forwarded across redirects.
-        # Guard kwargs against minimal test doubles without weakening real Client.
-        cls = httpx.Client
-        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
-        if real_cls is not None and cls is real_cls:
-            client_cm = cls(follow_redirects=False, trust_env=False, timeout=timeout)
-        else:
-            try:
-                sig_params = inspect.signature(cls).parameters
-                has_varkw = any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                )
-                extra: dict[str, Any] = {}
-                if has_varkw or "follow_redirects" in sig_params:
-                    extra["follow_redirects"] = False
-                if has_varkw or "trust_env" in sig_params:
-                    extra["trust_env"] = False
-                client_cm = cls(timeout=timeout, **extra)
-            except (TypeError, ValueError):
-                client_cm = cls(follow_redirects=False, timeout=timeout)
-        with client_cm as client:
+        # env vars (trust_env=False) via core.http.client.
+        with _http.client(
+            follow_redirects=False, trust_env=False, timeout=timeout
+        ) as client:
             is_brave = "api.search.brave.com" in url
             if is_brave:
                 headers["Accept"] = "application/json"

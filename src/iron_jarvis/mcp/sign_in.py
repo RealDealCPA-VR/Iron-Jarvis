@@ -285,8 +285,6 @@ def served_port() -> int:
     """The port for a sign-in's return address when no request names one:
     the loopback socket last noted (:func:`note_served_port`), else
     ``IJ_DAEMON_PORT`` (``desktop/main.js``), else 8787."""
-    import os
-
     with _LOCK:
         if _SERVED_PORT:
             return _SERVED_PORT[0]
@@ -382,132 +380,41 @@ def _is_blocked_ip(
     *,
     allow_loopback: bool = False,
 ) -> bool:
-    """Mirror ``webhooks.validate._is_blocked_ip`` (pure stdlib ``ipaddress``
-    so ``mcp`` adds no cross-package dependency on ``webhooks``): True for any
-    non-global, private, loopback, link-local, reserved, multicast, unspecified,
-    or IPv4-mapped internal address.
+    """True for any non-global, private, loopback (unless *allow_loopback*),
+    link-local/IMDS, reserved, multicast, unspecified, or IPv6-embedded
+    internal address (C5-A7)."""
+    from ..core import http as _http
 
-    C5-A7 (P0): When *allow_loopback* is True (local loopback MCP server),
-    exempt ONLY genuine loopback addresses (``ip.is_loopback``) while keeping
-    link-local/IMDS, RFC1918 private, CGNAT, multicast, reserved, and
-    unspecified addresses blocked."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        mapped = ip.ipv4_mapped
-        if mapped is not None:
-            return _is_blocked_ip(mapped, allow_loopback=allow_loopback)
-    if allow_loopback and ip.is_loopback:
+    if _http.is_always_blocked_ip(ip):
+        return True
+    if allow_loopback and _http.is_loopback_ip(ip):
         return False
-    return (
-        not ip.is_global
-        or ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
-
-
-_IPV4_PART_RX = re.compile(r"0[xX][0-9A-Fa-f]+|[0-9]+")
-_BLOCKED_HOSTNAMES = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "ipv6-literal.net",
-})
-_BLOCKED_HOST_SUFFIXES = (".internal", ".ipv6-literal.net")
+    return _http.is_private_or_reserved_ip(ip)
 
 
 def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
-    """C16-A5 (P1): Parse 1-to-4-part legacy/shorthand/hex/octal IPv4 spellings
-    (e.g. ``127.1``, ``0x7f.0.0.1``, ``0x7f000001``, ``2130706433``,
-    ``169.254.43518``, ``0xa9fea9fe``, ``10.1``, ``192.168.1``)."""
-    pieces = str(host or "").split(".")
-    if not (1 <= len(pieces) <= 4):
-        return None
-    vals: list[int] = []
-    for part in pieces:
-        if not part or not part.isascii() or not _IPV4_PART_RX.fullmatch(part):
-            return None
-        try:
-            if part[:2].lower() == "0x":
-                v = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                if any(ch not in "01234567" for ch in part):
-                    return None
-                v = int(part, 8)
-            else:
-                v = int(part, 10)
-        except ValueError:
-            return None
-        vals.append(v)
-    try:
-        if len(vals) == 1:
-            num = vals[0]
-            if not (0 <= num <= 0xFFFFFFFF):
-                return None
-        elif len(vals) == 2:
-            a, b = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
-                return None
-            num = (a << 24) | b
-        elif len(vals) == 3:
-            a, b, c = vals
-            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
-                return None
-            num = (a << 24) | (b << 16) | c
-        else:
-            a, b, c, d = vals
-            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
-                return None
-            num = (a << 24) | (b << 16) | (c << 8) | d
-        return ipaddress.IPv4Address(num)
-    except (ValueError, ipaddress.AddressValueError):
-        return None
+    from ..core import http as _http
 
-
-_DEFAULT_RESERVED_LOCAL_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
-_RESERVED_LOCAL_PORT_ENVS: tuple[str, ...] = (
-    "IRONJARVIS_PORT",
-    "IRONJARVIS_DASHBOARD_PORT",
-    "IRON_PROXY_PORT",
-)
+    return _http.parse_lenient_ipv4(host)
 
 
 def _reserved_local_ports() -> frozenset[int]:
-    """Loopback ports belonging to Iron Jarvis's own control plane (daemon,
-    dashboard, iron-proxy) plus valid integer environment overrides (C21-A2)."""
-    ports = set(_DEFAULT_RESERVED_LOCAL_PORTS)
-    for var in _RESERVED_LOCAL_PORT_ENVS:
-        raw = os.environ.get(var, "").strip()
-        if not raw:
-            continue
-        try:
-            val = int(raw)
-        except ValueError:
-            continue
-        if 1 <= val <= 65535:
-            ports.add(val)
-    return frozenset(ports)
+    """Loopback ports belonging to Iron Jarvis's own control plane plus env overrides (C21-A2)."""
+    from ..core import http as _http
+
+    return _http.reserved_control_ports()
 
 
 def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped.is_loopback
-    return ip.is_loopback
+    from ..core import http as _http
+
+    return _http.is_loopback_ip(ip)
 
 
 def _check_url(url: str, *, allow_http: bool) -> str:
-    """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
-    ``http`` to this PC's own loopback when *allow_http* (an extension that is
-    itself on this PC), with no name or password in it, one a request can be
-    built to (:func:`_buildable`), and never a link-local/IMDS, private
-    RFC1918, CGNAT, multicast, reserved, unspecified, cloud metadata /
-    ``ipv6-literal.net``, or non-canonical numeric IPv4 literal (even when
-    ``allow_http=True``, C5-A7 / C16-A5); loopback hosts/IPs are exempt ONLY
-    when ``allow_http=True`` and never on Iron Jarvis's reserved local
-    control-plane ports (C21-A2); else :class:`SignInError`."""
+    """*url* when it is one Iron Jarvis may fetch for a sign-in (C5-A7 / C16-A5 / C21-A2)."""
+    from ..core import http as _http
+
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
@@ -522,7 +429,7 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     if not _buildable(url):
         raise SignInError(UNREADABLE_ADDRESS)
     low_host = host.strip("[]").lower().rstrip(".")
-    if low_host in _BLOCKED_HOSTNAMES or low_host.endswith(_BLOCKED_HOST_SUFFIXES):
+    if _http.is_always_blocked_hostname(low_host) or low_host.endswith(".internal"):
         raise SignInError(NOT_SAFE.format(host=host))
     is_loopback_name = _is_loopback_host(low_host) or low_host.endswith(".localhost")
     if not allow_http and is_loopback_name:
@@ -532,10 +439,7 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     except ValueError:
         ip = None
     if ip is None:
-        legacy_ip = _parse_numeric_ipv4(low_host)
-        if legacy_ip is not None:
-            # Always refuse non-canonical numeric IPv4 spellings (127.1, hex,
-            # octal, packed integers, shorthand RFC1918/IMDS).
+        if _http.parse_lenient_ipv4(low_host) is not None:
             raise SignInError(NOT_SAFE.format(host=host))
     elif _is_blocked_ip(ip, allow_loopback=allow_http):
         raise SignInError(NOT_SAFE.format(host=host))

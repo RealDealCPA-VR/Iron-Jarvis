@@ -88,9 +88,9 @@ def _jwt_claim_email(id_token: str) -> str:
 
 
 def _default_http_factory():
-    import httpx  # lazy: only needed for real network token exchange
+    from ..core import http as _http
 
-    return httpx.Client(timeout=30)
+    return _http.client(timeout=30, trust_env=False)
 
 
 def _no_oauth_app(provider: str) -> dict:

@@ -1457,6 +1457,8 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
         if base and model and probe:
             import httpx
 
+            from ..core import http as _http
+
             # The gateway-key fix: THE one helper (the custom slot's saved
             # key, as its chat calls send it), never a second vault read.
             headers: dict[str, str] = {}
@@ -1464,7 +1466,12 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
                 headers = dict(platform.fleet.headers_for_url(base) or {})
             except Exception:  # noqa: BLE001 — ask without a key
                 headers = {}
-            r = httpx.get(base.rstrip("/") + "/models", headers=headers, timeout=5)
+            r = _http.get(
+                base.rstrip("/") + "/models",
+                headers=headers,
+                timeout=httpx.Timeout(5.0),
+                trust_env=False,
+            )
             if r.status_code == 200:
                 ids = [
                     str(m.get("id"))

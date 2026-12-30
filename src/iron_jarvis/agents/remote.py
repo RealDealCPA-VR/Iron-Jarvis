@@ -72,7 +72,6 @@ import json
 import re
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
@@ -269,34 +268,21 @@ async def _read_bounded_response(
                 req_kw.pop("timeout", None)
                 cm = stream_fn(method, url, **req_kw)
         async with cm as resp:
+            from ..core import http as _http
+
             status = int(getattr(resp, "status_code", 0) or 0)
             resp_headers = getattr(resp, "headers", None)
-            raw_cl = ""
             try:
-                raw_cl = (
-                    str(resp_headers.get("content-length") or "").strip()
-                    if resp_headers is not None
-                    else ""
+                body, _, truncated = await _http.aread_bounded_bytes(
+                    resp,
+                    max_bytes,
+                    overflow_message=f"remote response exceeded {max_bytes} bytes",
+                    truncate=not raise_on_overflow,
+                    allow_non_streaming=True,
                 )
-            except Exception:  # noqa: BLE001
-                raw_cl = ""
-            if raise_on_overflow and raw_cl.isdigit() and int(raw_cl) > max_bytes:
-                raise ValueError(f"remote response exceeded {max_bytes} bytes")
-            buf = bytearray()
-            truncated = False
-            async for chunk in resp.aiter_bytes():
-                if not chunk:
-                    continue
-                if len(buf) + len(chunk) > max_bytes:
-                    if raise_on_overflow:
-                        raise ValueError(f"remote response exceeded {max_bytes} bytes")
-                    need = max_bytes - len(buf)
-                    if need > 0:
-                        buf.extend(chunk[:need])
-                    truncated = True
-                    break
-                buf.extend(chunk)
-            return _BoundedResponse(status, bytes(buf), resp_headers, truncated=truncated)
+            except (httpx.ReadError, httpx.DecodingError) as exc:
+                raise ValueError(str(exc)) from exc
+            return _BoundedResponse(status, body, resp_headers, truncated=truncated)
 
     # Non-streaming test fake fallback: still enforce max_bytes!
     fn = getattr(client, method.lower())

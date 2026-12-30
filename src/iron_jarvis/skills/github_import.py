@@ -114,25 +114,10 @@ def _default_http_get(
             or port not in (None, 443)
         ):
             raise ImportRefused("GitHub sent Iron Jarvis to another site, so nothing was read.")
-        import inspect
+        from ..core import http as _http
 
-        cls = httpx.Client
-        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
         timeout_arg = httpx.Timeout(TIMEOUT_S, connect=5.0)
-        if real_cls is not None and cls is real_cls:
-            cm = cls(follow_redirects=False, trust_env=False, timeout=timeout_arg)
-        else:
-            try:
-                params = inspect.signature(cls).parameters
-                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                extra: dict[str, Any] = {}
-                if has_varkw or "trust_env" in params:
-                    extra["trust_env"] = False
-                if has_varkw or "follow_redirects" in params:
-                    extra["follow_redirects"] = False
-                cm = cls(timeout=timeout_arg, **extra)
-            except (TypeError, ValueError):
-                cm = cls(follow_redirects=False, timeout=timeout_arg)
+        cm = _http.client(follow_redirects=False, trust_env=False, timeout=timeout_arg)
         try:
             with cm as client:
                 with client.stream("GET", current, headers=headers) as resp:
@@ -161,17 +146,10 @@ def _default_http_get(
                                 "GitHub sent Iron Jarvis to an unreadable address, so nothing was read."
                             ) from None
                         continue
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        if not chunk:
-                            continue
-                        remaining = (limit + 1) - len(buf)
-                        if remaining <= 0:
-                            break
-                        buf.extend(chunk[:remaining])
-                        if len(buf) > limit:
-                            break
-                    return resp.status_code, bytes(buf)
+                    data, _, _ = _http.read_bounded_bytes(
+                        resp, limit + 1, truncate=True, allow_non_streaming=True
+                    )
+                    return resp.status_code, data
         except ImportRefused:
             raise
         except (httpx.HTTPError, OSError):
