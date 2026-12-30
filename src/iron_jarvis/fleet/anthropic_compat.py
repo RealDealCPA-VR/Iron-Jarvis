@@ -169,11 +169,13 @@ def address_problem(
         ADDRESS_HAS_A_NAME,
         ADDRESS_HAS_MORE,
         ADDRESS_IS_METADATA,
+        ADDRESS_IS_RESERVED_PORT,
         KEY_WOULD_TRAVEL_UNENCRYPTED,
         _is_metadata_or_link_local_host,
         _resolves_to_metadata_or_link_local,
         key_would_travel_unencrypted,
     )
+    from .probes import _is_reserved_control_target
 
     raw = (base_url or "").strip()
     if not raw:
@@ -197,9 +199,48 @@ def address_problem(
         resolve_dns and _resolves_to_metadata_or_link_local(host)
     ):
         return ADDRESS_IS_METADATA
+    if _is_reserved_control_target(raw, resolve_dns=resolve_dns):
+        return ADDRESS_IS_RESERVED_PORT
     if keyed and key_would_travel_unencrypted(raw):
         return KEY_WOULD_TRAVEL_UNENCRYPTED
     return ""
+
+
+#: C22-B13: Cap streaming HTTP error-body reads to 64 KiB.
+_MAX_STREAM_ERROR_BYTES = 65_536
+
+
+async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYTES) -> bytes:
+    """Read at most *limit* bytes from a streaming HTTP error response so a
+    hostile or misconfigured error body cannot OOM the daemon (C22-B13)."""
+    aiter = getattr(resp, "aiter_bytes", None)
+    if callable(aiter):
+        buf = bytearray()
+        try:
+            stream_iter = aiter(chunk_size=16_384)
+        except TypeError:
+            stream_iter = aiter()
+        async for chunk in stream_iter:
+            if not chunk:
+                continue
+            rem = limit - len(buf)
+            if rem <= 0:
+                break
+            buf.extend(chunk[:rem])
+            if len(buf) >= limit:
+                break
+        data = bytes(buf)
+        try:
+            resp._content = data
+        except Exception:  # noqa: BLE001
+            pass
+        return data
+    aread = getattr(resp, "aread", None)
+    if callable(aread):
+        raw = await aread()
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw[:limit])
+    return b""
 
 
 def _finish(stop_reason: Any) -> str:
@@ -783,7 +824,7 @@ class AnthropicFleetAdapter(LLMAdapter):
             ))
             status = int(getattr(resp, "status_code", 200) or 200)
             if status >= 300:
-                await resp.aread()
+                await _read_bounded_error_body(resp)
                 # v1.387.0: a budget the server says does not fit — the first
                 # response is closed and the request sent ONCE more with the
                 # budget it says fits (complete()'s rule).
@@ -798,7 +839,7 @@ class AnthropicFleetAdapter(LLMAdapter):
                 ))
                 status = int(getattr(resp, "status_code", 200) or 200)
                 if status >= 300:
-                    await resp.aread()
+                    await _read_bounded_error_body(resp)
                     raise self._http_error(resp, key)
 
             text: list[str] = []

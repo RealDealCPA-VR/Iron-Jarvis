@@ -11,6 +11,7 @@ externally; this module deliberately imports none of them.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 
 from sqlalchemy import Engine
@@ -19,6 +20,31 @@ from sqlmodel import select
 from ..core.db import dumps, session_scope
 from .base import Integration, IntegrationSpec, SecretResolver
 from .models import IntegrationRecord
+
+_REG_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+_REG_TG_BOT_RE = re.compile(
+    r"\b(bot)[0-9]{1,20}:[A-Za-z0-9_-]{3,}",
+    re.IGNORECASE,
+)
+
+
+def _scrub_integration_detail(text: str, *, limit: int = 300) -> str:
+    """Mask secret-shaped values, bot tokens, and URL query credentials in
+    integration test failure details (C22-B9)."""
+    raw = str(text or "")
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001
+        cleaned = ""
+    cleaned = _REG_TG_BOT_RE.sub(r"\1***", cleaned)
+    cleaned = _REG_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
+
 
 #: ``factory(config, secret_resolver) -> Integration``
 Factory = Callable[[dict, SecretResolver], Integration]
@@ -147,10 +173,17 @@ class IntegrationRegistry:
         try:
             result = integration.test_connection()
         except Exception as exc:  # an integration must not crash the caller
-            return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+            return {
+                "ok": False,
+                "detail": _scrub_integration_detail(f"{type(exc).__name__}: {exc}"),
+            }
+        ok = bool(result.get("ok"))
+        detail = str(result.get("detail", ""))
+        if not ok and detail:
+            detail = _scrub_integration_detail(detail, limit=max(300, len(detail)))
         return {
-            "ok": bool(result.get("ok")),
-            "detail": str(result.get("detail", "")),
+            "ok": ok,
+            "detail": detail,
         }
 
     # --- status (never leaks secret values) ------------------------------

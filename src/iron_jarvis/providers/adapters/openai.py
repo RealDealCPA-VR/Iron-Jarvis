@@ -665,12 +665,55 @@ def _safe_nonneg_int(val: Any) -> int:
         return 0
 
 
+#: C22-B13: Cap streaming HTTP error-body reads to 64 KiB.
+_MAX_STREAM_ERROR_BYTES = 65_536
+
+
+async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYTES) -> bytes:
+    """Read at most *limit* bytes from a streaming HTTP error response without
+    unbounded ``await resp.aread()`` buffering (C22-B13)."""
+    aiter = getattr(resp, "aiter_bytes", None)
+    if callable(aiter):
+        buf = bytearray()
+        try:
+            stream_iter = aiter(chunk_size=16_384)
+        except TypeError:
+            stream_iter = aiter()
+        async for chunk in stream_iter:
+            if not chunk:
+                continue
+            rem = limit - len(buf)
+            if rem <= 0:
+                break
+            buf.extend(chunk[:rem])
+            if len(buf) >= limit:
+                break
+        data = bytes(buf)
+        try:
+            resp._content = data
+        except Exception:  # noqa: BLE001
+            pass
+        return data
+    aread = getattr(resp, "aread", None)
+    if callable(aread):
+        raw = await aread()
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw[:limit])
+    return b""
+
+
 _RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
 
 
 def _reserved_loopback_ports() -> frozenset[int]:
     ports = set(_RESERVED_LOOPBACK_PORTS)
-    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+    for var in (
+        "IRONJARVIS_PORT",
+        "IRONJARVIS_DAEMON_PORT",
+        "IRONJARVIS_DASHBOARD_PORT",
+        "IRONJARVIS_PROXY_PORT",
+        "IRON_PROXY_PORT",
+    ):
         raw = str(os.environ.get(var, "") or "").strip()
         if raw.isdigit():
             val = int(raw)
@@ -2357,11 +2400,11 @@ class OpenAIAdapter(LLMAdapter):
             ) as resp:
                 status = getattr(resp, "status_code", 200)
                 if status >= 400:
-                    # A streamed response body isn't auto-read: load it, then
-                    # raise a typed error so the router fails over on a
-                    # transient 429/5xx and raises honestly on a permanent 4xx
-                    # — never a blank reply.
-                    await resp.aread()
+                    # A streamed response body isn't auto-read: load a bounded
+                    # prefix (C22-B13), then raise a typed error so the router
+                    # fails over on a transient 429/5xx and raises honestly on
+                    # a permanent 4xx — never a blank reply.
+                    await _read_bounded_error_body(resp)
                     detail_short = _error_detail(resp)
                     if (
                         status == 400
@@ -2826,7 +2869,7 @@ class OpenAIAdapter(LLMAdapter):
                 ) as resp:
                     status = getattr(resp, "status_code", 200)
                     if status >= 400:
-                        await resp.aread()  # streamed error body isn't auto-read
+                        await _read_bounded_error_body(resp)  # bounded streamed error read
                         detail = _error_detail(resp)
                         detail_l = detail.lower()
                         if (

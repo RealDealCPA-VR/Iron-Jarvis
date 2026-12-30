@@ -1403,6 +1403,9 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
     suffix = path.suffix.lower()
     if suffix not in (".docx", ".xlsx", ".pptx"):
         return ""
+    from .readers import _check_ooxml_unpacked_size
+
+    _check_ooxml_unpacked_size(path, suffix.lstrip(".").upper())
     body_lines = {
         " ".join(ln.split()).lower()
         for ln in (body_text or "").splitlines()
@@ -1413,6 +1416,7 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
 
     try:
         with zipfile.ZipFile(str(path)) as zf:
+            zip_budget = [_MAX_XLSX_TOTAL_BYTES]
             if zf.comment:
                 zc = zf.comment.decode("utf-8", errors="replace").strip()
                 if zc:
@@ -1443,7 +1447,9 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                         )
                     if want_read:
                         try:
-                            emb_data = zf.read(info)
+                            emb_data = _read_xlsx_zip_member(zf, info, budget=zip_budget)
+                        except ValueError:
+                            raise
                         except Exception:  # noqa: BLE001
                             continue
                         raw_items.extend(_non_xml_part_scan_texts(name, emb_data))
@@ -1456,7 +1462,9 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                 ):
                     continue
                 try:
-                    data = zf.read(info)
+                    data = _read_xlsx_zip_member(zf, info, budget=zip_budget)
+                except ValueError:
+                    raise
                 except Exception:  # noqa: BLE001
                     continue
                 root = _parse_part(data)
@@ -1520,6 +1528,8 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                         plain, _enc = _xml_texts(root, name)
                         raw_items.extend(plain)
                         raw_items.extend(_uneditable_xml_scan_texts(root, name))
+    except ValueError:
+        raise
     except Exception:  # noqa: BLE001 — unreadable zip handled by extract_text
         return ""
 
@@ -2230,7 +2240,11 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
     safety limits (or that failed to parse as a readable ZIP, C13-B1)."""
     import zipfile
 
+    from .readers import _check_ooxml_unpacked_size
+
+    _check_ooxml_unpacked_size(path, path.suffix.lstrip(".").upper() or "OFFICE")
     truncated_parts: list[str] = []
+    zip_budget = [_MAX_XLSX_TOTAL_BYTES]
     with zipfile.ZipFile(str(path)) as zf:
         for info in zf.infolist():
             if info.is_dir():
@@ -2239,7 +2253,7 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
             low = name.lower()
             if low.endswith(_XML_PART_SUFFIXES):
                 continue
-            data = zf.read(info)
+            data = _read_xlsx_zip_member(zf, info, budget=zip_budget)
             if not data:
                 continue
             if data[:4] in _ZIP_LOCAL_MAGICS or (_is_embedded(low) and data[:2] == b"PK"):
@@ -2286,6 +2300,12 @@ def _zip_survivors(
         return found
     if _budget is None and depth > 0:
         _budget = [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
+    if depth == 0 and not isinstance(data_or_path, bytes):
+        from .readers import _check_ooxml_unpacked_size
+
+        p_check = Path(data_or_path)
+        _check_ooxml_unpacked_size(p_check, p_check.suffix.lstrip(".").upper() or "OFFICE")
+    top_budget = [_MAX_XLSX_TOTAL_BYTES]
     src = io.BytesIO(data_or_path) if isinstance(data_or_path, bytes) else str(data_or_path)
     with zipfile.ZipFile(src) as zf:
         if zf.comment:
@@ -2331,7 +2351,7 @@ def _zip_survivors(
                 else:
                     _budget[0] -= len(data)
             else:
-                data = zf.read(info)
+                data = _read_xlsx_zip_member(zf, info, budget=top_budget)
             hay: list[str] = []
             coded: list[str] = []
             low_name = name.lower()
@@ -2484,14 +2504,18 @@ def _redact_office(
                 removed.setdefault(text[s:e].lower(), (cat, repl))
         return spans
 
+    from .readers import _check_ooxml_unpacked_size
+
+    _check_ooxml_unpacked_size(src, src.suffix.lstrip(".").upper() or "OFFICE")
     counts: dict[str, int] = {}
     pictures = embedded = 0
     # [info, data, parsed root or None, changed, entry_comment]
     entries: list[list[Any]] = []
+    zip_budget = [_MAX_XLSX_TOTAL_BYTES]
     try:
         with zipfile.ZipFile(str(src)) as zin:
             for info in zin.infolist():
-                data = zin.read(info)
+                data = _read_xlsx_zip_member(zin, info, budget=zip_budget)
                 root = None
                 changed = False
                 entry_comment, c_part = _scrub_zip_comment(info.comment, recording)
@@ -3311,10 +3335,11 @@ def _redact_xlsx(
 
     from openpyxl import load_workbook
 
-    from .readers import _guard_office_encrypted
+    from .readers import _check_ooxml_unpacked_size, _guard_office_encrypted
 
     _guard_office_encrypted(src)
     _guard_xlsx_zip_bomb(src)
+    _check_ooxml_unpacked_size(src, "XLSX")
 
     def style_black(repl: str) -> bool:
         return bool(repl) and set(repl) == {"█"}
@@ -3681,7 +3706,10 @@ def _redact_xlsx(
 
     pictures = embedded = 0
     try:
+        from .readers import _check_ooxml_zip_bounds
+
         with zipfile.ZipFile(str(src)) as zin:
+            _check_ooxml_zip_bounds(zin, "XLSX")
             for info in zin.infolist():
                 if info.is_dir():
                     continue

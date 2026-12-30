@@ -51,8 +51,8 @@ log = logging.getLogger(__name__)
 
 #: C11-A7 (P1): Hard cap on HTTP RAG response payloads (4 MiB).
 MAX_RAG_RESPONSE_BYTES = 4 * 1024 * 1024
-#: Loopback daemon/dashboard ports that an HTTP RAG source may never target.
-_DAEMON_PORTS: frozenset[int] = frozenset({8787, 8788})
+#: Loopback daemon/dashboard/proxy ports that an HTTP RAG source may never target (C22-B3).
+_DAEMON_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
 #: Cloud metadata hostnames always blocked regardless of configuration.
 _METADATA_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
@@ -113,14 +113,21 @@ def has_auth_headers(
 
 def _daemon_ports() -> frozenset[int]:
     ports = set(_DAEMON_PORTS)
-    raw = os.environ.get("IRONJARVIS_PORT", "").strip()
-    if raw:
-        try:
-            p = int(raw)
-            if 1 <= p <= 65535:
-                ports.add(p)
-        except ValueError:
-            pass
+    for var in (
+        "IRONJARVIS_PORT",
+        "IRONJARVIS_DAEMON_PORT",
+        "IRONJARVIS_DASHBOARD_PORT",
+        "IRONJARVIS_PROXY_PORT",
+        "IRON_PROXY_PORT",
+    ):
+        raw = os.environ.get(var, "").strip()
+        if raw:
+            try:
+                p = int(raw)
+                if 1 <= p <= 65535:
+                    ports.add(p)
+            except ValueError:
+                pass
     return frozenset(ports)
 
 
@@ -165,9 +172,8 @@ def _check_rag_ip(
         return "unspecified/this-network address is blocked"
     if ip.is_multicast:
         return "multicast address is blocked"
-    if ip.is_reserved:
-        return "reserved address is blocked"
-    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
+    # C22-B3: Check loopback BEFORE is_reserved (Python 3.12 marks IPv6 ::1 as
+    # both is_loopback and is_reserved, mirroring ltm/mcp_brain.py).
     if ip.is_loopback:
         if port in _daemon_ports():
             return "daemon loopback port is blocked"
@@ -176,6 +182,9 @@ def _check_rag_ip(
         if has_auth:
             return "loopback address is blocked when authentication credentials are attached"
         return None
+    if ip.is_reserved:
+        return "reserved address is blocked"
+    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
     is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
     if is_private_or_local:
         if not allow_local:
@@ -253,7 +262,7 @@ def validate_rag_url(
     if _is_noncanonical_ipv4_host(host):
         raise ValueError(f"HTTP RAG URL uses non-canonical IPv4 host {host!r}")
 
-    if host == "localhost" or host.endswith(".localhost"):
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
         why = _check_rag_ip(
             ipaddress.IPv4Address("127.0.0.1"),
             port=eff_port,

@@ -731,10 +731,14 @@ class GoogleAdapter(LLMAdapter):
         ) as resp:
             status = getattr(resp, "status_code", 200)
             if status >= 400:
-                # Drain the streamed body so .json()/.text is populated, then
-                # raise a typed error (caught above -> non-streaming fallback).
+                # Drain a bounded prefix of the streamed error body (C22-B13)
+                # so .json()/.text is populated without OOM risk, then raise a
+                # typed error (caught above -> non-streaming fallback).
+                from .openai import _read_bounded_error_body
+
+                raw_err = b""
                 try:
-                    await resp.aread()
+                    raw_err = await _read_bounded_error_body(resp)
                 except Exception:  # noqa: BLE001
                     pass
                 detail = ""
@@ -744,7 +748,10 @@ class GoogleAdapter(LLMAdapter):
                         (err or {}).get("message") if isinstance(err, dict) else err
                     )[:300]
                 except Exception:  # noqa: BLE001
-                    detail = (getattr(resp, "text", "") or "")[:300]
+                    text_val = getattr(resp, "text", "") or ""
+                    if not text_val and raw_err:
+                        text_val = raw_err.decode("utf-8", errors="replace")
+                    detail = text_val[:300]
                 raise provider_error_from_response("google", resp, detail)
 
             async for line in resp.aiter_lines():

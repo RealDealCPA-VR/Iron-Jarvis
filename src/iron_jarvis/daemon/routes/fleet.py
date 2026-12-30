@@ -531,6 +531,9 @@ KEY_WOULD_TRAVEL_UNENCRYPTED = (
 ADDRESS_IS_METADATA = (
     "Cloud metadata and link-local addresses cannot be added or probed as model servers."
 )
+ADDRESS_IS_RESERVED_PORT = (
+    "That local port is reserved by Iron Jarvis and cannot be used as a model server."
+)
 KEY_NAME_NOT_FOR_MODEL_SERVER = (
     "That secret name does not belong to a model server. Save the model server's "
     "key under an endpoint key name instead."
@@ -739,6 +742,10 @@ def model_server_address_problem(base_url: str, *, keyed: bool = False) -> str:
         return ADDRESS_NOT_AN_ADDRESS
     if _is_metadata_or_link_local_host(host) or _resolves_to_metadata_or_link_local(host):
         return ADDRESS_IS_METADATA
+    from ...fleet.probes import _is_reserved_control_target, _probe_dns_is_custom_stub
+
+    if _is_reserved_control_target(text, resolve_dns=_probe_dns_is_custom_stub()):
+        return ADDRESS_IS_RESERVED_PORT
     if parts.query or parts.fragment or "?" in text or "#" in text:
         return ADDRESS_HAS_MORE
     if keyed and key_would_travel_unencrypted(text):

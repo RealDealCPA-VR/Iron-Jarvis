@@ -19,6 +19,31 @@ from typing import Any, Callable, Iterator
 from ..core.events import EventDeliveryWorker, EventType
 from .base import Channel
 
+_NOTIFIER_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+_NOTIFIER_TG_BOT_RE = re.compile(
+    r"\b(bot)[0-9]{1,20}:[A-Za-z0-9_-]{3,}",
+    re.IGNORECASE,
+)
+
+
+def _scrub_notifier_error(text: str, *, limit: int = 300) -> str:
+    """Mask secrets, bot tokens, and URL query credentials in channel error
+    details before returning them to routes, tools, or ledgers (C22-B9)."""
+    raw = str(text or "")
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001 — fail closed if masking faults
+        cleaned = ""
+    cleaned = _NOTIFIER_TG_BOT_RE.sub(r"\1***", cleaned)
+    cleaned = _NOTIFIER_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
+
+
 log = logging.getLogger(__name__)
 
 #: event types that, by default, raise an outbound alert.
@@ -1475,7 +1500,10 @@ class Notifier:
                 row = (buttons or {}).get(name)
                 results[name] = channel.send(message, buttons=row) if row else channel.send(message)
             except Exception as exc:  # a channel must never break the fan-out
-                results[name] = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+                results[name] = {
+                    "ok": False,
+                    "detail": _scrub_notifier_error(f"{type(exc).__name__}: {exc}"),
+                }
         return results
 
     def notify_linked(

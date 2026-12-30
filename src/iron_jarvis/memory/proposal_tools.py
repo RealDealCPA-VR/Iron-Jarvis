@@ -54,6 +54,8 @@ again.
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from typing import Any
 
 from ..core.logging import get_logger
@@ -178,8 +180,72 @@ class MemoryProposeTool(Tool):
             return []
         return [n for n in names if n]
 
+    @staticmethod
+    def _unslug_text(label: str) -> str:
+        return " ".join(re.sub(r"[-_./\\]+", " ", str(label or "")).split())
+
+    @classmethod
+    def _slug_allowed(cls, _wall: Any, turn: Any, cmap: Any, label: str) -> bool:
+        spaced = cls._unslug_text(label)
+        if not spaced:
+            return True
+        try:
+            found = _wall.names_in(cmap, spaced)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if found is None:
+            return False
+        if not found:
+            return True
+        if getattr(turn, "outside", False):
+            return False
+        owner = getattr(turn, "owner", None)
+        if owner is not None:
+            return found <= {owner}
+        confirmed = {
+            o[len("client:") :]
+            for o in found
+            if str(o).startswith("client:")
+        }
+        if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+            return False
+        return True
+
+    @classmethod
+    def _chunked_wall_ok(
+        cls,
+        _wall: Any,
+        turn: Any,
+        cmap: Any,
+        text: str,
+        *,
+        folder: str = "",
+        title: str = "",
+        files: tuple[str, ...] | list[str] = (),
+    ) -> bool:
+        full = str(text or "")
+        if not _wall.may_tell(
+            turn, cmap, folder=folder, title=title, files=files, snippet=full[:3500]
+        ):
+            return False
+        if not cls._slug_allowed(_wall, turn, cmap, full[:3500]):
+            return False
+        if len(full) <= 3500:
+            return True
+        pos = 3000
+        while pos < len(full):
+            chunk = full[pos : pos + 3500]
+            if not _wall.may_tell(
+                turn, cmap, folder=folder, title="", files=files, snippet=chunk
+            ):
+                return False
+            if not cls._slug_allowed(_wall, turn, cmap, chunk):
+                return False
+            pos += 3000
+        return True
+
     def _allowed_bases_check(self, requested_base: str) -> tuple[bool, list[str], bool]:
-        """C10-A6 (P1): Gate memory bases through ``workmap.clients.wall``.
+        """C10-A6 / C22-B4: Gate memory bases through ``workmap.clients.wall``.
 
         Returns ``(wall_ok, allowed_bases, requested_allowed)``. Fails closed
         when ``not turn.ok`` or the client map cannot be read. BLOCKING.
@@ -211,10 +277,16 @@ class MemoryProposeTool(Tool):
                     except Exception:  # noqa: BLE001
                         conn = None
                 folder = str(getattr(conn, "dir", "") or "").strip() if conn is not None else ""
-                if folder and not _wall.may_tell(turn, cmap, folder=folder):
-                    return False
-                if bname and not _wall.may_tell(turn, cmap, folder="", title=bname):
-                    return False
+                if folder:
+                    if not _wall.may_tell(turn, cmap, folder=folder):
+                        return False
+                    if not self._slug_allowed(_wall, turn, cmap, folder):
+                        return False
+                if bname:
+                    if not _wall.may_tell(turn, cmap, folder="", title=bname):
+                        return False
+                    if not self._slug_allowed(_wall, turn, cmap, bname):
+                        return False
                 return True
 
             allowed = [b for b in known if _base_ok(b)]
@@ -226,6 +298,136 @@ class MemoryProposeTool(Tool):
         except Exception:  # noqa: BLE001 — fail closed on unreadable wall
             log.debug("memory_propose: client wall check failed", exc_info=True)
             return False, [], False
+
+    def _proposal_content_wall_check(
+        self,
+        *,
+        base: str,
+        refs: list[str],
+        survivor_ref: str,
+        remove_refs: list[str],
+        rationale: str,
+        suggested_action: str,
+        text: str,
+    ) -> tuple[bool, bool]:
+        """C22-B4 (P0): Gate proposal refs, referenced note bodies, rationale,
+        suggested_action, and replacement text through the active Client Wall
+        BEFORE filing or checking suppression (preventing cross-client
+        proposals and existence/dismissal oracles). Returns ``(wall_ok, allowed)``."""
+        ltm = getattr(self.store, "ltm", None)
+        engine = getattr(self.store, "engine", None)
+        try:
+            from ..ltm.base import LTMWriteRefused, NoteOpUnsupported
+            from ..workmap.clients import store as _cstore
+            from ..workmap.clients import wall as _wall
+
+            if _wall.on_owner_screen():
+                return True, True
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return False, False
+            if getattr(turn, "outside", False):
+                turn, cmap = _wall.outside_and_map(engine)
+            else:
+                cmap = _wall.map_for(turn, _cstore.load_wall_map(engine))
+            if not getattr(turn, "ok", True) or not isinstance(cmap, _cstore.ClientMap):
+                return False, False
+
+            conn = None
+            if ltm is not None and base and callable(getattr(ltm, "get", None)):
+                try:
+                    conn = ltm.get(base)
+                except Exception:  # noqa: BLE001
+                    conn = None
+            conn_dir = str(getattr(conn, "dir", "") or "").strip() if conn is not None else ""
+
+            all_refs: list[str] = []
+            seen_refs: set[str] = set()
+            for r in [*refs, *remove_refs, *([survivor_ref] if survivor_ref else [])]:
+                rs = str(r or "").strip()
+                if rs and rs not in seen_refs:
+                    seen_refs.add(rs)
+                    all_refs.append(rs)
+
+            for r in all_refs:
+                if not self._slug_allowed(_wall, turn, cmap, r):
+                    return True, False
+                is_url = r.lower().startswith(("http://", "https://"))
+                resolved_ref = r
+                if not is_url and conn_dir:
+                    try:
+                        p_ref = Path(r)
+                        if not p_ref.is_absolute():
+                            resolved_ref = str(Path(conn_dir) / p_ref)
+                    except (OSError, ValueError):
+                        resolved_ref = r
+                folder = "" if is_url else (_wall.parent_folder(resolved_ref) or conn_dir)
+                files = [resolved_ref] if (not is_url and resolved_ref) else []
+                try:
+                    ref_stem = Path(resolved_ref).stem if not is_url else ""
+                except (OSError, ValueError):
+                    ref_stem = ""
+                if ref_stem and not self._slug_allowed(_wall, turn, cmap, ref_stem):
+                    return True, False
+                if not _wall.may_tell(
+                    turn, cmap, folder=folder, title=ref_stem or r, files=files, snippet=r
+                ):
+                    return True, False
+                if not is_url and resolved_ref:
+                    if not _wall.may_tell(
+                        turn, cmap, folder=resolved_ref, title=ref_stem, files=files
+                    ):
+                        return True, False
+                    try:
+                        for part in Path(resolved_ref).parts:
+                            if part and not self._slug_allowed(_wall, turn, cmap, part):
+                                return True, False
+                    except (OSError, ValueError):
+                        return True, False
+
+                # Inspect referenced note body when available so a generically
+                # named note in a shared base cannot bypass the wall.
+                body_text: str | None = None
+                if conn is not None and callable(getattr(conn, "read", None)):
+                    try:
+                        body_text = str(conn.read(r))
+                    except NoteOpUnsupported:
+                        body_text = None
+                    except LTMWriteRefused as exc:
+                        # A ref naming a note that does not exist on disk has no
+                        # stored body to inspect; unreadable/escaping notes fail closed.
+                        if "no note at" not in str(exc).lower():
+                            return True, False
+                        body_text = None
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable note
+                        return True, False
+                if body_text is None and not is_url and resolved_ref and conn_dir:
+                    try:
+                        p_full = Path(resolved_ref)
+                        if p_full.is_file():
+                            with p_full.open("r", encoding="utf-8", errors="replace") as fh:
+                                body_text = fh.read(200_000)
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable file
+                        return True, False
+                if body_text is not None and not self._chunked_wall_ok(
+                    _wall, turn, cmap, body_text, folder=folder, title=ref_stem, files=files
+                ):
+                    return True, False
+
+            for field_text in (rationale, suggested_action, text):
+                if field_text:
+                    if not self._chunked_wall_ok(
+                        _wall, turn, cmap, field_text, folder=conn_dir
+                    ):
+                        return True, False
+                    if ("/" in field_text or "\\" in field_text) and not _wall.may_tell(
+                        turn, cmap, folder=field_text.strip()
+                    ):
+                        return True, False
+            return True, True
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
+            log.debug("memory_propose: client wall content check failed", exc_info=True)
+            return False, False
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         kind = str(args.get("kind") or "").strip().lower()
@@ -310,6 +512,37 @@ class MemoryProposeTool(Tool):
                 error=(
                     f"memory_propose: there is no memory base called “{base}” "
                     "available in this turn."
+                ),
+            )
+
+        # C22-B4 (P0): Wall-check refs, referenced note contents, rationale,
+        # suggested_action, and replacement text BEFORE touching the proposal
+        # queue or suppression table (closing cross-client proposals and the
+        # existence/dismissal oracle).
+        c_wall_ok, c_allowed = await asyncio.to_thread(
+            self._proposal_content_wall_check,
+            base=base,
+            refs=refs,
+            survivor_ref=survivor_ref,
+            remove_refs=remove_refs,
+            rationale=rationale,
+            suggested_action=suggested_action,
+            text=text,
+        )
+        if not c_wall_ok:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "memory_propose: could not check memory base access for this turn, "
+                    "so the suggestion could not be saved."
+                ),
+            )
+        if not c_allowed:
+            return ToolResult(
+                ok=False,
+                error=(
+                    "memory_propose: that suggestion references client work that "
+                    "cannot be accessed in this turn."
                 ),
             )
 

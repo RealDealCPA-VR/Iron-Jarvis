@@ -162,12 +162,55 @@ def _check_embedder_egress(
     model: str,
     upstream_place: Any,
     label: str,
+    *,
+    owns_http: bool = False,
 ) -> None:
-    """Enforce Local-only egress for network embedders: private host, non-cloud
-    model name (Ollama ``:cloud`` / ``-cloud``), and proxy upstream locality
-    when an upstream oracle is available (failing closed on oracle error)."""
+    """Enforce baseline SSRF safety (IMDS, link-local, unspecified/multicast,
+    reserved loopback control ports — even when Local-only is off, C22-B2) plus
+    Local-only egress (private host, non-cloud model name, and proxy upstream
+    locality when an upstream oracle is available)."""
+    from urllib.parse import urlsplit
+
+    from ..core import http as _http
     from ..fleet.library import is_cloud_name
+    from ..fleet.probes import (
+        _is_blocked_probe_url,
+        _probe_dns_guard_active,
+        _probe_dns_is_custom_stub,
+    )
     from ..providers import egress as _egress
+
+    raw_url = str(base_url or "").strip()
+    if (
+        not raw_url
+        or "\\" in raw_url
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw_url)
+    ):
+        raise EmbedderError(f"{label}: invalid endpoint address")
+    try:
+        parsed_u = urlsplit(raw_url)
+        _ = parsed_u.port
+        scheme_u = (parsed_u.scheme or "").lower()
+        host_u = parsed_u.hostname
+    except ValueError as exc:
+        raise EmbedderError(f"{label}: invalid endpoint address") from exc
+    if scheme_u not in ("http", "https") or not host_u:
+        raise EmbedderError(f"{label}: endpoint address must use http:// or https://")
+
+    eff_dns = False
+    if _probe_dns_is_custom_stub():
+        eff_dns = True
+    elif owns_http and not _probe_dns_guard_active():
+        import httpx as _httpx
+
+        eff_dns = (
+            getattr(_http.client, "__module__", "") == "iron_jarvis.core.http"
+            and getattr(_httpx.Client, "__module__", "").startswith("httpx")
+        )
+    if _is_blocked_probe_url(raw_url, resolve_dns=eff_dns):
+        raise EmbedderError(
+            f"{label}: endpoint targets a blocked metadata, link-local, or reserved control address"
+        )
 
     sc = _egress.current_scope()
     if not (sc.on or sc.unread):
@@ -258,7 +301,11 @@ class OllamaEmbedder:
 
     def _check_egress(self) -> None:
         _check_embedder_egress(
-            self.base_url, self.model, self._upstream_place, "embedding server"
+            self.base_url,
+            self.model,
+            self._upstream_place,
+            "embedding server",
+            owns_http=self._http is None,
         )
 
     def embed(self, text: str) -> list[float]:
@@ -415,7 +462,11 @@ class OpenAICompatEmbedder:
 
     def _check_egress(self) -> None:
         _check_embedder_egress(
-            self.base_url, self.model, self._upstream_place, "search model's server"
+            self.base_url,
+            self.model,
+            self._upstream_place,
+            "search model's server",
+            owns_http=self._http is None,
         )
 
     def embed(self, text: str) -> list[float]:

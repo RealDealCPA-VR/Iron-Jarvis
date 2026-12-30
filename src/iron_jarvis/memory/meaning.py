@@ -803,13 +803,88 @@ BUILTIN: Callable[[], "dict[str, Any] | None"] = _builtin_candidate
 # --------------------------------------------------------------------------- #
 # measuring (BLOCKING, bounded)
 # --------------------------------------------------------------------------- #
+#: C22-B2: Hard cap on semantic-probe HTTP response bodies (2 MiB).
+_MAX_PROBE_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+def _read_probe_json(
+    client: Any,
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout: float,
+    json_body: dict[str, Any] | None = None,
+) -> tuple[int, Any]:
+    """Send a bounded JSON probe request, capping response bytes to
+    :data:`_MAX_PROBE_RESPONSE_BYTES` via streaming when backed by real httpx
+    (C22-B2) while remaining compatible with injected test-double clients."""
+    stream_fn = getattr(client, "stream", None)
+    use_stream = callable(stream_fn) and str(
+        getattr(type(client), "__module__", "") or ""
+    ).startswith("httpx")
+    if use_stream:
+        kw: dict[str, Any] = {"headers": headers, "timeout": timeout}
+        if json_body is not None:
+            kw["json"] = json_body
+        with client.stream(method, url, **kw) as r:
+            status = int(getattr(r, "status_code", 0) or 0)
+            if status != 200:
+                return status, None
+            cl = str((getattr(r, "headers", None) or {}).get("content-length") or "").strip()
+            if cl.isdigit() and int(cl) > _MAX_PROBE_RESPONSE_BYTES:
+                raise ValueError("probe response exceeded size limit")
+            buf = bytearray()
+            try:
+                chunk_iter = r.iter_bytes(chunk_size=65_536)
+            except TypeError:
+                chunk_iter = r.iter_bytes()
+            for chunk in chunk_iter:
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > _MAX_PROBE_RESPONSE_BYTES:
+                    raise ValueError("probe response exceeded size limit")
+                buf.extend(chunk)
+            return status, json.loads(buf.decode("utf-8"))
+    if method.upper() == "POST":
+        r = client.post(url, headers=headers, json=json_body)
+    else:
+        r = client.get(url, headers=headers, timeout=timeout)
+    status = int(getattr(r, "status_code", 0) or 0)
+    if status != 200:
+        return status, None
+    hdrs = getattr(r, "headers", None)
+    if hdrs is not None and hasattr(hdrs, "get"):
+        cl = str(hdrs.get("content-length") or "").strip()
+        if cl.isdigit() and int(cl) > _MAX_PROBE_RESPONSE_BYTES:
+            raise ValueError("probe response exceeded size limit")
+    raw_content = getattr(r, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > _MAX_PROBE_RESPONSE_BYTES:
+        raise ValueError("probe response exceeded size limit")
+    return status, r.json()
+
+
 def _probe(cand: dict[str, Any], headers: dict[str, str], budget_s: float) -> dict[str, Any]:
     """One probe request with :data:`PROBE_TEXT`, then (Ollama) the server's
     own loaded size for that model. ``{works, why, memory_bytes}``."""
     from ..core import http as _http
+    from ..fleet.anthropic_compat import address_problem as _fleet_addr_problem
     from ..fleet.library import same_model, server_root
+    from ..fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
 
     root = server_root(cand["where"])
+    eff_dns = False
+    if _probe_dns_is_custom_stub():
+        eff_dns = True
+    elif not _probe_dns_guard_active():
+        import httpx as _httpx
+
+        eff_dns = (
+            getattr(_http.client, "__module__", "") == "iron_jarvis.core.http"
+            and getattr(_httpx.Client, "__module__", "").startswith("httpx")
+        )
+    if not root or _fleet_addr_problem(root, keyed=False, resolve_dns=eff_dns):
+        return {"works": False, "why": WHY_REFUSED, "memory_bytes": None}
     started = time.monotonic()
 
     def left() -> float:
@@ -817,18 +892,36 @@ def _probe(cand: dict[str, Any], headers: dict[str, str], budget_s: float) -> di
 
     if cand["kind"] == KIND_OLLAMA:
         with _http.client(timeout=left(), follow_redirects=False, trust_env=False) as c:
-            r = c.post(f"{root}/api/embeddings", headers=headers,
-                       json={"model": cand["model"], "prompt": PROBE_TEXT, "keep_alive": PROBE_KEEP_ALIVE})
-            if r.status_code != 200:
-                log.info("search by meaning: %s answered %s to its probe", cand["model"], r.status_code)
+            try:
+                status, payload = _read_probe_json(
+                    c,
+                    "POST",
+                    f"{root}/api/embeddings",
+                    headers=headers,
+                    timeout=left(),
+                    json_body={"model": cand["model"], "prompt": PROBE_TEXT, "keep_alive": PROBE_KEEP_ALIVE},
+                )
+            except ValueError:
+                return {"works": False, "why": WHY_UNUSABLE, "memory_bytes": None}
+            if status != 200:
+                log.info("search by meaning: %s answered %s to its probe", cand["model"], status)
                 return {"works": False, "why": WHY_REFUSED, "memory_bytes": None}
-            vec = (r.json() or {}).get("embedding")
+            vec = (payload or {}).get("embedding") if isinstance(payload, dict) else None
             if not isinstance(vec, list) or not vec:
                 return {"works": False, "why": WHY_UNUSABLE, "memory_bytes": None}
-            ps = c.get(f"{root}/api/ps", headers=headers, timeout=left())
             mem = None
-            if ps.status_code == 200:
-                for m in (ps.json() or {}).get("models") or []:
+            try:
+                ps_status, ps_payload = _read_probe_json(
+                    c,
+                    "GET",
+                    f"{root}/api/ps",
+                    headers=headers,
+                    timeout=left(),
+                )
+            except ValueError:
+                ps_status, ps_payload = 0, None
+            if ps_status == 200 and isinstance(ps_payload, dict):
+                for m in ps_payload.get("models") or []:
                     name = str((m or {}).get("name") or (m or {}).get("model") or "")
                     if name and same_model(name, cand["model"]):
                         size = m.get("size")

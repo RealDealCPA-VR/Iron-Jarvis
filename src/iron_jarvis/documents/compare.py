@@ -187,9 +187,10 @@ def _load_sheets_with_truncation(path: Path) -> tuple[dict[str, list[list[Any]]]
         return read_xls_sheets(path), []
     from openpyxl import load_workbook
 
-    from .readers import _guard_office_encrypted
+    from .readers import _check_ooxml_unpacked_size, _guard_office_encrypted
 
     _guard_office_encrypted(path)
+    _check_ooxml_unpacked_size(path, "XLSX")
     wb = load_workbook(str(path), read_only=True, data_only=True)
     trunc_notes: list[str] = []
     try:

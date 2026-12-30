@@ -73,6 +73,26 @@ _MAX_IMAGE_BYTES = 8 * 1024 * 1024
 #: not decoration: :func:`needs_ocr` looks for it to tell "this text came out of
 #: a scan we already transcribed" from "this scan still needs transcribing", so
 #: a cached transcript can never trigger a second (paid) OCR pass.
+_OCR_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _scrub_ocr_error(exc: BaseException, *, limit: int = 300) -> str:
+    """Mask credential/token shapes and URL query secrets in OCR failure notes
+    surfaced to chat/LLM/document routes (C22-B10)."""
+    raw = f"{type(exc).__name__}: {exc}"
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001
+        cleaned = type(exc).__name__
+    cleaned = _OCR_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
+
+
 OCR_MARK = "text recovered via OCR"
 
 _OCR_SYSTEM = "You transcribe scanned documents verbatim."
@@ -942,7 +962,7 @@ async def _transcribe(
             return local_only_ocr_note(name)
         return (
             "scanned document — OCR needs a vision-capable model and the "
-            f"current one failed ({type(exc).__name__}: {exc}); connect a "
+            f"current one failed ({_scrub_ocr_error(exc)}); connect a "
             "vision model (Anthropic/Google, or a local llava/qwen-VL) and "
             "retry"
         )
@@ -1712,7 +1732,7 @@ async def ocr_if_unreadable(
         )
     except Exception as exc:  # noqa: BLE001 — OCR failure ≠ read failure
         return extracted_text, (
-            f"scanned document — OCR fallback failed ({type(exc).__name__}: {exc})"
+            f"scanned document — OCR fallback failed ({_scrub_ocr_error(exc)})"
         )
     if not text:
         return extracted_text, note

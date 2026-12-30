@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import ipaddress
 import math
+import os
 import re
 import threading
 import time
@@ -591,8 +592,11 @@ def detect_kind(
     root = normalize_root(base_url)
     if not root:
         return "unknown", "no base_url"
-    if _is_blocked_probe_host(_url_host(root), resolve_dns=(get is _get or _probe_dns_is_custom_stub())):
+    eff_dns = get is _get or _probe_dns_is_custom_stub()
+    if _is_blocked_probe_host(_url_host(root), resolve_dns=eff_dns):
         return "unknown", "blocked metadata or link-local address"
+    if _is_reserved_control_target(root, resolve_dns=eff_dns):
+        return "unknown", "blocked reserved local control port"
     last = ""  # last real transport failure
     last_status = ""  # last "host answered, just not this API"
     refused = False  # a 401/403 — a keyed server: stop asking
@@ -1042,18 +1046,134 @@ def _url_host(url: str) -> str:
         return ""
 
 
+_RESERVED_CONTROL_PORTS = frozenset({8787, 8788, 8765})
+_CONTROL_PORT_ENV_VARS = (
+    "IRONJARVIS_PORT",
+    "IRONJARVIS_DAEMON_PORT",
+    "IRONJARVIS_DASHBOARD_PORT",
+    "IRONJARVIS_PROXY_PORT",
+    "IRON_PROXY_PORT",
+)
+
+
+def _reserved_control_ports() -> frozenset[int]:
+    """Reserved Iron Jarvis loopback control-plane ports (daemon, dashboard,
+    iron-proxy) plus any configured env overrides (C22-B1)."""
+    ports = set(_RESERVED_CONTROL_PORTS)
+    for var in _CONTROL_PORT_ENV_VARS:
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for IPv4/IPv6 loopback addresses and IPv6-embedded loopback IPv4."""
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None and mapped.is_loopback:
+            return True
+        if ip.sixtofour is not None and ip.sixtofour.is_loopback:
+            return True
+        if ip.teredo is not None and any(a.is_loopback for a in ip.teredo):
+            return True
+        if (
+            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
+            or ip in _PROBE_SIIT_NET
+            or ip in _PROBE_NAT64_WK
+            or ip in _PROBE_NAT64_LOCAL
+        ):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF).is_loopback
+    return False
+
+
+def _is_loopback_host_literal(host: str) -> bool:
+    """True for localhost/loopback hostnames or literal loopback IP addresses."""
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return False
+    if h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    return _is_loopback_ip(ip)
+
+
+def _is_reserved_control_target(url: str, *, resolve_dns: bool = False) -> bool:
+    """True when *url* targets a reserved Iron Jarvis control-plane port on
+    loopback/localhost (or a hostname resolving to loopback when *resolve_dns*
+    is True, C22-B1). Non-control loopback/LAN ports always return False."""
+    try:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        if "://" not in raw:
+            raw = "http://" + raw
+        parts = urlsplit(raw)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return False
+    if not host:
+        return False
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    if eff_port not in _reserved_control_ports():
+        return False
+    if _is_loopback_host_literal(host):
+        return True
+    if not resolve_dns or _probe_dns_guard_active():
+        return False
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ipaddress.ip_address(bare)
+        return False  # non-loopback literal IP
+    except ValueError:
+        pass
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        if _is_loopback_ip(ip):
+            return True
+    return False
+
+
+def _is_blocked_probe_url(url: str, *, resolve_dns: bool = True) -> bool:
+    """True when *url* has an unreadable/blocked IMDS/link-local host or
+    targets a reserved Iron Jarvis loopback control port (C22-B1)."""
+    host = _url_host(url)
+    if not host:
+        return True
+    if _is_blocked_probe_host(host, resolve_dns=resolve_dns):
+        return True
+    return _is_reserved_control_target(url, resolve_dns=resolve_dns)
+
+
 def _child_on_this_network(url: str) -> bool:
     """May a proxy-reported address be called from here (second review F11 /
     C16-B4 / C17-B4)? Only when it is on this network, by the one test Local
     only uses (``egress.private_host``), AND never a cloud metadata, link-local,
-    unspecified, multicast, DNS-rebound IMDS, or non-canonical host. Never
-    raises; anything unreadable is not."""
+    unspecified, multicast, DNS-rebound IMDS, reserved control port, or
+    non-canonical host. Never raises; anything unreadable is not."""
     try:
-        host = _url_host(url)
-        if not host or _is_blocked_probe_host(
-            host,
-            resolve_dns=(_probe_dns_is_custom_stub() or not _probe_dns_guard_active()),
-        ):
+        eff_dns = _probe_dns_is_custom_stub() or not _probe_dns_guard_active()
+        if _is_blocked_probe_url(url, resolve_dns=eff_dns):
             return False
         from ..providers.egress import private_host
 
@@ -2198,9 +2318,10 @@ def probe_node(
         post_fn = _keyed_post(_within_post(_post, deadline), headers)
     started = time.perf_counter()
     root = normalize_root(node.base_url)
-    blocked_target = bool(root) and _is_blocked_probe_host(
-        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
-    )
+    eff_dns = real_transport or _probe_dns_is_custom_stub()
+    blocked_host = bool(root) and _is_blocked_probe_host(_url_host(root), resolve_dns=eff_dns)
+    blocked_port = bool(root) and not blocked_host and _is_reserved_control_target(root, resolve_dns=eff_dns)
+    blocked_target = blocked_host or blocked_port
     if not root or blocked_target or (node.parent_id and not _child_on_this_network(root)):
         # Second review F11 / C16-B4: a topology child's address is one a PROXY
         # wrote (its ``api_base``), so it is called only when it is on this
@@ -2227,7 +2348,9 @@ def probe_node(
                 ),
                 [],
             )
-        if blocked_target:
+        if blocked_port:
+            return _unreadable(node, "blocked reserved local control port", started), []
+        if blocked_host:
             return _unreadable(node, "blocked metadata or link-local address", started), []
         return _unreadable(node, "no base_url configured", started), []
 
@@ -2288,8 +2411,8 @@ def litellm_child_health(
     real_transport = get is _get
     get = _keyed(_within(get, time.monotonic() + PROBE_TOTAL_S), headers)
     root = normalize_root(node.base_url)
-    if not root or _is_blocked_probe_host(
-        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
+    if not root or _is_blocked_probe_url(
+        root, resolve_dns=(real_transport or _probe_dns_is_custom_stub())
     ):
         return {}
     try:

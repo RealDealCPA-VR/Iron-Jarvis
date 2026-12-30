@@ -42,6 +42,8 @@ log = logging.getLogger(__name__)
 _LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".ts.net")
 
 _PROBE_TIMEOUT = 4.0
+#: C22-B2: Hard cap on /model/info passthrough probe response size (2 MiB).
+_MAX_PASSTHROUGH_BYTES = 2 * 1024 * 1024
 
 
 def binary(which: Callable[[str], str | None] = shutil.which) -> str | None:
@@ -205,42 +207,114 @@ def _passthrough_aliases(
     out bare on every daemon boot — and on every app the test suite started.
     Passed to *http_get* only when there are some.
     """
-    root = base_url.rstrip("/")
+    root = (base_url or "").strip().rstrip("/")
     for suffix in ("/v1", "/chat/completions"):
         if root.endswith(suffix):
             root = root[: -len(suffix)].rstrip("/")
     out: set[str] = set()
+    # C22-B2 (P0): Validate proxy root against IMDS, link-local, DNS rebinding,
+    # and reserved loopback control ports BEFORE sending vaulted headers.
+    from ..fleet.anthropic_compat import address_problem as _fleet_addr_problem
+    from ..fleet.probes import _probe_dns_guard_active, _probe_dns_is_custom_stub
+
+    eff_dns = False
+    if _probe_dns_is_custom_stub():
+        eff_dns = True
+    elif http_get is None and not _probe_dns_guard_active():
+        import httpx as _httpx
+
+        from ..core import http as _core_http_check
+
+        eff_dns = (
+            getattr(_core_http_check.get, "__module__", "") == "iron_jarvis.core.http"
+            and getattr(_httpx.Client, "__module__", "").startswith("httpx")
+        )
+    if not root or _fleet_addr_problem(root, keyed=False, resolve_dns=eff_dns):
+        return None
     try:
+        url = f"{root}/model/info"
+        data: Any = None
+        use_streaming = False
         if http_get is None:
+            import httpx as _httpx
+
             from ..core import http as _http
 
-            def http_get(url: str, headers: dict[str, str] | None = None) -> Any:  # type: ignore[misc]
-                # C7-B1: never route local proxy /model/info probes (or gateway
-                # keys) through ambient HTTP_PROXY/HTTPS_PROXY env vars.
-                return _http.get(
-                    url,
-                    headers=headers or {},
-                    timeout=_PROBE_TIMEOUT,
-                    follow_redirects=False,
-                    trust_env=False,
-                )
+            use_streaming = (
+                getattr(_http.get, "__module__", "") == "iron_jarvis.core.http"
+                and getattr(_http.client, "__module__", "") == "iron_jarvis.core.http"
+                and getattr(_httpx.Client, "__module__", "").startswith("httpx")
+            )
+            if not use_streaming:
+                def http_get(u: str, headers: dict[str, str] | None = None) -> Any:  # type: ignore[misc]
+                    # C7-B1: never route local proxy /model/info probes (or gateway
+                    # keys) through ambient HTTP_PROXY/HTTPS_PROXY env vars.
+                    return _http.get(
+                        u,
+                        headers=headers or {},
+                        timeout=_PROBE_TIMEOUT,
+                        follow_redirects=False,
+                        trust_env=False,
+                    )
 
-        url = f"{root}/model/info"
-        resp = http_get(url, headers=dict(headers)) if headers else http_get(url)
-        status = getattr(resp, "status_code", None)
-        if isinstance(status, int):
-            if status in (404, 405):
-                return out  # ordinary Ollama/vLLM/LM Studio without /model/info
-            if not (200 <= status < 300):
-                # C7-B3: fail closed on redirects (3xx), auth refusals (401/403),
-                # rate limits (429), and server errors (5xx).
+        if use_streaming:
+            from ..core import http as _http
+
+            with _http.client(
+                timeout=_PROBE_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                with client.stream("GET", url, headers=dict(headers or {})) as resp:
+                    status = getattr(resp, "status_code", None)
+                    if isinstance(status, int):
+                        if status in (404, 405):
+                            return out
+                        if not (200 <= status < 300):
+                            return None
+                    cl = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
+                    if cl.isdigit() and int(cl) > _MAX_PASSTHROUGH_BYTES:
+                        return None
+                    buf = bytearray()
+                    try:
+                        chunk_iter = resp.iter_bytes(chunk_size=65_536)
+                    except TypeError:
+                        chunk_iter = resp.iter_bytes()
+                    for chunk in chunk_iter:
+                        if not chunk:
+                            continue
+                        if len(buf) + len(chunk) > _MAX_PASSTHROUGH_BYTES:
+                            return None
+                        buf.extend(chunk)
+                    try:
+                        data = json.loads(buf.decode("utf-8"))
+                    except Exception:  # noqa: BLE001 — non-JSON 200 fails closed
+                        return None
+        else:
+            assert http_get is not None
+            resp = http_get(url, headers=dict(headers)) if headers else http_get(url)
+            status = getattr(resp, "status_code", None)
+            if isinstance(status, int):
+                if status in (404, 405):
+                    return out  # ordinary Ollama/vLLM/LM Studio without /model/info
+                if not (200 <= status < 300):
+                    # C7-B3: fail closed on redirects (3xx), auth refusals (401/403),
+                    # rate limits (429), and server errors (5xx).
+                    return None
+            resp_headers = getattr(resp, "headers", None)
+            if resp_headers is not None and hasattr(resp_headers, "get"):
+                cl = str(resp_headers.get("content-length") or "").strip()
+                if cl.isdigit() and int(cl) > _MAX_PASSTHROUGH_BYTES:
+                    return None
+            raw_content = getattr(resp, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > _MAX_PASSTHROUGH_BYTES:
                 return None
-        if not hasattr(resp, "json"):
-            return None
-        try:
-            data = resp.json()
-        except Exception:  # noqa: BLE001 — non-JSON 200 (e.g. login HTML) fails closed
-            return None
+            if not hasattr(resp, "json"):
+                return None
+            try:
+                data = resp.json()
+            except Exception:  # noqa: BLE001 — non-JSON 200 (e.g. login HTML) fails closed
+                return None
         if not isinstance(data, dict):
             return None
     except Exception as exc:  # noqa: BLE001 — fail closed on non-404/405 HTTP errors

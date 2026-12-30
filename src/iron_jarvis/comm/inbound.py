@@ -39,6 +39,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+_INBOUND_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+_INBOUND_TG_BOT_RE = re.compile(
+    r"\b(bot)[0-9]{1,20}:[A-Za-z0-9_-]{3,}",
+    re.IGNORECASE,
+)
+
+
+def _scrub_inbound_detail(text: str, *, limit: int = 300) -> str:
+    """Mask secrets, bot tokens, and URL query credentials in inbound polling
+    and handling error details surfaced on ``GET /comm/channels`` (C22-B9)."""
+    raw = str(text or "")
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001 — fail closed if masking faults
+        cleaned = ""
+    cleaned = _INBOUND_TG_BOT_RE.sub(r"\1***", cleaned)
+    cleaned = _INBOUND_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
+
+
 from fastapi import HTTPException
 from sqlalchemy import Engine
 from sqlmodel import select
@@ -1596,14 +1621,14 @@ class InboundPoller:
             except ChannelAuthError as exc:
                 # A refused credential is NOT an empty batch (v1.231.0, AE8):
                 # record it where the row and the loop can read it.
-                detail = str(exc)[:300]
+                detail = _scrub_inbound_detail(str(exc))
                 log.warning("inbound poll refused on channel %r: %s", name, detail)
                 self.poll_errors[name] = {"detail": detail, "at": utcnow().isoformat()}
                 results.append({"channel": name, "status": "error", "detail": detail})
                 continue
             except Exception as exc:  # noqa: BLE001 — never let one channel kill the pass
                 log.exception("inbound poll failed for channel %r", name)
-                detail = f"{type(exc).__name__}: {exc}"[:300]
+                detail = _scrub_inbound_detail(f"{type(exc).__name__}: {exc}")
                 self.poll_errors[name] = {"detail": detail, "at": utcnow().isoformat()}
                 results.append({"channel": name, "status": "error", "detail": detail})
                 continue
@@ -1627,7 +1652,9 @@ class InboundPoller:
                     res = {
                         "channel": name,
                         "status": "error",
-                        "detail": f"handling failed: {type(exc).__name__}: {exc}"[:300],
+                        "detail": _scrub_inbound_detail(
+                            f"handling failed: {type(exc).__name__}: {exc}"
+                        ),
                     }
                 # Reached only when handling RETURNED — a CancelledError
                 # (shutdown) skips this on purpose and leaves the marker.

@@ -338,9 +338,10 @@ def docx_block(doc: Any, unit: Unit, whole: bool = False) -> "dict[str, Any]":
 def load_docx(path: Path) -> Any:
     import docx
 
-    from .readers import _guard_office_encrypted
+    from .readers import _check_ooxml_unpacked_size, _guard_office_encrypted
 
     _guard_office_encrypted(path)
+    _check_ooxml_unpacked_size(path, "DOCX")
     return docx.Document(str(path))
 
 
