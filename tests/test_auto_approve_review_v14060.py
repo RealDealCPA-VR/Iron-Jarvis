@@ -47,8 +47,8 @@ class _T:
         return self.name
 
 
-def _shell(cmd: str, posix=None) -> A.Verdict:
-    return A.classify("shell", {"command": cmd}, mode=A.AUTO, tool=_T("shell"), workspace=".", posix=posix)
+def _shell(cmd: str, posix=None, workspace=".") -> A.Verdict:
+    return A.classify("shell", {"command": cmd}, mode=A.AUTO, tool=_T("shell"), workspace=workspace, posix=posix)
 
 
 SMUGGLED = [
@@ -104,8 +104,10 @@ def test_a_command_that_only_looks_like_a_test_run_is_never_a_free_pass(cmd):
      "pytest tests/test_a.py::test_x -k \"a and not b\"", "pytest tests\\test_a.py -q",
      "npx vitest run __tests__/x.test.tsx", "cd dashboard && npx vitest run", "cargo test", "go test ./..."],
 )
-def test_control_ordinary_test_runs_still_pass(cmd):
-    v = _shell(cmd)
+def test_control_ordinary_test_runs_still_pass(cmd, tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "dashboard").mkdir()
+    v = _shell(cmd, workspace=tmp_path)
     assert (v.kind, v.rule) == (A.PASS, "test_command"), cmd
 
 
