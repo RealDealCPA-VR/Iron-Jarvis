@@ -292,20 +292,9 @@ def _scan(
     line already cut))``. Returns ``(walk_truncated, unreadable, oversize)``.
     BLOCKING."""
     from ..core import pathcase
+    from ..core.safe_paths import is_link_or_junction as _is_link_or_junc
     from ..tools.base import _network_spelling, _walk_links_safe
     from ..tools.builtins import _walk_files
-
-    _isjunction = getattr(os.path, "isjunction", None)
-
-    def _is_link_or_junc(p: Path) -> bool:
-        try:
-            if os.path.islink(p):
-                return True
-            if callable(_isjunction) and _isjunction(p):
-                return True
-        except OSError:
-            return True
-        return False
 
     try:
         root_resolved = root.resolve()
@@ -935,17 +924,7 @@ class GlobReport:
     walk_truncated: str = ""
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction (fail-closed on OSError)."""
-    try:
-        if os.path.islink(path):
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(path):
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _safe_glob_start(

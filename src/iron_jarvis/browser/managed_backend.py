@@ -260,30 +260,7 @@ def _sanitize_download_name(raw: str) -> str:
     return leaf
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction/reparse point (C18-C10)."""
-    try:
-        if path.is_symlink():
-            return True
-    except OSError:
-        return True
-    is_junc = getattr(os.path, "isjunction", None)
-    if callable(is_junc):
-        try:
-            if is_junc(str(path)):
-                return True
-        except OSError:
-            return True
-    if os.name == "nt":
-        try:
-            st = os.lstat(path)
-            if getattr(st, "st_file_attributes", 0) & 0x400:
-                return True
-        except FileNotFoundError:
-            return False
-        except OSError:
-            return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _ensure_safe_download_folder(folder: Path, *, root: "Path | None" = None) -> Path:

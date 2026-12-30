@@ -96,28 +96,10 @@ class SymbolReport:
     matched_paths: tuple[str, ...] = ()
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        is_j = getattr(path, "is_junction", None)
-        if callable(is_j) and is_j():
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def _entry_is_link_or_junction(ent: os.DirEntry[str]) -> bool:
-    try:
-        if ent.is_symlink():
-            return True
-        is_j = getattr(ent, "is_junction", None)
-        if callable(is_j) and is_j():
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import (
+    entry_is_link_or_junction as _entry_is_link_or_junction,
+    is_link_or_junction as _is_link_or_junction,
+)
 
 
 def _cut(text: str, limit: int) -> str:

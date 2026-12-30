@@ -781,12 +781,13 @@ def layer_with_edit_problem(home: Any, folder: str, name: str, after: str, known
         target = scratch.joinpath(*HARNESS_PARTS)
         src = _harness_dir(folder)
         if src.is_dir():
-            is_junc = getattr(os.path, "isjunction", None)
+            from ..core.safe_paths import is_junction
+
             for walk_root, walk_dirs, walk_files in os.walk(src, followlinks=False):
                 wr = Path(walk_root)
                 for entry_name in (*walk_dirs, *walk_files):
                     entry = wr / entry_name
-                    if callable(is_junc) and is_junc(entry):
+                    if is_junction(entry):
                         rel = entry.relative_to(src).as_posix()
                         return LINK_SENTENCE.format(name=rel)
             shutil.copytree(src, target, symlinks=True)
@@ -1937,25 +1938,11 @@ LINK_SENTENCE = (
 
 def _is_link(path: Path) -> bool:
     """v1.423.0 review: is ``path`` ITSELF a link — a symlink, a junction,
-    any NAME-SURROGATE reparse point (``git_read``'s rule: OneDrive and
-    ProjFS placeholders are reparse points that hold the folder's OWN files,
-    never links)? ``lstat`` never follows the last part. Missing: no. Any
-    other ``OSError`` is raised (the caller refuses)."""
-    import stat as _stat
+    any NAME-SURROGATE reparse point (allowing OneDrive/ProjFS cloud
+    placeholders)? Missing: no. Any other ``OSError`` is raised."""
+    from ..core.safe_paths import is_link_or_junction
 
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    if _stat.S_ISLNK(st.st_mode):
-        return True
-    is_junc = getattr(os.path, "isjunction", None)
-    if callable(is_junc) and is_junc(path):
-        return True
-    attrs = getattr(st, "st_file_attributes", 0) or 0
-    if not attrs & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-        return False
-    return bool((getattr(st, "st_reparse_tag", 0) or 0) & 0x20000000)
+    return is_link_or_junction(path, allow_cloud_placeholders=True, raise_on_error=True)
 
 
 def _safe_layer_rel_parts(name: str) -> "tuple[str, ...] | None":

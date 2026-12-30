@@ -226,20 +226,11 @@ def _night_time(v: Any) -> None:
     check_time(v)
 
 
-def _is_unc_or_device_path(raw: Any) -> bool:
-    """True when *raw* carries a NUL byte or spells a UNC network share or
-    Windows device/NT namespace path (``\\\\host\\share``, ``//host/share``,
-    ``\\/host\\share``, ``/\\host/share``, ``\\\\?\\...``, ``\\\\.\\...``,
-    ``\\??\\...``, ``/??/...``). Pure lexical check (zero SMB/NTLM I/O; C20-C12)."""
-    text = str(raw or "")
-    if "\x00" in text:
-        return True
-    norm = text.strip().strip("\"'").strip().replace("/", "\\")
-    if norm.startswith(("\\\\", "\\??\\")):
-        return True
-    from ..core import fs_policy
+from functools import partial as _partial
 
-    return fs_policy._network_text(text)
+from ..core.safe_paths import is_unc_or_device_path as _safe_is_unc_or_device_path
+
+_is_unc_or_device_path = _partial(_safe_is_unc_or_device_path, strip_quotes=True)
 
 
 def _check_local_path(value: Any) -> None:

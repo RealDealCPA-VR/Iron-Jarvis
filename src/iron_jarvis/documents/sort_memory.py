@@ -272,11 +272,10 @@ def rel_inside(folder: "str | Path", base: "str | Path", *, depth_max: int) -> "
 
 
 def _is_plain_folder(path: Path) -> bool:
+    from ..core.safe_paths import is_link_or_junction
+
     try:
-        if os.path.islink(path):
-            return False
-        isjunction = getattr(os.path, "isjunction", None)
-        if isjunction and isjunction(path):
+        if is_link_or_junction(path, allow_cloud_placeholders=True):
             return False
         return path.is_dir()
     except OSError:

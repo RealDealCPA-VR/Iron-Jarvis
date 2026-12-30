@@ -378,15 +378,7 @@ def _is_secret_file(path: Path, rel_parts: "tuple[str, ...] | None" = None) -> b
     return False
 
 
-def _is_symlink_or_junction(p: Path) -> bool:
-    try:
-        if p.is_symlink():
-            return True
-        if hasattr(p, "is_junction") and p.is_junction():
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_symlink_or_junction
 
 
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")

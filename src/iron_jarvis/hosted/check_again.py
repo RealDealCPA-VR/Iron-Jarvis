@@ -186,12 +186,10 @@ def claimed_names(reply: str) -> list[str]:
         return []
 
 
-def network_spelling(raw: str) -> bool:
-    """A share, a device or an extended-length spelling (``\\\\host``,
-    ``//host``, ``\\\\?\\``): judged on the TEXT, before anything touches the
-    disk (the v1.379.0 lesson)."""
-    s = str(raw or "").strip().replace("/", "\\")
-    return s.startswith("\\\\")
+from ..core.safe_paths import (
+    entry_is_link_or_junction as _is_link,
+    is_unc_or_device_path as network_spelling,
+)
 
 
 def _key(path: str) -> str:
@@ -203,14 +201,7 @@ def _inside(path: str, folder: str) -> bool:
     return p == f or p.startswith(f.rstrip("\\/") + os.sep)
 
 
-def _is_link(entry: os.DirEntry) -> bool:
-    try:
-        if entry.is_symlink():
-            return True
-        junction = getattr(entry, "is_junction", None)
-        return bool(junction()) if junction is not None else False
-    except OSError:
-        return True
+
 
 
 def files_by_name(folder: str, *, max_entries: "int | None" = None,

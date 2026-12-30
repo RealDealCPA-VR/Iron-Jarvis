@@ -64,11 +64,11 @@ LABELS = {
 STORE_LABEL = "PowerShell 7 (Microsoft Store copy)"
 
 
-def _is_unc_or_device(raw: str) -> bool:
-    """True when *raw* spells a UNC share or Windows device/NT path (including
-    mixed-slash variants ``\\/host\\share`` or ``/\\host/share``; C18-C4)."""
-    norm = str(raw or "").strip().strip('"').replace("/", "\\")
-    return norm.startswith(("\\\\", "\\??\\"))
+from functools import partial as _partial
+
+from ..core.safe_paths import is_unc_or_device_path as _safe_is_unc_or_device_path
+
+_is_unc_or_device = _partial(_safe_is_unc_or_device_path, strip_quotes=True)
 
 
 def _is_safe_abs_dir(raw: str) -> bool:

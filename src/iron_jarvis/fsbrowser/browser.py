@@ -361,20 +361,7 @@ def _looks_like_state_home(dir_path: Path) -> bool:
     return False
 
 
-def _is_link_or_junction(entry: os.DirEntry) -> bool:
-    try:
-        if entry.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(entry.path):
-            return True
-        if os.name == "nt":
-            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
-                return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import entry_is_link_or_junction as _is_link_or_junction
 
 
 def _entry_is_protected(

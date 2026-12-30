@@ -281,12 +281,11 @@ def _is_link(path: "Path | os.DirEntry") -> bool:
     """A symlink or a junction — read from the link itself (``lstat``), never
     by opening what it points at (a link to a network share is never
     touched)."""
-    try:
-        if isinstance(path, os.DirEntry):
-            return path.is_symlink() or path.is_junction()
-        return path.is_symlink() or os.path.isjunction(path)
-    except OSError:
-        return True
+    from ..core.safe_paths import entry_is_link_or_junction, is_link_or_junction
+
+    if isinstance(path, os.DirEntry):
+        return entry_is_link_or_junction(path, allow_cloud_placeholders=True)
+    return is_link_or_junction(path, allow_cloud_placeholders=True)
 
 
 def _readable(path: Path) -> bool:

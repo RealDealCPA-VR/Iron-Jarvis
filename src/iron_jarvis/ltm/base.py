@@ -245,7 +245,8 @@ class MarkdownDirConnector(LTMConnector):
             base = self.dir.resolve()
         except OSError:
             return []
-        is_junction_path = getattr(os.path, "isjunction", None)
+        from ..core.safe_paths import entry_is_link_or_junction
+
         found: list[tuple[str, Path, int, int]] = []
         stack: list[Path] = [self.dir]
         while stack:
@@ -258,12 +259,7 @@ class MarkdownDirConnector(LTMConnector):
                 for entry in it:
                     name = entry.name
                     try:
-                        entry_is_junc = getattr(entry, "is_junction", None)
-                        is_junc = (
-                            bool(entry_is_junc())
-                            if callable(entry_is_junc)
-                            else bool(is_junction_path is not None and is_junction_path(entry.path))
-                        )
+                        is_junc = entry_is_link_or_junction(entry, allow_cloud_placeholders=True)
                         if entry.is_dir(follow_symlinks=False):
                             if is_junc:
                                 continue
@@ -609,15 +605,15 @@ class MarkdownDirConnector(LTMConnector):
             raise LTMWriteRefused(f"{self.name}: no note at {path.name}")
         import os
         import time as _time
+        from ..core.safe_paths import is_link_or_junction
 
         base = self.dir.resolve()
-        is_junc = getattr(os.path, "isjunction", lambda _p: False)
         if action in ("archive", "delete"):
             trash = base / ".trash"
-            if trash.is_symlink() or is_junc(trash):
+            if is_link_or_junction(trash, allow_cloud_placeholders=True):
                 raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}")
             trash.mkdir(exist_ok=True)
-            if trash.is_symlink() or is_junc(trash):
+            if is_link_or_junction(trash, allow_cloud_placeholders=True):
                 raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}")
             try:
                 trash.resolve().relative_to(base)
@@ -630,7 +626,7 @@ class MarkdownDirConnector(LTMConnector):
                 dest.resolve().relative_to(base)
             except (OSError, ValueError) as exc:
                 raise LTMWriteRefused(f"{self.name}: .trash is outside {self.dir}") from exc
-            if dest.is_symlink() or is_junc(dest):
+            if is_link_or_junction(dest, allow_cloud_placeholders=True):
                 raise LTMWriteRefused(f"{self.name}: {dest.name} is outside {self.dir}")
         else:
             target = str(to or "").strip()

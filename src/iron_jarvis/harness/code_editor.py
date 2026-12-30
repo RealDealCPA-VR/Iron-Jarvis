@@ -249,15 +249,23 @@ def choose(requested: Any, setting: Any) -> str:
 
 
 # -------------------------------------------------------------- checking
+from ..core.safe_paths import (
+    is_link_or_junction as _safe_is_link_or_junction,
+    is_network_spelling as _safe_is_network_spelling,
+    is_unc_or_device_path as _safe_is_unc_or_device_path,
+    strip_local_long_prefix as _strip_long,
+)
+
+
 def _network_or_device(raw: str) -> bool:
     """A UNC share, a device path or an extended-length/NT-namespace spelling.
     Judged on the TEXT, before anything touches the disk (C15-A15)."""
-    s = raw.replace("/", "\\")
+    s = str(raw or "").replace("/", "\\")
     if s.startswith("\\\\"):
         return True
     if s.startswith("\\??\\"):
         return _network_target(s)
-    return False
+    return _safe_is_unc_or_device_path(s, reject_nul=False)
 
 
 #: How many links (symlinks, junctions) a path may pass through before it is
@@ -284,23 +292,11 @@ def _network_target(target: str) -> bool:
     return s.startswith("\\\\") or s.upper().startswith("UNC\\")
 
 
-def _strip_long(target: str) -> str:
-    r"""A LOCAL link target without its ``\\?\`` / ``\??\`` prefix."""
-    for prefix in _LONG_PREFIXES:
-        if target.startswith(prefix):
-            return target[len(prefix):]
-    return target
-
-
 def _is_link(path: str, st: os.stat_result) -> bool:
     """A symlink or a junction (read from ``lstat``: never its target)."""
     if stat.S_ISLNK(st.st_mode):
         return True
-    isjunction = getattr(os.path, "isjunction", None)
-    try:
-        return bool(isjunction(path)) if isjunction else False
-    except OSError:
-        return False
+    return _safe_is_link_or_junction(path, allow_cloud_placeholders=True, fail_closed=False)
 
 
 def _walk_links(path: str) -> str:

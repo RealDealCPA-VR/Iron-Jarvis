@@ -648,7 +648,7 @@ def _is_remote_or_device_path(raw: str) -> bool:
     (``\\\\localhost\\C$\\…`` / ``\\\\?\\UNC\\localhost\\C$\\…``) return False on
     Windows so ``_plain_path`` normalizes them to ``C:\\…`` for drive/home/
     system/sign-in checks."""
-    from ..tools.base import _network_spelling
+    from ..core.safe_paths import is_network_spelling as _network_spelling
     from .room_signin import _ADMIN_SHARE, _DEVICE_PREFIX, _this_pc
 
     s = str(raw or "").strip()
@@ -1772,14 +1772,13 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
             os.close(fd)
         return
     from ..core import pathcase
+    from ..core.safe_paths import is_link_or_junction
     from ..harness.main_env import _real_dir
 
     wt_path = Path(str(worktree))
-    is_junc = getattr(os.path, "isjunction", None)
     if (
         not os.path.lexists(wt_path)
-        or os.path.islink(wt_path)
-        or (callable(is_junc) and is_junc(wt_path))
+        or is_link_or_junction(wt_path, allow_cloud_placeholders=True)
         or not _real_dir(wt_path)
     ):
         raise RoomRefused("its copy of the folder could not be opened")
@@ -1791,7 +1790,7 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
         if not pathcase.within(Path(os.path.abspath(str(cur))), wt_abs):
             raise refused
         if os.path.lexists(cur):
-            if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
+            if is_link_or_junction(cur, allow_cloud_placeholders=True) or not _real_dir(cur):
                 raise refused
         else:
             try:
@@ -1800,7 +1799,7 @@ def _make_dep_mount(worktree: str, dep: str) -> None:
                 pass
             except OSError:
                 return
-            if os.path.islink(cur) or (callable(is_junc) and is_junc(cur)) or not _real_dir(cur):
+            if is_link_or_junction(cur, allow_cloud_placeholders=True) or not _real_dir(cur):
                 raise refused
         try:
             cur_resolved = cur.resolve()

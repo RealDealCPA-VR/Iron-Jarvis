@@ -147,44 +147,10 @@ def _wall_allows_path(
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True if *path* is a symlink or Windows NTFS junction; fails closed on OS errors."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """True if *path* or any ancestor up to *stop_at* is a symlink or NTFS junction."""
-    cur = Path(os.path.abspath(str(path)))
-    if _is_link_or_junction(cur):
-        return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if stop_resolved is not None:
-            if cur == stop_abs:
-                return _is_link_or_junction(cur)
-            try:
-                if cur.resolve() == stop_resolved:
-                    return _is_link_or_junction(cur)
-            except OSError:
-                return True
-        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(cur):
-            return True
-    return False
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _has_link_or_junction_ancestor,
+    is_link_or_junction as _is_link_or_junction,
+)
 
 
 def _usable_folder(root: Any, *, engine: Any = None) -> Path | None:

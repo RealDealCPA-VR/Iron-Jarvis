@@ -103,17 +103,7 @@ def _files_listing(path: str, depth: int, limit: int, show_hidden: bool) -> dict
         return out
 
 
-def _is_unc_or_device_spelling(raw: str) -> bool:
-    """True when *raw* is spelled as a UNC/network share or Windows device path
-    (lexical check BEFORE any ``resolve()``/``stat()``; C15-C9)."""
-    from ...tools.base import _network_spelling
-
-    s = str(raw or "").strip()
-    if not s:
-        return False
-    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
-        return True
-    return bool(_network_spelling(s))
+from ...core.safe_paths import is_unc_or_device_path as _is_unc_or_device_spelling
 
 
 def _unc_allowed_for_fsbrowse(raw: str) -> bool:

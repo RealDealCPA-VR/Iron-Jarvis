@@ -839,15 +839,7 @@ def _collision_safe_name(platform: Any, name: str, skills_root: Path) -> str:
     )
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True if *path* is a symbolic link or Windows NTFS directory junction."""
-    import os
-
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    try:
-        return bool(path.is_symlink() or is_junction(path))
-    except OSError:
-        return True
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _save_directly_sync(

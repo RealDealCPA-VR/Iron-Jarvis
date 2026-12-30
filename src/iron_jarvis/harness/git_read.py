@@ -821,11 +821,10 @@ WORKTREE_REFUSAL = ("This folder's git settings point git at files outside this 
                     "ran nothing.")
 
 
-def _network_spelling(value: str) -> bool:
-    """A UNC / device spelling, read from its TEXT (looking one up is a
-    connection to that host — the v1.379.0 rule)."""
-    v = str(value or "").strip()
-    return v.startswith(("\\\\", "//", "\\/", "/\\"))
+from ..core.safe_paths import (
+    is_link_or_junction as _safe_is_link_or_junction,
+    is_unc_or_device_path as _network_spelling,
+)
 
 
 #: v1.421.0 review: ``read_file`` and ``grep`` refuse Iron Jarvis's own keys
@@ -929,25 +928,14 @@ _NO_SUCH_NAME = frozenset({123, 161})
 
 def _is_link(path: str) -> bool:
     """Is ``path`` ITSELF a link (a symlink, a junction, any NAME-SURROGATE
-    reparse point)? ``lstat`` never follows the last part. Missing, or a name
-    Windows cannot hold: no. Any other ``OSError`` is raised (the caller
-    treats it as an unfinished check)."""
-    import stat as _stat
-
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError as exc:
-        if getattr(exc, "winerror", None) in _NO_SUCH_NAME:
-            return False
-        raise
-    if _stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", 0) or 0
-    if not attrs & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-        return False
-    return bool((getattr(st, "st_reparse_tag", 0) or 0) & _NAME_SURROGATE)
+    reparse point, allowing OneDrive/ProjFS cloud placeholders)? Missing, or a
+    name Windows cannot hold: no. Any other ``OSError`` is raised."""
+    return _safe_is_link_or_junction(
+        path,
+        allow_cloud_placeholders=True,
+        raise_on_error=True,
+        ignore_winerrors=_NO_SUCH_NAME,
+    )
 
 
 def _linked_folder(cwd: Any, filters: list[str], env: dict[str, str]) -> str:

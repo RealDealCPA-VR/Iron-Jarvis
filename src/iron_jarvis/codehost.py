@@ -930,18 +930,7 @@ class _Single:
         return True
 
 
-def _is_link_path(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
-    try:
-        if path.is_symlink():
-            return True
-        if os.name == "nt" and os.path.lexists(path):
-            st = os.lstat(path)
-            if bool(getattr(st, "st_file_attributes", 0) & 0x400):
-                return True
-    except OSError:
-        return True
-    return False
+from .core.safe_paths import is_link_or_junction as _is_link_path
 
 
 #: C13-C7: daemon credentials and ambient provider/cloud secrets stripped from

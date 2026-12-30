@@ -207,11 +207,10 @@ async def collect(
 def _path_occupied(p: Path) -> bool:
     """True when *p* already exists OR is a symlink (including dangling) or
     Windows NTFS directory junction (C15-A12). Fails closed on OSError."""
+    from ..core.safe_paths import is_link_or_junction
+
     try:
-        if p.exists() or p.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(str(p)):
+        if p.exists() or is_link_or_junction(p, allow_cloud_placeholders=True):
             return True
     except OSError:
         return True

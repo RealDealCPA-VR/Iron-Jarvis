@@ -773,7 +773,9 @@ def _on_network(raw: str, depth: int = 0) -> bool:
         if not _WINDOWS and _network_mount(here, mounts):
             return True
         try:
-            linked = os.path.islink(here) or os.path.isjunction(here)
+            from ..core.safe_paths import is_link_or_junction
+
+            linked = is_link_or_junction(here, allow_cloud_placeholders=True, fail_closed=False)
             target = os.readlink(here) if linked else ""
         except (OSError, ValueError):
             return True  # a link that can't be read: unsure

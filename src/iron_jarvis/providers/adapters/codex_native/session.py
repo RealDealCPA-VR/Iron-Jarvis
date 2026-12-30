@@ -161,13 +161,9 @@ def _private_dir(path: str | Path) -> bool:
         return False
     if hasattr(os, "getuid"):
         return info.st_uid == os.getuid() and not (info.st_mode & 0o077)  # type: ignore[attr-defined]
-    isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is not None and isjunction(path):
-        return False
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-    if getattr(info, "st_file_attributes", 0) & reparse_flag:
-        return False
-    return True
+    from ....core.safe_paths import is_link_or_junction
+
+    return not is_link_or_junction(path)
 
 
 def _shared_candidate() -> Path | None:

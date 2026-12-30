@@ -100,20 +100,7 @@ def is_muted(home: Path | str, kit_id: str) -> bool:
     return kit_id in set(_read_prefs(home).get("muted") or [])
 
 
-def _is_link_or_junction_entry(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction (fail-closed on OSError)."""
-    from .script_tools import is_link_or_junction
-
-    if is_link_or_junction(path):
-        return True
-    is_junc = getattr(os.path, "isjunction", None)
-    if callable(is_junc):
-        try:
-            if is_junc(path):
-                return True
-        except OSError:
-            return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction_entry
 
 
 def _assert_no_links_in_tree(root: Path, *, label: str) -> None:

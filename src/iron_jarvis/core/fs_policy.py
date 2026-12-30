@@ -47,6 +47,15 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from .safe_paths import (
+    has_link_or_junction_ancestor,
+    is_link_or_junction,
+    is_network_spelling,
+    is_unc_or_device_path,
+    resolve_confined,
+    strip_local_long_prefix,
+)
+
 #: The refusal when the user's own folder setting refused a read (v1.356.0,
 #: G81): what happened, and where to change it — never the environment
 #: variable's name. The arrow is the app's own place glyph
@@ -300,14 +309,12 @@ def _network_text(path: str | Path) -> bool:
     r"""Windows only: is *path* SPELLED as a place on another computer or a
     device (``\\host\share``, ``//host/share``, ``\/host\share``, ``/\host/share``,
     ``\\?\UNC\host``, ``\\?\GLOBALROOT\…``, ``\\?\Volume{…}``, ``\??\UNC\…``)?
-    The one rule, ``tools/base._network_spelling``, read from the TEXT: nothing
-    is opened. A local drive behind a long-path prefix (``\\?\C:\x``) is not
-    one, and a mapped drive letter (``Z:\``) is not one either: the user mapped
-    it."""
+    The one rule, :func:`core.safe_paths.is_network_spelling`, read from the
+    TEXT: nothing is opened. A local drive behind a long-path prefix
+    (``\\?\C:\x``) is not one, and a mapped drive letter (``Z:\``) is not one
+    either: the user mapped it."""
     if os.name != "nt":
         return False
-    from ..tools.base import _network_spelling  # lazy: core never loads tools at import
-
     try:
         raw = os.fspath(path)
     except TypeError:
@@ -319,12 +326,7 @@ def _network_text(path: str | Path) -> bool:
             return False
     else:
         text = str(raw)
-    # C17-C14: normalize mixed-slash leading UNC/NT prefixes (`\/`, `/\`, `\??\`,
-    # `/??/`) before consulting `_network_spelling` so zero SMB/NTLM I/O occurs.
-    norm = text.strip().replace("/", "\\")
-    if norm.startswith(("\\\\", "\\??\\")):
-        return _network_spelling(norm)
-    return _network_spelling(text)
+    return is_network_spelling(text)
 
 
 #: The names a share on THIS PC is written with, besides this PC's own name.

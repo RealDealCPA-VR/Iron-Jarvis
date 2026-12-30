@@ -104,20 +104,14 @@ def _said(words: str) -> str:
     return safe + " (The file's name is shown changed here; use its id.)"
 
 
-def _network_or_device(raw: str) -> bool:
-    s = str(raw or "").strip()
-    if not s:
-        return False
-    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
-        return True
-    if len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/"):
-        return True
-    try:
-        from ..harness.code_editor import _network_or_device as check
+from functools import partial as _partial
 
-        return bool(check(s))
-    except Exception:  # noqa: BLE001 — fall back to the plain spelling rule
-        return False
+from ..core.safe_paths import (
+    POSIX_OS_SYMLINK_DIRS as _POSIX_OS_SYMLINK_DIRS,
+    has_network_link as _safe_has_network_link,
+    is_link_or_junction as _is_link_or_junction,
+    is_unc_or_device_path as _network_or_device,
+)
 
 
 def name_problem(name: str) -> str | None:
@@ -680,79 +674,7 @@ class DownloadManageTool(Tool):
             return ToolResult(ok=False, error=f"undo: could not put it back: {exc}")
 
 
-#: Standard POSIX top-level system directories that are OS symlinks on macOS
-#: (e.g. /var -> /private/var, /tmp -> /private/tmp). Never skipped on Windows.
-_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
-
-
-def _strip_local_win_prefix(text: str) -> str:
-    """Strip ``\\?\\`` or ``\\??\\`` when it wraps a local drive path (``X:\\``)."""
-    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
-        return text[4:]
-    return text
-
-
-def _is_link_or_junction(path: Path) -> bool:
-    """True when ``path`` is a symbolic link or Windows NTFS directory junction."""
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    try:
-        return bool(path.is_symlink() or is_junction(path))
-    except OSError:
-        return True
-
-
-def _link_reaches_network(path: Path | str, *, _hops: int = 16) -> bool:
-    """Walk components top-down and follow up to 16 symlink/junction hops
-    without calling ``resolve()``; return True if any target spells a network
-    or device path (or if the link chain loops / cannot be read)."""
-    raw = str(path or "").strip()
-    if not raw:
-        return False
-    if _network_or_device(raw):
-        return True
-    p = Path(raw)
-    if not p.is_absolute():
-        try:
-            p = (
-                Path(os.path.abspath(raw))
-                if ".." not in p.parts
-                else (Path(os.getcwd()) / p)
-            )
-        except OSError:
-            return True
-    parts = p.parts
-    if not parts:
-        return False
-    cur = Path(parts[0])
-    if _network_or_device(str(cur)):
-        return True
-    for idx in range(1, len(parts)):
-        part = parts[idx]
-        if part in ("", "."):
-            continue
-        if part == "..":
-            cur = cur.parent
-            continue
-        cur = cur / part
-        if _network_or_device(str(cur)):
-            return True
-        if _is_link_or_junction(cur):
-            if _hops <= 0:
-                return True
-            try:
-                raw_target = os.readlink(cur)
-            except OSError:
-                return True
-            clean = _strip_local_win_prefix(raw_target)
-            if _network_or_device(clean):
-                return True
-            nxt = Path(clean)
-            if not nxt.is_absolute():
-                nxt = cur.parent / nxt
-            rest = parts[idx + 1 :]
-            next_full = nxt.joinpath(*rest) if rest else nxt
-            return _link_reaches_network(next_full, _hops=_hops - 1)
-    return False
+_link_reaches_network = _partial(_safe_has_network_link, allow_local_long_drive=False)
 
 
 def _link_chain_problem(folder: Path, *, stop_at: Path | None = None, leaf_name: str = "") -> str:

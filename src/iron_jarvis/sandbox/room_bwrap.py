@@ -627,19 +627,7 @@ def fix_words(reason: str) -> str:
     return ""
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-        os_is_junc = getattr(os.path, "isjunction", None)
-        if callable(os_is_junc) and os_is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _make_place(worktree: str, rel: str, name: str) -> None:

@@ -161,25 +161,24 @@ def _system32(name: str) -> str:
 _FENCE_POSIX_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _has_link_or_junction_ancestor,
+    is_link_or_junction as _is_link_or_junction,
+    is_unc_or_device_path as _core_is_unc_or_device,
+)
+
+
 def _is_unc_or_device(raw: Any) -> bool:
-    """C21-A3: True if *raw* uses a UNC/network share (including mixed-slash
-    ``/\\`` / ``\\/`` forms), Windows NT/Win32 device prefix (``\\??\\``,
-    ``\\\\?\\``, ``\\\\.\\``), Windows drive-less backslash-rooted path
-    (``\\fence\\tmp\\s1``), drive-relative spelling, NUL byte, or ``..``
-    traversal segment."""
+    """C21-A3: True if *raw* uses a UNC/network share, Windows NT/Win32 device
+    prefix, drive-less backslash-rooted path (``\\fence\\tmp\\s1``),
+    drive-relative spelling, NUL byte, empty string, or ``..`` traversal."""
     text = str(raw or "")
-    if not text or "\x00" in text:
-        return True
-    if text.startswith("\\"):
+    if not text or text.startswith("\\") or _core_is_unc_or_device(text, reject_drive_relative=True):
         return True
     norm = text.replace("\\", "/")
-    if norm.startswith("//") or norm.startswith(("/??/", "/?/", "/./")):
+    if norm.startswith(("/?/", "/./")):
         return True
-    if len(text) >= 2 and text[0].isalpha() and text[1] == ":" and (len(text) == 2 or text[2] not in ("\\", "/")):
-        return True
-    if any(seg == ".." for seg in norm.split("/")):
-        return True
-    return False
+    return any(seg == ".." for seg in norm.split("/"))
 
 
 def _is_fence_tmp_shape(raw: str) -> bool:
@@ -191,40 +190,7 @@ def _is_fence_tmp_shape(raw: str) -> bool:
     return p.name not in ("", ".", "..") and p.parent.name == "tmp" and p.parent.parent.name == FENCE_DIR
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """C18-A8: True if *path* is a symlink or Windows NTFS junction (fail closed)."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-        os_is_junc = getattr(os.path, "isjunction", None)
-        if callable(os_is_junc) and os_is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
 
-
-def _has_link_or_junction_ancestor(path: Path) -> bool:
-    """C18-A8: True if *path* or any ancestor is a symlink or NTFS junction."""
-    try:
-        cur = Path(os.path.abspath(str(path)))
-    except (OSError, ValueError):
-        return True
-    if _is_link_or_junction(cur):
-        return True
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if os.name != "nt" and str(cur) in _FENCE_POSIX_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(cur):
-            return True
-    return False
 
 
 def label_low(path: Any, *, timeout: float = LABEL_TIMEOUT_S) -> None:

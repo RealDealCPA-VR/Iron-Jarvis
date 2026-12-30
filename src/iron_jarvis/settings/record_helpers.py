@@ -75,10 +75,7 @@ def fold_key(text: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
 
 
-def is_network_folder(text: Any) -> bool:
-    """True when *text* is spelled as a UNC share or device path (judged purely on text)."""
-    t = str(text or "").strip().replace("/", "\\")
-    return t.startswith("\\\\")
+from ..core.safe_paths import is_unc_or_device_path as is_network_folder
 
 
 def engine_of(platform: Any) -> Any:

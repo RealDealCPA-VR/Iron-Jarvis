@@ -197,14 +197,10 @@ class NotAFolder(CopyRefused):
 # --------------------------------------------------------------------------- #
 
 
-def _is_link(p: Path) -> bool:
-    try:
-        if p.is_symlink():
-            return True
-        isj = getattr(os.path, "isjunction", None)
-        return bool(isj and isj(str(p)))
-    except OSError:
-        return True
+from ..core.safe_paths import (
+    has_network_link as _link_hop_network,
+    is_link_or_junction as _is_link,
+)
 
 
 def skipped_dir(rel_dir: str, root: Path) -> str:
@@ -314,67 +310,7 @@ def _walk(root: Path) -> "tuple[list[str], list[dict[str, str]]]":
 # --------------------------------------------------------------------------- #
 
 
-def _strip_local_win_prefix(text: str) -> str:
-    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
-        return text[4:]
-    return text
 
-
-def _link_hop_network(where: Path | str, *, _hops: int = 16) -> bool:
-    """Walk components top-down and follow up to 16 symlink/junction hops
-    without calling ``resolve()``; return True if any component or target
-    spells a network/device location (C14-A12)."""
-    from ..tools.base import _network_spelling
-
-    raw = str(where or "").strip()
-    if not raw:
-        return False
-    if _network_spelling(raw):
-        return True
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    p = Path(raw)
-    if not p.is_absolute():
-        try:
-            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
-        except OSError:
-            return True
-    parts = p.parts
-    if not parts:
-        return False
-    cur = Path(parts[0])
-    if _network_spelling(str(cur)):
-        return True
-    for idx in range(1, len(parts)):
-        part = parts[idx]
-        if part in ("", "."):
-            continue
-        if part == "..":
-            cur = cur.parent
-            continue
-        cur = cur / part
-        if _network_spelling(str(cur)):
-            return True
-        try:
-            is_link = cur.is_symlink() or bool(is_junction(cur))
-        except OSError:
-            return True
-        if is_link:
-            if _hops <= 0:
-                return True
-            try:
-                raw_target = os.readlink(cur)
-            except OSError:
-                return True
-            if _network_spelling(raw_target):
-                return True
-            clean = _strip_local_win_prefix(raw_target)
-            nxt = Path(clean)
-            if not nxt.is_absolute():
-                nxt = cur.parent / nxt
-            rest = parts[idx + 1 :]
-            next_full = nxt.joinpath(*rest) if rest else nxt
-            return _link_hop_network(next_full, _hops=_hops - 1)
-    return False
 
 
 def can_copy(folder: str, *, engine: Any = None) -> str:
