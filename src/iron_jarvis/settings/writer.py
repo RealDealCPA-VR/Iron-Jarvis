@@ -150,116 +150,57 @@ PHONE_PLACE_WORDS = (
 PHONE_STOP_WORDS = (
     "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
 )
-#: C8-C1 + C14-C6 + C15-C3: settings that widen PC-only security posture
-#: (filesystem roots, sandbox runtime, self-dev, extra/default skill paths,
-#: MCP auto-approve, coding/default/routing model configuration, unsealed
-#: nightly test folders, cloud voice/recording egress, background triggers,
-#: autonomy caps/timeouts, device auto-tools) — never mutated from a paired phone.
-PHONE_PC_ONLY_KEYS = frozenset({
-    "readable_folders",
-    "sandbox_runtime",
-    "self_dev_enabled",
-    "self_dev_root",
-    "extra_skill_paths",
-    "mcp_auto_approve",
-    "search_roots",
-    "obsidian_vault",
-    "chat_files_root",
-    "pi_sessions_dir",
-    "opencode_data_dir",
-    "voice_vosk_model_path",
-    "fleet_code_route_enabled",
-    "fleet_code_task_classes",
-    "default_model",
-    "routing_model",
-    "routing_tiers_json",
-    "model_roles",
-    "routing_local_ladder",
-    "device.auto_tools",
-    "nightly_test_folders",
-    "voice_backend",
-    "recording_transcriber",
-    "default_skills",
-    "sentinels_enabled",
-    "calendar_trigger_enabled",
-    "skill_learning_enabled",
-    "tool_call_timeout_s",
-    "autonomy_max_actions_per_day",
-    "autonomy_max_tokens_per_day",
-    # C16-C10: git worktree isolation, Notion LTM routing, durable memory
-    # profile, taught-skill model routing, and local/custom/voice model selection.
-    "git_native",
-    "notion_database_id",
-    "brain_profile",
-    "taught_model",
-    "opencode_local_models",
-    "ollama_model",
-    "custom_model",
-    "voice_transcribe_model",
-    # C17-C11: cloud voice-note consent, media spend/provider, file size cap,
-    # local-preference routing, and PC background/power/queue/steward/backup-media switches.
-    "prefer_local_when_capable",
-    "phone_voice_service",
-    "phone_file_max_mb",
-    "media_provider",
-    "media_ask_when_free",
-    "assignments_enabled",
-    "build_auto_resume",
-    "memory_steward_enabled",
-    "backup_mirror_media",
-    "keep_awake",
-    "keep_running_in_background",
-    # C19-C8: PC-impacting folder-rule/browser prompt injection, night-shift
-    # window/concurrency, session/step budgets, paid media models, CI review,
-    # and background poller cadence settings stay PC-only.
-    "chat_folder_rules",
-    "browsing_preferences",
-    "night_window_start",
-    "night_window_end",
-    "night_max_at_once",
-    "night_task_minutes",
-    "max_concurrent_sessions",
-    "max_concurrent_children",
-    "max_agent_steps",
-    "attended_run_steps",
-    "build_round_budget",
-    "media_default_models",
-    "ci_reviewer",
-    "autonomy_tick_seconds",
-    "sentinels_tick_seconds",
-    "calendar_lead_minutes",
-    # C20-C5: external coding-tool transcript ingestion, local-vs-cloud quality
-    # thresholds, calendar/fleet poller cadence, host code editor, and OCR stay PC-only.
-    "other_tools_in_memory",
-    "work_recaps_coding_tools",
-    "local_quality_bar",
-    "local_quality_min_samples",
-    "calendar_tick_seconds",
-    "fleet_sampling_enabled",
-    "fleet_sampling_seconds",
-    "code_editor",
-    "ocr_enabled",
-    # C21-C14: headless-browser reply snapshots, compaction/context windows,
-    # task decomposition, background skill curator/recaps/reflect/review LLM spend,
-    # unattended approval window, and OCR/media resource budgets stay PC-only.
-    "reply_pictures",
-    "model_context_windows",
-    "context_compaction",
-    "decompose_all_tasks",
-    "decompose_local_tasks",
-    "curator_enabled",
-    "curator_min_age_days",
-    "curator_stale_after_days",
-    "curator_interval_hours",
-    "build_reflect",
-    "work_recaps",
-    "work_recaps_runs",
-    "night_review_requests",
-    "night_card_wait_minutes",
-    "ocr_max_pages",
-    "media_inline_wait_s",
-    "media_job_max_s",
+#: Pattern 3 default-deny allowlist: the ONLY settings a paired phone may
+#: change through ``ConfigWriter`` (phone UI ``/`` & ``/chat``, per-phone
+#: ``device.*`` preferences, and explicit narrowing-only safety switches).
+#: Any setting NOT listed here (including any future ``SettingDef`` added to
+#: ``settings/schema.py``) is automatically refused from a paired phone.
+PHONE_ALLOWED_SETTINGS = frozenset({
+    # Per-phone preferences (scoped strictly to the authenticated phone via
+    # ``effective_device_id``; ``device.auto_tools`` stays PC-only).
+    "device.theme",
+    "device.theme_colors",
+    "device.text_size",
+    "device.chat_persona",
+    "device.read_aloud",
+    "device.approval_mode",  # narrowing-only: always_ask / approve_for_me
+    # Narrowing-only safety controls (widening values are refused below and by
+    # ``d.tier_for(value) == "ask-floor"``).
+    "autonomy_kill_switch",  # True only (Emergency stop ON)
+    "browser_access",  # "off" only
+    "jarvis_browser_access",  # "off" only
+    "voice_speak_backend",  # "this_pc" / "system" only
+    "night_sealed",  # True only
+    "strict_model_pin",  # True only
+    "chat_new_local_only",  # True only
+    "phone_send_files",  # "no" / "ask" only
+    "remote_asks",  # False only
+    # Safe phone chat / display preferences.
+    "chat_followups",
+    "memory_used_popup",
+    "active_project_id",
+    "voice_speak_voice",
+    "profile.about",
 })
+#: Settings whose unchanged no-op value is tolerated in full-form phone submits
+#: while any mutation is refused on the PC (C13-C1; ``d.destination`` behaves
+#: the same way with ``PHONE_PLACE_WORDS``).
+_PHONE_MUTATION_ONLY_PC_KEYS = frozenset({
+    "default_provider",
+    "fleet_code_target",
+})
+#: Dynamically derived PC-only settings set: every ``schema.SETTINGS`` key
+#: outside ``PHONE_ALLOWED_SETTINGS``, ``PHONE_REFUSED_KEYS``,
+#: ``_PHONE_MUTATION_ONLY_PC_KEYS``, and ``d.destination``. Any future setting
+#: added to ``settings/schema.py`` automatically lands here (default-deny).
+PHONE_PC_ONLY_KEYS = frozenset(
+    d.key
+    for d in schema.SETTINGS
+    if d.key not in PHONE_ALLOWED_SETTINGS
+    and d.key not in PHONE_REFUSED_KEYS
+    and d.key not in _PHONE_MUTATION_ONLY_PC_KEYS
+    and not d.destination
+)
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
 )
@@ -292,27 +233,37 @@ def effective_device_id(device_id: str) -> str:
 
 
 def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) -> str | None:
-    """Why a paired phone may not apply ``key=value``, or ``None`` when allowed (C8-C1).
+    """Why a paired phone may not apply ``key=value``, or ``None`` when allowed (C8-C1 / Pattern 3).
 
-    Refuses:
-    - ``PHONE_REFUSED_KEYS`` (LAN/phone door exposure, MCP passthrough)
-    - ``d.destination`` mutations (where user data goes; unchanged no-ops stay allowed)
-    - turning ``autonomy_kill_switch`` off
-    - widening ``browser_access`` / ``jarvis_browser_access`` (only ``"off"`` allowed)
+    Default-deny policy:
+    - ``PHONE_REFUSED_KEYS`` (LAN/phone door exposure, MCP passthrough) -> tailored refusal
+    - ``d.destination`` mutations (where user data goes; unchanged no-ops pass)
+    - ``_PHONE_MUTATION_ONLY_PC_KEYS`` mutations (unchanged no-ops pass)
+    - turning ``autonomy_kill_switch`` off -> ``PHONE_STOP_WORDS``
+    - widening ``device.approval_mode`` (``"accept_edits"`` / ``"auto"`` / ``"yolo"``),
+      ``browser_access`` / ``jarvis_browser_access`` (only ``"off"`` allowed),
       or ``voice_speak_backend`` (only ``"this_pc"`` / ``"system"`` allowed)
     - every ``ask-floor`` setting, every ``floor_when`` widening value
       (``d.tier_for(value) == "ask-floor"``), every ``not d.put`` setting,
-      ``PHONE_PC_ONLY_KEYS``, and ``sandbox.*`` / ``permissions.*`` keys.
+      ``sandbox.*`` / ``permissions.*`` keys, and ANY key not explicitly listed
+      in ``PHONE_ALLOWED_SETTINGS`` (default-deny).
     """
     if not from_phone():
         return None
     if key in PHONE_REFUSED_KEYS:
         return PHONE_REFUSED_WORDS.format(label=_label(key))
-    if d.destination or getattr(d, "pc_only", False):
+    if d.destination:
         cur = getattr(cfg, d.field_name, None)
         if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
-            words = PHONE_PLACE_WORDS if d.destination else PHONE_SECURITY_WORDS
-            return words.format(label=_label(key))
+            return PHONE_PLACE_WORDS.format(label=_label(key))
+        if d.tier != "ask-floor" and d.tier_for(value) != "ask-floor" and d.put:
+            return None
+    if key in _PHONE_MUTATION_ONLY_PC_KEYS:
+        cur = getattr(cfg, d.field_name, None)
+        if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
+            return PHONE_SECURITY_WORDS.format(label=_label(key))
+        if d.tier != "ask-floor" and d.tier_for(value) != "ask-floor" and d.put:
+            return None
     if key == "autonomy_kill_switch" and not value:
         return PHONE_STOP_WORDS
     if key == "device.approval_mode" and str(value or "").strip().lower() == "accept_edits":
@@ -325,8 +276,8 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         d.tier == "ask-floor"
         or d.tier_for(value) == "ask-floor"
         or not d.put
-        or key in PHONE_PC_ONLY_KEYS
         or key.startswith(("sandbox.", "permissions."))
+        or key not in PHONE_ALLOWED_SETTINGS
     ):
         return PHONE_SECURITY_WORDS.format(label=_label(key))
     return None
