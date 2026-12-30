@@ -702,6 +702,14 @@ async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYT
             pass
         return data
 
+    if getattr(resp, "is_stream_consumed", False):
+        raw_content = getattr(resp, "_content", None)
+        if not isinstance(raw_content, (bytes, bytearray)):
+            raw_content = getattr(resp, "content", b"")
+        if isinstance(raw_content, (bytes, bytearray)):
+            return _store(bytes(raw_content[:limit]))
+        return _store(b"")
+
     ce_raw = _hdr("content-encoding").strip().lower()
     encodings = [
         p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"

@@ -344,7 +344,36 @@ def test_c22_b2_gzip_bomb_and_kind_openai_size_cap_bounded_ram(monkeypatch):
         assert res_m["works"] is False
         assert peak_m < 8 * 1024 * 1024, f"meaning._probe({kind}) gzip peak too high: {peak_m}"
 
-    # 3. meaning._probe (KIND_OPENAI) refuses plain >2 MiB response.
+    # 3. meaning._probe (KIND_OPENAI) refuses plain >2 MiB response via BOTH a
+    # real streaming SyncByteStream (no Content-Length) AND pre-read content=.
+    class _SyncBigPlainStream(httpx.SyncByteStream):
+        def __iter__(self):
+            chunk = b" " * 65_536
+            for _ in range(48):  # 3 MiB total
+                yield chunk
+
+    monkeypatch.setattr(
+        core_http,
+        "client",
+        lambda **kw: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    headers={"Content-Type": "application/json"},
+                    stream=_SyncBigPlainStream(),
+                )
+            )
+        ),
+    )
+    res_stream_big = meaning._probe(
+        {"kind": meaning.KIND_OPENAI, "where": "http://127.0.0.1:4000", "model": "nomic"},
+        {},
+        5.0,
+    )
+    assert res_stream_big["works"] is False
+
+    from iron_jarvis.memory.embeddings import EmbedderError, OpenAICompatEmbedder
+
     big_plain = b" " * (3 * 1024 * 1024)
     monkeypatch.setattr(
         core_http,
@@ -353,8 +382,67 @@ def test_c22_b2_gzip_bomb_and_kind_openai_size_cap_bounded_ram(monkeypatch):
             transport=httpx.MockTransport(lambda req: httpx.Response(200, content=big_plain))
         ),
     )
-    res_big = meaning._probe({"kind": meaning.KIND_OPENAI, "where": "http://127.0.0.1:4000", "model": "nomic"}, {}, 5.0)
+    with pytest.raises(EmbedderError, match="exceeded size limits"):
+        OpenAICompatEmbedder(
+            "http://127.0.0.1:4000", "nomic", max_response_bytes=2 * 1024 * 1024
+        ).embed("hello")
+    res_big = meaning._probe(
+        {"kind": meaning.KIND_OPENAI, "where": "http://127.0.0.1:4000", "model": "nomic"},
+        {},
+        5.0,
+    )
     assert res_big["works"] is False
+
+    # 4. Bounce regression (#1504): valid pre-read httpx.MockTransport responses
+    # (is_stream_consumed=True) MUST succeed without raising httpx.StreamConsumed.
+    def _ok_mock_client(**kw):
+        def _handler(req: httpx.Request) -> httpx.Response:
+            path = req.url.path
+            if path.endswith("/api/embeddings"):
+                return httpx.Response(200, json={"embedding": [0.1, 0.2]})
+            if path.endswith("/api/ps"):
+                return httpx.Response(200, json={"models": [{"name": "nomic", "size": 512_000_000}]})
+            if path.endswith("/v1/embeddings"):
+                return httpx.Response(200, json={"data": [{"embedding": [0.3, 0.4]}]})
+            if path.endswith("/model/info"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "model_name": "cloud-alias",
+                                "litellm_params": {"api_base": "https://api.openai.com/v1"},
+                            },
+                            {
+                                "model_name": "local-alias",
+                                "litellm_params": {"api_base": "http://127.0.0.1:11434"},
+                            },
+                        ]
+                    },
+                )
+            return httpx.Response(404)
+
+        return httpx.Client(transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(core_http, "client", _ok_mock_client)
+    ok_ollama = meaning._probe(
+        {"kind": meaning.KIND_OLLAMA, "where": "http://127.0.0.1:11434", "model": "nomic"},
+        {},
+        5.0,
+    )
+    assert ok_ollama["works"] is True
+    assert ok_ollama["memory_bytes"] == 512_000_000
+
+    ok_openai = meaning._probe(
+        {"kind": meaning.KIND_OPENAI, "where": "http://127.0.0.1:4000", "model": "nomic"},
+        {},
+        5.0,
+    )
+    assert ok_openai["works"] is True
+    assert ok_openai["dim"] == 2
+
+    ok_aliases = opencode._passthrough_aliases("http://127.0.0.1:4000")
+    assert ok_aliases == {"cloud-alias"}
 
 
 # ===========================================================================
@@ -1236,6 +1324,36 @@ def test_c22_b13_streaming_error_reads_are_bounded_across_adapters():
             stream=_AsyncGzBombStream(),
         )
         assert await _read_bounded_error_body(stacked_resp, limit=65_536) == b""
+
+        # Bounce regression (#1504): pre-read AsyncClient(MockTransport(Response(500, json=...)))
+        # AND real streaming gzipped JSON error responses both work cleanly without StreamConsumed.
+        from iron_jarvis.providers.adapters.openai import _error_detail
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(500, json={"error": {"message": "mock json err"}})
+            )
+        ) as mock_ac:
+            async with mock_ac.stream("POST", "http://127.0.0.1:4000/v1/chat/completions") as mock_resp:
+                mock_raw = await _read_bounded_error_body(mock_resp, limit=65_536)
+                assert b"mock json err" in mock_raw
+                assert _error_detail(mock_resp) == "mock json err"
+
+        gz_json_err = gzip.compress(b'{"error": {"message": "gzipped json err"}}')
+
+        class _AsyncGzJsonStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield gz_json_err[:12]
+                yield gz_json_err[12:]
+
+        gz_err_resp = httpx.Response(
+            500,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            stream=_AsyncGzJsonStream(),
+        )
+        gz_raw = await _read_bounded_error_body(gz_err_resp, limit=65_536)
+        assert b"gzipped json err" in gz_raw
+        assert _error_detail(gz_err_resp) == "gzipped json err"
 
     asyncio.run(_check_all())
 

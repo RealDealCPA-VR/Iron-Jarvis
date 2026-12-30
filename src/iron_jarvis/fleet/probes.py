@@ -299,6 +299,16 @@ def _read_bounded_raw_bytes(resp: Any, max_bytes: int) -> bytes:
     if declared.isdigit() and int(declared) > max_bytes:
         raise ValueError(f"response exceeded {max_bytes} bytes")
 
+    if getattr(resp, "is_stream_consumed", False):
+        raw_content = getattr(resp, "_content", None)
+        if not isinstance(raw_content, (bytes, bytearray)):
+            raw_content = getattr(resp, "content", b"")
+        if isinstance(raw_content, (bytes, bytearray)):
+            if len(raw_content) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            return bytes(raw_content)
+        return b""
+
     ce_raw = _hdr("content-encoding").strip().lower()
     encodings = [
         p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
