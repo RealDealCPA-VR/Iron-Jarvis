@@ -362,6 +362,10 @@ class ProviderManager:
         # blocking OAuth refresh on the async loop. Falls back to the (possibly
         # refreshing) credential check when None, preserving legacy behavior.
         self._presence_resolver = presence_resolver
+        # Per-thread presence snapshot scoped strictly to one _health_rows()
+        # call so /health and /diagnostics issue 2 batched SQL queries instead
+        # of N*3 per-provider queries.
+        self._health_presence_tls = threading.local()
         #: Next leaps 42-a review round 5: the paired computer's name for a
         #: ``fleet-peer-…`` provider, kept after it went (set by
         #: ``fleet.registry.register_providers``; see :meth:`peer_name`).
@@ -752,6 +756,13 @@ class ProviderManager:
         resolver wired, falls back to the existing credential check so behavior
         is unchanged. The ANTHROPIC_API_KEY env var is always honored (no I/O).
         """
+        snap = getattr(self._health_presence_tls, "snapshot", None)
+        if snap is not None and name in snap:
+            if snap[name]:
+                return True
+            if name == "anthropic":
+                return bool(os.environ.get("ANTHROPIC_API_KEY"))
+            return False
         if self._presence_resolver is not None:
             try:
                 if self._presence_resolver(name):
@@ -767,6 +778,25 @@ class ProviderManager:
         if name == "anthropic":
             return bool(os.environ.get("ANTHROPIC_API_KEY"))
         return False
+
+    def _build_health_presence_snapshot(self, names: list[str]) -> dict[str, bool] | None:
+        """Pre-resolve credential presence for all API/custom providers in one
+        batched lookup when backed by ``ConnectionRegistry.has_credential``."""
+        if not names or self._presence_resolver is None:
+            return None
+        owner = getattr(self._presence_resolver, "__self__", None)
+        batch = getattr(owner, "present_providers", None) if owner is not None else None
+        if (
+            callable(batch)
+            and getattr(self._presence_resolver, "__name__", "") == "has_credential"
+            and "has_credential" not in getattr(owner, "__dict__", {})
+        ):
+            try:
+                present = batch(names)
+                return {n: (n in present) for n in names}
+            except Exception:  # noqa: BLE001 — fall back to per-provider checks
+                return None
+        return None
 
     def register(self, name: str, factory: AdapterFactory) -> None:
         self._factories[name] = factory
@@ -1514,35 +1544,46 @@ class ProviderManager:
             return self._health_rows()
 
     def _health_rows(self) -> list[dict]:
-        rows = [
-            {
-                "provider": name,
-                "available": self.available(name),
-                # v1.148.0: "local" comes from providers/local.is_local_provider
-                # — ONE definition, shared with the router's local-first ladder
-                # and the usage rollup. This list used to be inline here and
-                # included grok-cli, which is a client for xAI's HOSTED API:
-                # the picker showed it under "runs on your hardware" while every
-                # token left the building.
-                "class": (
-                    "api"
-                    if name in API_PROVIDERS
-                    else "local"
-                    if is_local_provider(name)
-                    # Subscription CLIs are their own thing — labelling them
-                    # "mock" read like they weren't real (v1.124.0).
-                    else "cli"
-                    if name in _SUBS.PROVIDER_SET  # v1.426.0 (E5): THE table
-                    else "mock"
-                ),
-                # v1.230.0 (U5): the CLI a keyless API provider is served
-                # through (None otherwise) — same answer /connections and
-                # /models give, so `available: true` never stands beside
-                # "Not connected".
-                "inherited_from": self.inherited_from(name),
-            }
-            for name in sorted(self._factories)
+        factory_names = sorted(self._factories)
+        needed_presence = [
+            n
+            for n in factory_names
+            if n in API_PROVIDERS or (n == "custom" and self._custom_base_url is not None)
         ]
+        prev_snap = getattr(self._health_presence_tls, "snapshot", None)
+        self._health_presence_tls.snapshot = self._build_health_presence_snapshot(needed_presence)
+        try:
+            rows = [
+                {
+                    "provider": name,
+                    "available": self.available(name),
+                    # v1.148.0: "local" comes from providers/local.is_local_provider
+                    # — ONE definition, shared with the router's local-first ladder
+                    # and the usage rollup. This list used to be inline here and
+                    # included grok-cli, which is a client for xAI's HOSTED API:
+                    # the picker showed it under "runs on your hardware" while every
+                    # token left the building.
+                    "class": (
+                        "api"
+                        if name in API_PROVIDERS
+                        else "local"
+                        if is_local_provider(name)
+                        # Subscription CLIs are their own thing — labelling them
+                        # "mock" read like they weren't real (v1.124.0).
+                        else "cli"
+                        if name in _SUBS.PROVIDER_SET  # v1.426.0 (E5): THE table
+                        else "mock"
+                    ),
+                    # v1.230.0 (U5): the CLI a keyless API provider is served
+                    # through (None otherwise) — same answer /connections and
+                    # /models give, so `available: true` never stands beside
+                    # "Not connected".
+                    "inherited_from": self.inherited_from(name),
+                }
+                for name in factory_names
+            ]
+        finally:
+            self._health_presence_tls.snapshot = prev_snap
         # v1.234.0: a subscription CLI row says whether the CLI is INSTALLED
         # and SIGNED IN, so Connections can show "installed, not signed in"
         # instead of "Not detected" — and the composer can warn before the

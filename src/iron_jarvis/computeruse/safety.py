@@ -83,17 +83,67 @@ _INVISIBLE_CHARS_RE = re.compile(
 )
 
 
+#: Unicode ranges containing every ``Cf`` (Format) codepoint and every
+#: codepoint matched by :data:`_INVISIBLE_CHARS_RE` in Unicode 15.x–16.x.
+#: Used to construct the C-level ``str.translate`` deletion table in <0.5 ms
+#: instead of scanning all 1,114,112 codepoints on first non-ASCII input.
+_STRIP_SCAN_RANGES: tuple[tuple[int, int], ...] = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x0600, 0x070F),
+    (0x0890, 0x08E2),
+    (0x115F, 0x1160),
+    (0x180E, 0x180E),
+    (0x2000, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFFFF),
+    (0x110BD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE01EF),
+)
+_KNOWN_UNIDATA_VERSIONS = frozenset({"15.0.0", "15.1.0", "16.0.0"})
+_STRIP_TABLE_CACHE: dict[int, None] | None = None
+
+
+def _strip_table() -> dict[int, None]:
+    """Lazily build the deletion table for all Unicode ``Cf`` and
+    :data:`_INVISIBLE_CHARS_RE` codepoints (bit-identical to per-character
+    filtering across all 1,114,112 codepoints)."""
+    global _STRIP_TABLE_CACHE
+    table = _STRIP_TABLE_CACHE
+    if table is not None:
+        return table
+    table = {}
+    ranges = (
+        _STRIP_SCAN_RANGES
+        if unicodedata.unidata_version in _KNOWN_UNIDATA_VERSIONS
+        else ((0x0080, 0x10FFFF),)
+    )
+    for lo, hi in ranges:
+        for cp in range(lo, hi + 1):
+            ch = chr(cp)
+            if unicodedata.category(ch) == "Cf" or _INVISIBLE_CHARS_RE.match(ch):
+                table[cp] = None
+    _STRIP_TABLE_CACHE = table
+    return table
+
+
 def _normalize_for_scan(text: str) -> str:
     """Strip invisible/format/BiDi Unicode characters and apply NFKC
     normalization so obfuscated injections (ZWSP, soft hyphens, BiDi overrides,
-    fullwidth Latin) cannot evade :func:`detect_injection` (C22-C8)."""
+    fullwidth Latin) cannot evade :func:`detect_injection` (C22-C8).
+
+    PERF-4: Pure ASCII strings contain zero ``Cf`` codepoints, zero
+    ``_INVISIBLE_CHARS_RE`` matches, and zero characters altered by NFKC, so
+    they return immediately without per-character Python iteration.
+    """
     if not text:
         return ""
-    stripped = "".join(
-        ch for ch in text
-        if unicodedata.category(ch) != "Cf" and not _INVISIBLE_CHARS_RE.match(ch)
-    )
-    return unicodedata.normalize("NFKC", stripped)
+    if text.isascii():
+        return text
+    return unicodedata.normalize("NFKC", text.translate(_strip_table()))
 
 
 def _fence_word_re(word: str) -> str:
@@ -173,14 +223,16 @@ def defang_fence_markers(text: str | None) -> str:
     """
     from ..context.prefix import neutral
 
+    raw_text = text or ""
+    if "[" not in raw_text and "\uff3b" not in raw_text:
+        return neutral(raw_text)
+
     def _replace(m: re.Match[str]) -> str:
-        body = "".join(
-            ch for ch in m.group(0)[1:]
-            if unicodedata.category(ch) != "Cf" and not _INVISIBLE_CHARS_RE.match(ch)
-        )
+        raw = m.group(0)[1:]
+        body = raw if raw.isascii() else raw.translate(_strip_table())
         return "(" + body
 
-    return neutral(_FENCE_MARKER.sub(_replace, text or ""))
+    return neutral(_FENCE_MARKER.sub(_replace, raw_text))
 
 
 def wrap_untrusted(text: str | None) -> str:

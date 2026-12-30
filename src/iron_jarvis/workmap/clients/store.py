@@ -44,6 +44,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping, Sequence
 
+from sqlalchemy import func
 from sqlmodel import select
 
 from ...core.db import session_scope
@@ -402,6 +403,29 @@ def preferences(engine: Any, client_id: str) -> list[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         raise ClientsUnreadable() from exc
     return [_pref_view(r) for r in rows]
+
+
+def preference_counts(engine: Any, db: Any = None) -> dict[str, int]:
+    """Confirmed preference count per client id in ONE SQL ``GROUP BY`` query
+    (eliminates N+1 queries on ``GET /clients`` while keeping this module as
+    the sole reader of client preferences). Raises ``ClientsUnreadable``."""
+    if db is None and engine is None:
+        raise ClientsUnreadable()
+    P = WorkClientPreference
+    stmt = (
+        select(P.client_id, func.count())
+        .where(P.status == CLIENT_PREF_CONFIRMED)
+        .group_by(P.client_id)
+    )
+    try:
+        if db is not None:
+            rows = db.exec(stmt).all()
+        else:
+            with session_scope(engine) as session:
+                rows = session.exec(stmt).all()
+    except Exception as exc:  # noqa: BLE001
+        raise ClientsUnreadable() from exc
+    return {str(cid): int(n or 0) for cid, n in rows}
 
 
 def folder_rows(engine: Any, client_id: str) -> list[dict[str, Any]]:

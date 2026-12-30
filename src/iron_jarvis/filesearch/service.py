@@ -42,8 +42,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from ..core._numpy import np  # one-thread BLAS (v1.333.0)
 from ..core.fs_policy import is_protected_path
 from .cache import DEFAULT_CACHE_FILENAME, FileTextCache
 
@@ -380,7 +380,7 @@ class _SemanticIndex:
 
     paths: list[Path]
     refs: list[tuple[int, int]]
-    matrix: "np.ndarray"
+    matrix: Any
     not_indexed: int = 0
     #: v1.445.0: the meaning roots this index was built over.
     roots: tuple[Path, ...] = ()
@@ -1078,13 +1078,14 @@ class FileSearchService:
                 yield i + 1, joined
 
     def _build_chunk_cache(self) -> None:
+        from ..core._numpy import np
         from ..memory.embeddings import embed_many_with_model
 
         roots_list = self.meaning_roots
         roots = tuple(roots_list)
         paths: list[Path] = []
         refs: list[tuple[int, int]] = []
-        rows: list[np.ndarray] = []
+        rows: list[Any] = []
         file_slices: dict[str, tuple[int, int, int, int]] = {}
         not_indexed = 0
         model = self._model_now()
@@ -1329,6 +1330,8 @@ class FileSearchService:
             if notes is not None:
                 notes.indexing = True
             return []
+        from ..core._numpy import np
+
         qv = np.asarray(raw, dtype=np.float32)
         qn = float(np.linalg.norm(qv))
         scores = index.matrix @ (qv / qn) if qn > 0.0 else np.zeros(len(index.refs))

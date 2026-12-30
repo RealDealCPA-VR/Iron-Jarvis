@@ -168,11 +168,69 @@ _URL_USERINFO_ONLY_RX = re.compile(
 )
 
 
+def _fold_for_gate(value: str) -> str:
+    """Case-fold *value* to match Python ``re.IGNORECASE`` across all Unicode
+    codepoints (including ``U+0131`` dotless-i, ``U+017F`` long-s, ``U+212A``
+    Kelvin sign), while taking the C-fast ``.lower()`` path for ASCII."""
+    return value.lower() if value.isascii() else value.casefold().replace("\u0131", "i")
+
+
+# PERF-3: Sidecar literal fast-path pre-filters paired 1:1 with `_RULES`
+# (keeping `_RULES` byte-identical for `dashboard/lib/stepDetail.ts` lockstep).
+# Each entry is ``(needs_lower, predicate(value, low_or_empty))`` and MUST be a
+# strict mathematical superset of every string that `_RULES[i]` can match.
+_KV_GATE_MARKERS = ("key", "secret", "token", "password", "passwd", "pwd")
+_TOKEN_SHAPE_GATE_MARKERS = (
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "xox",
+)
+
+_RULE_GATES: tuple[tuple[bool, object], ...] = (
+    # 0: PEM private key block
+    (False, lambda v, _lo: "-----BEGIN " in v and "PRIVATE KEY-----" in v),
+    # 1: Authorization header (re.IGNORECASE)
+    (True, lambda v, lo: "authorization" in lo and (":" in v or "=" in v)),
+    # 2: secret-named key=value / key:value (re.IGNORECASE)
+    (True, lambda v, lo: (":" in v or "=" in v) and any(m in lo for m in _KV_GATE_MARKERS)),
+    # 3: curl -u / --user user:pass (both contain "-u")
+    (False, lambda v, _lo: "-u" in v and ":" in v),
+    # 4: scheme://user:pass@host (re.IGNORECASE)
+    (False, lambda v, _lo: "://" in v and "@" in v),
+    # 5: known token shapes (ghp_/sk-/xox...)
+    (False, lambda v, _lo: any(m in v for m in _TOKEN_SHAPE_GATE_MARKERS)),
+    # 6: AWS AKIA / ASIA
+    (False, lambda v, _lo: "AKIA" in v or "ASIA" in v),
+    # 7: bare Bearer <value> (re.IGNORECASE)
+    (True, lambda _v, lo: "bearer" in lo),
+    # 8: Google AIza
+    (False, lambda v, _lo: "AIza" in v),
+    # 9: xAI / Groq / Hugging Face
+    (False, lambda v, _lo: "xai-" in v or "gsk_" in v or "hf_" in v),
+    # 10: Stripe live / test keys
+    (False, lambda v, _lo: "_live_" in v or "_test_" in v),
+    # 11: GitLab / Google OAuth client secret
+    (False, lambda v, _lo: "glpat-" in v or "GOCSPX-" in v),
+    # 12: npm access token
+    (False, lambda v, _lo: "npm_" in v),
+    # 13: JWT (eyJ... . ... . ...)
+    (False, lambda v, _lo: "eyJ" in v and "." in v),
+    # 14: Entra (Azure AD) client secret (<3><digit>Q~...)
+    (False, lambda v, _lo: "Q~" in v),
+)
+
+
 def mask(value):
     """*value* with every secret-looking VALUE replaced by ``***``. Non-strings
     pass through untouched."""
     if not isinstance(value, str) or not value:
         return value
+    low: str | None = None
     if "PRIVATE KEY-----" in value:
         value = _PEM_ENCRYPTED_RX.sub(r"\1" + MASK + r"\2", value)
     if "://" in value and "@" in value:
@@ -187,17 +245,39 @@ def mask(value):
     if "ntn_" in value:
         value = _NOTION_NTN_RX.sub(r"\1" + MASK, value)
     if "/" in value:
-        low = value.lower()
+        low = _fold_for_gate(value)
         if "/bot" in low:
-            value = _TG_BOT_URL_RX.sub(r"\1" + MASK, value)
-        if "/services/" in low:
-            value = _SLACK_HOOK_URL_RX.sub(r"\1" + MASK, value)
-            if "slack" in low:
-                value = _SLACK_DOMAIN_HOOK_RX.sub(r"\1" + MASK, value)
-        if "/webhooks/" in low:
-            value = _DISCORD_HOOK_URL_RX.sub(r"\1" + MASK, value)
-    for pattern, repl in _RULES:
-        value = pattern.sub(repl, value)
+            updated = _TG_BOT_URL_RX.sub(r"\1" + MASK, value)
+            if updated != value:
+                value = updated
+                low = None
+        if "/services/" in (low if low is not None else (low := _fold_for_gate(value))):
+            updated = _SLACK_HOOK_URL_RX.sub(r"\1" + MASK, value)
+            if updated != value:
+                value = updated
+                low = None
+            if "slack" in (low if low is not None else (low := _fold_for_gate(value))):
+                updated = _SLACK_DOMAIN_HOOK_RX.sub(r"\1" + MASK, value)
+                if updated != value:
+                    value = updated
+                    low = None
+        if "/webhooks/" in (low if low is not None else (low := _fold_for_gate(value))):
+            updated = _DISCORD_HOOK_URL_RX.sub(r"\1" + MASK, value)
+            if updated != value:
+                value = updated
+                low = None
+    for (pattern, repl), (needs_low, gate) in zip(_RULES, _RULE_GATES):
+        if needs_low:
+            if low is None:
+                low = _fold_for_gate(value)
+            if not gate(value, low):
+                continue
+        elif not gate(value, ""):
+            continue
+        updated = pattern.sub(repl, value)
+        if updated != value:
+            value = updated
+            low = None
     return value
 
 
@@ -304,7 +384,7 @@ def _spaced(value: str) -> "tuple[str, list[int], list[tuple[int, int, int, int]
     :data:`_PLAIN_FORMS`; *runs* holds ``(view start, view end, start, end)``
     of each run, *starts* their view starts (for :func:`_in_value`). One
     pass, linear."""
-    src = value.translate(_PLAIN_FORMS)
+    src = value if value.isascii() else value.translate(_PLAIN_FORMS)
     parts: list[str] = []
     starts: list[int] = []
     runs: list[tuple[int, int, int, int]] = []
@@ -486,6 +566,7 @@ _KEY_PIECES = re.compile(r"[./_-]+")
 #: CAPITALS ("getElementById", "PDF"). Each capital starts a word, so the
 #: split is unique (no backtracking blow-up).
 _WORDISH = r"(?:[A-Z]?[a-z]*(?:[A-Z][a-z]+)*|[A-Z]+)"
+_WORDISH_RE = re.compile(_WORDISH)
 #: A piece with a dictionary shape: words then a number ("invoice2024",
 #: "Windows11"), a number then a word ("1040ez", "2ND"), words, or a number.
 _PLAIN_PIECE = re.compile(rf"{_WORDISH}\d*|\d+(?:[a-z]+|[A-Z]+)")
@@ -523,7 +604,7 @@ def key_shaped(run: str) -> bool:
             return True
         if digits and letters and not _PLAIN_PIECE.fullmatch(piece):
             return True
-        if letters and not digits and len(piece) >= 16 and not re.fullmatch(_WORDISH, piece):
+        if letters and not digits and len(piece) >= 16 and not _WORDISH_RE.fullmatch(piece):
             return True
     return False
 
@@ -1056,6 +1137,46 @@ def _before_label(text: str, label_at: int) -> "tuple[tuple[int, int] | None, bo
     return None, False
 
 
+#: Strict literal superset of `_SAID_LABEL` (case-folded via `_fold_for_gate`)
+#: so `said_secrets()` skips scanning clean text when no label marker exists.
+_SAID_LABEL_GATE_MARKERS = (
+    "key",
+    "token",
+    "code",
+    "pin",
+    "pass",
+    "pw",
+    "secret",
+    "log",
+    "credential",
+    "kennwort",
+    "contrase",
+    "senha",
+)
+
+
+def _is_identity_spaced_ascii(value: str) -> bool:
+    """True when ``_spaced(value)`` produces ``text == value`` (no non-ASCII
+    plain-form translations, no tabs/CR/vertical/separator whitespace
+    ``\\r\\t\\x0b\\x0c\\x1c-\\x1f``, no multi-space runs, no mixed
+    space+newline runs, and no 5+-newline runs)."""
+    return (
+        value.isascii()
+        and "\r" not in value
+        and "\t" not in value
+        and "\x0b" not in value
+        and "\x0c" not in value
+        and "\x1c" not in value
+        and "\x1d" not in value
+        and "\x1e" not in value
+        and "\x1f" not in value
+        and "  " not in value
+        and " \n" not in value
+        and "\n " not in value
+        and "\n\n\n\n\n" not in value
+    )
+
+
 def said_secrets(value: str) -> tuple[str, bool]:
     """H-28: ``(text, unjudged)``: *value* (text :func:`mask` has read) with
     what a person SAYS is a password or a key hidden as ``***`` too, and
@@ -1116,33 +1237,62 @@ def said_secrets(value: str) -> tuple[str, bool]:
     Linear in the text (each label reads a bounded stretch around it). Pure."""
     if not isinstance(value, str) or not value:
         return (value if isinstance(value, str) else ""), False
-    text, starts, runs = _spaced(value)
+    identity_spaced = _is_identity_spaced_ascii(value)
+    if identity_spaced:
+        text = value
+        starts: list[int] | None = None
+        runs: list[tuple[int, int, int, int]] | None = None
+    else:
+        text, starts, runs = _spaced(value)
     spans: list[tuple[int, int]] = []
     unjudged = False
-    for m in _SAID_LABEL.finditer(text):
-        # H-31 (review 6): "pass\u2013word" and "pass\nword" are "pass-word"
-        # and "pass word" (:data:`_LJ`); review 7: "pass.code" and
-        # "pin/code" are "pass-code" and "pin-code" (:data:`_LJS`).
-        label = " ".join(m.group(1).casefold().translate(_LABEL_SIGNS).split())
-        strong = label.rstrip("s") in _STRONG or label in _STRONG
-        got, unsure, phrase = _read_label(text, m.start(), m.end(), label, strong)
-        spans.extend(got)
-        if not got and not phrase and (strong or label in _BEFORE_LABELS):
-            # H-28 review round 3: "4417 is my PIN", "X is the password".
-            before, unsure_before = _before_label(text, m.start())
-            if before is not None:
-                spans.append(before)
-            unsure = unsure or unsure_before
-        unjudged = unjudged or unsure
+    low = _fold_for_gate(text)
+    if any(marker in low for marker in _SAID_LABEL_GATE_MARKERS):
+        for m in _SAID_LABEL.finditer(text):
+            # H-31 (review 6): "pass\u2013word" and "pass\nword" are "pass-word"
+            # and "pass word" (:data:`_LJ`); review 7: "pass.code" and
+            # "pin/code" are "pass-code" and "pin-code" (:data:`_LJS`).
+            label = " ".join(m.group(1).casefold().translate(_LABEL_SIGNS).split())
+            strong = label.rstrip("s") in _STRONG or label in _STRONG
+            got, unsure, phrase = _read_label(text, m.start(), m.end(), label, strong)
+            spans.extend(got)
+            if not got and not phrase and (strong or label in _BEFORE_LABELS):
+                # H-28 review round 3: "4417 is my PIN", "X is the password".
+                before, unsure_before = _before_label(text, m.start())
+                if before is not None:
+                    spans.append(before)
+                unsure = unsure or unsure_before
+            unjudged = unjudged or unsure
+    ks_cache: dict[str, bool] = {}
     for m in _KEY_RUN.finditer(text):
-        if key_shaped(m.group(0)):
-            core = m.group(0).strip("./_-")
-            start = m.start() + m.group(0).index(core)
+        run = m.group(0)
+        is_key = ks_cache.get(run)
+        if is_key is None:
+            is_key = key_shaped(run)
+            ks_cache[run] = is_key
+        if is_key:
+            core = run.strip("./_-")
+            start = m.start() + run.index(core)
             spans.append((start, start + len(core)))
     if not spans:
         return value, unjudged
     # H-31: each span read in the view is hidden where it was written.
-    spans = [(_in_value(starts, runs, s)[0], _in_value(starts, runs, e - 1)[1]) for s, e in spans if e > s]
+    if starts is None or runs is None:
+        if "\n\n" in value:
+            _, starts, runs = _spaced(value)
+            spans = [
+                (_in_value(starts, runs, s)[0], _in_value(starts, runs, e - 1)[1])
+                for s, e in spans
+                if e > s
+            ]
+        else:
+            spans = [(s, e) for s, e in spans if e > s]
+    else:
+        spans = [
+            (_in_value(starts, runs, s)[0], _in_value(starts, runs, e - 1)[1])
+            for s, e in spans
+            if e > s
+        ]
     # Spans that touch or overlap are hidden as ONE ("password: '***'").
     spans.sort()
     merged: list[list[int]] = []
