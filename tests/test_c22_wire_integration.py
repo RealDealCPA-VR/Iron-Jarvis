@@ -862,12 +862,12 @@ def test_c22_wire_ssrf_unc_unicode_bomb_scrub_and_local_trio_seam(
         mc.setenv("IRONJARVIS_PROXY_PORT", "19765")
         assert model_server_address_problem("http://127.0.0.1:19787")
         assert address_problem("http://[::1]:19765", resolve_dns=False)
-        with pytest.raises(ValueError, match="daemon loopback port"):
+        with pytest.raises(ValueError, match="control loopback port"):
             validate_rag_url("http://127.0.0.1:19765/query", allow_local=True, resolve_dns=False)
 
-    with pytest.raises(ValueError, match="daemon loopback port"):
+    with pytest.raises(ValueError, match="control loopback port"):
         validate_rag_url("http://127.0.0.1:8765/query", allow_local=True, resolve_dns=False)
-    with pytest.raises(ValueError, match="daemon loopback port"):
+    with pytest.raises(ValueError, match="control loopback port"):
         validate_rag_url("http://[::1]:8765/query", allow_local=True, resolve_dns=False)
     assert (
         validate_rag_url("http://[::1]:8080/query", allow_local=True, has_auth=False, resolve_dns=False)

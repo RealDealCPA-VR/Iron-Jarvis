@@ -863,3 +863,27 @@ def test_dynamic_httpx_factories_and_double_fallback(monkeypatch):
     assert len(var_kw_calls) == 1
     assert var_kw_calls[0]["trust_env"] is False
     assert "verify" in var_kw_calls[0]
+
+    # A **kw forwarding wrapper (like Starlette TestClient.request in tests) that
+    # rejects injected verify/trust_env strips ONLY those rejected kwargs while
+    # preserving follow_redirects and other caller kwargs.
+    fwd_seen: list[dict[str, Any]] = []
+
+    def _inner_tc_request(method: str, url: str, *, headers=None, follow_redirects=False):
+        fwd_seen.append({"method": method, "url": url, "headers": headers, "follow_redirects": follow_redirects})
+        return types.SimpleNamespace(status_code=200)
+
+    def _forwarding_request(method: str, url: str, **kw: Any):
+        return _inner_tc_request(method, url, **kw)
+
+    monkeypatch.setattr(httpx, "request", _forwarding_request)
+    assert core_http.request(
+        "GET",
+        "http://127.0.0.1:8787/sessions",
+        headers={"X-Test": "1"},
+        follow_redirects=False,
+        trust_env=False,
+    ).status_code == 200
+    assert fwd_seen == [
+        {"method": "GET", "url": "http://127.0.0.1:8787/sessions", "headers": {"X-Test": "1"}, "follow_redirects": False}
+    ]

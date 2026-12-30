@@ -326,17 +326,19 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("agents/remote.py", "remote_agent"): (
         1, "the delegate_remote tool's own call: a tool that changes things, so the registry holds it"),
     ("agents/remote.py", "http_client"): (
-        3, "the pooled AsyncClient helper (core.http.ssl_context import/call and AsyncClient "
-           "monkeypatch seam check) backing the remote agent's bounded streamed request "
-           "(_read_bounded_response), reply files, and answer through _make_async_client: "
-           "reached only through the remote_agent doors listed here, each held or out of a "
-           "rehearsal's reach"),
+        5, "the pooled AsyncClient helper (core.http.ssl_context import/call and AsyncClient "
+           "monkeypatch seam check) plus core.http.aread_bounded_bytes (import/call) backing "
+           "the remote agent's bounded streamed request (_read_bounded_response), reply files, "
+           "and answer through _make_async_client: reached only through the remote_agent doors "
+           "listed here, each held or out of a rehearsal's reach"),
     ("agents/roster.py", "remote_agent"): (
         1, "reads the list of remote agents for the roster; sends nothing"),
     ("agents/task_door.py", "http_client"): (
-        2, "C11-B4: read-only AsyncClient monkeypatch seam check (_httpx_async_client_patched) "
-           "deciding whether to run live DNS-rebinding checks before the remote_task reply POST; "
-           "sends nothing itself and is reached only through the remote_task reply path listed below"),
+        13, "C11-B4 / Wave 2 core.http consolidation: pure offline IP/DNS/monkeypatch validation "
+            "helpers (parse_lenient_ipv4, is_always_blocked_ip, is_loopback_ip, "
+            "is_real_httpx_async_client, dns_is_custom_stub, dns_guard_active) deciding whether "
+            "to run live DNS-rebinding checks before the remote_task reply POST; sends nothing "
+            "itself and is reached only through the remote_task reply path listed below"),
     ("agents/task_door.py", "direct_send"): (
         5, "the five calls and hand-offs in this file that lead to the remote_task reply "
            "(_read_bounded_response on the pooled/fallback client counted under http_client: "
@@ -358,7 +360,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         1, "re-exports the phone channels' transports (httpx_post, httpx_get) by name; sends "
            "nothing"),
     ("comm/base.py", "http_client"): (
-        11, "a phone channel's transport (pooled core.http.client helper import/call plus "
+        24, "a phone channel's transport (pooled core.http.client helper import/call, pure "
+            "offline core.http SSRF/DNS/bounded-read helpers parse_lenient_ipv4, "
+            "dns_is_custom_stub, dns_guard_active, is_noncanonical_ipv4, "
+            "is_always_blocked_hostname, is_private_or_reserved_ip, read_bounded_bytes, plus "
             "httpx_post, httpx_get, httpx_get_bytes, and httpx_post_file with their httpx "
             "monkeypatch seam checks, plus Channel._validate_webhook_target's read-only "
             "identity check against httpx_post for C11-B5): reached through Notifier.notify "
@@ -381,6 +386,12 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         4, "a phone channel's transport (the same as above); the third is a look at the "
            "transport's signature (_accepts_headers), and the fourth is a read-only identity "
            "check in Channel._validate_webhook_target (C11-B5), neither a send"),
+    ("comm/channels.py", "http_client"): (
+        19, "Wave 2 core.http consolidation: pure offline SSRF/IP/control-port validation "
+            "helpers (dns_is_custom_stub, reserved_control_ports, is_noncanonical_ipv4, "
+            "ip_candidates, is_always_blocked_hostname, NAT64_LOCAL_NET, IMDS_V6, "
+            "ALIBABA_IMDS_V4, THIS_NET_V4, CGNAT_NET_V4) guarding Discord/Slack webhook URLs; "
+            "performs no outbound send itself"),
     ("comm/channels.py", "smtp"): (
         1, "the email channel's transport: reached through Notifier.notify (listed)"),
     ("comm/channels.py", "direct_send"): (
@@ -577,10 +588,12 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "leap 05-b's on_run_ended); a rehearsal goes through ReflexRouter.rehearse to "
            "_run_session and never calls it"),
     ("triggers/calendar.py", "http_client"): (
-        4, "pure offline socket.inet_aton IPv4 normalization in validate_calendar_url (import + "
-           "call, zero network I/O) plus the calendar feed's own pooled core.http.client helper "
-           "(import + call) for its poll, which reads the person's calendar to fire its rules; "
-           "a rehearsal starts from a made-up sample event (tools/rehearsal_runs) and never polls"),
+        8, "pure offline core.http SSRF/IP validation in validate_calendar_url "
+           "(is_always_blocked_hostname, is_loopback_host, INTERNAL_HOST_SUFFIXES, "
+           "parse_lenient_ipv4, is_private_or_reserved_ip — zero network I/O) plus the "
+           "calendar feed's own pooled core.http.client helper (import + call) for its poll, "
+           "which reads the person's calendar to fire its rules; a rehearsal starts from a "
+           "made-up sample event (tools/rehearsal_runs) and never polls"),
     ("scheduling/knobs.py", "sandbox"): (
         9, "the pre-run script (run_pre_run_script: the sandbox's four imports, the policy, the "
            "isolation check, the manager, the native check and the run): _dispatch_scheduled "
@@ -591,6 +604,11 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "wait_until_idle) starts after the fire that ended; nothing leaves this PC"),
     ("webhooks/outbound.py", "http_post"): (
         1, "an outgoing webhook: skips every event of a rehearsal's run (SIDE_DOORS outbound_webhook)"),
+    ("webhooks/validate.py", "http_client"): (
+        7, "Wave 2 core.http consolidation: pure SSRF URL/IP validation helpers "
+           "(ip_candidates, is_noncanonical_ipv4, is_always_blocked_ip, "
+           "is_always_blocked_hostname, is_private_or_reserved_ip, validate_outbound_url) "
+           "guarding outbound webhooks; performs no outbound HTTP send itself"),
     ("workflows/engine.py", "chat_post"): (
         1, "a workflow run's report into the chat it was run from (report_to_chat, idea 39): "
            "_report_end returns first for a rehearsal's run (leap 06-b, WorkflowEngine.rehearsal_of)"),

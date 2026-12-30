@@ -109,7 +109,9 @@ def validate_rag_url(
         )
     except ValueError as exc:
         if "reserved local control port" in str(exc):
-            raise ValueError(f"HTTP RAG URL refused: daemon loopback port is blocked ({exc})") from exc
+            raise ValueError(
+                f"HTTP RAG URL refused: local control loopback port is blocked ({exc})"
+            ) from exc
         raise
     if has_auth and any(_http.is_loopback_ip(ipaddress.ip_address(a)) for a in ips):
         raise ValueError(

@@ -304,7 +304,7 @@ def validate_mcp_brain_url(
     except ValueError as exc:
         if "reserved local control port" in str(exc):
             raise ValueError(
-                f"MCP memory base URL refused: daemon/proxy loopback port is blocked ({exc})"
+                f"MCP memory base URL refused: local control loopback port is blocked ({exc})"
             ) from exc
         raise
     if require_private and any(

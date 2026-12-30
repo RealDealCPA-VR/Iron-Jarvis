@@ -453,13 +453,13 @@ def test_c22_b2_gzip_bomb_and_kind_openai_size_cap_bounded_ram(monkeypatch):
 def test_c22_b3_http_rag_blocks_proxy_port_8765_and_allows_ipv6_loopback(monkeypatch):
     from iron_jarvis.ltm.http_rag import validate_rag_url
 
-    with pytest.raises(ValueError, match="daemon loopback port"):
+    with pytest.raises(ValueError, match="control loopback port"):
         validate_rag_url("http://127.0.0.1:8765/query", allow_local=True, resolve_dns=False)
-    with pytest.raises(ValueError, match="daemon loopback port"):
+    with pytest.raises(ValueError, match="control loopback port"):
         validate_rag_url("http://[::1]:8765/query", allow_local=True, resolve_dns=False)
 
     monkeypatch.setenv("IRONJARVIS_PROXY_PORT", "9765")
-    with pytest.raises(ValueError, match="daemon loopback port"):
+    with pytest.raises(ValueError, match="control loopback port"):
         validate_rag_url("http://127.0.0.1:9765/query", allow_local=True, resolve_dns=False)
 
     # IPv6 loopback on non-control port MUST be allowed when allow_local=True and has_auth=False.

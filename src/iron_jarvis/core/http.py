@@ -107,7 +107,7 @@ def _call_httpx(target: Any, args: tuple[Any, ...], kw: dict[str, Any], *, trust
     call_kw = _with_context(dict(kw), trust_env=trust_env)
     try:
         return target(*args, **call_kw)
-    except TypeError:
+    except TypeError as exc:
         if _is_real_httpx(target) or not any(k in call_kw for k in _OPTIONAL_DOUBLE_KWARGS):
             raise
         try:
@@ -118,7 +118,28 @@ def _call_httpx(target: Any, args: tuple[Any, ...], kw: dict[str, Any], *, trust
             fallback = {k: v for k, v in call_kw.items() if k not in _OPTIONAL_DOUBLE_KWARGS}
             return target(*args, **fallback)
         if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-            raise
+            # Forwarding **kw test doubles (e.g. wrappers around Starlette TestClient.request)
+            # may reject injected optional kwargs on the inner call; strip ONLY optional kwargs
+            # explicitly named as unexpected keyword arguments while still re-raising real bugs.
+            fallback = dict(call_kw)
+            cur_exc: TypeError = exc
+            while True:
+                msg = str(cur_exc)
+                rejected = next(
+                    (
+                        k
+                        for k in _OPTIONAL_DOUBLE_KWARGS
+                        if k in fallback and f"unexpected keyword argument '{k}'" in msg
+                    ),
+                    None,
+                )
+                if rejected is None:
+                    raise cur_exc
+                fallback.pop(rejected)
+                try:
+                    return target(*args, **fallback)
+                except TypeError as next_exc:
+                    cur_exc = next_exc
         filtered = {k: v for k, v in call_kw.items() if k not in _OPTIONAL_DOUBLE_KWARGS or k in params}
         if filtered == call_kw:
             raise
