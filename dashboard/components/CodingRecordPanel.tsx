@@ -42,7 +42,7 @@ import {
 export const NIGHTLY_UNDO = "Undo";
 export const NIGHTLY_FAILED = "The switch could not be changed just now.";
 
-function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySwitch }) {
+export function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySwitch }) {
   const [on, setOn] = useState(start.on);
   const [undoId, setUndoId] = useState("");
   const [busy, setBusy] = useState(false);

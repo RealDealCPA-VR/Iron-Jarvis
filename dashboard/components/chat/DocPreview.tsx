@@ -147,6 +147,40 @@ export function startFor(at: SourceAt | undefined, path: string): number {
   return row && row > 70 ? row - 10 : 1;
 }
 
+const META_OR_BASE_TAG_RE = /<\/?(?:meta|base)(?=[\s/>]|$)(?:"[^"]*"|'[^']*'|[^>"'])*>?/gi;
+
+/** Strip every `<meta>` and `<base>` element from untrusted Word-rendered HTML
+ *  body content before wrapping in our sandboxed srcDoc. Uses both an iterative
+ *  quote-aware pass (handles quoted `>`, entity-encoded `http-equiv`, slash
+ *  separators, and nested tag reconstruction even without DOM) and an inert
+ *  `<template>` DOM pass when a document is available, while preserving
+ *  `<style>`, inline styles, and `data:` images. */
+function stripDocMetaAndBase(raw: string): string {
+  if (!raw) return "";
+  let cleaned = raw;
+  for (let i = 0; i < 8; i += 1) {
+    const next = cleaned.replace(META_OR_BASE_TAG_RE, "");
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  if (typeof document !== "undefined") {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = cleaned;
+    const stack: ParentNode[] = [tpl.content];
+    while (stack.length > 0) {
+      const root = stack.pop()!;
+      for (const el of Array.from(root.querySelectorAll("meta, base"))) {
+        el.remove();
+      }
+      for (const nested of Array.from(root.querySelectorAll("template"))) {
+        stack.push((nested as HTMLTemplateElement).content);
+      }
+    }
+    cleaned = tpl.innerHTML;
+  }
+  return cleaned;
+}
+
 /** Word HTML with every place the figure is written lit (text only, never
  *  inside a tag). The frame runs no script, so the light is CSS. Only the
  *  whole figure: "120" is never lit inside "1,120" or "120.5". */
@@ -845,9 +879,7 @@ export function DocPreview({
   // v1.549.0: a figure's place lights the figure wherever the page writes it.
   const docSrcDoc = useMemo(() => {
     if (data?.kind !== "html") return "";
-    const safeHtml = (data.html ?? "")
-      .replace(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?\s*refresh\b[^>]*>/gi, "")
-      .replace(/<base\b[^>]*>/gi, "");
+    const safeHtml = stripDocMetaAndBase(data.html ?? "");
     const cspMeta =
       `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none';">`;
     return `<!doctype html><html><head>${cspMeta}<meta charset="utf-8"><style>${PAGE_CSS}${

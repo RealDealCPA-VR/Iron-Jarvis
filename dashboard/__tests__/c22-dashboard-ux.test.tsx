@@ -189,7 +189,7 @@ import { isTrustedMediaUrl, Markdown, MarkdownMedia } from "@/components/Markdow
 import { MediaLightbox } from "@/components/MediaLightbox";
 import { PaneHost } from "@/components/terminal/paneHost";
 import { ProjectApprovals } from "@/components/project/ProjectSurfaces";
-import { CodingRecordPanel } from "@/components/CodingRecordPanel";
+import { CodingRecordPanel, NightlyTestSwitch } from "@/components/CodingRecordPanel";
 import { SpeechModelCard } from "@/components/fleet/SpeechModelCard";
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
 import { BrowserPreview } from "@/components/harness/BrowserPreview";
@@ -436,6 +436,54 @@ describe("C22-D1: DraftCard.cleanHtml strips daemon tokens, local media, active 
     expect(out).toContain('href="https://example.com/view?doc=7"');
     expect(out).toContain('src="https://cdn.example.com/logo.png"');
   });
+
+  it("blocks srcset token/path leaks, repeated/valueless token params, UNC/loopback/SVG/page-image media, and active href schemes", () => {
+    const host = document.createElement("div");
+    host.innerHTML =
+      `<img srcset="http://127.0.0.1:8787/creative/file-by-path?path=C%3A%5CUsers%5CVR%5Csecret.png&token=UNIT_BEARER_SRCSET 1x" alt="bad-srcset">` +
+      `<picture><source srcset="http://127.0.0.1:8787/creative/file-by-path?path=C%3A%5CUsers%5CVR%5Cpic.png&token=UNIT_BEARER_PIC 2x"></picture>` +
+      `<img srcset="https://cdn.example.com/a.png 1x, https://cdn.example.com/b.png 2x" src="https://cdn.example.com/a.png" alt="ok-srcset">` +
+      `<a href="docs/report.html?token=TOK_FIRST&token=TOK_SECOND&page=1">Report</a>` +
+      `<a href="?a=1&token=TOK_FIRST&token=TOK_SECOND&b=2">Query</a>` +
+      `<a href="docs/one.html?token">One</a>` +
+      `<a href="docs/two.html?x=1&token#sec">Two</a>` +
+      `<img src="\\\\fileserver\\tax\\secret.png" alt="unc">` +
+      `<img src="/\\127.0.0.1:8787/health" alt="mixed">` +
+      `<img src="http://127.0.0.2:8787/secret.png" alt="loop2">` +
+      `<img src="data:image/svg+xml,<svg onload=alert(1)></svg>" alt="svgdata">` +
+      `<img src="/documents/page-image?path=C%3A%5Ctax.pdf&page=1" alt="pageimg">` +
+      `<img src="data:image/png;base64,iVBORw0KGgo=" alt="raster-ok">` +
+      `<a href="javascript:alert(1)">Click JS</a>` +
+      `<a href="vbscript:msgbox(1)">Click VB</a>` +
+      `<a href="data:text/html,<script>alert(1)</script>">Click Data</a>` +
+      `<a href="  java&#x09;script:alert(1)">Click Obf</a>`;
+
+    const out = cleanHtml(host);
+    // All sensitive srcset, repeated/valueless tokens, local/loopback/SVG/page-image media, and active hrefs stripped.
+    expect(out).not.toContain("UNIT_BEARER_SRCSET");
+    expect(out).not.toContain("UNIT_BEARER_PIC");
+    expect(out).not.toContain("TOK_FIRST");
+    expect(out).not.toContain("TOK_SECOND");
+    expect(out).not.toMatch(/[?&]token(?:=|&|#|$)/i);
+    expect(out).not.toContain("fileserver");
+    expect(out).not.toContain("127.0.0.1");
+    expect(out).not.toContain("127.0.0.2");
+    expect(out).not.toContain("data:image/svg+xml");
+    expect(out).not.toContain("/documents/page-image");
+    expect(out).not.toMatch(/href\s*=\s*["']\s*(?:javascript|vbscript|data):/i);
+
+    // Non-token query params, public srcset, raster data image, and link text survive cleanly.
+    expect(out).toContain('href="docs/report.html?page=1"');
+    expect(out).toContain('href="?a=1&amp;b=2"');
+    expect(out).toContain('href="docs/one.html"');
+    expect(out).toContain('href="docs/two.html?x=1#sec"');
+    expect(out).toContain('srcset="https://cdn.example.com/a.png 1x, https://cdn.example.com/b.png 2x"');
+    expect(out).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+    expect(out).toContain("<a>Click JS</a>");
+    expect(out).toContain("<a>Click VB</a>");
+    expect(out).toContain("<a>Click Data</a>");
+    expect(out).toContain("<a>Click Obf</a>");
+  });
 });
 
 /* ========================================================================== */
@@ -480,6 +528,51 @@ describe("C22-D2: DocPreview hardens HTML and PDF preview iframes", () => {
     expect(srcdoc).toContain('style="color:#222"');
     expect(srcdoc).toContain("Quarterly total: $12,400");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+
+  it("strips quoted-angle, entity-encoded, slash-separated, and nested meta/base HTML5 bypasses while preserving styles and data images", async () => {
+    installFetch((url) => {
+      if (url.includes("/documents/preview")) {
+        return jsonResponse({
+          kind: "html",
+          name: "adversarial.docx",
+          path: "C:\\docs\\adversarial.docx",
+          suffix: ".docx",
+          html:
+            `<style>.lead{font-weight:bold}</style>` +
+            `<meta title="a>b" http-equiv="refresh" content="0;url=https://tracker.invalid/q1">` +
+            `<meta title='a>b' http-equiv='refresh' content='0;url=https://tracker.invalid/q2'>` +
+            `<meta http-equiv="&#114;efresh" content="0;url=https://tracker.invalid/ent1">` +
+            `<meta http-equiv="&#x72;efresh" content="0;url=https://tracker.invalid/ent2">` +
+            `<meta/http-equiv="refresh" content="0;url=https://tracker.invalid/slash">` +
+            `<me<base>ta http-equiv="refresh" content="0;url=https://tracker.invalid/nested">` +
+            `<base title=">" href="https://tracker.invalid/base">` +
+            `<img src="data:image/png;base64,iVBORw0KGgo=" alt="seal">` +
+            `<p class="lead" style="color:#222">Net income: $98,500</p>`,
+        });
+      }
+      if (url.includes("/documents/siblings")) return jsonResponse({ files: [] });
+      if (url.includes("/documents/places")) return jsonResponse({ places: [] });
+      return jsonResponse({});
+    });
+
+    const { container } = render(<DocPreview path="C:\\docs\\adversarial.docx" onClose={() => {}} />);
+    const iframe = await waitFor(() => {
+      const el = container.querySelector("iframe");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const srcdoc = iframe.getAttribute("srcdoc") ?? "";
+    expect(srcdoc).not.toContain("tracker.invalid");
+    const parsed = new DOMParser().parseFromString(srcdoc, "text/html");
+    expect(parsed.body.querySelectorAll("meta, base")).toHaveLength(0);
+    expect(parsed.head.querySelectorAll("base")).toHaveLength(0);
+    expect(parsed.head.querySelectorAll("meta")).toHaveLength(2);
+    expect(srcdoc).toContain(".lead{font-weight:bold}");
+    expect(srcdoc).toContain("data:image/png;base64,iVBORw0KGgo=");
+    expect(srcdoc).toContain('style="color:#222"');
+    expect(srcdoc).toContain("Net income: $98,500");
   });
 
   it("sets referrerPolicy=no-referrer on PDF preview iframes", async () => {
@@ -1268,7 +1361,97 @@ describe("C22-D8: ProjectApprovals ABA isolation & CodingRecordPanel NightlyTest
     expect(screen.queryByTestId("project-approvals")).toBeNull();
   });
 
-  it("CodingRecordPanel NightlyTestSwitch preserves pre-passive click, exposes role=alert on failure, recovers on retry, and suppresses post-unmount", async () => {
+  it("NightlyTestSwitch preserves pre-passive mount click (prevKeyRef) and isolates folder A -> B -> A ABA (genRef)", async () => {
+    const dPrePassive = deferred<Response>();
+    const dStaleA = deferred<Response>();
+    let nightlyCalls = 0;
+    installFetch((url, _init, method) => {
+      if (url.includes("/build/scoreboard/nightly") && method === "POST") {
+        nightlyCalls += 1;
+        if (nightlyCalls === 1) return dPrePassive.promise;
+        if (nightlyCalls === 2) return dStaleA.promise;
+        return jsonResponse({ on: true, action_id: "fresh-act" });
+      }
+      return jsonResponse({});
+    });
+
+    const startOff = {
+      on: false,
+      label: "Test models on this folder's past changes at night",
+      note: "Runs overnight.",
+      offered: true,
+      why: "",
+      last: "",
+    };
+
+    // 1. Pre-passive click BEFORE React 19 mount useEffect flushes must NOT be wiped by passive mount flush.
+    const view = render(
+      <PrePassiveAction
+        action={() => {
+          const el = document.querySelector(
+            '[data-testid="record-panel-nightly-toggle"]',
+          ) as HTMLInputElement;
+          el.click();
+        }}
+      >
+        <NightlyTestSwitch folder="C:\\projA" start={startOff} />
+      </PrePassiveAction>,
+    );
+    await waitFor(() => expect(nightlyCalls).toBe(1));
+    await act(async () => {
+      dPrePassive.resolve(jsonResponse({ on: true, action_id: "pre-passive-act" }));
+      await flushMicrotasks();
+    });
+    const toggle = screen.getByTestId("record-panel-nightly-toggle") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByTestId("record-panel-nightly-undo")).toBeInTheDocument();
+
+    // 2. Folder A -> B -> A ABA while POST /build/scoreboard/nightly is in flight:
+    //    reset to off via prop change, click on A (call #2 -> dStaleA), switch A -> B -> A,
+    //    then resolve dStaleA with { on: true, action_id: "stale-act" } -> MUST be discarded!
+    view.rerender(
+      <PrePassiveAction action={() => {}}>
+        <NightlyTestSwitch folder="C:\\projB" start={startOff} />
+      </PrePassiveAction>,
+    );
+    view.rerender(
+      <PrePassiveAction action={() => {}}>
+        <NightlyTestSwitch folder="C:\\projA" start={startOff} />
+      </PrePassiveAction>,
+    );
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId("record-panel-nightly-undo")).toBeNull();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(nightlyCalls).toBe(2));
+
+    // Switch A -> B -> A while dStaleA is pending.
+    view.rerender(
+      <PrePassiveAction action={() => {}}>
+        <NightlyTestSwitch folder="C:\\projB" start={startOff} />
+      </PrePassiveAction>,
+    );
+    view.rerender(
+      <PrePassiveAction action={() => {}}>
+        <NightlyTestSwitch folder="C:\\projA" start={startOff} />
+      </PrePassiveAction>,
+    );
+
+    await act(async () => {
+      dStaleA.resolve(jsonResponse({ on: true, action_id: "stale-act" }));
+      await flushMicrotasks();
+    });
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId("record-panel-nightly-undo")).toBeNull();
+
+    // Lock was released by folder switch so fresh click on projA works immediately.
+    fireEvent.click(toggle);
+    await waitFor(() => expect(nightlyCalls).toBe(3));
+    await screen.findByTestId("record-panel-nightly-undo");
+    expect(toggle.checked).toBe(true);
+  });
+
+  it("CodingRecordPanel NightlyTestSwitch exposes role=alert on failure, recovers on retry, and settles cleanly on unmount", async () => {
     let nightlyCalls = 0;
     const dUnmount = deferred<Response>();
     installFetch((url, _init, method) => {
@@ -2017,26 +2200,82 @@ describe("C22-D13: Malformed payloads and post-unmount/ABA guards in WorkflowDra
     expect(screen.queryByText(/stale answer error/i)).toBeNull();
   });
 
-  it("NotificationsPage survives non-array channels/types and suppresses post-unmount send", async () => {
+  it("NotificationsPage survives non-array channels/types and suppresses post-unmount send and addChannel continuations", async () => {
     const dNotify = deferred<Response>();
+    let notifyCalls = 0;
     installFetch((url, _init, method) => {
       if (url.includes("/comm/channels")) return jsonResponse({ channels: {} });
       if (url.includes("/comm/channel-types")) return jsonResponse({ types: {} });
-      if (url.includes("/comm/notify") && method === "POST") return dNotify.promise;
+      if (url.includes("/comm/notify") && method === "POST") {
+        notifyCalls += 1;
+        return dNotify.promise;
+      }
       return jsonResponse({});
     });
 
-    const { unmount } = render(<NotificationsPage />);
+    const view1 = render(<NotificationsPage />);
     const msgInput = await screen.findByLabelText("Message");
     fireEvent.change(msgInput, { target: { value: "Test ping" } });
     const form = msgInput.closest("form")!;
     fireEvent.submit(form);
+    await waitFor(() => expect(notifyCalls).toBe(1));
 
-    unmount();
+    view1.unmount();
     await act(async () => {
       dNotify.resolve(jsonResponse({ results: [] }));
       await flushMicrotasks();
     });
+
+    // Falsifiable post-unmount addChannel continuation check: unmounting while
+    // POST /comm/channels is pending must suppress BOTH POST /comm/channels/<name>/test
+    // AND extra GET /comm/channels reload.
+    const dAdd = deferred<Response>();
+    let addPostCalls = 0;
+    let testPostCalls = 0;
+    let channelsGets = 0;
+    installFetch((url, _init, method) => {
+      if (url.includes("/comm/channel-types")) {
+        return jsonResponse({
+          types: [
+            {
+              type: "slack",
+              fields: [{ key: "webhook_url", label: "Webhook URL", secret: true }],
+            },
+          ],
+        });
+      }
+      if (url.includes("/comm/channels/team-alerts/test") && method === "POST") {
+        testPostCalls += 1;
+        return jsonResponse({ name: "team-alerts", ok: true });
+      }
+      if (url.includes("/comm/channels") && method === "POST") {
+        addPostCalls += 1;
+        return dAdd.promise;
+      }
+      if (url.includes("/comm/channels")) {
+        channelsGets += 1;
+        return jsonResponse({ channels: [] });
+      }
+      return jsonResponse({});
+    });
+
+    const view2 = render(<NotificationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Add destination/i }));
+    fireEvent.click(await screen.findByText("Slack"));
+    const nameInput = screen.getByLabelText("Destination name");
+    fireEvent.change(nameInput, { target: { value: "team-alerts" } });
+    fireEvent.submit(nameInput.closest("form")!);
+
+    await waitFor(() => expect(addPostCalls).toBe(1));
+    const channelsGetsBefore = channelsGets;
+    view2.unmount();
+
+    await act(async () => {
+      dAdd.resolve(jsonResponse({ ok: true }));
+      await flushMicrotasks();
+    });
+    expect(testPostCalls).toBe(0);
+    expect(channelsGets).toBe(channelsGetsBefore);
   });
 
   it("TemplatesPage survives non-array templates/starters/suggestions and suppresses post-unmount addStarter", async () => {
@@ -2085,8 +2324,10 @@ describe("C22-D13: Malformed payloads and post-unmount/ABA guards in WorkflowDra
 /* ========================================================================== */
 
 describe("C22-D14: RestHookups and SuggestedSkills malformed payloads, a11y, validation, and unmount safety", () => {
-  it("RestHookups handles required_secrets: null, sets type=button, rejects non-object JSON config, and retries cleanly", async () => {
+  it("RestHookups handles required_secrets: null, sets type=button, rejects non-object JSON config, and suppresses post-unmount reload", async () => {
     let configCalls = 0;
+    let enableCalls = 0;
+    let integGets = 0;
     const dEnable = deferred<Response>();
     installFetch((url, _init, method) => {
       if (url.includes("/integrations/svc-1/configure") && method === "POST") {
@@ -2094,9 +2335,11 @@ describe("C22-D14: RestHookups and SuggestedSkills malformed payloads, a11y, val
         return jsonResponse({ ok: true });
       }
       if (url.includes("/integrations/svc-1/enable") && method === "POST") {
+        enableCalls += 1;
         return dEnable.promise;
       }
       if (url.includes("/integrations")) {
+        integGets += 1;
         return jsonResponse({
           integrations: [
             {
@@ -2143,13 +2386,17 @@ describe("C22-D14: RestHookups and SuggestedSkills malformed payloads, a11y, val
     await screen.findByText("Configuration saved.");
     expect(configCalls).toBe(1);
 
-    // Post-unmount enable resolves without warnings or callbacks.
+    // Post-unmount enable resolves without triggering onChanged() -> GET /integrations reload.
     fireEvent.click(screen.getByRole("button", { name: /Disable/i }));
+    await waitFor(() => expect(enableCalls).toBe(1));
+    await flushMicrotasks();
+    const integGetsBefore = integGets;
     unmount();
     await act(async () => {
       dEnable.resolve(jsonResponse({ ok: true }));
       await flushMicrotasks();
     });
+    expect(integGets).toBe(integGetsBefore);
   });
 
   it("SuggestedSkills survives non-array proposals and suppresses post-unmount onRefresh/onSkillsChanged", async () => {
@@ -2193,11 +2440,17 @@ describe("C22-D14: RestHookups and SuggestedSkills malformed payloads, a11y, val
 /* ========================================================================== */
 
 describe("C22-D15: SchedulesPage payload_json null, BackgroundLayer battery/race, DocCanvas recheckWord", () => {
-  it("SchedulesPage handles payload_json: null and non-array rehearsals, and suppresses post-unmount runNow", async () => {
+  it("SchedulesPage handles payload_json: null and non-array rehearsals, and suppresses post-unmount runNow reload", async () => {
     const dRun = deferred<Response>();
+    let runCalls = 0;
+    let schedGets = 0;
     installFetch((url, _init, method) => {
-      if (url.includes("/schedules/s-null/run") && method === "POST") return dRun.promise;
+      if (url.includes("/schedules/s-null/run") && method === "POST") {
+        runCalls += 1;
+        return dRun.promise;
+      }
       if (url.includes("/schedules")) {
+        schedGets += 1;
         return jsonResponse({
           schedules: [
             {
@@ -2222,11 +2475,21 @@ describe("C22-D15: SchedulesPage payload_json null, BackgroundLayer battery/race
 
     const { unmount } = render(<SchedulesPage />);
     await screen.findByText("s-null");
+
+    // Trigger Run now via the row menu, assert POST fired, unmount while in flight,
+    // then resolve and assert GET /schedules reload is suppressed.
+    fireEvent.click(screen.getByTestId("schedule-more-s-null"));
+    fireEvent.click(await screen.findByTestId("schedule-run-now-s-null"));
+    await waitFor(() => expect(runCalls).toBe(1));
+    await flushMicrotasks();
+    const schedGetsBefore = schedGets;
+
     unmount();
     await act(async () => {
       dRun.resolve(jsonResponse({ ran: "s-null", last_status: "ok", last_detail: "" }));
       await flushMicrotasks();
     });
+    expect(schedGets).toBe(schedGetsBefore);
   });
 
   it("BackgroundLayer prevents post-unmount BatteryManager listener leak and orders overlapping listBackgrounds", async () => {
