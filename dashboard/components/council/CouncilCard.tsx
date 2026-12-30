@@ -46,7 +46,7 @@ import { Check, GitBranch, Loader2 } from "lucide-react";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { WorkRow } from "@/components/chat/WorkLine";
 import { ConfirmButton } from "@/components/ui";
-import { buildCodeHref } from "@/lib/buildApp";
+import { buildCodeHref } from "@/lib/buildAppLinks";
 import {
   afterKeepWords,
   attemptName,

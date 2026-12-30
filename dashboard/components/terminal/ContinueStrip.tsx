@@ -28,10 +28,11 @@
  * Exported apart from TerminalPane so a test can mount it (xterm cannot).
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ArrowRightLeft, LogIn, Loader2, RotateCcw, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
 import { usePolledApi } from "@/lib/useApi";
+import { useSafeAction } from "@/lib/useSafeAction";
 import { IconButton } from "@/components/IconButton";
 import { localTime, terminalsHref } from "@/lib/ironProxy";
 import {
@@ -154,35 +155,19 @@ function ContinueStrip({
   // Mounted only while the strip is shown, so this read happens only then.
   const { data: snap } = usePolledApi<unknown>(IRON_PROXY_LIGHT, LAUNCH_ACCOUNTS_POLL_MS);
   const next = nextAccount(snap, account.id);
-  const [busy, setBusy] = useState(false);
   const [errorState, setErrorState] = useState<{ paneId: string; msg: string } | null>(null);
   const error = errorState && errorState.paneId === paneId ? errorState.msg : null;
-  const busyRef = useRef(false);
-  const paneIdRef = useRef(paneId);
-  paneIdRef.current = paneId;
-  const prevPaneIdRef = useRef(paneId);
-  const reqSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      reqSeqRef.current += 1;
-    };
-  }, []);
   // Third plan TM4 (G15): the account the daemon said it would use instead,
   // after it refused the one this strip named — offered for the next press.
   const [offerState, setOfferState] = useState<{ paneId: string; target: ContinueTarget } | null>(null);
   const offer = offerState && offerState.paneId === paneId ? offerState.target : null;
-  useEffect(() => {
-    if (prevPaneIdRef.current === paneId) return;
-    prevPaneIdRef.current = paneId;
-    reqSeqRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setErrorState(null);
-    setOfferState(null);
-  }, [paneId]);
+  const action = useSafeAction({
+    resetKey: paneId,
+    onReset: () => {
+      setErrorState(null);
+      setOfferState(null);
+    },
+  });
   const resets = limitResetWords(account, limit);
   // The account the button and the privacy line NAME is the account the
   // press asks for: the daemon uses exactly it or refuses (never another).
@@ -190,43 +175,36 @@ function ContinueStrip({
     offer ?? (next.kind === "next" ? { id: next.account.id, title: next.account.title } : null);
   const canPress = target !== null || next.kind === "unknown";
 
-  async function go() {
-    if (busyRef.current || busy) return;
+  function go() {
     const startedPaneId = paneId;
-    const seq = ++reqSeqRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setErrorState(null);
     const asked = target;
-    try {
-      const res = await post<unknown>(
-        `/terminals/${encodeURIComponent(startedPaneId)}/continue-on-next`,
-        asked ? { account: asked.id } : undefined,
-      );
-      if (!isContinueAnswer(res)) throw new Error("Iron Jarvis did not open a new terminal.");
-      rememberContinued(res.pane.id, res.from?.title || account.title, continuedNote(res, asked));
-      // This pane is still at its limit: it has been answered, so it stops asking.
-      dismissedLine.set(startedPaneId, limitKey(limit));
-      changed();
-      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
-      setOfferState(null);
-      onOpened(res.pane);
-    } catch (err) {
-      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
-      // The daemon's one plain sentence (409: no free account, this PC's login…).
-      setErrorState({
-        paneId: startedPaneId,
-        msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
-      });
-      // A refused name comes back with the account it would use instead.
-      const instead = continueInstead(err);
-      setOfferState(instead ? { paneId: startedPaneId, target: instead } : null);
-    } finally {
-      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
+    return action.run(async ({ isCurrent }) => {
+      setErrorState(null);
+      try {
+        const res = await post<unknown>(
+          `/terminals/${encodeURIComponent(startedPaneId)}/continue-on-next`,
+          asked ? { account: asked.id } : undefined,
+        );
+        if (!isContinueAnswer(res)) throw new Error("Iron Jarvis did not open a new terminal.");
+        rememberContinued(res.pane.id, res.from?.title || account.title, continuedNote(res, asked));
+        // This pane is still at its limit: it has been answered, so it stops asking.
+        dismissedLine.set(startedPaneId, limitKey(limit));
+        changed();
+        if (!isCurrent()) return;
+        setOfferState(null);
+        onOpened(res.pane);
+      } catch (err) {
+        if (!isCurrent()) return;
+        // The daemon's one plain sentence (409: no free account, this PC's login…).
+        setErrorState({
+          paneId: startedPaneId,
+          msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
+        });
+        // A refused name comes back with the account it would use instead.
+        const instead = continueInstead(err);
+        setOfferState(instead ? { paneId: startedPaneId, target: instead } : null);
       }
-    }
+    });
   }
 
   return (
@@ -253,11 +231,11 @@ function ContinueStrip({
           type="button"
           data-testid={`pane-continue-go-${paneId}`}
           onClick={() => void go()}
-          disabled={busy}
+          disabled={action.busy}
           title="Opens a new terminal on that account in this folder and carries the conversation over when it can"
           className="shrink-0 rounded-md border border-tone-warn/50 px-2 py-0.5 font-medium text-tone-warn transition-colors hover:bg-tone-warn/15 disabled:opacity-60"
         >
-          {busy ? (
+          {action.busy ? (
             <span className="flex items-center gap-1">
               <Loader2 size={11} className="animate-spin" /> Opening…
             </span>
@@ -357,30 +335,12 @@ export function ResumeFailedStrip({
   onOpened: (pane: ContinuedPane) => void;
 }) {
   useStoreVersion();
-  const [busy, setBusy] = useState(false);
   const [errorState, setErrorState] = useState<{ paneId: string; msg: string } | null>(null);
   const error = errorState && errorState.paneId === paneId ? errorState.msg : null;
-  const busyRef = useRef(false);
-  const paneIdRef = useRef(paneId);
-  paneIdRef.current = paneId;
-  const prevPaneIdRef = useRef(paneId);
-  const reqSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      reqSeqRef.current += 1;
-    };
-  }, []);
-  useEffect(() => {
-    if (prevPaneIdRef.current === paneId) return;
-    prevPaneIdRef.current = paneId;
-    reqSeqRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setErrorState(null);
-  }, [paneId]);
+  const action = useSafeAction({
+    resetKey: paneId,
+    onReset: () => setErrorState(null),
+  });
   if (signIn && dismissedFailure.get(paneId) !== signInNeededKey(signIn)) {
     return <SignInNeededStrip paneId={paneId} need={signIn} onOpened={onOpened} />;
   }
@@ -389,37 +349,30 @@ export function ResumeFailedStrip({
   const here = accounts?.anthropic?.title ? `“${accounts.anthropic.title}”` : "This account";
   const hereShort = accounts?.anthropic?.title ? `“${accounts.anthropic.title}”` : "this account";
 
-  async function go() {
-    if (busyRef.current || busy) return;
+  function go() {
     const startedPaneId = paneId;
-    const seq = ++reqSeqRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setErrorState(null);
-    try {
-      const res = (await post<unknown>(
-        `/terminals/${encodeURIComponent(startedPaneId)}/start-fresh-with-handoff`,
-      )) as HandoffAnswer | null;
-      const target = res?.pane && typeof res.pane.id === "string" && res.pane.id ? res.pane.id : startedPaneId;
-      const from = continued.get(startedPaneId)?.from ?? continuedFrom?.from_title ?? "the other account";
-      continued.set(target, { from, note: handoffNote(res) });
-      dismissedFailure.set(startedPaneId, key);
-      changed();
-      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
-      if (target !== startedPaneId && res?.pane) onOpened(res.pane as ContinuedPane);
-    } catch (err) {
-      if (mountedRef.current && reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
-        setErrorState({
-          paneId: startedPaneId,
-          msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
-        });
+    return action.run(async ({ isCurrent }) => {
+      setErrorState(null);
+      try {
+        const res = (await post<unknown>(
+          `/terminals/${encodeURIComponent(startedPaneId)}/start-fresh-with-handoff`,
+        )) as HandoffAnswer | null;
+        const target = res?.pane && typeof res.pane.id === "string" && res.pane.id ? res.pane.id : startedPaneId;
+        const from = continued.get(startedPaneId)?.from ?? continuedFrom?.from_title ?? "the other account";
+        continued.set(target, { from, note: handoffNote(res) });
+        dismissedFailure.set(startedPaneId, key);
+        changed();
+        if (!isCurrent()) return;
+        if (target !== startedPaneId && res?.pane) onOpened(res.pane as ContinuedPane);
+      } catch (err) {
+        if (isCurrent()) {
+          setErrorState({
+            paneId: startedPaneId,
+            msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-    } finally {
-      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
+    });
   }
 
   return (
@@ -436,10 +389,10 @@ export function ResumeFailedStrip({
         type="button"
         data-testid={`pane-start-fresh-${paneId}`}
         onClick={() => void go()}
-        disabled={busy}
+        disabled={action.busy}
         className="shrink-0 rounded-md border border-tone-warn/50 px-2 py-0.5 font-medium text-tone-warn transition-colors hover:bg-tone-warn/15 disabled:opacity-60"
       >
-        {busy ? (
+        {action.busy ? (
           <span className="flex items-center gap-1">
             <Loader2 size={11} className="animate-spin" /> Starting…
           </span>
@@ -488,66 +441,41 @@ function SignInNeededStrip({
   need: SignInNeeded;
   onOpened: (pane: ContinuedPane) => void;
 }) {
-  const [busy, setBusy] = useState(false);
   const [errorState, setErrorState] = useState<{ paneId: string; msg: string } | null>(null);
   const error = errorState && errorState.paneId === paneId ? errorState.msg : null;
-  const busyRef = useRef(false);
-  const paneIdRef = useRef(paneId);
-  paneIdRef.current = paneId;
-  const prevPaneIdRef = useRef(paneId);
-  const reqSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      reqSeqRef.current += 1;
-    };
-  }, []);
-  useEffect(() => {
-    if (prevPaneIdRef.current === paneId) return;
-    prevPaneIdRef.current = paneId;
-    reqSeqRef.current += 1;
-    busyRef.current = false;
-    setBusy(false);
-    setErrorState(null);
-  }, [paneId]);
+  const action = useSafeAction({
+    resetKey: paneId,
+    onReset: () => setErrorState(null),
+  });
 
-  async function signIn() {
-    if (busyRef.current || busy) return;
+  function signIn() {
     const startedPaneId = paneId;
-    const seq = ++reqSeqRef.current;
-    busyRef.current = true;
-    setBusy(true);
-    setErrorState(null);
-    try {
-      const res = await post<unknown>(`/iron-proxy/accounts/${encodeURIComponent(need.account.id)}/signin`);
-      const id = openedPaneId(res);
-      if (!id) throw new Error("Iron Jarvis did not open a sign-in terminal.");
-      // The page adopts a FULL pane row; the sign-in answer is only its id.
-      let row: ContinuedPane | undefined;
+    return action.run(async ({ isCurrent }) => {
+      setErrorState(null);
       try {
-        const list = await get<{ terminals?: ContinuedPane[] }>("/terminals");
-        row = list?.terminals?.find((t) => t.id === id);
-      } catch {
-        row = undefined;
+        const res = await post<unknown>(`/iron-proxy/accounts/${encodeURIComponent(need.account.id)}/signin`);
+        const id = openedPaneId(res);
+        if (!id) throw new Error("Iron Jarvis did not open a sign-in terminal.");
+        // The page adopts a FULL pane row; the sign-in answer is only its id.
+        let row: ContinuedPane | undefined;
+        try {
+          const list = await get<{ terminals?: ContinuedPane[] }>("/terminals");
+          row = list?.terminals?.find((t) => t.id === id);
+        } catch {
+          row = undefined;
+        }
+        if (!isCurrent()) return;
+        if (row) onOpened(row);
+        else window.location.assign(terminalsHref(id));
+      } catch (err) {
+        if (isCurrent()) {
+          setErrorState({
+            paneId: startedPaneId,
+            msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      if (!mountedRef.current || reqSeqRef.current !== seq || paneIdRef.current !== startedPaneId) return;
-      if (row) onOpened(row);
-      else window.location.assign(terminalsHref(id));
-    } catch (err) {
-      if (mountedRef.current && reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
-        setErrorState({
-          paneId: startedPaneId,
-          msg: err instanceof ApiError || err instanceof Error ? err.message : String(err),
-        });
-      }
-    } finally {
-      if (reqSeqRef.current === seq && paneIdRef.current === startedPaneId) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
-      }
-    }
+    });
   }
 
   return (
@@ -565,10 +493,10 @@ function SignInNeededStrip({
         type="button"
         data-testid={`pane-sign-in-${paneId}`}
         onClick={() => void signIn()}
-        disabled={busy}
+        disabled={action.busy}
         className="shrink-0 rounded-md border border-tone-warn/50 px-2 py-0.5 font-medium text-tone-warn transition-colors hover:bg-tone-warn/15 disabled:opacity-60"
       >
-        {busy ? (
+        {action.busy ? (
           <span className="flex items-center gap-1">
             <Loader2 size={11} className="animate-spin" /> Opening…
           </span>

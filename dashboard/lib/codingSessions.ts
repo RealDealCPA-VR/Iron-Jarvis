@@ -12,7 +12,7 @@
  * (`buildSessionHref`, `buildCodeHref`), never copied from the wire.
  */
 
-import { buildCodeHref } from "./buildApp";
+import { buildCodeHref } from "./buildAppLinks";
 import { buildSessionHref } from "./buildLinks";
 import { statusWords, type StatusWords } from "./statusWords";
 

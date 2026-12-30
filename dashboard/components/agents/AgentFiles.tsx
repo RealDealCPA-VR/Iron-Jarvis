@@ -26,6 +26,7 @@ import { useEffect, useRef, useState } from "react";
 import { FolderOpen, History, NotebookPen, Pencil } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { useSafeAction } from "@/lib/useSafeAction";
 import { diffTexts, type DiffLine } from "@/lib/diff";
 import type { AgentFilesView, AgentFileRevisionText } from "@/lib/types";
 import { ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
@@ -107,10 +108,10 @@ function RevisionRow({
   onRestored: () => void;
 }) {
   const [shown, setShown] = useState<AgentFileRevisionText | null>(null);
-  const [viewBusy, setViewBusy] = useState(false);
   const [armed, setArmed] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [viewError, setViewError] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const error = viewError ?? restoreError;
   const base = `/agents/${encodeURIComponent(name)}/files/revisions/${encodeURIComponent(id)}`;
 
   // The arm times out like ConfirmButton's: a stray click never restores.
@@ -120,82 +121,60 @@ function RevisionRow({
     return () => clearTimeout(t);
   }, [armed]);
 
-  const viewBusyRef = useRef(false);
-  const restoringRef = useRef(false);
-  const mountedRef = useRef(true);
-  const genRef = useRef(0);
   const revKey = `${name}\0${id}`;
-  const prevRevKeyRef = useRef(revKey);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      viewBusyRef.current = false;
-      restoringRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (prevRevKeyRef.current === revKey) return;
-    prevRevKeyRef.current = revKey;
-    genRef.current += 1;
-    viewBusyRef.current = false;
-    restoringRef.current = false;
-    setShown(null);
-    setViewBusy(false);
-    setArmed(false);
-    setRestoring(false);
-    setError(null);
-  }, [revKey]);
+  const viewAction = useSafeAction({
+    resetKey: revKey,
+    onReset: () => {
+      setShown(null);
+      setViewError(null);
+    },
+  });
+  const restoreAction = useSafeAction({
+    resetKey: revKey,
+    onReset: () => {
+      setArmed(false);
+      setRestoreError(null);
+    },
+  });
 
-  async function view() {
-    if (viewBusyRef.current || viewBusy) return;
+  function view() {
+    if (viewAction.isBusy()) return;
     if (shown) {
       setShown(null);
       return;
     }
-    const gen = genRef.current;
-    viewBusyRef.current = true;
-    setViewBusy(true);
-    setError(null);
-    try {
-      const next = await get<AgentFileRevisionText>(base);
-      if (!mountedRef.current || gen !== genRef.current) return;
-      setShown(next);
-    } catch (err) {
-      if (mountedRef.current && gen === genRef.current) setError(errText(err));
-    } finally {
-      if (gen === genRef.current) {
-        viewBusyRef.current = false;
-        if (mountedRef.current) setViewBusy(false);
+    return viewAction.run(async ({ isCurrent }) => {
+      setViewError(null);
+      setRestoreError(null);
+      try {
+        const next = await get<AgentFileRevisionText>(base);
+        if (!isCurrent()) return;
+        setShown(next);
+      } catch (err) {
+        if (isCurrent()) setViewError(errText(err));
       }
-    }
+    });
   }
 
-  async function restore() {
-    if (restoringRef.current || restoring) return;
+  function restore() {
+    if (restoreAction.isBusy()) return;
     if (!armed) {
       setArmed(true);
       return;
     }
-    const gen = genRef.current;
-    restoringRef.current = true;
-    setRestoring(true);
-    setError(null);
-    try {
-      await post(`${base}/restore`);
-      if (!mountedRef.current || gen !== genRef.current) return;
-      setArmed(false);
-      setShown(null);
-      onRestored();
-    } catch (err) {
-      if (mountedRef.current && gen === genRef.current) setError(errText(err));
-    } finally {
-      if (gen === genRef.current) {
-        restoringRef.current = false;
-        if (mountedRef.current) setRestoring(false);
+    return restoreAction.run(async ({ isCurrent }) => {
+      setRestoreError(null);
+      setViewError(null);
+      try {
+        await post(`${base}/restore`);
+        if (!isCurrent()) return;
+        setArmed(false);
+        setShown(null);
+        onRestored();
+      } catch (err) {
+        if (isCurrent()) setRestoreError(errText(err));
       }
-    }
+    });
   }
 
   return (
@@ -208,19 +187,19 @@ function RevisionRow({
           {reason || <span className="text-zinc-500">no reason given</span>}
         </span>
         <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{bytesLabel(bytes)}</span>
-        <button type="button" onClick={() => void view()} disabled={viewBusy} className={BTN_QUIET}>
-          {viewBusy ? "Loading…" : shown ? "Hide" : "View"}
+        <button type="button" onClick={() => void view()} disabled={viewAction.busy} className={BTN_QUIET}>
+          {viewAction.busy ? "Loading…" : shown ? "Hide" : "View"}
         </button>
         <button
           type="button"
           data-testid={`files-restore-${id}`}
           onClick={() => void restore()}
-          disabled={restoring}
+          disabled={restoreAction.busy}
           className={`${ROW_BTN} ${
             armed ? "bg-tone-warn/15 text-tone-warn" : "text-zinc-400 hover:text-tone-warn"
           }`}
         >
-          {restoring ? "Restoring…" : armed ? "Restore this one?" : "Restore"}
+          {restoreAction.busy ? "Restoring…" : armed ? "Restore this one?" : "Restore"}
         </button>
       </div>
       {shown && (
@@ -252,62 +231,47 @@ export function AgentFiles({ name }: { name: string }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [reason, setReason] = useState("");
-  const [saveBusy, setSaveBusy] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Notebook.
   const [notes, setNotes] = useState("");
-  const [notesBusy, setNotesBusy] = useState(false);
   const [notesNote, setNotesNote] = useState<string | null>(null);
   const [notesError, setNotesError] = useState<string | null>(null);
   const notesRef = useRef(notes);
   notesRef.current = notes;
   const lastServerNotesRef = useRef<string | null>(null);
-  const saveBusyRef = useRef(false);
-  const notesBusyRef = useRef(false);
-  const openBusyRef = useRef(false);
-  const mountedRef = useRef(true);
-  const genRef = useRef(0);
-  const prevNameRef = useRef(name);
 
   // Open: offered until the daemon says it has no such route.
   const [openSupported, setOpenSupported] = useState(true);
-  const [openBusy, setOpenBusy] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      saveBusyRef.current = false;
-      notesBusyRef.current = false;
-      openBusyRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (prevNameRef.current === name) return;
-    prevNameRef.current = name;
-    genRef.current += 1;
-    lastServerNotesRef.current = null;
-    saveBusyRef.current = false;
-    notesBusyRef.current = false;
-    openBusyRef.current = false;
-    setShowAll(false);
-    setEditing(false);
-    setDraft("");
-    setReason("");
-    setSaveBusy(false);
-    setSaveNote(null);
-    setSaveError(null);
-    setNotes("");
-    setNotesBusy(false);
-    setNotesNote(null);
-    setNotesError(null);
-    setOpenBusy(false);
-    setOpenError(null);
-  }, [name]);
+  const saveAction = useSafeAction({
+    resetKey: name,
+    onReset: () => {
+      setShowAll(false);
+      setEditing(false);
+      setDraft("");
+      setReason("");
+      setSaveNote(null);
+      setSaveError(null);
+    },
+  });
+  const notesAction = useSafeAction({
+    resetKey: name,
+    onReset: () => {
+      lastServerNotesRef.current = null;
+      setNotes("");
+      setNotesNote(null);
+      setNotesError(null);
+    },
+  });
+  const openAction = useSafeAction({
+    resetKey: name,
+    onReset: () => {
+      setOpenError(null);
+    },
+  });
 
   // Follow the server's text when it changes under us (a restore, the agent
   // writing its notebook) — but never over an edit in progress.
@@ -342,74 +306,53 @@ export function AgentFiles({ name }: { name: string }) {
   const clipped = !showAll && lines.length > PREVIEW_LINES;
   const preview = clipped ? lines.slice(0, PREVIEW_LINES).join("\n") : serverInstructions;
 
-  async function saveInstructions() {
-    if (saveBusyRef.current || saveBusy) return;
-    const gen = genRef.current;
-    saveBusyRef.current = true;
-    setSaveBusy(true);
-    setSaveError(null);
-    setSaveNote(null);
-    try {
-      const body: { text: string; reason?: string } = { text: draft };
-      if (reason.trim()) body.reason = reason.trim();
-      await put<AgentFilesView>(`${path}/instructions`, body);
-      if (!mountedRef.current || gen !== genRef.current) return;
-      setEditing(false);
-      setReason("");
-      setSaveNote("Saved. The old text is kept in History.");
-      reload();
-    } catch (err) {
-      if (mountedRef.current && gen === genRef.current) setSaveError(errText(err));
-    } finally {
-      if (gen === genRef.current) {
-        saveBusyRef.current = false;
-        if (mountedRef.current) setSaveBusy(false);
+  function saveInstructions() {
+    return saveAction.run(async ({ isCurrent }) => {
+      setSaveError(null);
+      setSaveNote(null);
+      try {
+        const body: { text: string; reason?: string } = { text: draft };
+        if (reason.trim()) body.reason = reason.trim();
+        await put<AgentFilesView>(`${path}/instructions`, body);
+        if (!isCurrent()) return;
+        setEditing(false);
+        setReason("");
+        setSaveNote("Saved. The old text is kept in History.");
+        reload();
+      } catch (err) {
+        if (isCurrent()) setSaveError(errText(err));
       }
-    }
+    });
   }
 
-  async function saveNotes() {
-    if (notesBusyRef.current || notesBusy) return;
-    const gen = genRef.current;
+  function saveNotes() {
     const savedText = notesRef.current;
-    notesBusyRef.current = true;
-    setNotesBusy(true);
-    setNotesError(null);
-    setNotesNote(null);
-    try {
-      await put<AgentFilesView>(`${path}/notes`, { text: savedText });
-      if (!mountedRef.current || gen !== genRef.current) return;
-      lastServerNotesRef.current = savedText;
-      setNotesNote("Notebook saved.");
-      reload();
-    } catch (err) {
-      if (mountedRef.current && gen === genRef.current) setNotesError(errText(err));
-    } finally {
-      if (gen === genRef.current) {
-        notesBusyRef.current = false;
-        if (mountedRef.current) setNotesBusy(false);
+    return notesAction.run(async ({ isCurrent }) => {
+      setNotesError(null);
+      setNotesNote(null);
+      try {
+        await put<AgentFilesView>(`${path}/notes`, { text: savedText });
+        if (!isCurrent()) return;
+        lastServerNotesRef.current = savedText;
+        setNotesNote("Notebook saved.");
+        reload();
+      } catch (err) {
+        if (isCurrent()) setNotesError(errText(err));
       }
-    }
+    });
   }
 
-  async function openFolder() {
-    if (openBusyRef.current || openBusy) return;
-    const gen = genRef.current;
-    openBusyRef.current = true;
-    setOpenBusy(true);
-    setOpenError(null);
-    try {
-      await post(`${path}/open`);
-    } catch (err) {
-      if (!mountedRef.current || gen !== genRef.current) return;
-      if (err instanceof ApiError && err.status === 404) setOpenSupported(false);
-      else setOpenError(errText(err));
-    } finally {
-      if (gen === genRef.current) {
-        openBusyRef.current = false;
-        if (mountedRef.current) setOpenBusy(false);
+  function openFolder() {
+    return openAction.run(async ({ isCurrent }) => {
+      setOpenError(null);
+      try {
+        await post(`${path}/open`);
+      } catch (err) {
+        if (!isCurrent()) return;
+        if (err instanceof ApiError && err.status === 404) setOpenSupported(false);
+        else setOpenError(errText(err));
       }
-    }
+    });
   }
 
   const notesDirty = notes !== serverNotes;
@@ -430,11 +373,11 @@ export function AgentFiles({ name }: { name: string }) {
           <button
             type="button"
             onClick={() => void openFolder()}
-            disabled={openBusy}
+            disabled={openAction.busy}
             title="Open the folder on this computer"
             className={BTN_QUIET}
           >
-            <FolderOpen size={12} aria-hidden /> {openBusy ? "Opening…" : "Open"}
+            <FolderOpen size={12} aria-hidden /> {openAction.busy ? "Opening…" : "Open"}
           </button>
         )}
       </div>
@@ -485,7 +428,7 @@ export function AgentFiles({ name }: { name: string }) {
                   setEditing(false);
                   setReason("");
                 }}
-                disabled={saveBusy}
+                disabled={saveAction.busy}
                 className={GHOST_BTN}
               >
                 Cancel
@@ -494,10 +437,10 @@ export function AgentFiles({ name }: { name: string }) {
                 type="button"
                 data-testid={`files-save-${name}`}
                 onClick={() => void saveInstructions()}
-                disabled={saveBusy || draft === serverInstructions}
-                className={primaryBtn(!saveBusy && draft !== serverInstructions)}
+                disabled={saveAction.busy || draft === serverInstructions}
+                className={primaryBtn(!saveAction.busy && draft !== serverInstructions)}
               >
-                {saveBusy ? <LoaderInline label="Saving…" /> : "Save"}
+                {saveAction.busy ? <LoaderInline label="Saving…" /> : "Save"}
               </button>
             </div>
           </div>
@@ -552,10 +495,10 @@ export function AgentFiles({ name }: { name: string }) {
             type="button"
             data-testid={`files-notes-save-${name}`}
             onClick={() => void saveNotes()}
-            disabled={notesBusy || !notesDirty}
-            className={primaryBtn(!notesBusy && notesDirty)}
+            disabled={notesAction.busy || !notesDirty}
+            className={primaryBtn(!notesAction.busy && notesDirty)}
           >
-            {notesBusy ? <LoaderInline label="Saving…" /> : "Save"}
+            {notesAction.busy ? <LoaderInline label="Saving…" /> : "Save"}
           </button>
         </div>
         {notesNote && <SuccessNote>{notesNote}</SuccessNote>}

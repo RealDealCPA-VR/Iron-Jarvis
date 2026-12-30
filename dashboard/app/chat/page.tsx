@@ -199,7 +199,10 @@ import { LiveActivity } from "@/components/chat/LiveActivity";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import { cardsRevision, replyTurnAsk, turnWindow } from "@/lib/turnChanges";
 import { FollowupChips } from "@/components/chat/FollowupChips";
-import { DockAsk } from "@/components/chat/DockAsk";
+const DockAsk = dynamic(
+  () => import("@/components/chat/DockAsk").then((m) => ({ default: m.DockAsk })),
+  { ssr: false },
+);
 import type { UseExtension } from "@/components/chat/ApprovalCard";
 import { collectDockAsks, dockAskKeyHint, escAnswersCard } from "@/lib/dockAsk";
 import { askWhyOf } from "@/lib/askWhy";
@@ -253,7 +256,10 @@ import {
 import { announceChatViewLink } from "@/lib/chatSurface";
 import { startMissionFromDoor } from "@/lib/missionStart";
 // Idea 39 (39-b): "Start it here" and the live card it leaves in the chat.
-import { LiveRunCard } from "@/components/chat/LiveRunCard";
+const LiveRunCard = dynamic(
+  () => import("@/components/chat/LiveRunCard").then((m) => ({ default: m.LiveRunCard })),
+  { ssr: false },
+);
 import {
   codingStartBody,
   decodeLiveRun,
@@ -262,11 +268,17 @@ import {
   reportKeysOf,
 } from "@/lib/liveRun";
 import { LocalOnlyOffer } from "@/components/chat/LocalOnlyOffer";
-import { InFrontStrip } from "@/components/chat/InFrontStrip";
+const InFrontStrip = dynamic(
+  () => import("@/components/chat/InFrontStrip").then((m) => ({ default: m.InFrontStrip })),
+  { ssr: false },
+);
 import { excelNowForSend } from "@/lib/excelNow";
 import { officeNowForSend } from "@/lib/officeNow";
 import { canvasForSend, isCanvasFile } from "@/lib/canvasSelection";
-import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
+const PreferenceSuggestion = dynamic(
+  () => import("@/components/chat/PreferenceSuggestion").then((m) => ({ default: m.PreferenceSuggestion })),
+  { ssr: false },
+);
 // Next leaps 15-a: "From memory" — what the reply was given from memory.
 import { MemoryUsed, MemoryUsedHidden } from "@/components/chat/MemoryUsed";
 import { linkMinutes, minutesOf } from "@/lib/meetingMinutes";
@@ -287,7 +299,10 @@ import { ClientQuestion } from "@/components/chat/ClientQuestion";
 import { ReviewLine } from "@/components/chat/ReviewLine";
 import { decodeReviewLine } from "@/lib/reviewLine";
 // 03-b: a suggestion Iron Jarvis noticed in this folder's work, under one reply.
-import { WorkNotice } from "@/components/chat/WorkNotice";
+const WorkNotice = dynamic(
+  () => import("@/components/chat/WorkNotice").then((m) => ({ default: m.WorkNotice })),
+  { ssr: false },
+);
 import { RepeatLine } from "@/components/chat/RepeatLine";
 import { PeerQuestion } from "@/components/chat/PeerQuestion";
 import {
@@ -316,7 +331,10 @@ import {
   type SettledClientQuestions,
 } from "@/lib/clients";
 import { ReplyRating, type ReplyRatingValue } from "@/components/chat/ReplyRating";
-import { ConfigCards } from "@/components/chat/ConfigCards";
+const ConfigCards = dynamic(
+  () => import("@/components/chat/ConfigCards").then((m) => ({ default: m.ConfigCards })),
+  { ssr: false },
+);
 import { SecretPasteNotice } from "@/components/chat/SecretPasteNotice";
 import {
   applySettledCards,
@@ -795,7 +813,10 @@ import {
 } from "@/components/chat/SourcesRow";
 import { WorkHistoryRow } from "@/components/chat/WorkHistoryRow";
 import { decodeWorkRows, extractWorkRows, type WorkHistoryRowData } from "@/lib/workHistory";
-import { MeaningSearchOffer } from "@/components/memory/MeaningSearch";
+const MeaningSearchOffer = dynamic(
+  () => import("@/components/memory/MeaningSearch").then((m) => ({ default: m.MeaningSearchOffer })),
+  { ssr: false },
+);
 import { extractMeaningOffer } from "@/lib/meaningSearch";
 
 /* v1.258.0 (S-03): six panels the chat route used to download before first

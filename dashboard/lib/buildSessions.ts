@@ -26,7 +26,7 @@ import { decodeSessionTeam, decodeTeamNames, type SessionTeam, type TeamNames } 
 import { localOnlyHeldTitle } from "@/lib/localOnly";
 import { olderCount } from "@/lib/olderMessages";
 import { decodeSessionSealed, type SessionSealed } from "@/lib/sealedRoom";
-import { buildCodeHref } from "@/lib/buildApp";
+import { buildCodeHref } from "@/lib/buildAppLinks";
 import { apiBase } from "@/lib/phoneDoor";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 

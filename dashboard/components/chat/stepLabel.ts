@@ -26,7 +26,7 @@
  */
 
 import type { IJEvent } from "@/lib/types";
-import { wordChange } from "@/components/chat/TurnReceipt";
+import { wordChange } from "@/lib/receiptWords";
 import { DEMO_ANSWER } from "@/lib/demoWords";
 import { providerDisplay } from "@/lib/onboarding";
 

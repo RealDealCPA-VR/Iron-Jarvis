@@ -35,6 +35,8 @@ import { Code2, Square, Users } from "lucide-react";
 
 import { ApiError, get, post } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useKeyedReset } from "@/lib/useKeyedReset";
+import { useMountedRef, useSafeAction } from "@/lib/useSafeAction";
 import { buildSessionHref } from "@/lib/buildLinks";
 import {
   LIVE_RUN_REFRESH_MS,
@@ -103,34 +105,24 @@ function words(e: unknown, fallback: string): string {
 /** The note box: one line, Send note; the daemon's words on a refusal. */
 function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; disabled?: boolean }) {
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  async function submit(e: React.FormEvent) {
+  const sendAction = useSafeAction();
+
+  function submit(e: React.FormEvent) {
     e.preventDefault();
     const note = text.trim();
-    if (!note || busyRef.current || busy) return;
-    busyRef.current = true;
-    setBusy(true);
-    setSaid(null);
-    try {
-      await send(note);
-      if (!mountedRef.current) return;
-      setText("");
-      setSaid({ ok: true, text: W.noteSent });
-    } catch (err) {
-      if (mountedRef.current) setSaid({ ok: false, text: words(err, "The note could not be sent.") });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
-    }
+    if (!note) return;
+    void sendAction.run(async ({ isCurrent }) => {
+      setSaid(null);
+      try {
+        await send(note);
+        if (!isCurrent()) return;
+        setText("");
+        setSaid({ ok: true, text: W.noteSent });
+      } catch (err) {
+        if (isCurrent()) setSaid({ ok: false, text: words(err, "The note could not be sent.") });
+      }
+    });
   }
   return (
     <form onSubmit={submit} className="mt-2 flex min-w-0 flex-col gap-1">
@@ -140,7 +132,7 @@ function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; di
           aria-label={W.noteLabel}
           value={text}
           maxLength={2000}
-          disabled={disabled || busy}
+          disabled={disabled || sendAction.busy}
           onChange={(e) => setText(e.target.value)}
           placeholder={W.notePlaceholder}
           className="h-8 min-w-0 flex-1 basis-48 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:border-accent/40 focus:outline-none"
@@ -148,7 +140,7 @@ function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; di
         <button
           type="submit"
           data-testid="live-run-note-send"
-          disabled={disabled || busy || !text.trim()}
+          disabled={disabled || sendAction.busy || !text.trim()}
           className="h-8 rounded-lg px-2.5 text-[12px] text-accent-soft transition-colors hover:bg-accent/[0.08] disabled:opacity-40"
         >
           {W.noteSend}
@@ -168,40 +160,28 @@ function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; di
 }
 
 function StopButton({ stop }: { stop: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const stopAction = useSafeAction();
   return (
     <span className="inline-flex items-center gap-1.5">
       <button
         type="button"
         data-testid="live-run-stop"
-        disabled={busy}
-        onClick={async () => {
-          if (busyRef.current || busy) return;
-          busyRef.current = true;
-          setBusy(true);
-          setError("");
-          try {
-            await stop();
-          } catch (e) {
-            if (mountedRef.current) setError(words(e, "It could not be stopped."));
-          } finally {
-            busyRef.current = false;
-            if (mountedRef.current) setBusy(false);
-          }
-        }}
+        disabled={stopAction.busy}
+        onClick={() =>
+          void stopAction.run(async ({ isCurrent }) => {
+            setError("");
+            try {
+              await stop();
+            } catch (e) {
+              if (isCurrent()) setError(words(e, "It could not be stopped."));
+            }
+          })
+        }
         className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 disabled:opacity-40"
       >
         <Square size={11} aria-hidden="true" />
-        {busy ? W.stopping : W.stop}
+        {stopAction.busy ? W.stopping : W.stop}
       </button>
       {error ? (
         <span role="alert" className="text-[12px] text-tone-danger">
@@ -222,26 +202,15 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
   const [error, setError] = useState("");
   const [unreadWords, setUnreadWords] = useState("");
   const seqRef = useRef(0);
-  const mountedRef = useRef(true);
-  const prevIdRef = useRef(run.id);
+  const mountedRef = useMountedRef();
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      seqRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevIdRef.current === run.id) return;
-    prevIdRef.current = run.id;
+  useKeyedReset(run.id, () => {
     seqRef.current += 1;
     setView(null);
     setGone(false);
     setError("");
     setUnreadWords("");
-  }, [run.id]);
+  });
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -258,7 +227,7 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
     } catch {
       if (mountedRef.current && seq === seqRef.current) setError(W.cantRead);
     }
-  }, [run.id]);
+  }, [run.id, mountedRef]);
   const ended = !!view && MISSION_TERMINAL.has(view.session.status);
   useLiveRefresh(ref, () => void load(), !ended && !gone, run.id);
   // 39-b review: a note is read only at the top of a step, so one sent
@@ -364,26 +333,15 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
   const [gone, setGone] = useState(false);
   const [error, setError] = useState("");
   const seqRef = useRef(0);
-  const mountedRef = useRef(true);
+  const mountedRef = useMountedRef();
   const runKey = `${run.id}:${run.turn ?? ""}`;
-  const prevKeyRef = useRef(runKey);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      seqRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevKeyRef.current === runKey) return;
-    prevKeyRef.current = runKey;
+  useKeyedReset(runKey, () => {
     seqRef.current += 1;
     setView(null);
     setGone(false);
     setError("");
-  }, [runKey]);
+  });
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
@@ -398,7 +356,7 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setError(W.cantRead);
     }
-  }, [run.id, run.turn]);
+  }, [run.id, run.turn, mountedRef]);
   const ended = !!view && view.state !== "working";
   useLiveRefresh(ref, () => void load(), !ended && !gone, runKey);
   // Stop and the note go to the turn that is running the card's work (a

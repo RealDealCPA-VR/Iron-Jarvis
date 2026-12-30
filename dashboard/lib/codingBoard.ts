@@ -24,7 +24,7 @@
 //
 // Pure: no React, no fetch. Kept out of lib/api.ts (tests mock it wholesale).
 
-import { buildCodeHref, toolLabel } from "./buildApp";
+import { buildCodeHref, toolLabel } from "./buildAppLinks";
 import { buildSessionHref, CODE_VIEW_LINK, terminalFocusHref } from "./buildLinks";
 import { CODING_SESSION_JARVIS, codingSessionWith } from "./buildWords";
 import { statusWords } from "./statusWords";

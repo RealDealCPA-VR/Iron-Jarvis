@@ -165,7 +165,7 @@ describe("Plug-ins P1b-P10 UI controls", () => {
     render(<PluginsPage />);
     const openBtn = await screen.findByTestId("plugin-open-screen-tax-calc");
     fireEvent.click(openBtn);
-    const iframe = screen.getByTestId("plugin-screen-iframe");
+    const iframe = await screen.findByTestId("plugin-screen-iframe", {}, { timeout: 5000 });
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
 
     fireEvent.click(screen.getByRole("button", { name: "Close screen" }));
@@ -206,7 +206,7 @@ describe("Plug-ins P1b-P10 UI controls", () => {
   it("PluginScreenFrame verifies message source and posts jarvis:answer back to the iframe", async () => {
     render(<PluginsPage />);
     fireEvent.click(await screen.findByTestId("plugin-open-screen-tax-calc"));
-    const iframe = screen.getByTestId("plugin-screen-iframe") as HTMLIFrameElement;
+    const iframe = (await screen.findByTestId("plugin-screen-iframe", {}, { timeout: 5000 })) as HTMLIFrameElement;
 
     const postedBack: unknown[] = [];
     const fakeFrameWin = { postMessage: (msg: unknown) => postedBack.push(msg) } as unknown as Window;

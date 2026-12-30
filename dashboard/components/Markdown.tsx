@@ -13,6 +13,7 @@
  * on code blocks, the local-media rewrite through /creative/file-by-path.
  */
 
+import dynamic from "next/dynamic";
 import {
   Children,
   cloneElement,
@@ -40,7 +41,10 @@ import { parseSourceHref } from "@/lib/sourceLink";
 import { isLocalMediaRef, localMediaSrc, localPathOf } from "@/lib/mediaLightbox";
 import { safeExternalUrl } from "@/lib/safeExternalUrl";
 import { blankDraftFence, DraftCard, draftFromFence, fenceLang } from "@/components/chat/DraftCard";
-import { ChartCard } from "@/components/chat/ChartCard";
+const ChartCard = dynamic(
+  () => import("@/components/chat/ChartCard").then((m) => ({ default: m.ChartCard })),
+  { ssr: false },
+);
 import { CodeBlock } from "@/components/chat/CodeBlock";
 import { CHART_FENCE, parseChartSpec } from "@/lib/chartSpec";
 import { nextSort, rowsToCsv, sortOrder, type SortDir, type SortState } from "@/lib/tableData";

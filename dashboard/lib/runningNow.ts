@@ -38,7 +38,7 @@
 
 import { originLabel } from "@/components/sessions/OriginChip";
 import { agentLabel } from "./agentWorlds";
-import { buildCodeHref, toolLabel } from "./buildApp";
+import { buildCodeHref, toolLabel } from "./buildAppLinks";
 import { buildSessionHref, CODE_VIEW_LINK } from "./buildLinks";
 import { CODING_SESSION_JARVIS, CODING_SESSION_LABEL, COUNCIL_WHO, codingSessionWith } from "./buildWords";
 import { normalizeIso } from "./format";

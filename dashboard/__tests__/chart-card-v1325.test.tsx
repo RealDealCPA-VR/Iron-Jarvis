@@ -305,9 +305,9 @@ describe("ChartCard", () => {
 });
 
 describe("Markdown routes the chart fence", () => {
-  it("a chart fence that parses becomes the chart card", () => {
+  it("a chart fence that parses becomes the chart card", async () => {
     render(<Markdown content={"Here:\n\n```chart\n" + spec() + "\n```\n"} />);
-    expect(screen.getByTestId("chart-card")).toHaveAttribute("data-chart-type", "bar");
+    expect(await screen.findByTestId("chart-card", {}, { timeout: 5000 })).toHaveAttribute("data-chart-type", "bar");
     expect(screen.queryByText(/"labels"/)).toBeNull();
   });
 

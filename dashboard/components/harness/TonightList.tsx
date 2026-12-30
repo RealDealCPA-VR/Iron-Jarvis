@@ -34,7 +34,7 @@ import { TonightIssues } from "@/components/harness/TonightIssues";
 import { fromIssueWords } from "@/lib/nightIssues";
 import { fencedWords, runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { MAX_ATTEMPTS, togglePick, type TryOnPick } from "@/lib/buildAttempts";
-import { toolLabel } from "@/lib/buildApp";
+import { toolLabel } from "@/lib/buildAppLinks";
 import { toolPick, type CouncilTool } from "@/lib/council";
 import { modelPickWords } from "@/lib/onboarding";
 import { pickEntry, tryOnGroups } from "@/lib/tryOnMenu";

@@ -133,9 +133,9 @@ describe("the special fences route exactly as before", () => {
     expect(block.dataset.highlighted).toBe("false");
   });
 
-  it("a chart fence that parses is the chart card; one that does not is a plain code block", () => {
+  it("a chart fence that parses is the chart card; one that does not is a plain code block", async () => {
     render(<Markdown content={fence("chart", BAR)} />);
-    expect(screen.getByTestId("chart-card")).toBeTruthy();
+    expect(await screen.findByTestId("chart-card", {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByTestId("code-block")).toBeNull();
     cleanup();
     render(<Markdown content={fence("chart", BAR.slice(0, 30))} />);

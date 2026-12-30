@@ -29,6 +29,7 @@ import { Send } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { useEvents } from "@/lib/useEvents";
+import { useSafeAction } from "@/lib/useSafeAction";
 import type {
   AgentHealth,
   AgentInboxView,
@@ -216,30 +217,11 @@ export function AssignmentRow({
   /** On a project's list the assignee is the fact that varies per row. */
   showAssignee?: boolean;
 }) {
-  const [busy, setBusy] = useState<"cancel" | "unblock" | "retry" | "anyway" | "wait" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
-  const prevIdRef = useRef(a.id);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevIdRef.current === a.id) return;
-    prevIdRef.current = a.id;
-    genRef.current += 1;
-    busyRef.current = false;
-    setBusy(null);
-    setError(null);
-  }, [a.id]);
+  const action = useSafeAction<"cancel" | "unblock" | "retry" | "anyway" | "wait">({
+    resetKey: a.id,
+    onReset: () => setError(null),
+  });
   const outcome = rowOutcome(a);
   const short = a.status === "done" && fellShort(outcome);
   const actions = rowActions(a.status, outcome);
@@ -256,46 +238,30 @@ export function AssignmentRow({
   const forecast = rowForecast(a);
   const presses = forecastPresses(a);
 
-  async function answer(choice: "anyway" | "wait") {
-    if (busyRef.current || busy) return;
-    busyRef.current = true;
-    const mine = genRef.current;
-    setBusy(choice);
-    setError(null);
-    try {
-      await post(`/assignments/${encodeURIComponent(a.id)}/forecast`, { choice });
-      if (!mountedRef.current || genRef.current !== mine) return;
-      onChanged();
-    } catch (err) {
-      if (!mountedRef.current || genRef.current !== mine) return;
-      setError(errText(err));
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(null);
+  function answer(choice: "anyway" | "wait") {
+    return action.run(choice, async ({ isCurrent }) => {
+      setError(null);
+      try {
+        await post(`/assignments/${encodeURIComponent(a.id)}/forecast`, { choice });
+        if (!isCurrent()) return;
+        onChanged();
+      } catch (err) {
+        if (isCurrent()) setError(errText(err));
       }
-    }
+    });
   }
 
-  async function act(kind: "cancel" | "unblock" | "retry") {
-    if (busyRef.current || busy) return;
-    busyRef.current = true;
-    const mine = genRef.current;
-    setBusy(kind);
-    setError(null);
-    try {
-      await post(`/assignments/${encodeURIComponent(a.id)}/${kind}`);
-      if (!mountedRef.current || genRef.current !== mine) return;
-      onChanged();
-    } catch (err) {
-      if (!mountedRef.current || genRef.current !== mine) return;
-      setError(errText(err));
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(null);
+  function act(kind: "cancel" | "unblock" | "retry") {
+    return action.run(kind, async ({ isCurrent }) => {
+      setError(null);
+      try {
+        await post(`/assignments/${encodeURIComponent(a.id)}/${kind}`);
+        if (!isCurrent()) return;
+        onChanged();
+      } catch (err) {
+        if (isCurrent()) setError(errText(err));
       }
-    }
+    });
   }
 
   return (
@@ -353,7 +319,7 @@ export function AssignmentRow({
             type="button"
             data-testid={`inbox-start-anyway-${a.id}`}
             onClick={() => void answer("anyway")}
-            disabled={busy !== null}
+            disabled={action.busy}
             className={`${ROW_BTN} text-accent-soft`}
           >
             Start anyway
@@ -364,7 +330,7 @@ export function AssignmentRow({
             type="button"
             data-testid={`inbox-wait-reset-${a.id}`}
             onClick={() => void answer("wait")}
-            disabled={busy !== null}
+            disabled={action.busy}
             className={`${ROW_BTN} text-zinc-400`}
           >
             Wait for the reset
@@ -375,10 +341,10 @@ export function AssignmentRow({
             type="button"
             data-testid={`inbox-unblock-${a.id}`}
             onClick={() => void act("unblock")}
-            disabled={busy !== null}
+            disabled={action.busy}
             className={`${ROW_BTN} text-tone-success`}
           >
-            {busy === "unblock" ? "Unblocking…" : "Unblock"}
+            {action.tag === "unblock" ? "Unblocking…" : "Unblock"}
           </button>
         )}
         {actions.retry && (
@@ -386,10 +352,10 @@ export function AssignmentRow({
             type="button"
             data-testid={`inbox-retry-${a.id}`}
             onClick={() => void act("retry")}
-            disabled={busy !== null}
+            disabled={action.busy}
             className={`${ROW_BTN} text-accent-soft`}
           >
-            {busy === "retry" ? "Retrying…" : "Retry"}
+            {action.tag === "retry" ? "Retrying…" : "Retry"}
           </button>
         )}
         {actions.cancel && (
@@ -397,10 +363,10 @@ export function AssignmentRow({
             type="button"
             data-testid={`inbox-cancel-${a.id}`}
             onClick={() => void act("cancel")}
-            disabled={busy !== null}
+            disabled={action.busy}
             className={`${ROW_BTN} text-zinc-400 hover:text-tone-danger`}
           >
-            {busy === "cancel" ? "Cancelling…" : "Cancel"}
+            {action.tag === "cancel" ? "Cancelling…" : "Cancel"}
           </button>
         )}
       </div>
@@ -512,34 +478,17 @@ function AssignComposer({
   const [priority, setPriority] = useState("0");
   const [projectId, setProjectId] = useState(defaultProjectId);
   const [where, setWhere] = useState(WHERE_HERE);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const genRef = useRef(0);
-  const mountedRef = useRef(true);
   const assignKey = `${name}\u0000${defaultProjectId ?? ""}`;
-  const prevAssignKeyRef = useRef(assignKey);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      genRef.current += 1;
-      busyRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevAssignKeyRef.current === assignKey) return;
-    prevAssignKeyRef.current = assignKey;
-    genRef.current += 1;
-    busyRef.current = false;
-    setProjectId(defaultProjectId);
-    setBusy(false);
-    setNote(null);
-    setError(null);
-  }, [assignKey, defaultProjectId]);
+  const action = useSafeAction({
+    resetKey: assignKey,
+    onReset: () => {
+      setProjectId(defaultProjectId);
+      setNote(null);
+      setError(null);
+    },
+  });
 
   // The same live project list the job card offers (non-archived, by name).
   const { data: projData } = useApi<{ projects: Project[] }>("/projects");
@@ -562,43 +511,36 @@ function AssignComposer({
     [peerData],
   );
 
-  async function submit(e: React.FormEvent) {
+  function submit(e: React.FormEvent) {
     e.preventDefault();
     const t = task.trim();
-    if (!t || busyRef.current || busy) return;
-    busyRef.current = true;
-    const mine = genRef.current;
-    setBusy(true);
-    setError(null);
-    setNote(null);
-    try {
-      const body: Record<string, unknown> = {
-        assignee: name,
-        task: t,
-        priority: Number(priority),
-      };
-      if (projectId) body.project_id = projectId;
-      if (reason.trim()) body.reason = reason.trim();
-      if (where !== WHERE_HERE) body.where = where;
-      await post<{ assignment: Assignment; created: boolean }>("/assignments", body);
-      if (!mountedRef.current || genRef.current !== mine) return;
-      setTask("");
-      setReason("");
-      setNote(queuedSentence(name));
-      onQueued();
-    } catch (err) {
-      if (!mountedRef.current || genRef.current !== mine) return;
-      setError(errText(err));
-    } finally {
-      if (genRef.current === mine) {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
+    if (!t) return;
+    void action.run(async ({ isCurrent }) => {
+      setError(null);
+      setNote(null);
+      try {
+        const body: Record<string, unknown> = {
+          assignee: name,
+          task: t,
+          priority: Number(priority),
+        };
+        if (projectId) body.project_id = projectId;
+        if (reason.trim()) body.reason = reason.trim();
+        if (where !== WHERE_HERE) body.where = where;
+        await post<{ assignment: Assignment; created: boolean }>("/assignments", body);
+        if (!isCurrent()) return;
+        setTask("");
+        setReason("");
+        setNote(queuedSentence(name));
+        onQueued();
+      } catch (err) {
+        if (isCurrent()) setError(errText(err));
       }
-    }
+    });
   }
 
   const id = `inbox-${bare}`;
-  const ready = !busy && Boolean(task.trim());
+  const ready = !action.busy && Boolean(task.trim());
   return (
     // v1.329.0 (calm chat wave 9, K4): drawn like the mission composer on
     // the New task view. The box is the one card on the agent's screen, the
@@ -679,7 +621,7 @@ function AssignComposer({
             disabled={!ready}
             className={`ml-auto ${primaryBtn(ready)}`}
           >
-            {busy ? (
+            {action.busy ? (
               <LoaderInline label="Queueing…" />
             ) : (
               <>

@@ -19,7 +19,7 @@
 import type { IJEvent } from "@/lib/types";
 import { plainText } from "@/lib/plainText";
 import { stepLabel } from "@/components/chat/stepLabel";
-import { replyWhere, type ReplyWhere } from "@/components/chat/TurnReceipt";
+import { replyWhere, type ReplyWhere } from "@/lib/receiptWords";
 import { humanSummary } from "@/lib/eventWords";
 import { stepPhrase, stepPhraseText } from "@/lib/stepWords";
 import { statusWords, uncheckedWords } from "@/lib/statusWords";
