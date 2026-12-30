@@ -107,7 +107,7 @@ EMERGENCY_POLL_S = 1.0
 
 _PRESET_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SEAT_NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-_MODEL_RX = re.compile(r"^[A-Za-z0-9._:/\-\[\]]{1,120}$")
+_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]() +@]{0,159}$")
 _EFFORT_RX = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _ALLOWED_MODES = frozenset({"", "ask", "edits", "plan", "auto", "own"})
 

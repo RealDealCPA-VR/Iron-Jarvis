@@ -125,8 +125,11 @@ HIDDEN_MODES: dict[str, str] = {
 #: Pi's thinking levels (``--thinking`` / ``set_thinking_level``).
 EFFORTS: tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
-#: How long a command (get_state, set_model …) may take.
-REQUEST_TIMEOUT_S = 30.0
+#: Cold-start handshake budget for ``open()`` (``get_state`` waits while Node
+#: compiles its bundle, transpiles user TypeScript extensions, and binds MCP).
+OPEN_TIMEOUT_S = 90.0
+#: How long a command (get_state, set_model …) may take once Pi is open.
+REQUEST_TIMEOUT_S = 60.0
 #: How long a live ``reload`` command waits before falling back to restart.
 RELOAD_TIMEOUT_S = 5.0
 #: After a ``handled`` prompt (an extension command), how long a run it
@@ -542,7 +545,7 @@ def model_rows(models: Any) -> list[dict[str, Any]]:
         if not provider or not mid:
             continue
         name = str(m.get("name") or mid).strip() or mid
-        row: dict[str, Any] = {"id": clip(f"{provider}/{mid}", 120), "label": clip(name, 120),
+        row: dict[str, Any] = {"id": clip(f"{provider}/{mid}", 160), "label": clip(name, 120),
                                "group": clip(provider, 80)}
         levels = levels_of(m)
         if levels is not None:
@@ -702,7 +705,8 @@ def typed_builtin(text: str, commands: list[dict[str, Any]] | None) -> tuple[str
 
 def resolve_model(arg: str, rows: list[dict[str, Any]]) -> str:
     """The model id ``/model <arg>`` means: an exact ``provider/model``, else
-    the ONE model whose id or name is ``arg`` (case does not matter). ""
+    the ONE model whose id or name is ``arg`` (case does not matter), else a
+    unique case-insensitive substring match across ``id`` or ``label``. ""
     when none or several match."""
     want = str(arg or "").strip()
     if not want:
@@ -714,7 +718,13 @@ def resolve_model(arg: str, rows: list[dict[str, Any]]) -> str:
     hits = [r["id"] for r in rows if r.get("id") and (
         str(r["id"]).lower() == low or str(r["id"]).split("/", 1)[-1].lower() == low
         or str(r.get("label") or "").lower() == low)]
-    return hits[0] if len(set(hits)) == 1 else ""
+    if len(set(hits)) == 1:
+        return hits[0]
+    if len(set(hits)) > 1:
+        return ""
+    sub_hits = [r["id"] for r in rows if r.get("id") and (
+        low in str(r["id"]).lower() or low in str(r.get("label") or "").lower())]
+    return sub_hits[0] if len(set(sub_hits)) == 1 else ""
 
 
 def compact_words(result: Any) -> str:
@@ -844,7 +854,7 @@ class PiDriver(Driver):
         return await asyncio.wait_for(fut, timeout=_timeout)
 
     async def open(self, *, session_id: str, resume: bool) -> None:
-        state = await self.request("get_state")
+        state = await self.request("get_state", _timeout=OPEN_TIMEOUT_S)
         state = state if isinstance(state, dict) else {}
         sid = str(state.get("sessionId") or session_id or "")
         if not sid:
@@ -854,7 +864,7 @@ class PiDriver(Driver):
         model = state.get("model") if isinstance(state.get("model"), dict) else {}
         shown = f"{model.get('provider')}/{model.get('id')}" if model.get("id") else self.model
         self.takes_pictures = takes_pictures(model)
-        self.emit(make("session", harness=HARNESS, harness_session_id=sid, model=clip(shown, 120),
+        self.emit(make("session", harness=HARNESS, harness_session_id=sid, model=clip(shown, 160),
                        cwd=clip(self.cwd, 500), mode=self.mode))
         # v1.429.0: a NEW conversation started on Pi's own default says what
         # that default is (a reopened one restores its LAST model instead).
@@ -1834,7 +1844,7 @@ def note_default(model: Any, thinking: Any) -> None:
         return
     LAST_DEFAULT.clear()
     LAST_DEFAULT.update({
-        "model": clip(f"{model.get('provider')}/{model.get('id')}", 120),
+        "model": clip(f"{model.get('provider')}/{model.get('id')}", 160),
         "label": clip(str(model.get("name") or model.get("id")), 120),
         "thinking": clip(str(thinking or ""), 20),
     })
@@ -1846,7 +1856,7 @@ def note_default(model: Any, thinking: Any) -> None:
 def _clean_row(r: Any) -> dict[str, Any] | None:
     if not (isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("id")):
         return None
-    row: dict[str, Any] = {"id": clip(r.get("id"), 120), "label": clip(r.get("label") or r.get("id"), 120)}
+    row: dict[str, Any] = {"id": clip(r.get("id"), 160), "label": clip(r.get("label") or r.get("id"), 120)}
     if isinstance(r.get("group"), str) and r["group"].strip():
         row["group"] = clip(r["group"], 80)
     if isinstance(r.get("efforts"), list):
@@ -1886,7 +1896,7 @@ def cached_default(path: Path | None) -> dict[str, Any]:
     got = _read_doc(path).get("default")
     if not (isinstance(got, dict) and isinstance(got.get("model"), str) and got.get("model")):
         return {}
-    out: dict[str, Any] = {"model": clip(got["model"], 120), "label": clip(got.get("label") or got["model"], 120),
+    out: dict[str, Any] = {"model": clip(got["model"], 160), "label": clip(got.get("label") or got["model"], 120),
                            "thinking": clip(got.get("thinking") or "", 20)}
     if isinstance(got.get("efforts"), list):
         out["efforts"] = [x for x in _LEVEL_ORDER if x in got["efforts"]]

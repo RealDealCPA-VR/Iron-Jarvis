@@ -308,7 +308,7 @@ EFFORTS: dict[str, tuple[str, ...]] = {
     GROK: G.EFFORTS,
     ANTIGRAVITY: A.EFFORTS,
 }
-_MODEL_RX = re.compile(r"^[A-Za-z0-9._:/\-\[\]]{1,120}$")
+_MODEL_RX = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._:/\-\[\]() +@]{0,159}$")
 #: A harness session id typed into a terminal: a UUID (Claude) or Codex's
 #: UUID-shaped thread id — nothing else is ever typed.
 _SID_RX = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
