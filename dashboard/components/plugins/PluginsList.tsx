@@ -67,6 +67,7 @@ import { PluginAddBox } from "@/components/plugins/PluginAddBox";
 import { PluginsExtras } from "@/components/plugins/PluginsExtras";
 import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
+import { safeInternalHref } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { notifyCustomToolsReloaded } from "@/lib/v1806Client";
@@ -1080,14 +1081,19 @@ export function PluginsList() {
                         : MEMORY_BASE_STATE}
                   </span>
                 )}
-                <Link
-                  href={r.place}
-                  aria-label={placeLinkName(r.kind, r.name)}
-                  className="text-xs text-accent-soft hover:underline"
-                  data-testid="plugin-place"
-                >
-                  {PLACE_WORDS[r.kind]}
-                </Link>
+                {(() => {
+                  const placeHref = safeInternalHref(r.place);
+                  return placeHref ? (
+                    <Link
+                      href={placeHref}
+                      aria-label={placeLinkName(r.kind, r.name)}
+                      className="text-xs text-accent-soft hover:underline"
+                      data-testid="plugin-place"
+                    >
+                      {PLACE_WORDS[r.kind]}
+                    </Link>
+                  ) : null;
+                })()}
               </div>
             </li>
           ))}
@@ -1122,7 +1128,7 @@ export function PluginsList() {
       {data.skills_elsewhere > 0 && (
         <p className="text-sm text-zinc-400" data-testid="plugins-skills-line">
           {skillsLine(data.skills_elsewhere)}{" "}
-          <Link href={data.skills_place} className="text-accent-soft hover:underline">
+          <Link href={safeInternalHref(data.skills_place) || "/skills"} className="text-accent-soft hover:underline">
             {SKILLS_LINK}
           </Link>
         </p>

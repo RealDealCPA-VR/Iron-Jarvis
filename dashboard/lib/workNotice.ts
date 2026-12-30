@@ -20,6 +20,7 @@
  * IMPORT-FREE (no lib/api): the bell is on every page and many test files
  * mock lib/api wholesale (lib/reviewLine's rule).
  */
+import { safeInternalHref } from "./safeExternalUrl";
 
 export type WorkNoticeKind = "open_item" | "stalled_work" | "new_files";
 /** What a Yes does: "chat" opens a new chat in that folder (nothing starts),
@@ -70,7 +71,7 @@ const NOTE_MAX = 300;
 const FACTS_MAX = 4;
 
 function inApp(link: unknown): string {
-  return typeof link === "string" && link.startsWith("/") && !link.startsWith("//") ? link : "";
+  return safeInternalHref(link);
 }
 
 /** The reply's `work_notice` (or a saved message's `workNotice`), or null

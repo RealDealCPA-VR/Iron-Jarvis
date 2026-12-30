@@ -205,8 +205,8 @@ export function BrowserPreview({
   refreshKey?: number;
   pageSteps?: number;
 }) {
-  const [address, setAddress] = useState("");
-  const [draft, setDraft] = useState("");
+  const [address, setAddress] = useState(() => readAddress(threadId));
+  const [draft, setDraft] = useState(() => readAddress(threadId));
   const [problem, setProblem] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [browser, setBrowser] = useState<PairedBrowser | null>(null);
@@ -214,6 +214,7 @@ export function BrowserPreview({
   const seenEpochRef = useRef(epoch);
   const statusLoadedRef = useRef(false);
   const [statusRetrySeq, setStatusRetrySeq] = useState(0);
+  const prevThreadIdRef = useRef(threadId);
 
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
@@ -222,6 +223,8 @@ export function BrowserPreview({
   }, [epoch]);
 
   useEffect(() => {
+    if (prevThreadIdRef.current === threadId) return;
+    prevThreadIdRef.current = threadId;
     const saved = readAddress(threadId);
     setAddress(saved);
     setDraft(saved);

@@ -225,11 +225,38 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
   // The latest poll, so the visible-only repeat below can reach it (S-09).
   const pollRef = useRef<() => void>(() => {});
 
+  const answeringRef = useRef(false);
+  const mountedRunRef = useRef(true);
+  const runIdRef = useRef(runId);
+  runIdRef.current = runId;
+  const runGenRef = useRef(0);
+  const prevRunIdRef = useRef(runId);
+
+  useEffect(() => {
+    mountedRunRef.current = true;
+    return () => {
+      mountedRunRef.current = false;
+      runGenRef.current += 1;
+      answeringRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevRunIdRef.current === runId) return;
+    prevRunIdRef.current = runId;
+    runGenRef.current += 1;
+    answeringRef.current = false;
+    setAnswering(false);
+    setAnswerError(null);
+  }, [runId]);
+
   /** Clear every trace of the previous run BEFORE starting a new one: with
    *  the old id still live, run 1's events sitting in the rolling window
    *  (plus the 2s poll) would instantly repaint run 1's finished steps as
    *  run 2's state. */
   const reset = useCallback(() => {
+    runGenRef.current += 1;
+    answeringRef.current = false;
     setSteps({});
     setRunStatus(null);
     setReconciled(false);
@@ -298,44 +325,47 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
       try {
         const rec = await get<WorkflowRun>(`/workflows/runs/${encodeURIComponent(runId)}`);
         if (stop) return;
+        const parseJsonObject = (raw: unknown): Record<string, unknown> | null => {
+          try {
+            const parsed: unknown = JSON.parse(String(raw || "{}"));
+            return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : null;
+          } catch {
+            return null;
+          }
+        };
         if (rec.status === WAITING_UNTIL) {
           // 09-c: parked until something; the poll slows to once a minute.
           setRunStatus(WAITING_UNTIL);
-          try {
-            const w = JSON.parse(String(rec.waiting_json || "{}")) as { line?: string };
-            setWaitLine(w.line || null);
-          } catch {
-            setWaitLine(null);
-          }
+          const w = parseJsonObject(rec.waiting_json);
+          setWaitLine(typeof w?.line === "string" && w.line ? w.line : null);
         } else if (rec.status === "running") {
           setRunStatus((s) => (s === WAITING_UNTIL ? "running" : s));
         }
         if (rec.status === "waiting") {
-          try {
-            const w = JSON.parse(String(rec.waiting_json || "{}")) as {
-              question?: string;
-            };
-            const q = w.question || "This run needs your answer.";
-            if (q !== answeredQRef.current) {
-              setRunStatus("waiting");
-              setWaitingQ(q);
-            }
-          } catch {
-            /* record readable next tick */
+          const w = parseJsonObject(rec.waiting_json);
+          const q =
+            (typeof w?.question === "string" && w.question) ||
+            "This run needs your answer.";
+          if (q !== answeredQRef.current) {
+            setRunStatus("waiting");
+            setWaitingQ(q);
           }
         }
         if (rec.status && WORKFLOW_RUN_TERMINAL.has(rec.status)) {
           setRunStatus(rec.status);
           setReconciled(true);
-          try {
-            const outs = JSON.parse(String(rec.outputs_json ?? "{}")) as Record<
-              string,
-              { status?: string; summary?: string }
-            >;
+          const outs = parseJsonObject(rec.outputs_json);
+          if (outs) {
             setSteps((s) => {
               const next = { ...s };
-              for (const [name, o] of Object.entries(outs)) {
-                const st = o?.status;
+              for (const [name, rawOut] of Object.entries(outs)) {
+                const o =
+                  rawOut && typeof rawOut === "object" && !Array.isArray(rawOut)
+                    ? (rawOut as { status?: unknown; summary?: unknown })
+                    : null;
+                const st = typeof o?.status === "string" ? o.status : undefined;
                 next[name] = {
                   state:
                     st === "completed"
@@ -343,13 +373,12 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
                       : st === "skipped"
                         ? "skipped"
                         : "failed",
-                  summary: o?.summary ?? next[name]?.summary,
+                  summary:
+                    typeof o?.summary === "string" ? o.summary : next[name]?.summary,
                 };
               }
               return next;
             });
-          } catch {
-            /* outputs unreadable — the status banner still tells the truth */
           }
         }
       } catch (e) {
@@ -392,33 +421,30 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
     Boolean(runId) && !reconciled,
   );
 
-  const answeringRef = useRef(false);
-  const mountedRunRef = useRef(true);
-  useEffect(() => {
-    mountedRunRef.current = true;
-    return () => {
-      mountedRunRef.current = false;
-    };
-  }, []);
-
   const submitAnswer = useCallback(async () => {
     const text = answerText.trim();
     if (!text || !runId || answering || answeringRef.current) return;
     answeringRef.current = true;
+    const reqRunId = runId;
+    const mine = runGenRef.current;
     setAnswering(true);
     setAnswerError(null);
     try {
-      await post(`/workflows/runs/${encodeURIComponent(runId)}/answer`, { answer: text });
-      if (!mountedRunRef.current) return;
+      await post(`/workflows/runs/${encodeURIComponent(reqRunId)}/answer`, { answer: text });
+      if (!mountedRunRef.current || runGenRef.current !== mine || runIdRef.current !== reqRunId) return;
       answeredQRef.current = waitingQ;
       setWaitingQ(null);
       setAnswerText("");
       setRunStatus("running"); // the stream takes it from here
     } catch (e) {
-      if (mountedRunRef.current) setAnswerError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRunRef.current && runGenRef.current === mine && runIdRef.current === reqRunId) {
+        setAnswerError(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      answeringRef.current = false;
-      if (mountedRunRef.current) setAnswering(false);
+      if (runGenRef.current === mine) {
+        answeringRef.current = false;
+        if (mountedRunRef.current) setAnswering(false);
+      }
     }
   }, [answerText, runId, answering, waitingQ]);
 

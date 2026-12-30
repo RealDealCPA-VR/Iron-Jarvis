@@ -114,15 +114,24 @@ function ModelRow({
   const mountedRef = useRef(true);
   const nodeRef = useRef(node);
   nodeRef.current = node;
+  const prevNodeRef = useRef(node);
+  const genRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    if (prevNodeRef.current === node) return;
+    prevNodeRef.current = node;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     setSize(null);
     setErr("");
   }, [node]);
@@ -131,16 +140,23 @@ function ModelRow({
     if (busyRef.current) return;
     busyRef.current = true;
     const startedNode = nodeRef.current;
+    const mine = genRef.current;
     setBusy(true);
     setErr("");
     try {
       const next = await readSize(startedNode, m.model);
-      if (mountedRef.current && nodeRef.current === startedNode) setSize(next);
+      if (mountedRef.current && genRef.current === mine && nodeRef.current === startedNode) {
+        setSize(next);
+      }
     } catch (e) {
-      if (mountedRef.current && nodeRef.current === startedNode) setErr(errorWords(e));
+      if (mountedRef.current && genRef.current === mine && nodeRef.current === startedNode) {
+        setErr(errorWords(e));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -148,18 +164,23 @@ function ModelRow({
     if (busyRef.current) return;
     busyRef.current = true;
     const startedNode = nodeRef.current;
+    const mine = genRef.current;
     setBusy(true);
     setErr("");
     try {
       const d = await startDownload(startedNode, m.model);
-      if (!mountedRef.current) return;
-      if (nodeRef.current === startedNode) setSize(null);
+      if (!mountedRef.current || genRef.current !== mine || nodeRef.current !== startedNode) return;
+      setSize(null);
       if (d) onStarted(d);
     } catch (e) {
-      if (mountedRef.current && nodeRef.current === startedNode) setErr(errorWords(e));
+      if (mountedRef.current && genRef.current === mine && nodeRef.current === startedNode) {
+        setErr(errorWords(e));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -618,8 +639,9 @@ export function ModelLibrary() {
   // a time (a computer slow to answer never piles reads up), and not while
   // the window is hidden. When one ends, the library is read again.
   useRemoteDownloadsPoll(remoteRunning(downloads), (list) => {
+    if (!mountedRef.current) return;
     setDownloads(list);
-    if (!remoteRunning(list)) void load(node);
+    if (!remoteRunning(list)) void load(nodeRef.current);
   });
 
   // The search box: Hugging Face only for typed words, after a pause, for

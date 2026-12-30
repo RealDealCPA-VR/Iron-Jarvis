@@ -6,7 +6,7 @@
 // and what happens if that passes. The save check (workflows/waits.problem)
 // says what is still missing, in its own words, beside the step.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { jsonProblem } from "@/lib/workflowStepProblems";
 import type { StepNodeData } from "./agents";
 import { WF_LABEL } from "./calm";
@@ -66,7 +66,10 @@ export function WaitFields({
   };
   const argsId = useId();
   const [argsProblem, setArgsProblem] = useState<string | null>(null);
+  const prevIndexRef = useRef(data.index);
   useEffect(() => {
+    if (prevIndexRef.current === data.index) return;
+    prevIndexRef.current = data.index;
     setArgsProblem(null);
     setUnitPick(null);
   }, [data.index]);

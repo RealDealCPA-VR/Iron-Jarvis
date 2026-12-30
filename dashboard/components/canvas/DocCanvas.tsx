@@ -395,11 +395,14 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   const pendingReloadRef = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const pathRef = useRef(path);
+  pathRef.current = path;
   const pathGenRef = useRef(0);
   const prevPathRef = useRef(path);
   const loadSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
   const compareSeqRef = useRef(0);
+  const recheckSeqRef = useRef(0);
   const comparingRef = useRef(false);
   const restoringRef = useRef(false);
   const openingRef = useRef(false);
@@ -411,12 +414,16 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       loadSeqRef.current += 1;
       versionSeqRef.current += 1;
       compareSeqRef.current += 1;
+      recheckSeqRef.current += 1;
+      recheckingRef.current = false;
     };
   }, []);
   useEffect(() => {
     if (prevPathRef.current === path) return;
     prevPathRef.current = path;
     pathGenRef.current += 1;
+    recheckSeqRef.current += 1;
+    recheckingRef.current = false;
     savingRef.current = false;
     restoringRef.current = false;
     pendingReloadRef.current = false;
@@ -624,8 +631,19 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
    *  to type into when Word no longer has it, else null (a file changed
    *  meanwhile is read and drawn again, and the next double-click types). */
   const recheckWord = useCallback(async (): Promise<CanvasTree | null> => {
+    const reqPath = path;
+    const mineGen = pathGenRef.current;
+    const mineSeq = ++recheckSeqRef.current;
     try {
-      const t = await get<CanvasTree>(`/documents/blocks?path=${encodeURIComponent(path)}`);
+      const t = await get<CanvasTree>(`/documents/blocks?path=${encodeURIComponent(reqPath)}`);
+      if (
+        !mountedRef.current ||
+        pathGenRef.current !== mineGen ||
+        pathRef.current !== reqPath ||
+        recheckSeqRef.current !== mineSeq
+      ) {
+        return null;
+      }
       if (t.sha256 !== shaRef.current) {
         await load();
         return null;
@@ -664,13 +682,22 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
       const at = typingAt(e, b, tree.kind);
       if (!at || recheckingRef.current) return;
       e.preventDefault();
+      const mineGen = pathGenRef.current;
       recheckingRef.current = true;
       void recheckWord()
         .then((t) => {
-          if (t && !typingRef.current && !savingRef.current) beginTyping(t, b, at);
+          if (
+            t &&
+            mountedRef.current &&
+            pathGenRef.current === mineGen &&
+            !typingRef.current &&
+            !savingRef.current
+          ) {
+            beginTyping(t, b, at);
+          }
         })
         .finally(() => {
-          recheckingRef.current = false;
+          if (pathGenRef.current === mineGen) recheckingRef.current = false;
         });
       return;
     }

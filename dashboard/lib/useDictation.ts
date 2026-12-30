@@ -539,14 +539,16 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       wsRef.current = ws;
       ws.onmessage = (ev) => {
         if (!mountedRef.current || gen !== sessionGenRef.current) return;
-        let msg: { partial?: string; text?: string; error?: string };
+        let parsed: unknown;
         try {
-          msg = JSON.parse(String(ev.data));
+          parsed = JSON.parse(String(ev.data));
         } catch {
           return;
         }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        const msg = parsed as { partial?: string; text?: string; error?: string };
         if (msg.error) {
-          setError(msg.error);
+          setError(typeof msg.error === "string" ? msg.error : String(msg.error));
           wantRef.current = false;
           teardown();
           return;

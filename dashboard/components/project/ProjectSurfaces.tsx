@@ -76,16 +76,22 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
   // and so hands back a NEW array each time — so a per-run "cancelled" flag
   // cannot mean "throw this answer away"; only a PROJECT switch may.
   const active = useRef<string>(projectId);
+  const prevProjectRef = useRef<string>(projectId);
+  const projectGenRef = useRef<number>(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      projectGenRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    if (prevProjectRef.current === projectId) return;
+    prevProjectRef.current = projectId;
+    projectGenRef.current += 1;
     active.current = projectId;
     seen.current = new Set();
     resolved.current = new Set();
@@ -96,6 +102,7 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
   useEffect(() => {
     // OLDEST FIRST: a request and its resolution can land in one batch, and
     // applying them newest-first would leave a dead card on screen.
+    const gen = projectGenRef.current;
     const batch = [...events].reverse();
     void (async () => {
       for (const e of batch) {
@@ -110,7 +117,7 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
         // and the new run re-scans the ENTIRE batch from scratch; `active`
         // changes ONLY on a project switch, never on an unrelated frame, so this
         // is not the per-run cancellation the note below rules out.
-        if (active.current !== projectId) return;
+        if (!mountedRef.current || projectGenRef.current !== gen || active.current !== projectId) return;
         if (e.type === "approval.resolved") {
           const rid = String(e.payload?.approval_id ?? "");
           if (!rid) continue;
@@ -139,9 +146,13 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
             // ours" swallows its next ask (silent 300s pause → timeout-deny),
             // and a session of the old one cached "ours" would render a foreign
             // project's pause here. Skipping the write costs one re-lookup.
-            if (active.current === projectId) member.current.set(sid, mine);
+            if (mountedRef.current && projectGenRef.current === gen && active.current === projectId) {
+              member.current.set(sid, mine);
+            }
           } catch {
-            if (active.current === projectId) seen.current.delete(aid); // unknown — retry on the next scan
+            if (mountedRef.current && projectGenRef.current === gen && active.current === projectId) {
+              seen.current.delete(aid); // unknown — retry on the next scan
+            }
             continue;
           }
         }
@@ -153,8 +164,14 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
         // outcome P15 exists to prevent. A superseded run may safely finish
         // its own work instead: the write is idempotent (deduped by id and by
         // `resolved`), and the only thing that truly invalidates it is a
-        // PROJECT switch, which `active` — not `cancelled` — answers.
-        if (!mountedRef.current || !mine || resolved.current.has(aid) || active.current !== projectId)
+        // PROJECT switch, which `active` + `projectGenRef` — not `cancelled` — answers.
+        if (
+          !mountedRef.current ||
+          !mine ||
+          resolved.current.has(aid) ||
+          projectGenRef.current !== gen ||
+          active.current !== projectId
+        )
           continue;
         const tool = String(e.payload?.tool ?? "");
         const args = (e.payload?.args ?? undefined) as

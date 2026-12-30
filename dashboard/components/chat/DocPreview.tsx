@@ -147,6 +147,40 @@ export function startFor(at: SourceAt | undefined, path: string): number {
   return row && row > 70 ? row - 10 : 1;
 }
 
+const META_OR_BASE_TAG_RE = /<\/?(?:meta|base)(?=[\s/>]|$)(?:"[^"]*"|'[^']*'|[^>"'])*>?/gi;
+
+/** Strip every `<meta>` and `<base>` element from untrusted Word-rendered HTML
+ *  body content before wrapping in our sandboxed srcDoc. Uses both an iterative
+ *  quote-aware pass (handles quoted `>`, entity-encoded `http-equiv`, slash
+ *  separators, and nested tag reconstruction even without DOM) and an inert
+ *  `<template>` DOM pass when a document is available, while preserving
+ *  `<style>`, inline styles, and `data:` images. */
+function stripDocMetaAndBase(raw: string): string {
+  if (!raw) return "";
+  let cleaned = raw;
+  for (let i = 0; i < 8; i += 1) {
+    const next = cleaned.replace(META_OR_BASE_TAG_RE, "");
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  if (typeof document !== "undefined") {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = cleaned;
+    const stack: ParentNode[] = [tpl.content];
+    while (stack.length > 0) {
+      const root = stack.pop()!;
+      for (const el of Array.from(root.querySelectorAll("meta, base"))) {
+        el.remove();
+      }
+      for (const nested of Array.from(root.querySelectorAll("template"))) {
+        stack.push((nested as HTMLTemplateElement).content);
+      }
+    }
+    cleaned = tpl.innerHTML;
+  }
+  return cleaned;
+}
+
 /** Word HTML with every place the figure is written lit (text only, never
  *  inside a tag). The frame runs no script, so the light is CSS. Only the
  *  whole figure: "120" is never lit inside "1,120" or "120.5". */
@@ -840,17 +874,18 @@ export function DocPreview({
     tok ? `&token=${encodeURIComponent(tok)}` : ""
   }`;
   // The Word-faithful page: server HTML wrapped in our page chrome, rendered
-  // in a FULLY sandboxed frame (no scripts/forms/navigation can run).
+  // in a FULLY sandboxed frame (no scripts/forms/navigation can run) with a
+  // strict CSP blocking outbound network loads and meta-refresh/base stripped.
   // v1.549.0: a figure's place lights the figure wherever the page writes it.
-  const docSrcDoc = useMemo(
-    () =>
-      data?.kind === "html"
-        ? `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_CSS}${
-            at?.shown ? ".ij-at{background:#ffe08a;outline:2px solid #ea580c;border-radius:2px;}" : ""
-          }</style></head><body><div class="page">${markFigureInHtml(data.html ?? "", at?.shown)}</div></body></html>`
-        : "",
-    [data, at?.shown],
-  );
+  const docSrcDoc = useMemo(() => {
+    if (data?.kind !== "html") return "";
+    const safeHtml = stripDocMetaAndBase(data.html ?? "");
+    const cspMeta =
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none';">`;
+    return `<!doctype html><html><head>${cspMeta}<meta charset="utf-8"><style>${PAGE_CSS}${
+      at?.shown ? ".ij-at{background:#ffe08a;outline:2px solid #ea580c;border-radius:2px;}" : ""
+    }</style></head><body><div class="page">${markFigureInHtml(safeHtml, at?.shown)}</div></body></html>`;
+  }, [data, at?.shown]);
   // v1.549.0: the cell or line a figure's place lights. A file that changed
   // since it was read lights nothing by position: what sits there now may
   // be another figure (the place header says the file changed).
@@ -1338,6 +1373,7 @@ export function DocPreview({
               // v1.549.0: the whole file, at the figure's page when there is one.
               src={at?.page ? `${fileUrl}#page=${at.page}` : fileUrl}
               title={`Preview of ${name}`}
+              referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0"
             />
             <FiguresLine links={data.links} />
@@ -1349,6 +1385,7 @@ export function DocPreview({
               sandbox=""
               srcDoc={docSrcDoc}
               title={`Preview of ${name}`}
+              referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0"
             />
             <FiguresLine links={data.links} />

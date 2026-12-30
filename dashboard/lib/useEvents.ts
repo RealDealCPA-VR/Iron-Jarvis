@@ -231,14 +231,16 @@ export class EventsHub {
       // listeners or schedule a retry that orphans the live socket.
       if (ws !== this.ws) return;
       this.armStaleTimer();
-      let data: IJEvent;
+      let parsed: unknown;
       try {
-        data = JSON.parse(ev.data) as IJEvent;
+        parsed = JSON.parse(ev.data);
       } catch {
         return; // malformed frame
       }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      const data = parsed as IJEvent;
       // Ignore server heartbeat frames cleanly without advancing the replay cursor.
-      if (data && (data.type === "ping" || data.type === "keepalive")) return;
+      if (data.type === "ping" || data.type === "keepalive") return;
       if (typeof data.id === "string" && data.id) this.lastId = data.id;
       for (const l of this.listeners) l.frame?.(data);
     };

@@ -285,9 +285,11 @@ export function DayRewind({
   const seq = useRef(0);
   const mountedRef = useRef(true);
   const undoingRef = useRef(false);
+  const undoGenRef = useRef(0);
   const viewKey = `${date}|${order}`;
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
+  const prevViewKeyRef = useRef(viewKey);
   const errorRef = useRef<string | null>(error);
   errorRef.current = error;
   const dayRef = useRef<DayChanges | null>(day);
@@ -298,6 +300,8 @@ export function DayRewind({
     return () => {
       mountedRef.current = false;
       seq.current += 1;
+      undoGenRef.current += 1;
+      undoingRef.current = false;
     };
   }, []);
 
@@ -324,6 +328,12 @@ export function DayRewind({
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (prevViewKeyRef.current !== viewKey) {
+      prevViewKeyRef.current = viewKey;
+      undoGenRef.current += 1;
+      undoingRef.current = false;
+      setUndoing(null);
+    }
     setDay(null);
     setError(null);
     setTicked(new Set());
@@ -336,7 +346,7 @@ export function DayRewind({
     // it moves the list (a view's own older events never do).
     lastSeen.current = null;
     void load();
-  }, [load]);
+  }, [load, viewKey]);
 
   // C7-D9: auto-recover when the daemon comes back or token updates.
   const seenEpochRef = useRef(epoch);
@@ -421,20 +431,22 @@ export function DayRewind({
       return next;
     });
 
-  async function putBack(ids: string[]) {
+  async function putBack(ids: string[], mine: number) {
     const startKey = viewKeyRef.current;
     setFailed(null);
     setResult(null);
     try {
       const out = await undoMany(ids);
-      if (!mountedRef.current || viewKeyRef.current !== startKey) return;
+      if (!mountedRef.current || undoGenRef.current !== mine || viewKeyRef.current !== startKey) return;
       setResult(out);
       setTicked(new Set());
     } catch (e: unknown) {
-      if (!mountedRef.current || viewKeyRef.current !== startKey) return;
+      if (!mountedRef.current || undoGenRef.current !== mine || viewKeyRef.current !== startKey) return;
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
-      if (mountedRef.current) await loadRef.current();
+      if (mountedRef.current && undoGenRef.current === mine && viewKeyRef.current === startKey) {
+        await loadRef.current();
+      }
     }
   }
 
@@ -445,27 +457,33 @@ export function DayRewind({
       return;
     }
     undoingRef.current = true;
+    const mine = undoGenRef.current;
     setArmed(null);
     setUndoing(id);
     try {
-      await putBack([id]);
+      await putBack([id], mine);
     } finally {
-      undoingRef.current = false;
-      if (mountedRef.current) setUndoing(null);
+      if (undoGenRef.current === mine) {
+        undoingRef.current = false;
+        if (mountedRef.current) setUndoing(null);
+      }
     }
   }
 
   async function undoPicked() {
     if (undoingRef.current) return;
     undoingRef.current = true;
+    const mine = undoGenRef.current;
     setUndoing("many");
     try {
-      await putBack(picked.map((c) => c.id));
+      await putBack(picked.map((c) => c.id), mine);
     } finally {
-      undoingRef.current = false;
-      if (mountedRef.current) {
-        setUndoing(null);
-        setConfirming(false);
+      if (undoGenRef.current === mine) {
+        undoingRef.current = false;
+        if (mountedRef.current) {
+          setUndoing(null);
+          setConfirming(false);
+        }
       }
     }
   }

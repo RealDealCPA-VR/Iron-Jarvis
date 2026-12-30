@@ -22,6 +22,7 @@
 
 import { useEffect, useRef } from "react";
 import { get, post } from "@/lib/api";
+import { safeInternalHref } from "./safeExternalUrl";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
 
 export const LIBRARY_VIEW = "models";
@@ -288,7 +289,7 @@ function decodeServer(raw: unknown): LibraryServer | null {
     menu_step: str(r.menu_step, 300),
     computer: str(r.computer, 80),
     manage: r.manage === true ? true : r.manage === false ? false : null,
-    pair_it: str(r.pair_it, 200).startsWith("/") ? str(r.pair_it, 200) : "",
+    pair_it: safeInternalHref(r.pair_it).slice(0, 200),
   };
 }
 

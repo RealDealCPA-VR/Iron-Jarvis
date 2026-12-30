@@ -19,7 +19,7 @@
  * aria-labels so opening "More options" never collides with <ModelRoutingCard />.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 
 export const STRUCTURED_JSON_KEYS: ReadonlySet<string> = new Set([
@@ -137,9 +137,12 @@ function RawJsonDisclosure({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
+  const prevRawTextRef = useRef(rawText);
 
   // Clear stale draft/error whenever external value changes (Reset, Undo, SSE).
   useEffect(() => {
+    if (prevRawTextRef.current === rawText) return;
+    prevRawTextRef.current = rawText;
     setDraft(null);
     setBad(false);
   }, [rawText]);
@@ -444,10 +447,15 @@ export function ContextWindowsEditor({
   const [err, setErr] = useState("");
   // Compact inline numeric drafts: allow multi-digit typing without dropping
   // intermediate digits (< 1000) or deleting the row on an empty keystroke.
-  const [inlineDrafts, setInlineDrafts] = useState<Record<string, string>>({});
+  const [inlineDrafts, setInlineDrafts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(pins).map(([k, v]) => [k, String(v)])),
+  );
   const [inlineErr, setInlineErr] = useState("");
+  const prevPinsSigRef = useRef(pinsSig);
 
   useEffect(() => {
+    if (prevPinsSigRef.current === pinsSig) return;
+    prevPinsSigRef.current = pinsSig;
     setInlineDrafts(Object.fromEntries(Object.entries(pins).map(([k, v]) => [k, String(v)])));
     setInlineErr("");
     // eslint-disable-next-line react-hooks/exhaustive-deps

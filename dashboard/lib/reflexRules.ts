@@ -1,5 +1,6 @@
 // Rules (Reflex) — the words and readings the Rules page shares (v1.449.0,
 // Wave D item 34). Pure: no React, no fetch.
+import { safeInternalHref } from "./safeExternalUrl";
 
 export type ReflexSource = "webhook" | "comm" | "email" | "calendar" | "slack" | "file" | "download" | "run_ended";
 export type ReflexAction = "workflow" | "remote_agent" | "session";
@@ -153,7 +154,7 @@ function text(v: unknown, cap = 300): string {
 
 /** An address the page may open: one of the app's own pages only. */
 function ownHref(v: unknown): string {
-  return typeof v === "string" && v.startsWith("/") && !v.startsWith("//") ? v : "";
+  return safeInternalHref(v);
 }
 
 /** GET /starts, decoded: a row with no id or name, or an address that is not

@@ -30,6 +30,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
+import { safeInternalHref } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import { usePolledApi } from "@/lib/useApi";
@@ -941,10 +942,7 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     return {
       id: e.id,
       ts: e.ts,
-      href:
-        typeof p.href === "string" && p.href.startsWith("/") && !p.href.startsWith("//")
-          ? p.href
-          : "/settings?focus=meaning_search",
+      href: safeInternalHref(p.href) || "/settings?focus=meaning_search",
       icon: Lightbulb,
       title: clip(title),
       body: clip(body),
@@ -958,7 +956,7 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     return {
       id: e.id,
       ts: e.ts,
-      href: typeof p.href === "string" && p.href.startsWith("/") ? p.href : "/activity",
+      href: safeInternalHref(p.href) || "/activity",
       icon: MessageSquare,
       title: name ? `Your ${REPORT_KIND_WORDS[kind] ?? "task"} “${name}” reports nowhere now` : "A report had nowhere to go",
       body: words,
