@@ -833,29 +833,19 @@ def _write_xlsx(
         if isinstance(content, (list, tuple)):
             from .excel_formula import for_file
 
-            row0 = content[0] if content else None
-            has_header = (
-                len(content) >= 2
-                and isinstance(row0, (list, tuple))
-                and bool(row0)
-                and all(
-                    isinstance(c, str)
-                    and not c.startswith("=")
-                    and not _xlsx_is_formatted_number(c)
-                    for c in row0
-                )
-            )
             for ri, row in enumerate(content, start=1):
                 cells = row if isinstance(row, (list, tuple)) else [row]
                 for ci, val in enumerate(cells, start=1):
                     raw_val = "" if val is None else val
                     cell = ws.cell(row=ri, column=ci)
-                    if has_header and ri == 1:
-                        if isinstance(raw_val, str) and raw_val.lstrip()[:1] in ("=", "+", "-", "@"):
-                            raw_val = for_file(raw_val)
-                        cell.value = raw_val
-                        continue
-                    coerced, fmt = _xlsx_coerce(raw_val)
+                    # Typed list-of-lists rows keep plain numeric strings
+                    # ("260.39", "12") as text (v1.473.0), while coercing
+                    # formatted CPA currency/accounting/percent figures so
+                    # Excel formulas like =SUM(...) compute accurately (H3).
+                    if isinstance(raw_val, str) and _xlsx_is_formatted_number(raw_val):
+                        coerced, fmt = _xlsx_coerce(raw_val)
+                    else:
+                        coerced, fmt = raw_val, None
                     if isinstance(coerced, str) and coerced.lstrip()[:1] in ("=", "+", "-", "@"):
                         coerced = for_file(coerced)
                     cell.value = coerced

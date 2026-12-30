@@ -130,4 +130,6 @@ def test_recall_finds_old_relevant_memory(platform):
         "gold please", k=3, layer="semantic", scope_id="s"
     )
     assert hits and hits[0][0].text == "gold"
-    assert hits[0][1] > 0.99  # cosine ~1.0 for the exact match
+    # H8 gentle recency multiplier floors at 0.75 for 400-day-old exact cosine=1.0 match,
+    # keeping old relevant memories comfortably above newer irrelevant rows.
+    assert hits[0][1] >= 0.75

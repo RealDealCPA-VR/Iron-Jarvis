@@ -1126,7 +1126,7 @@ def test_c16_wire_dashboard_ux_desktop_and_repo_hygiene() -> None:
         ("components/UpdatePill.tsx", ("applyingRef", "mountedRef", "receivedPush")),
         ("components/chat/DraftCard.tsx", ("subjectTimerRef", "mountedRef", "draftKey")),
         ("components/chat/AskUserCard.tsx", ("pickedIndex", "prevAskIdRef")),
-        ("components/terminal/ContinueStrip.tsx", ("paneIdRef", "reqSeqRef", "startedPaneId")),
+        ("components/terminal/ContinueStrip.tsx", ("useSafeAction", "resetKey: paneId", "startedPaneId")),
     ):
         comp_src = _read_lf(DASHBOARD_DIR / rel_comp)
         for marker in markers:

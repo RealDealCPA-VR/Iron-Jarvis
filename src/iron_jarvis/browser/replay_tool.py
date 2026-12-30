@@ -61,6 +61,8 @@ class BrowserReplayTool(Tool):
     acts_through: tuple[str, ...] = (
         "browser_navigate", "browser_click", "browser_type", "browser_press_key",
     )
+    #: 07-b: ``execute()`` validates ``browser`` itself (refusing non-Jarvis with NEVER_YOURS).
+    arg_aliases: tuple[str, ...] = (BROWSER_ARG,)
 
     def __init__(self, jarvis: Any, *, skills: Any = None, pause: Any = None) -> None:
         self.jarvis = jarvis

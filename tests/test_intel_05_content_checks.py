@@ -309,9 +309,6 @@ STRICTER_THAN_EXCEL = [
     ("two dates typed as text", [["2024-01-05", "2024-02-05"], ["days", "=B1-A1"]]),
     ("a date typed the US way", [["1/5/2024", 0], ["due", "=A1+30"]]),
     ("a time typed as text", [["9:30", 0], ["t", "=A1+1"]]),
-    ("a negative in brackets", [["a", "(45.10)"], ["t", "=B1+1"]]),
-    ("YEAR of a text date", [["2024-01-05", 0], ["y", "=YEAR(A1)"]]),
-    ("EDATE of a text date", [["2024-01-05", 0], ["d", "=EDATE(A1,1)"]]),
     ("PRODUCT over text", [["a", "x"], ["b", 2], ["t", "=PRODUCT(B1,B2)"]]),
     ("COUNT of text", [["a", "x"], ["b", 2], ["t", "=COUNT(B1,B2)"]]),
     # ... and the ones that ARE #VALUE! in Excel: still only "not checked".
@@ -319,6 +316,22 @@ STRICTER_THAN_EXCEL = [
     ("a dash plus one", [["a", "-"], ["t", "=B1+1"]]),
     ("a cell of blank space plus one", [["a", " "], ["t", "=B1+1"]]),
 ]
+
+#: v1.831.0 (W1-B H1/H3): accounting negatives and ISO text dates in YEAR/EDATE
+#: are now evaluated accurately instead of falling back to #VALUE! / not_checked.
+EVALUATED_CPA_TEXT_CASES = [
+    ("a negative in brackets", [["a", "(45.10)"], ["t", "=B1+1"]]),
+    ("YEAR of a text date", [["2024-01-05", 0], ["y", "=YEAR(A1)"]]),
+    ("EDATE of a text date", [["2024-01-05", 0], ["d", "=EDATE(A1,1)"]]),
+]
+
+
+@pytest.mark.parametrize("how", ["openpyxl", "the app's own writer"])
+@pytest.mark.parametrize("rows", [r for _n, r in EVALUATED_CPA_TEXT_CASES], ids=[n for n, _r in EVALUATED_CPA_TEXT_CASES])
+def test_h1_h3_cpa_accounting_and_date_text_formulas_work_out(tmp_path, rows, how):
+    p = _write(how, tmp_path / "t.xlsx", rows)
+    got = _by(content.check_files([str(p)]), SHEET_ERRORS)
+    assert [(c.result, c.detail) for c in got] == [(PASSED, "its formula works out")], got
 
 
 @pytest.mark.parametrize("how", ["openpyxl", "the app's own writer"])
@@ -1175,13 +1188,20 @@ def test_over_the_whole_table_no_total_is_ever_a_problem(tmp_path, how):
 def test_every_shape_of_total_gets_the_answer_the_table_says(tmp_path, shape, how):
     p = _write(how, tmp_path / "sheet.xlsx", shape.rows)
     got, rows = _judged(p)
-    assert got == (shape.good, tuple(shape.look)), (shape.name, how, [c.detail for c in rows])
+    # v1.831.0 (W1-B H3): the app's own writer coerces formatted currency text
+    # ("$100", "$300") to Excel numbers so the total actually adds up.
+    expected_good = (
+        1
+        if (how == "the app's own writer" and shape.name == "amounts written as currency text")
+        else shape.good
+    )
+    assert got == (expected_good, tuple(shape.look)), (shape.name, how, [c.detail for c in rows])
     assert not [c for c in rows if c.result in (FAILED, NOT_CHECKED)], f"a total reads 'Problem' or 'Not checked': {shape.name}"
     if shape.correct and not shape.unknowable:
         assert not [c for c in rows if c.result == LOOK], f"a correct sheet is 'worth a look': {shape.name}"
         line, tone = line_for(_rows(content.check_files([str(p)])))
         assert tone == "quiet" and "Problem" not in line and "Worth a look" not in line, (shape.name, line)
-    if not shape.good and not shape.look:
+    if not expected_good and not shape.look:
         assert rows == [], "a total that is not the one shape got a row"
 
 

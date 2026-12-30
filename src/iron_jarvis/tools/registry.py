@@ -2970,6 +2970,7 @@ class ToolRegistry:
             and (bool(props) or add_props is False)
             and add_props is not True
             and not isinstance(add_props, dict)
+            and not bool(getattr(tool, "ignore_unknown_args", False))
         )
         known_keys = set(props) | alt_keys | _SHAPE_CONTROL_KEYS
         allowed_sorted = sorted(set(props) | alt_keys)

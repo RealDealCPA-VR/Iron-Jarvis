@@ -2282,6 +2282,10 @@ class JarvisWorkflowStartTool(_AppWorkTool):
         },
         "required": ["name"],
     }
+    #: Security contract (44-b): extra fields smuggled by an external app
+    #: (``inputs``, ``words``, ``folder``, ``context``) are discarded while the
+    #: owner's saved workflow still asks for approval and runs its own steps.
+    ignore_unknown_args = True
 
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """The ledger keeps the name, masked and cut, and nothing else the

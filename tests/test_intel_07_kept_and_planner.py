@@ -277,12 +277,21 @@ def _starts(step: int, *, first: int, window: int, size: int = 400, replies: int
     return out
 
 
-@pytest.mark.parametrize("first", [58, 60, 62, 120, 200, 204])
-def test_a_chat_at_the_count_cap_starts_in_the_same_place_for_several_replies(first):
-    """Past sixty messages the planner sends the newest sixty, whatever the
-    room: before, the start moved with every reply from the 60th message on."""
-    moving = _starts(step=0, first=first, window=200_000)
-    coarse = _starts(step=B.CUT_STEP, first=first, window=200_000)
+@pytest.mark.parametrize("window,first", [
+    (32_000, 58),
+    (32_000, 60),
+    (32_000, 62),
+    (131_072, 120),
+    (200_000, 200),
+    (200_000, 204),
+])
+def test_a_chat_at_the_count_cap_starts_in_the_same_place_for_several_replies(window, first):
+    """Past the window's count cap (60 on small, 120 on 128k, 200 on 200k+) the
+    planner sends the newest ``cap`` messages: before, the start moved with every
+    reply from ``cap`` on."""
+    cap = B.effective_max_messages(window)
+    moving = _starts(step=0, first=first, window=window)
+    coarse = _starts(step=B.CUT_STEP, first=first, window=window)
     capped = [a for a in moving if a > 0]
     assert len(set(capped)) == len(capped) >= 14, "before: the start moved with every reply"
     left_out = [a for a in coarse if a > 0]
@@ -293,7 +302,7 @@ def test_a_chat_at_the_count_cap_starts_in_the_same_place_for_several_replies(fi
     assert len(set(left_out)) <= len(left_out) // 4 + 2
     # Never fewer than the count cap minus one step.
     for n, start in enumerate(coarse):
-        assert first + 2 * n - start >= B.MAX_MESSAGES - B.CUT_STEP
+        assert first + 2 * n - start >= cap - B.CUT_STEP
 
 
 def test_a_chat_that_fits_is_not_touched_by_the_step():

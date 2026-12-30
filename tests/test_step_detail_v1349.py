@@ -64,7 +64,10 @@ BOOM = "boom: upstream answered password=hunter2"
 
 
 class _FakeTool(Tool):
-    input_schema = {"type": "object", "properties": {"q": {"type": "string"}}}
+    input_schema = {
+        "type": "object",
+        "properties": {"q": {"type": "string"}, "card": {"type": "string"}},
+    }
 
     def __init__(self, name: str, *, ok: bool = True, text: str = RAW,
                  untrusted: bool = False) -> None:

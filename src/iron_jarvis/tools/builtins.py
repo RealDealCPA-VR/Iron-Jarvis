@@ -1537,6 +1537,9 @@ class ReadFileTool(Tool):
     #: declared schema above is unchanged, so every lane that shows the
     #: registered spec (plain chat, agents) shows exactly what it did.
     required_alternatives = {"path": ("paths",)}
+    #: Runtime/harness-injected optional arguments handled by ``execute()``
+    #: (``max_chars`` from ``harness/mode.py``, ``hashed`` from ``with_hashline_schema``).
+    arg_aliases = ("max_chars", "hashed")
 
     def __init__(self, router_resolver: "Any | None" = None) -> None:
         #: () -> the platform's ModelRouter, when the caller wired one. Same
@@ -2090,6 +2093,8 @@ class EditFileTool(Tool):
         },
         "required": ["path", "new"],
     }
+    #: Hashline anchor arguments added dynamically by ``with_hashline_schema``.
+    arg_aliases = ("start_ref", "end_ref")
 
     _preimage_lock = threading.Lock()
 

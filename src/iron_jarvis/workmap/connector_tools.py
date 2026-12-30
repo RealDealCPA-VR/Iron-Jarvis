@@ -88,6 +88,9 @@ class ChatRecordTool(_ConnectorTool):
         },
         "required": ["title"],
     }
+    #: Security contract: spoofed extra fields (e.g. ``app``) from connected apps
+    #: are ignored; identity always comes from the authenticated key.
+    ignore_unknown_args = True
 
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """v1.532.0 (fourth review OT2): the ledger keeps the arguments with

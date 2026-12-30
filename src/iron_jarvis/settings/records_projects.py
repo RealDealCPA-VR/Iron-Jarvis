@@ -1146,6 +1146,8 @@ def _agent_fields(args: dict[str, Any]) -> dict[str, Any]:
         elif field == "approval_mode":
             value = str(value).strip()
         out[field] = value
+    if "description" not in out and args.get("role") is not None:
+        out["description"] = str(args["role"]).strip()
     return out
 
 
@@ -1200,6 +1202,8 @@ class AgentCreateTool(_AgentTool):
         "properties": {"name": {"type": "string"}, **_AGENT_ARGS},
         "required": ["name"],
     }
+    #: Accept natural ``role`` synonym for agent description.
+    arg_aliases = ("role",)
 
     def _target(self, args: dict[str, Any]) -> str:
         return " ".join(str(args.get("name") or "").split())

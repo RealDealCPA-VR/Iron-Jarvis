@@ -3223,6 +3223,9 @@ class NightRoomSetTool(_FolderTool):
         },
         "required": ["answer"],
     }
+    #: Security contract: model-supplied extra fields (e.g. ``image``, ``prepare``)
+    #: are silently ignored so Iron Jarvis always keeps its own inspected guess.
+    ignore_unknown_args = True
 
     def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
         """29-d: setting the room up is for the whole PC: no folder question."""

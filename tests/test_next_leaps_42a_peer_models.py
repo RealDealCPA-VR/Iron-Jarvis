@@ -3057,6 +3057,13 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
             "internal fail-closed privacy gate for sibling terminal context; skips "
             "Local-only sibling scrollback if not local, never words or refusal"
         ),
+        # v1.831.0 (W1-C H5): internal pre-flight auto role/budget resolution;
+        # conservatively treats gone/cloud peers as non-local under Local-only
+        # scope, never produces user-visible words or a cloud refusal.
+        ("harness/local_tuning.py", "resolve_effective_provider_model"): (
+            "internal pre-flight auto role/budget resolver; fails closed under "
+            "Local-only scope, never words or refusal"
+        ),
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

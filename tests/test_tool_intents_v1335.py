@@ -34,7 +34,10 @@ class _ParkedTool(Tool):
     name = "parked_v1335"
     description = "fixture"
     reversibility = Reversibility.IRREVERSIBLE
-    input_schema = {"type": "object", "properties": {"secret": {"type": "string"}}}
+    input_schema = {
+        "type": "object",
+        "properties": {"secret": {"type": "string"}, "n": {"type": "integer"}},
+    }
     started: asyncio.Event
     release: asyncio.Event
 

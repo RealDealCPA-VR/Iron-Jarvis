@@ -1575,7 +1575,7 @@ def test_c19_wire_dashboard_ux_integrity_pin_and_repo_hygiene() -> None:
         ("components/settings/pages/ConnectionsPage.tsx", ("function isAllowedOAuthOrigin", "mountedRef", "pollGenRef")),
         ("lib/prComments.ts", ("safeExternalUrl", "export function decodeComment", "export function decodePrCommentsView")),
         ("components/harness/PrCommentsLine.tsx", ("export function PrCommentsLine", "genRef", "mountedRef")),
-        ("components/council/CodeCouncil.tsx", ("export function CodeCouncilAsk", "export function CodeCouncilCard", "readSeqRef", "stopBusyRef")),
+        ("components/council/CodeCouncil.tsx", ("export function CodeCouncilAsk", "export function CodeCouncilCard", "readSeqRef", "stopAction = useSafeAction")),
         ("components/settings/pages/BrowserPage.tsx", ("function ApprovalCard", "mountedRef", "genRef")),
         ("components/tools/EnableDialog.tsx", ("export function EnableDialog", "mountedRef", "genRef")),
         ("components/settings/pages/ToolsPage.tsx", ("export default function ToolsPage", "confirmBusyRef", "confirmGenRef")),

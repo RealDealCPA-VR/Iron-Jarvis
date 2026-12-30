@@ -875,6 +875,8 @@ class ProcessStartTool(Tool):
         },
         "required": ["command"],
     }
+    #: 29-a review: ``harness/finish.py`` passes ``timeout_s`` for sealed-room budgets.
+    arg_aliases = ("timeout_s",)
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> Any:
         """v1.375.0 (``harness/git_guard``): a commit / push / pull request

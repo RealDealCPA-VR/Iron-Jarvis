@@ -728,6 +728,9 @@ class _BrowserTool(Tool):
     min_access: str = "read_only"
     risk_class: RiskClass = RiskClass.READ
     reversibility: Reversibility = Reversibility.READONLY
+    #: 07-a: every browser tool accepts the ``browser`` selector via
+    #: ``_bound_execute`` even when ``spec()`` omits it from ``input_schema``.
+    arg_aliases: tuple[str, ...] = (BROWSER_ARG,)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """07-a: every browser tool takes the ``browser`` argument, and each
