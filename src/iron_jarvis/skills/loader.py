@@ -19,11 +19,17 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+_YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_REAL_OS_ISJUNCTION = getattr(os.path, "isjunction", None)
+_REPARSE_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+_REPARSE_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", None)
 
 SKILL_FILE = "SKILL.md"
 
@@ -45,7 +51,7 @@ def _parse_frontmatter(text: str) -> tuple[dict, str]:
     if text.startswith("---"):
         parts = text.split("---", 2)
         if len(parts) == 3:
-            meta = yaml.safe_load(parts[1]) or {}
+            meta = yaml.load(parts[1], Loader=_YAML_SAFE_LOADER) or {}
             if not isinstance(meta, dict):
                 meta = {}
             return meta, parts[2].lstrip("\n")
@@ -60,7 +66,9 @@ def compose_skill_md(meta: dict[str, Any], body: str) -> str:
     return f"---\n{front}\n---\n\n{(body or '').strip()}\n"
 
 
-def read_skill_md(skill_dir: Path) -> tuple[dict[str, Any], str]:
+def read_skill_md(
+    skill_dir: Path, *, _ancestor_cache: dict[str, bool] | None = None
+) -> tuple[dict[str, Any], str]:
     """``(frontmatter dict, body)`` of ``<skill_dir>/SKILL.md``.
 
     Raises ``FileNotFoundError`` when there is no SKILL.md, and ``ValueError``
@@ -69,15 +77,20 @@ def read_skill_md(skill_dir: Path) -> tuple[dict[str, Any], str]:
     """
     sdir = Path(skill_dir)
     md = sdir / SKILL_FILE
+    sdir_bad, _ = _lstat_safe(sdir)
     if (
-        _is_link_or_junction(sdir)
-        or _has_link_or_junction_ancestor(sdir)
-        or _is_link_or_junction(md)
+        sdir_bad
+        or _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache, _skip_self=True)
     ):
         raise ValueError(
             "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
         )
-    if not md.is_file():
+    md_bad, md_st = _lstat_safe(md)
+    if md_bad:
+        raise ValueError(
+            "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
+        )
+    if md_st is None or not stat.S_ISREG(md_st.st_mode):
         raise FileNotFoundError(f"no {SKILL_FILE} found in skill dir: {skill_dir}")
     return _parse_frontmatter(md.read_text(encoding="utf-8"))
 
@@ -85,25 +98,127 @@ def read_skill_md(skill_dir: Path) -> tuple[dict[str, Any], str]:
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """C15-A5 (P0): True if *path* is a symlink or Windows NTFS directory
-    junction; fails closed on OS errors."""
+def _lstat_safe(path: Path) -> tuple[bool, os.stat_result | None]:
+    """Single-``lstat`` symlink + Windows NTFS junction check (C15-A5 / PERF-2).
+
+    Returns ``(is_link_or_junction_or_error, stat_result_or_None)``. Fails
+    closed (``(True, None)``) on unexpected OS/value errors; a missing path
+    returns ``(False, None)``. Honors test monkeypatches on
+    ``os.path.isjunction`` while avoiding a redundant second ``lstat`` syscall
+    in production.
+    """
+    cur_isj = getattr(os.path, "isjunction", None)
+    if cur_isj is not _REAL_OS_ISJUNCTION and callable(cur_isj):
+        try:
+            if cur_isj(str(path)):
+                return True, None
+        except OSError:
+            return True, None
     try:
-        if path.is_symlink():
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False, None
+    except (OSError, ValueError):
+        return True, None
+    if stat.S_ISLNK(st.st_mode):
+        return True, st
+    if _REPARSE_MOUNT_POINT is not None:
+        tag = getattr(st, "st_reparse_tag", 0)
+        if tag == _REPARSE_MOUNT_POINT or (
+            _REPARSE_SYMLINK is not None and tag == _REPARSE_SYMLINK
+        ):
+            return True, st
+    elif os.name == "nt" and callable(_REAL_OS_ISJUNCTION):
+        try:
+            if _REAL_OS_ISJUNCTION(str(path)):
+                return True, st
+        except OSError:
+            return True, st
+    return False, st
+
+
+def _entry_is_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    """Zero-syscall symlink/junction check on an ``os.DirEntry`` (falls back
+    to ``_lstat_safe`` when ``os.path.isjunction`` is monkeypatched)."""
+    cur_isj = getattr(os.path, "isjunction", None)
+    if cur_isj is not _REAL_OS_ISJUNCTION and callable(cur_isj):
+        return _lstat_safe(Path(entry.path))[0]
+    try:
+        if entry.is_symlink():
             return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(str(path)):
-            return True
-    except OSError:
+        is_junc = getattr(entry, "is_junction", None)
+        if callable(is_junc):
+            if is_junc():
+                return True
+        elif _REPARSE_MOUNT_POINT is not None:
+            st = entry.stat(follow_symlinks=False)
+            tag = getattr(st, "st_reparse_tag", 0)
+            if tag == _REPARSE_MOUNT_POINT or (
+                _REPARSE_SYMLINK is not None and tag == _REPARSE_SYMLINK
+            ):
+                return True
+    except (OSError, ValueError):
         return True
     return False
 
 
-def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+def _is_link_or_junction(path: Path) -> bool:
+    """C15-A5 (P0): True if *path* is a symlink or Windows NTFS directory
+    junction; fails closed on OS errors."""
+    return _lstat_safe(path)[0]
+
+
+def _has_link_or_junction_ancestor(
+    path: Path,
+    *,
+    stop_at: Path | None = None,
+    _cache: dict[str, bool] | None = None,
+    _skip_self: bool = False,
+) -> bool:
     """C15-A5 (P0): True if *path* or any ancestor up to *stop_at* (or root)
-    is a symlink or Windows NTFS directory junction."""
+    is a symlink or Windows NTFS directory junction.
+
+    Optional per-scan ``_cache`` memoizes ancestor verdicts strictly within a
+    single discovery/load pass (never shared globally across calls).
+    """
     cur = Path(os.path.abspath(str(path)))
-    if _is_link_or_junction(cur):
+    if stop_at is None and _cache is not None:
+        chain: list[str] = []
+        node = cur
+        first = True
+        bad = False
+        while True:
+            if first and _skip_self:
+                first = False
+                parent = node.parent
+                if parent == node:
+                    break
+                node = parent
+                continue
+            if not first and os.name != "nt" and str(node) in _POSIX_OS_SYMLINK_DIRS:
+                parent = node.parent
+                if parent == node:
+                    break
+                node = parent
+                continue
+            key = os.path.normcase(str(node))
+            cached = _cache.get(key)
+            if cached is not None:
+                bad = cached
+                break
+            chain.append(key)
+            if _is_link_or_junction(node):
+                bad = True
+                break
+            first = False
+            parent = node.parent
+            if parent == node:
+                break
+            node = parent
+        for k in chain:
+            _cache[k] = bad
+        return bad
+    if not _skip_self and _is_link_or_junction(cur):
         return True
     stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
     stop_resolved: Path | None = None
@@ -318,18 +433,32 @@ class Skill:
     local_only: bool = False
 
 
-def _list_files(directory: Path) -> list[str]:
+def _list_files(
+    directory: Path, *, _ancestor_cache: dict[str, bool] | None = None
+) -> list[str]:
     """Return sorted filenames directly inside ``directory`` (empty if absent),
     refusing symlinked/junctioned directories or entries (C21-A6)."""
     d = Path(directory)
-    if _is_link_or_junction(d) or _has_link_or_junction_ancestor(d):
+    is_bad, st = _lstat_safe(d)
+    if is_bad or st is None or not stat.S_ISDIR(st.st_mode):
         return []
-    if d.is_dir():
-        return sorted(
-            p.name for p in d.iterdir()
-            if not _is_link_or_junction(p) and p.is_file()
-        )
-    return []
+    if _has_link_or_junction_ancestor(d, _cache=_ancestor_cache, _skip_self=True):
+        return []
+    try:
+        names: list[str] = []
+        with os.scandir(d) as it:
+            for entry in it:
+                if _entry_is_link_or_junction(entry):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        names.append(entry.name)
+                except OSError:
+                    continue
+        names.sort()
+        return names
+    except OSError:
+        return []
 
 
 def _created_by(meta: dict) -> str:
@@ -389,24 +518,32 @@ def _tool_list(value: Any) -> tuple[str, ...]:
 _OPENAI_YAML_BYTES = 64 * 1024
 
 
-def _codex_allows_implicit(skill_dir: Path) -> bool:
+def _codex_allows_implicit(
+    skill_dir: Path, *, _ancestor_cache: dict[str, bool] | None = None
+) -> bool:
     """Codex 0.157.0: ``agents/openai.yaml`` ``policy.allow_implicit_invocation:
     false`` keeps a skill out of the model's list (measured with ``codex debug
     prompt-input``: ``review-agent`` is not listed). Absent/unreadable = True."""
     sdir = Path(skill_dir)
     agents_dir = sdir / "agents"
+    agents_bad, agents_st = _lstat_safe(agents_dir)
+    if agents_bad or agents_st is None or not stat.S_ISDIR(agents_st.st_mode):
+        return True
     path = agents_dir / "openai.yaml"
+    path_bad, path_st = _lstat_safe(path)
     if (
-        _is_link_or_junction(sdir)
-        or _has_link_or_junction_ancestor(sdir)
-        or _is_link_or_junction(agents_dir)
-        or _is_link_or_junction(path)
+        path_bad
+        or path_st is None
+        or not stat.S_ISREG(path_st.st_mode)
+        or path_st.st_size > _OPENAI_YAML_BYTES
+    ):
+        return True
+    if _is_link_or_junction(sdir) or _has_link_or_junction_ancestor(
+        sdir, _cache=_ancestor_cache, _skip_self=True
     ):
         return True
     try:
-        if not path.is_file() or path.stat().st_size > _OPENAI_YAML_BYTES:
-            return True
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML_SAFE_LOADER) or {}
     except Exception:  # noqa: BLE001 — a bad policy file never hides a skill
         return True
     policy = data.get("policy") if isinstance(data, dict) else None
@@ -415,14 +552,20 @@ def _codex_allows_implicit(skill_dir: Path) -> bool:
     return True
 
 
-def load_skill(dir: Path, source: str = "user") -> Skill:
+def load_skill(
+    dir: Path,
+    source: str = "user",
+    *,
+    _ancestor_cache: dict[str, bool] | None = None,
+) -> Skill:
     """Load ``dir/SKILL.md`` into a :class:`Skill` (§23).
 
     ``source`` tags where the skill came from (builtin/user/claude/codex/custom).
     Raises ``FileNotFoundError`` with a clear message if SKILL.md is missing.
     """
     skill_dir = Path(dir)
-    meta, body = read_skill_md(skill_dir)
+    cache = _ancestor_cache if _ancestor_cache is not None else {}
+    meta, body = read_skill_md(skill_dir, _ancestor_cache=cache)
     name = str(meta.get("name") or skill_dir.name).strip()
     description = str(meta.get("description") or "").strip()
 
@@ -431,9 +574,9 @@ def load_skill(dir: Path, source: str = "user") -> Skill:
         description=description,
         instructions=body.strip(),
         dir=skill_dir,
-        examples=_list_files(skill_dir / "examples"),
-        scripts=_list_files(skill_dir / "scripts"),
-        templates=_list_files(skill_dir / "templates"),
+        examples=_list_files(skill_dir / "examples", _ancestor_cache=cache),
+        scripts=_list_files(skill_dir / "scripts", _ancestor_cache=cache),
+        templates=_list_files(skill_dir / "templates", _ancestor_cache=cache),
         source=source,
         created_by=_created_by(meta),
         created_session=str(meta.get("created_session") or "").strip(),
@@ -442,7 +585,7 @@ def load_skill(dir: Path, source: str = "user") -> Skill:
         when_to_use=" ".join(str(meta.get("when_to_use") or meta.get("when-to-use") or "").split()),
         model_invocable=(
             not _flag(meta.get("disable-model-invocation"), False)
-            and _codex_allows_implicit(skill_dir)
+            and _codex_allows_implicit(skill_dir, _ancestor_cache=cache)
         ),
         user_invocable=_flag(meta.get("user-invocable", True), True),
         argument_names=_named_args(meta.get("arguments")),

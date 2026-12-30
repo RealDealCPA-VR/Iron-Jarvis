@@ -11,11 +11,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from .loader import SKILL_FILE, Skill, load_skill
+from .loader import (
+    SKILL_FILE,
+    Skill,
+    _entry_is_link_or_junction,
+    _has_link_or_junction_ancestor,
+    _is_link_or_junction,
+    _lstat_safe,
+    load_skill,
+)
 
 #: Where the curator (v1.297.0) PARKS a skill it took out of service:
 #: ``<home>/skills/.archive/<name>/``. Archived skills are not loaded, not
@@ -184,12 +193,29 @@ def claude_trash_dirs(home: "Path | None" = None) -> list[Path]:
     return out
 
 
-def _under_any(path: Path, roots: list[Path]) -> bool:
+def _resolve_excludes(exclude: "list[Path] | None") -> list[Path]:
+    """Pre-resolve safe exclusion roots once per discovery pass, skipping UNC
+    or symlinked/junctioned entries BEFORE calling ``Path.resolve()`` (C22-A15)."""
+    out: list[Path] = []
+    for raw in exclude or []:
+        if _is_network_or_unc(raw):
+            continue
+        p = Path(raw)
+        if _is_link_or_junction(p):
+            continue
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        if rp not in out:
+            out.append(rp)
+    return out
+
+
+def _under_any(path: Path, roots: list[Path], *, _already_checked: bool = False) -> bool:
     """True when ``path`` lives inside any of ``roots`` (resolved, so a symlinked
     or differently-cased marketplace clone is still recognised)."""
-    from .loader import _is_link_or_junction
-
-    if _is_network_or_unc(path) or _is_link_or_junction(path):
+    if not _already_checked and (_is_network_or_unc(path) or _is_link_or_junction(path)):
         return False
     try:
         rp = path.resolve()
@@ -271,7 +297,12 @@ class SkillRegistry:
     # Allow both ``SkillRegistry.builtin_dir()`` and ``framework.builtin_dir()``.
     builtin_dir = staticmethod(builtin_dir)
 
-    def discover(self, *dirs: Path, source: str = "user") -> "SkillRegistry":
+    def discover(
+        self,
+        *dirs: Path,
+        source: str = "user",
+        _ancestor_cache: dict[str, bool] | None = None,
+    ) -> "SkillRegistry":
         """Load every ``<dir>/<name>/SKILL.md`` (one level) found under each ``dir``.
 
         Last-wins on name collision. Missing directories are skipped so callers
@@ -280,82 +311,120 @@ class SkillRegistry:
         holds ``<name>/SKILL.md`` bundles one level deeper and so would be
         invisible here anyway) is never entered. Returns self for chaining.
         """
-        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
-
+        cache = _ancestor_cache if _ancestor_cache is not None else {}
         for d in dirs:
             if _is_network_or_unc(d):
                 continue
             base = Path(d)
-            if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base) or not base.is_dir():
+            base_bad, base_st = _lstat_safe(base)
+            if (
+                base_bad
+                or base_st is None
+                or not stat.S_ISDIR(base_st.st_mode)
+                or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
+            ):
                 continue
-            for child in sorted(base.iterdir()):
-                if child.name.startswith("."):
+            try:
+                with os.scandir(base) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name.startswith("."):
                     continue  # .archive (and any other dot folder) is not a skill
-                if _is_link_or_junction(child) or _is_link_or_junction(child / SKILL_FILE):
+                if _entry_is_link_or_junction(entry):
                     continue
-                if child.is_dir() and (child / SKILL_FILE).is_file():
-                    try:
-                        skill = load_skill(child, source=source)
-                    except Exception:  # a malformed SKILL.md shouldn't kill discovery
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
                         continue
-                    with self._lock:
-                        self._skills[skill.name] = skill
-                        self._generation += 1
+                except OSError:
+                    continue
+                child = Path(entry.path)
+                md_bad, md_st = _lstat_safe(child / SKILL_FILE)
+                if md_bad or md_st is None or not stat.S_ISREG(md_st.st_mode):
+                    continue
+                try:
+                    skill = load_skill(child, source=source, _ancestor_cache=cache)
+                except Exception:  # a malformed SKILL.md shouldn't kill discovery
+                    continue
+                with self._lock:
+                    self._skills[skill.name] = skill
+                    self._generation += 1
         return self
 
     def discover_first(
-        self, root: Path, *, source: str, exclude: "list[Path] | None" = None
+        self,
+        root: Path,
+        *,
+        source: str,
+        exclude: "list[Path] | None" = None,
+        _ancestor_cache: dict[str, bool] | None = None,
+        _resolved_excludes: list[Path] | None = None,
     ) -> "SkillRegistry":
         """``<root>/<name>/SKILL.md`` one level deep (Claude Code's own skills
         folder, Grok's), FIRST-wins like :meth:`discover_recursive` — an
         external skill never replaces a builtin or user one. Dot folders
         (``synced``'s buckets are read as roots of their own; ``.trash``,
         ``.archive``) are skipped."""
-        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
-
         if _is_network_or_unc(root):
             return self
+        cache = _ancestor_cache if _ancestor_cache is not None else {}
         base = Path(root)
-        if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
+        base_bad, base_st = _lstat_safe(base)
+        if (
+            base_bad
+            or base_st is None
+            or not stat.S_ISDIR(base_st.st_mode)
+            or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
+        ):
             return self
-        skips = [Path(p) for p in (exclude or []) if not _is_network_or_unc(p)]
+        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
         try:
-            children = sorted(base.iterdir()) if base.is_dir() else []
+            with os.scandir(base) as it:
+                entries = sorted(it, key=lambda e: e.name)
         except OSError:
             return self
-        for child in children:
-            if child.name.startswith(".") or _is_link_or_junction(child):
+        for entry in entries:
+            if entry.name.startswith(".") or _entry_is_link_or_junction(entry):
                 continue
-            self.add_first(child, source=source, exclude=skips)
+            self.add_first(
+                Path(entry.path),
+                source=source,
+                _ancestor_cache=cache,
+                _resolved_excludes=skips,
+            )
         return self
 
     def add_first(
-        self, skill_dir: Path, *, source: str, exclude: "list[Path] | None" = None
+        self,
+        skill_dir: Path,
+        *,
+        source: str,
+        exclude: "list[Path] | None" = None,
+        _ancestor_cache: dict[str, bool] | None = None,
+        _resolved_excludes: list[Path] | None = None,
     ) -> "SkillRegistry":
         """Load ONE skill folder unless its name is already registered."""
-        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
-
         if _is_network_or_unc(skill_dir):
             return self
+        cache = _ancestor_cache if _ancestor_cache is not None else {}
         d = Path(skill_dir)
+        d_bad, d_st = _lstat_safe(d)
+        if d_bad or d_st is None or not stat.S_ISDIR(d_st.st_mode):
+            return self
+        if _has_link_or_junction_ancestor(d, _cache=cache, _skip_self=True):
+            return self
         md = d / SKILL_FILE
-        if (
-            _is_link_or_junction(d)
-            or _has_link_or_junction_ancestor(d)
-            or _is_link_or_junction(md)
-        ):
+        md_bad, md_st = _lstat_safe(md)
+        if md_bad or md_st is None or not stat.S_ISREG(md_st.st_mode):
             return self
-        try:
-            if not md.is_file():
-                return self
-        except OSError:
-            return self
-        if exclude and _under_any(md, [Path(p) for p in exclude if not _is_network_or_unc(p)]):
+        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
+        if skips and _under_any(md, skips, _already_checked=True):
             return self
         if is_archived_path(d):
             return self
         try:
-            skill = load_skill(d, source=source)
+            skill = load_skill(d, source=source, _ancestor_cache=cache)
         except Exception:  # noqa: BLE001 — a malformed SKILL.md is skipped
             return self
         if skill.name:
@@ -371,6 +440,8 @@ class SkillRegistry:
         source: str = "custom",
         max_files: int = 2000,
         exclude: "list[Path] | None" = None,
+        _ancestor_cache: dict[str, bool] | None = None,
+        _resolved_excludes: list[Path] | None = None,
     ) -> "SkillRegistry":
         """Load EVERY ``<root>/**/SKILL.md`` (any depth) under each root.
 
@@ -384,16 +455,19 @@ class SkillRegistry:
         rather than skills the user installed (see
         :func:`marketplace_catalog_dirs`).
         """
-        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
-
-        skips = [Path(p) for p in (exclude or []) if not _is_network_or_unc(p)]
+        cache = _ancestor_cache if _ancestor_cache is not None else {}
+        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
         for d in dirs:
             if _is_network_or_unc(d):
                 continue
             base = Path(d)
-            if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
-                continue
-            if not base.is_dir():
+            base_bad, base_st = _lstat_safe(base)
+            if (
+                base_bad
+                or base_st is None
+                or not stat.S_ISDIR(base_st.st_mode)
+                or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
+            ):
                 continue
             files: list[Path] = []
             try:
@@ -401,18 +475,22 @@ class SkillRegistry:
                     # Prune noisy / archived / linked / excluded trees in-place
                     # BEFORE calling _under_any (which calls Path.resolve()).
                     cur = Path(dirpath)
-                    dirnames[:] = sorted(
-                        dn
-                        for dn in dirnames
-                        if dn not in _SKILL_PRUNE_DIRS
-                        and not _is_link_or_junction(cur / dn)
-                        and (not skips or not _under_any(cur / dn, skips))
-                    )
+                    kept: list[str] = []
+                    for dn in sorted(dirnames):
+                        if dn in _SKILL_PRUNE_DIRS:
+                            continue
+                        sub = cur / dn
+                        if _is_link_or_junction(sub):
+                            continue
+                        if skips and _under_any(sub, skips, _already_checked=True):
+                            continue
+                        kept.append(dn)
+                    dirnames[:] = kept
                     if SKILL_FILE in filenames:
                         candidate = cur / SKILL_FILE
                         if (
                             not _is_link_or_junction(candidate)
-                            and (not skips or not _under_any(candidate, skips))
+                            and (not skips or not _under_any(candidate, skips, _already_checked=True))
                             and not is_archived_path(candidate)
                         ):
                             files.append(candidate)
@@ -421,7 +499,7 @@ class SkillRegistry:
             files.sort()
             for md in files[:max_files]:
                 try:
-                    skill = load_skill(md.parent, source=source)
+                    skill = load_skill(md.parent, source=source, _ancestor_cache=cache)
                 except Exception:
                     continue
                 if skill.name:
@@ -446,12 +524,14 @@ class SkillRegistry:
         ``_generation``.
         """
         fresh = SkillRegistry()
-        fresh.discover(builtin_dir(), source="builtin")
-        fresh.discover(Path(home) / "skills", source="user")
+        ancestor_cache: dict[str, bool] = {}
+        fresh.discover(builtin_dir(), source="builtin", _ancestor_cache=ancestor_cache)
+        fresh.discover(Path(home) / "skills", source="user", _ancestor_cache=ancestor_cache)
         # A cloned marketplace is a STORE to browse, not skills the user
         # installed — excluded so the catalog's sample/authoring plugins never
         # enter the registry (v1.98.0).
         catalogs = marketplace_catalog_dirs() + claude_trash_dirs()
+        resolved_catalogs = _resolve_excludes(catalogs)
         for entry in external_skill_roots():
             root_raw = entry[0]
             if _is_network_or_unc(root_raw):
@@ -459,11 +539,26 @@ class SkillRegistry:
             root, tag = Path(root_raw), str(entry[1])
             how = str(entry[2]) if len(entry) > 2 else "tree"
             if how == "one":
-                fresh.discover_first(root, source=tag, exclude=catalogs)
+                fresh.discover_first(
+                    root,
+                    source=tag,
+                    _ancestor_cache=ancestor_cache,
+                    _resolved_excludes=resolved_catalogs,
+                )
             elif how == "skill":
-                fresh.add_first(root, source=tag, exclude=catalogs)
+                fresh.add_first(
+                    root,
+                    source=tag,
+                    _ancestor_cache=ancestor_cache,
+                    _resolved_excludes=resolved_catalogs,
+                )
             else:
-                fresh.discover_recursive(root, source=tag, exclude=catalogs)
+                fresh.discover_recursive(
+                    root,
+                    source=tag,
+                    _ancestor_cache=ancestor_cache,
+                    _resolved_excludes=resolved_catalogs,
+                )
         for extra in extra_paths or []:
             raw_extra = str(extra or "").strip()
             if not raw_extra or _is_network_or_unc(raw_extra):
@@ -472,7 +567,9 @@ class SkillRegistry:
                 expanded = Path(raw_extra).expanduser()
                 if _is_network_or_unc(expanded):
                     continue
-                fresh.discover_recursive(expanded, source="custom")
+                fresh.discover_recursive(
+                    expanded, source="custom", _ancestor_cache=ancestor_cache
+                )
             except (OSError, ValueError):
                 continue
         with self._lock:

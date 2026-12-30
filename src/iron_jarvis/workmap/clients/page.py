@@ -167,8 +167,8 @@ def clients_list(platform: Any) -> dict[str, Any]:
             rows = list(db.exec(select(WorkClient)))
             folder_rows = list(db.exec(select(WorkClientFolder)))
             groups = _work_groups(db)
+            counts = store.preference_counts(engine, db=db)
         cmap = store.load_wall_map(engine)
-        counts = {r.id: len(store.preferences(engine, r.id)) for r in rows if r.status == CLIENT_CONFIRMED}
     except ClientsUnreadable:
         raise
     except Exception as exc:  # noqa: BLE001 — said, never an empty list

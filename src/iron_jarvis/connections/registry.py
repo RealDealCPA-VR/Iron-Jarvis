@@ -21,11 +21,11 @@ from __future__ import annotations
 import base64
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, bindparam, text
 from sqlmodel import select
 
 from ..core.db import session_scope
@@ -592,6 +592,125 @@ class ConnectionRegistry:
             token = self.secrets.get_oauth(f"{provider}_oauth")
             return bool(token and token.get("access_token"))
         return False
+
+    def present_providers(self, names: Iterable[str]) -> set[str]:
+        """Batched presence-only credential check for *names* in 2 SQL queries
+        (1 ``ConnectionRecord`` + 1 ``SecretRecord``), preserving exact
+        :meth:`has_credential` semantics including ``needs_auth`` fallback to
+        API key, case-insensitive vault fallback, and undecryptable handling.
+        Falls back to per-provider :meth:`has_credential` when overridden or
+        backed by a non-SQL test double."""
+        providers = [p for p in dict.fromkeys(names) if self.get_spec(p) is not None]
+        if not providers:
+            return set()
+        sec = self.secrets
+        sec_cls = type(sec)
+        sec_dict = getattr(sec, "__dict__", {})
+        can_batch = (
+            type(self)._get_record is ConnectionRegistry._get_record
+            and type(self).has_credential is ConnectionRegistry.has_credential
+            and "_get_record" not in self.__dict__
+            and "has_credential" not in self.__dict__
+            and self.engine is not None
+            and getattr(sec, "engine", None) is not None
+            and sec_cls.__module__ == "iron_jarvis.secrets.manager"
+            and sec_cls.__name__ == "SecretsManager"
+            and "get" not in sec_dict
+            and "get_oauth" not in sec_dict
+            and "_resolve_row" not in sec_dict
+            and getattr(sec_cls.get, "__qualname__", "") == "SecretsManager.get"
+            and getattr(sec_cls.get_oauth, "__qualname__", "") == "SecretsManager.get_oauth"
+        )
+        if not can_batch:
+            return {p for p in providers if self.has_credential(p)}
+
+        with session_scope(self.engine) as db:
+            rec_rows = db.exec(
+                select(ConnectionRecord.provider, ConnectionRecord.status).where(
+                    ConnectionRecord.provider.in_(providers)
+                )
+            ).all()
+        status_by_provider = {str(p): str(st or "") for p, st in rec_rows}
+
+        candidate_names: set[str] = set()
+        for p in providers:
+            spec = self._specs[p]
+            oauth_usable = status_by_provider.get(p) != "needs_auth"
+            if (spec.supports_oauth or spec.method == "oauth") and oauth_usable:
+                candidate_names.add(f"{p}_oauth")
+            if spec.supports_api_key:
+                candidate_names.add(spec.key_secret_name or f"{p}_api_key")
+        if not candidate_names:
+            return set()
+
+        lower_names = sorted({n.lower() for n in candidate_names})
+        stmt = text(
+            "SELECT name, enc_value FROM secretrecord "
+            "WHERE lower(name) IN :names ORDER BY updated_at DESC"
+        ).bindparams(bindparam("names", expanding=True))
+        with sec._lock:
+            with session_scope(sec.engine) as db:
+                secret_rows = db.execute(stmt, {"names": lower_names}).all()
+            exact_enc: dict[str, str] = {}
+            ci_enc: dict[str, str] = {}
+            for sname, enc_val in secret_rows:
+                s = str(sname)
+                if s not in exact_enc:
+                    exact_enc[s] = enc_val
+                low = s.lower()
+                if low not in ci_enc:
+                    ci_enc[low] = enc_val
+
+            plain_cache: dict[str, str | None] = {}
+
+            def _resolve_plain(secret_name: str) -> str | None:
+                if secret_name in plain_cache:
+                    return plain_cache[secret_name]
+                enc = exact_enc.get(secret_name)
+                if enc is None and secret_name and not secret_name.startswith("__"):
+                    enc = ci_enc.get(secret_name.lower())
+                if enc is None:
+                    plain_cache[secret_name] = None
+                    return None
+                try:
+                    val = sec._decrypt(enc)
+                except Exception:  # noqa: BLE001 — matches SecretsManager.get() on InvalidToken
+                    warn = getattr(sec, "_warn_undecryptable_once", None)
+                    if callable(warn):
+                        warn(secret_name)
+                    val = None
+                plain_cache[secret_name] = val
+                return val
+
+            present: set[str] = set()
+            for p in providers:
+                spec = self._specs[p]
+                oauth_usable = status_by_provider.get(p) != "needs_auth"
+                if spec.supports_oauth and oauth_usable:
+                    raw = _resolve_plain(f"{p}_oauth")
+                    if raw is not None:
+                        try:
+                            tok = json.loads(raw)
+                        except Exception:  # noqa: BLE001
+                            tok = None
+                        if isinstance(tok, dict) and tok.get("access_token"):
+                            present.add(p)
+                            continue
+                if spec.supports_api_key:
+                    key_name = spec.key_secret_name or f"{p}_api_key"
+                    if _resolve_plain(key_name):
+                        present.add(p)
+                        continue
+                if not spec.supports_oauth and spec.method == "oauth" and oauth_usable:
+                    raw = _resolve_plain(f"{p}_oauth")
+                    if raw is not None:
+                        try:
+                            tok = json.loads(raw)
+                        except Exception:  # noqa: BLE001
+                            tok = None
+                        if isinstance(tok, dict) and tok.get("access_token"):
+                            present.add(p)
+            return present
 
     def _oauth_access_token(
         self, provider: str, spec: ConnectionSpec

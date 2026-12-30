@@ -19,8 +19,6 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-from ..core._numpy import np  # one-thread BLAS (v1.333.0)
-
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SNIPPET_LEN = 200
 #: Minimum cosine similarity for a purely semantic hit (zero lexical overlap)
@@ -203,9 +201,9 @@ class MarkdownDirConnector(LTMConnector):
         # path_str -> (mtime_ns, size, title, text, title_lower, text_lower)
         self._doc_cache: dict[str, tuple[int, int, str, str, str, str]] = {}
         # (path_str, model) -> (mtime_ns, size, unit_f32_vec)
-        self._vec_cache: dict[tuple[str, str], tuple[int, int, np.ndarray]] = {}
+        self._vec_cache: dict[tuple[str, str], tuple[int, int, Any]] = {}
         # (model, dim, docs_sig=(path, mtime_ns, size)..., matrix_f32)
-        self._matrix_cache: tuple[str, int, tuple[tuple[str, int, int], ...], np.ndarray] | None = None
+        self._matrix_cache: tuple[str, int, tuple[tuple[str, int, int], ...], Any] | None = None
 
     @property
     def missing(self) -> bool:
@@ -369,6 +367,8 @@ class MarkdownDirConnector(LTMConnector):
         if self.embedder is None or not query.strip() or not docs:
             return None
 
+        from ..core._numpy import np
+
         q_raw, q_model = _embed_query_tagged(self.embedder, query)
         qv = np.asarray(q_raw, dtype=np.float32)
         qn = float(np.linalg.norm(qv))
@@ -388,7 +388,7 @@ class MarkdownDirConnector(LTMConnector):
             ):
                 return (mc[3] @ q_unit).tolist()
             missing: list[tuple[int, str, int, int, str]] = []
-            cached_vecs: list[np.ndarray | None] = [None] * len(docs)
+            cached_vecs: list[Any] = [None] * len(docs)
             for idx, (pstr, title, text, _tl, _xl, mtime_ns, size) in enumerate(docs):
                 vhit = self._vec_cache.get((pstr, q_model))
                 if vhit is not None and vhit[0] == mtime_ns and vhit[1] == size:
@@ -410,7 +410,7 @@ class MarkdownDirConnector(LTMConnector):
                     if eff_model == q_model:
                         cached_vecs[idx] = unit
 
-        rows: list[np.ndarray] = []
+        rows: list[Any] = []
         valid_mask: list[bool] = []
         for vec in cached_vecs:
             if vec is not None and int(vec.size) == q_dim:
