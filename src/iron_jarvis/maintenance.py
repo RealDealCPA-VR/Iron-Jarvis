@@ -1140,6 +1140,28 @@ MAX_BACKUP_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_BACKUP_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 
+def _check_extract_target(
+    dest: Path, dest_resolved: Path, rel_parts: list[str], member_name: str
+) -> Path:
+    """Verify every ancestor and final target component under *dest* is free of
+    symlinks/NTFS junctions and stays canonically within *dest_resolved*
+    BEFORE any directory creation or file write (C22-C13)."""
+    cur = dest
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink() or _is_link_or_junction(str(cur)):
+            raise ValueError(
+                f"backup extraction traverses a disallowed link: {member_name!r}"
+            )
+    try:
+        cur.resolve().relative_to(dest_resolved)
+    except ValueError as exc:
+        raise ValueError(
+            f"backup archive member escapes destination: {member_name!r}"
+        ) from exc
+    return cur
+
+
 def extract_backup(
     archive: Path,
     dest: Path,
@@ -1149,19 +1171,24 @@ def extract_backup(
     max_total_bytes: int = MAX_BACKUP_TOTAL_BYTES,
 ) -> None:
     """Extract ``archive`` into ``dest`` (the PARENT of the home — members are
-    stored as ``.ironjarvis/...``). Rejects every symlink, hardlink, and
-    non-regular/non-dir special member (FIFO/device), enforces bounded member
-    count, per-member size, and total extracted size while streaming (C22-C13),
-    and applies ``tarfile.data_filter`` plus canonical containment checks
-    (C10-C9). The ``ironjarvis restore`` CLI calls this directly over the live
-    home (it runs with nothing open); the daemon goes through
-    :func:`restore_backup_live`."""
+    stored as ``.ironjarvis/...``). Runs a bounded validation pass over ALL
+    members BEFORE creating any directory or writing a single byte (so a later
+    malicious or oversized member never leaves a partial overwrite over live
+    files), rejecting symlinks, hardlinks, non-regular/non-dir special members
+    (FIFO/device), in-tree or escaping ancestor symlinks/junctions, and
+    decompression bombs, then streams files in Pass 2 with chunk-level byte
+    bounds (C10-C9, C22-C13). The ``ironjarvis restore`` CLI calls this
+    directly over the live home (it runs with nothing open); the daemon goes
+    through :func:`restore_backup_live`."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     dest_resolved = dest.resolve()
+
+    # Pass 1: bounded header + path + link/junction + size validation of ALL
+    # members before touching disk.
     member_count = 0
-    total_bytes = 0
-    chunk_size = 64 * 1024
+    declared_total = 0
+    plan: list[tuple[str, list[str]]] = []
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
             member_count += 1
@@ -1178,10 +1205,11 @@ def extract_backup(
                 raise ValueError(
                     f"backup archive member {filtered.name!r} exceeds maximum size ({max_member_bytes} bytes)"
                 )
-            if total_bytes + filtered.size > max_total_bytes:
+            if declared_total + filtered.size > max_total_bytes:
                 raise ValueError(
                     f"backup archive exceeds maximum extracted size ({max_total_bytes} bytes)"
                 )
+            declared_total += filtered.size
             rel_parts = [p for p in Path(filtered.name).parts if p not in ("", ".")]
             if any(p == ".." for p in rel_parts):
                 raise ValueError(f"backup archive contains unsafe member path: {filtered.name!r}")
@@ -1189,19 +1217,61 @@ def extract_backup(
                 if filtered.isdir():
                     continue
                 raise ValueError(f"backup archive contains unsafe member path: {filtered.name!r}")
-            target = dest.joinpath(*rel_parts)
-            try:
-                target.resolve().relative_to(dest_resolved)
-            except ValueError as exc:
-                raise ValueError(f"backup archive member escapes destination: {filtered.name!r}") from exc
-            if target.is_symlink() or _is_link_or_junction(str(target)):
-                raise ValueError(f"backup extraction destination is a disallowed link: {filtered.name!r}")
-            if filtered.isdir():
-                target.mkdir(parents=True, exist_ok=True)
+            _check_extract_target(dest, dest_resolved, rel_parts, filtered.name)
+            plan.append((member.name, rel_parts))
+
+    # Pass 2: sequential streaming extraction with re-checked ancestor links
+    # and hard chunk-level decompressed byte limits.
+    total_bytes = 0
+    chunk_size = 64 * 1024
+    seen_members = 0
+    plan_idx = 0
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar:
+            seen_members += 1
+            if seen_members > max_members:
+                raise ValueError(f"backup archive exceeds maximum member count ({max_members})")
+            if member.issym() or member.islnk():
+                raise ValueError(f"backup archive contains disallowed link member: {member.name}")
+            if not (member.isdir() or member.isreg()):
+                raise ValueError(f"backup archive contains disallowed special member: {member.name}")
+            filtered = tarfile.data_filter(member, str(dest))
+            if filtered is None:
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.parent.is_symlink() or _is_link_or_junction(str(target.parent)):
-                raise ValueError(f"backup extraction parent is a disallowed link: {filtered.name!r}")
+            rel_parts = [p for p in Path(filtered.name).parts if p not in ("", ".")]
+            if not rel_parts and filtered.isdir():
+                continue
+            if plan_idx >= len(plan) or plan[plan_idx] != (member.name, rel_parts):
+                raise ValueError(f"backup archive changed during extraction: {member.name!r}")
+            plan_idx += 1
+            target = _check_extract_target(dest, dest_resolved, rel_parts, filtered.name)
+            if filtered.isdir():
+                cur = dest
+                for part in rel_parts:
+                    cur = cur / part
+                    if cur.is_symlink() or _is_link_or_junction(str(cur)):
+                        raise ValueError(
+                            f"backup extraction traverses a disallowed link: {filtered.name!r}"
+                        )
+                    cur.mkdir(exist_ok=True)
+                    if cur.is_symlink() or _is_link_or_junction(str(cur)):
+                        raise ValueError(
+                            f"backup extraction traverses a disallowed link: {filtered.name!r}"
+                        )
+                continue
+            cur = dest
+            for part in rel_parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink() or _is_link_or_junction(str(cur)):
+                    raise ValueError(
+                        f"backup extraction traverses a disallowed link: {filtered.name!r}"
+                    )
+                cur.mkdir(exist_ok=True)
+                if cur.is_symlink() or _is_link_or_junction(str(cur)):
+                    raise ValueError(
+                        f"backup extraction traverses a disallowed link: {filtered.name!r}"
+                    )
+            target = _check_extract_target(dest, dest_resolved, rel_parts, filtered.name)
             src = tar.extractfile(filtered)
             if src is None:
                 continue
@@ -1386,11 +1456,11 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 return True
             # C22-C13: never replay untrusted SQLite journal/WAL/SHM sidecars
             # or sibling DB copies (`ironjarvis.db.*`, `iron_jarvis.db*`, or
-            # any `*.db-wal`/`-shm`/`-journal` at home root).
+            # any `*.db-wal`/`-shm`/`-journal` at any depth under home).
             db_low = _DB_NAME.lower()
             if fname.startswith((f"{db_low}-", f"{db_low}.", "iron_jarvis.db")):
                 return True
-            if len(parts) == 1 and fname.endswith(_sqlite_sidecar_suffixes):
+            if fname.endswith(_sqlite_sidecar_suffixes):
                 return True
             return False
 

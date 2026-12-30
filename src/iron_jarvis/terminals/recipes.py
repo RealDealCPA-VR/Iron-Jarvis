@@ -432,13 +432,20 @@ class ConfigWriteRefused(Exception):
 
 
 def _confined(cwd: str, *parts: str) -> Path:
-    """``cwd/parts...`` resolved, refusing anything that escapes ``cwd``.
+    """``cwd/parts...`` resolved, refusing anything that escapes ``cwd`` or
+    targets a UNC share / NT device path (C22-C12).
 
     A recipe writes into the folder the user opened the pane on. A ``..`` or an
     absolute component in a name would put a Jarvis-authored config file
     somewhere the user never looked, and the diagnostics panel would then report
     a path that is true and still surprising. Refuse instead.
     """
+    from .backend import is_unc_or_device_path
+
+    if is_unc_or_device_path(cwd) or any(is_unc_or_device_path(p) for p in parts):
+        raise ConfigWriteRefused(
+            f"a launch recipe may not write to a network share or device folder ({cwd})"
+        )
     base = Path(cwd).resolve()
     target = (base / Path(*parts)).resolve()
     try:

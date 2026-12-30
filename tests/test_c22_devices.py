@@ -50,8 +50,8 @@ def test_c22_c5_protocol_relative_and_unc_urls_rejected_and_classified():
             P.create_tab_params(url)
         assert tab_exc.value.code == P.BrowserErrorCode.UNSUPPORTED_PAGE
 
-    # Triple-slash and root-relative local paths classify as "file" and are refused by navigate/create_tab.
-    for local_url in ("///etc/passwd", "/etc/passwd", "\\\\\\Windows\\System32"):
+    # Triple-slash and root-relative local paths (both / and \) classify as "file" and are refused by navigate/create_tab.
+    for local_url in ("///etc/passwd", "/etc/passwd", "\\Windows\\System32", "\\\\\\Windows\\System32"):
         assert url_host.host_and_port(local_url) is None
         assert P.local_page_kind(local_url) == "file", f"expected file kind for {local_url!r}"
         assert P.unsupported_page_scheme(local_url) != ""
@@ -494,7 +494,7 @@ def test_c22_c11_low_trust_and_tainted_denies_with_lockstep_preservation():
 def test_c22_c12_terminals_reject_unc_and_nt_device_paths_before_stat(tmp_path):
     from iron_jarvis.daemon.routes.terminals import _store_snippet
     from iron_jarvis.terminals.backend import StartFolderGone, check_start_folder
-    from iron_jarvis.terminals.recipes import leftovers_in
+    from iron_jarvis.terminals.recipes import ConfigWriteRefused, _confined, leftovers_in
 
     unc_paths = [
         "\\\\attacker.example\\share",
@@ -518,10 +518,12 @@ def test_c22_c12_terminals_reject_unc_and_nt_device_paths_before_stat(tmp_path):
     # Positive control: local directory passes check_start_folder.
     check_start_folder(str(tmp_path))
 
-    # 2. leftovers_in and _store_snippet never call Path.is_dir on UNC/device paths.
+    # 2. leftovers_in, _store_snippet, and _confined never touch Path.is_dir/resolve on UNC/device paths.
     uploads = tmp_path / "uploads"
     is_dir_calls: list[str] = []
+    resolve_calls: list[str] = []
     real_is_dir = Path.is_dir
+    real_resolve = Path.resolve
 
     def spy_is_dir(self: Path) -> bool:
         s = str(self)
@@ -529,14 +531,27 @@ def test_c22_c12_terminals_reject_unc_and_nt_device_paths_before_stat(tmp_path):
             is_dir_calls.append(s)
         return real_is_dir(self)
 
-    with patch.object(Path, "is_dir", spy_is_dir):
+    def spy_resolve(self: Path, *args, **kwargs) -> Path:
+        s = str(self)
+        if any(tok in s for tok in ("attacker.example", "\\??", "/??", "\\\\.\\", "\\\\?\\")):
+            resolve_calls.append(s)
+        return real_resolve(self, *args, **kwargs)
+
+    with patch.object(Path, "is_dir", spy_is_dir), patch.object(Path, "resolve", spy_resolve):
         for bad in unc_paths:
             assert leftovers_in(bad) == []
             saved_path, where, note = _store_snippet(bad, uploads, "clip.txt", b"hello")
             assert where == "uploads"
             assert "network share or device path" in note
             assert saved_path.parent == uploads
+            with pytest.raises(ConfigWriteRefused):
+                _confined(bad, ".mcp.json")
+            with pytest.raises(ConfigWriteRefused):
+                _confined(str(tmp_path), bad)
     assert is_dir_calls == [], f"Path.is_dir touched UNC/device path: {is_dir_calls}"
+    assert resolve_calls == [], f"Path.resolve touched UNC/device path: {resolve_calls}"
+    # Positive control: _confined allows normal local path.
+    assert _confined(str(tmp_path), ".mcp.json") == (tmp_path.resolve() / ".mcp.json")
 
 
 # --------------------------------------------------------------------------- #
@@ -574,6 +589,9 @@ def test_c22_c13_restore_skips_sqlite_sidecars_and_extract_enforces_bomb_bounds(
             (".ironjarvis/iron_jarvis.db", b"attacker-alt-db"),
             (".ironjarvis/iron_jarvis.db-wal", b"attacker-alt-wal"),
             (".ironjarvis/other.db-wal", b"attacker-root-wal"),
+            (".ironjarvis/sub/nested.db-wal", b"attacker-nested-wal"),
+            (".ironjarvis/sub/nested.db-shm", b"attacker-nested-shm"),
+            (".ironjarvis/sub/nested.db-journal", b"attacker-nested-journal"),
             (".ironjarvis/config.toml", b"default_provider = 'local'\n"),
         ],
     )
@@ -589,10 +607,52 @@ def test_c22_c13_restore_skips_sqlite_sidecars_and_extract_enforces_bomb_bounds(
         "iron_jarvis.db",
         "iron_jarvis.db-wal",
         "other.db-wal",
+        "sub/nested.db-wal",
+        "sub/nested.db-shm",
+        "sub/nested.db-journal",
     ):
         assert not (home / forbidden).exists(), f"Untrusted SQLite sidecar/sibling written: {forbidden}"
 
-    # 2. extract_backup enforces per-member, total-size, and member-count bounds (decompression bomb).
+    # 2. extract_backup validates ALL members before writing ANY file (zero partial live-home overwrite).
+    partial_tar = tmp_path / "partial_evil.tar.gz"
+    with tarfile.open(partial_tar, "w:gz") as tar:
+        good_data = b"should-not-be-written"
+        good_info = tarfile.TarInfo(name=".ironjarvis/good.txt")
+        good_info.size = len(good_data)
+        tar.addfile(good_info, io.BytesIO(good_data))
+        link_info = tarfile.TarInfo(name=".ironjarvis/evil_link")
+        link_info.type = tarfile.SYMTYPE
+        link_info.linkname = "good.txt"
+        tar.addfile(link_info)
+    out_atomic = tmp_path / "out_atomic"
+    with pytest.raises(ValueError, match="disallowed link member"):
+        extract_backup(partial_tar, out_atomic)
+    assert not (out_atomic / ".ironjarvis" / "good.txt").exists(), (
+        "extract_backup left partial file on disk before rejecting later symlink"
+    )
+
+    # 3. extract_backup refuses in-tree ancestor symlink/junction BEFORE creating subdirs or writing files.
+    out_in_tree = tmp_path / "out_in_tree"
+    secrets_in_tree = out_in_tree / ".ironjarvis" / "secrets"
+    secrets_in_tree.mkdir(parents=True)
+    alias_dir = out_in_tree / ".ironjarvis" / "a"
+    made_in_tree = _make_dir_link(alias_dir, secrets_in_tree)
+    try:
+        if made_in_tree:
+            in_tree_tar = _make_tar_gz(
+                tmp_path / "in_tree_link.tar.gz",
+                [(".ironjarvis/a/b/c.txt", b"poisoned")],
+            )
+            with pytest.raises(ValueError, match="disallowed link"):
+                extract_backup(in_tree_tar, out_in_tree)
+            assert not (secrets_in_tree / "b" / "c.txt").exists(), (
+                "extract_backup traversed in-tree ancestor symlink/junction"
+            )
+    finally:
+        if made_in_tree:
+            _remove_dir_link(alias_dir)
+
+    # 4. extract_backup enforces per-member, total-size, and member-count bounds (decompression bomb).
     bomb = _make_tar_gz(
         tmp_path / "bomb.tar.gz",
         [(".ironjarvis/zeros.bin", b"\x00" * (2 * 1024 * 1024))],

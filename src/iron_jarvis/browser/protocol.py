@@ -2197,11 +2197,12 @@ def local_page_kind(url: str) -> str:
     if text.lower().startswith("file:"):
         return "file"
     if not url_host._SCHEME.match(text):
-        # C22-C5: triple-slash (`///etc/passwd`) and single-leading-slash
-        # root-relative paths resolve locally rather than to an external host.
+        # C22-C5: triple-slash (`///etc/passwd`) and single-leading-slash or
+        # single-leading-backslash root-relative paths (`/etc/passwd`,
+        # `\Windows\System32`) resolve locally rather than to an external host.
         if len(text) >= 3 and text[0] in "/\\" and text[1] in "/\\" and text[2] in "/\\":
             return "file"
-        if text.startswith("/") and not text.startswith(("//", "/\\")):
+        if text.startswith(("/", "\\")) and not text.startswith(("//", "\\\\", "\\/", "/\\")):
             return "file"
     found = _host_and_port(text)
     if found is not None and (_loopback_host(found[0]) or _own_interface_host(found[0])):
