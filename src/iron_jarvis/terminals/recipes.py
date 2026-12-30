@@ -637,6 +637,10 @@ def leftovers_in(folder: Any) -> list[str]:
     try:
         if not folder:
             return found
+        from .backend import is_unc_or_device_path
+
+        if is_unc_or_device_path(folder):
+            return found
         base = Path(str(folder))
         if not base.is_dir():
             return found

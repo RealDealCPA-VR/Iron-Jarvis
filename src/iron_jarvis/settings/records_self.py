@@ -428,11 +428,18 @@ def restore_kind(platform: Any, kind: str, name: str, prior: Any, desc: dict[str
 
 def _scan_problem(*texts: Any) -> str:
     """One sentence when words that will reach every chat read like an
-    instruction planted for the assistant, else ""."""
+    instruction planted for the assistant, else "" (fail-closed, C22-C9)."""
     from ..core.promptguard import scan_context
 
     for t in texts:
-        if str(t or "").strip() and scan_context(str(t), source="persona", cap=None).blocked:
+        raw = str(t or "")
+        if not raw.strip():
+            continue
+        try:
+            blocked = bool(scan_context(raw, source="persona", cap=None, strict=True).blocked)
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
             return (
                 "Those words read like an instruction planted for the assistant, so the persona was not "
                 "saved; say it in your own words."

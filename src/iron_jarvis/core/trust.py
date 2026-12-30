@@ -435,6 +435,34 @@ TAINTED_EXTENDED_DENY: frozenset[str] = frozenset(
     }
 )
 
+#: C22-C11 (P0): Workflow/task laundering, live Office edits, real browser tab
+#: manipulation, coding-handoff stop, and durable note writes are kept away
+#: from every low-trust or tainted run. Kept apart from ``LOW_TRUST_DENY``,
+#: ``CODE_DENY``, ``OUTBOUND_LOW_TRUST_DENY``, ``LOW_TRUST_MUTATION_DENY``,
+#: ``LOW_TRUST_AUTOMATION_DENY``, and ``REMOTE_RUN_DENY`` so every pinned
+#: lockstep stays exact while ``deny_names``, ``low_trust_overrides``, and
+#: ``kept_away`` enforce them.
+LOW_TRUST_C22_DENY: frozenset[str] = frozenset(
+    {
+        "jarvis_workflow_start",
+        "jarvis_task_start",
+        "jarvis_task_stop",
+        "excel_live_edit",
+        "word_live_edit",
+        "slides_live_edit",
+        "browser_activate_tab",
+        "browser_close_tab",
+        "browser_scroll",
+        "code_handoff_stop",
+        "chat_record",
+    }
+)
+
+#: C22-C11 (P0): Outbound channel notification kept away once a run is TAINTED
+#: (has read flagged content) so tainted runs cannot exfiltrate via ``notify``
+#: while untainted phone replies can still notify.
+TAINTED_C22_DENY: frozenset[str] = frozenset({"notify"})
+
 
 #: v1.509.0 (second review F1, decision E1): the tools that READ ACROSS THIS
 #: COMPUTER — its memory, lessons, notes, memory base, past chats and runs,
@@ -603,9 +631,10 @@ def deny_names(
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
         | LOW_TRUST_AUTOMATION_DENY
+        | LOW_TRUST_C22_DENY
     )
     if tainted:
-        names = names | TAINTED_DENY | TAINTED_EXTENDED_DENY
+        names = names | TAINTED_DENY | TAINTED_EXTENDED_DENY | TAINTED_C22_DENY
     if remote:
         names = names | REMOTE_RUN_DENY
     if registry is not None:
@@ -708,6 +737,7 @@ def low_trust_overrides(
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
         | LOW_TRUST_AUTOMATION_DENY
+        | LOW_TRUST_C22_DENY
     ),
     *,
     registry: Any = None,
@@ -785,6 +815,7 @@ def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
         | OUTBOUND_LOW_TRUST_DENY
         | LOW_TRUST_MUTATION_DENY
         | LOW_TRUST_AUTOMATION_DENY
+        | LOW_TRUST_C22_DENY
         | (custom_deny_names(registry) if registry is not None else frozenset())
     )
     return [str(t) for t in armed if str(t) in blocked]

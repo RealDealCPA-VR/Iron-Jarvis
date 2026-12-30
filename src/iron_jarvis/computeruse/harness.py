@@ -277,7 +277,9 @@ class ComputerUseHarness:
         # run) unblocks the retry without minting a fresh pending gate. This is the
         # path that makes a human approval actually take effect when no synchronous
         # resolver is injected (the resolver-less production wiring).
-        prior = self.approvals.approved_unconsumed(run.id, action)
+        prior = self.approvals.approved_unconsumed(
+            run.id, action, page_url=pre_url, reason=reason
+        )
         if prior is not None:
             self.approvals.consume(prior.id)
             self.trace.record_approval(prior.id, "consumed", reason)
@@ -292,7 +294,7 @@ class ComputerUseHarness:
             )
             return None  # proceed to execute
 
-        req = self.approvals.create_request(run.id, action, reason)
+        req = self.approvals.create_request(run.id, action, reason, page_url=pre_url)
         run.status = "awaiting_approval"
         self._persist(run)
         self.trace.record_approval(req.id, "pending", reason)

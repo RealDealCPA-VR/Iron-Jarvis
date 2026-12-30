@@ -159,10 +159,43 @@ def _has_link_or_junction_between(path: Path, root: Path) -> bool:
     return False
 
 
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset(
+    {"/var", "/tmp", "/etc", "/bin", "/sbin", "/lib", "/lib64"}
+)
+
+
+def _is_unc_or_device_path(raw: str) -> bool:
+    r"""C22-C14: lexically reject UNC shares (``\\``, ``//``, ``\/``, ``/\``),
+    Win32/NT device prefixes (``\\?\``, ``\\.\``, ``\??\``, ``/??/``), and
+    NUL bytes BEFORE any ``Path.exists()`` / ``os.stat()`` / glob call."""
+    if not isinstance(raw, str) or "\x00" in raw:
+        return True
+    norm = raw.lstrip().replace("/", "\\")
+    return norm.startswith(("\\\\", "\\??\\")) or norm == "\\??"
+
+
+def _has_ancestor_link_or_junction(path: Path) -> bool:
+    """C22-C14: True when *path* or any of its non-OS-root ancestors is a
+    symlink or NTFS directory junction (closes single-file watches reaching
+    through an ancestor junction)."""
+    if _is_link_or_junction(str(path)):
+        return True
+    for parent in path.parents:
+        if parent == parent.parent:
+            break
+        sp = str(parent)
+        if os.name != "nt" and sp in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(sp):
+            return True
+    return False
+
+
 def _walk_pruned_glob(base: Path, pattern: str):
-    """Yield files under ``base`` matching recursive ``pattern`` while pruning
-    heavy directories (``.git``, ``node_modules``, etc.) and symlinks/junctions
-    in place, preserving ``Path.glob`` segment-matching semantics."""
+    """Yield files under ``base`` matching ``pattern`` (both recursive ``**``
+    and non-``**`` multi-segment patterns, C22-C14) while pruning heavy
+    directories (``.git``, ``node_modules``, etc.) and symlinks/junctions
+    in place BEFORE descending, preserving ``Path.glob`` segment semantics."""
     if not pattern:
         raise ValueError(f"Unacceptable pattern: {pattern!r}")
     _validate_relative_pattern(pattern)
@@ -172,16 +205,24 @@ def _walk_pruned_glob(base: Path, pattern: str):
     pat_parts = tuple(p for p in norm_pat.split("/") if p and p != ".")
     if not pat_parts:
         return
+    has_doublestar = "**" in pat_parts
+    max_dir_depth = len(pat_parts) - 1
     pruned = _pruned_dir_names()
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if os.path.normcase(d) not in pruned
-            and not _is_link_or_junction(os.path.join(dirpath, d))
-        ]
         rel_dir = os.path.relpath(dirpath, base).replace("\\", "/")
         dir_parts = () if rel_dir == "." else tuple(rel_dir.split("/"))
+        depth = len(dir_parts)
+        if not has_doublestar and depth >= max_dir_depth:
+            dirnames[:] = []
+        else:
+            next_seg_pat = None if has_doublestar else pat_parts[depth]
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if os.path.normcase(d) not in pruned
+                and (next_seg_pat is None or fnmatch.fnmatch(d, next_seg_pat))
+                and not _is_link_or_junction(os.path.join(dirpath, d))
+            ]
         for fname in filenames:
             full = os.path.join(dirpath, fname)
             if _is_link_or_junction(full):
@@ -191,14 +232,18 @@ def _walk_pruned_glob(base: Path, pattern: str):
 
 
 def validate_watch_spec(path: str, pattern: str | None = None) -> None:
-    """DC-P2-1 / C11-B11: validate a file-sentinel watch spec in pure O(1)
-    without enumerating ``base`` or descending into subdirectories. Mirrors
-    ``default_scanner``'s error conditions (``FileNotFoundError`` for missing
-    root, ``ValueError`` for non-relative or traversal pattern)."""
+    """DC-P2-1 / C11-B11 / C22-C14: validate a file-sentinel watch spec in
+    pure O(1) without enumerating ``base`` or descending into subdirectories.
+    Rejects UNC/NT-device paths lexically BEFORE ``base.exists()`` (zero SMB
+    I/O). Mirrors ``default_scanner``'s error conditions (``FileNotFoundError``
+    for missing root, ``ValueError`` for UNC/device, non-relative, or traversal
+    pattern)."""
     if not path:
         return
     if "\x00" in path:
         raise ValueError(f"Invalid watch path {path!r}")
+    if _is_unc_or_device_path(path):
+        raise ValueError(f"Network share or device paths cannot be watched: {path!r}")
     base = Path(path).expanduser()
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
@@ -262,10 +307,13 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
     """
     if not path or "\x00" in path:
         return {}
+    if _is_unc_or_device_path(path):
+        raise ValueError(f"Network share or device paths cannot be watched: {path!r}")
     base = Path(path).expanduser()
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
     walk_root: Path | None = None
+    single_file_watch = False
     if pattern:
         if (
             "\x00" in pattern
@@ -278,10 +326,10 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
         if any(seg == ".." for seg in pattern.replace("\\", "/").split("/")):
             return {}
         walk_root = base
-        if "**" in pattern and base.is_dir():
+        if base.is_dir():
             matches = _walk_pruned_glob(base, pattern)
         else:
-            matches = base.glob(pattern)
+            matches = []
     elif any(ch in path for ch in _GLOB_CHARS):
         if any(seg == ".." for seg in path.replace("\\", "/").split("/")):
             return {}
@@ -290,17 +338,17 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
             if any(seg == ".." for seg in split[1].replace("\\", "/").split("/")):
                 return {}
             walk_root = split[0]
-        if "**" in path:
-            if split is not None and split[0].is_dir():
+            if split[0].is_dir():
                 matches = _walk_pruned_glob(split[0], split[1])
             else:
                 matches = []
         else:
-            matches = (Path(p) for p in _glob.glob(os.path.expanduser(path), recursive=True))
+            matches = []
     elif base.is_dir():
         walk_root = base
         matches = base.iterdir()
     elif base.is_file():
+        single_file_watch = True
         matches = [base]
     else:
         matches = []
@@ -317,6 +365,8 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
         try:
             sp = str(p)
             if _is_link_or_junction(sp):
+                continue
+            if single_file_watch and _has_ancestor_link_or_junction(p):
                 continue
             if walk_root is not None and _has_link_or_junction_between(p, walk_root):
                 continue

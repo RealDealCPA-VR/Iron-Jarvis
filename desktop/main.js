@@ -3392,10 +3392,14 @@ function notifyForeignDaemon(found) {
 
 // Resolve whether a command is on PATH (so we can show a friendly dialog
 // instead of silently timing out when uv/pnpm aren't installed).
+const SAFE_COMMAND_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 function commandExists(cmd) {
+  if (typeof cmd !== "string" || !SAFE_COMMAND_NAME_RE.test(cmd)) {
+    return Promise.resolve(false);
+  }
   return new Promise((resolve) => {
     const probe = process.platform === "win32" ? "where" : "which";
-    const child = spawn(probe, [cmd], { shell: true, windowsHide: true });
+    const child = spawn(probe, [cmd], { shell: false, windowsHide: true });
     child.on("error", () => resolve(false));
     child.on("exit", (code) => resolve(code === 0));
   });
@@ -5257,6 +5261,7 @@ function createMainWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       spellcheck: true, // OS spellchecker on Windows; suggestions via context menu
     },
   });
@@ -6640,6 +6645,7 @@ function createQuickAnswerWindow(box) {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       spellcheck: true,
       additionalArguments: [`--ij-popout=${QUICK_ANSWER_ROUTE}`, "--ij-quick-answer=1"],
     },
@@ -14320,6 +14326,7 @@ function openPopout(rawPath) {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       spellcheck: true,
       additionalArguments: [`--ij-popout=${route}`],
     },

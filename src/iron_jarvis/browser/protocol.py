@@ -1942,7 +1942,13 @@ def unsupported_page_scheme(url: str) -> str:
                 outer_wrapper = "view-source:"
             pos += 12
         else:
-            if parsed.scheme and parsed.scheme not in ("http", "https"):
+            if not parsed.scheme:
+                # C22-C5: reject scheme-less protocol-relative (`//host/...`),
+                # UNC (`\\host\share`, `\/...`, `/\...`), and root-relative
+                # local paths (`///etc/passwd`, `/etc/passwd`) fail-closed.
+                if layer.startswith(("/", "\\")):
+                    return layer[:2] if layer.startswith(("//", "\\\\", "\\/", "/\\")) else "/"
+            elif parsed.scheme not in ("http", "https"):
                 # Scheme-less loopback ``host:port`` spellings (e.g.
                 # ``localhost:3000`` / ``localhost:8788``) have no ``//`` and a
                 # canonical TCP port 1..65535 right after ``:``; leave only
@@ -2068,7 +2074,14 @@ def _ipv6_zone_host_and_port(url: str) -> tuple[str, int | None] | None:
     text = url_host.unwrap_nested(url)
     if "[" not in text or "%" not in text:
         return None
-    readings = [text] if "//" in text else [text, f"http://{text}"]
+    if not url_host._SCHEME.match(text) and text.startswith(("//", "\\\\", "\\/", "/\\")):
+        if len(text) >= 3 and text[2] in "/\\":
+            return None
+        readings = [f"http://{text.lstrip('/\\\\')}"]
+    elif "//" in text:
+        readings = [text]
+    else:
+        readings = [text, f"http://{text}"]
     for reading in readings:
         m = re.match(
             r"^([A-Za-z][A-Za-z0-9+.\-]*:/+[^/?#]*?\[)([^\]%]+)%[^\]]*(\].*)$",
@@ -2183,6 +2196,13 @@ def local_page_kind(url: str) -> str:
         return ""
     if text.lower().startswith("file:"):
         return "file"
+    if not url_host._SCHEME.match(text):
+        # C22-C5: triple-slash (`///etc/passwd`) and single-leading-slash
+        # root-relative paths resolve locally rather than to an external host.
+        if len(text) >= 3 and text[0] in "/\\" and text[1] in "/\\" and text[2] in "/\\":
+            return "file"
+        if text.startswith("/") and not text.startswith(("//", "/\\")):
+            return "file"
     found = _host_and_port(text)
     if found is not None and (_loopback_host(found[0]) or _own_interface_host(found[0])):
         return "loopback"

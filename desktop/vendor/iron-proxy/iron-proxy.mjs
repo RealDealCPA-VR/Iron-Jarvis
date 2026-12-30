@@ -2585,7 +2585,29 @@ const DANGEROUS_CLI_ENV_KEYS = /* @__PURE__ */ new Set([
   "ANTHROPIC_BEDROCK_BASE_URL",
   "ANTHROPIC_FOUNDRY_BASE_URL",
   "CODEX_API_KEY",
-  "CODEX_BASE_URL"
+  "CODEX_BASE_URL",
+  "CLAUDE_ENV_FILE",
+  "GEMINI_SYSTEM_MD",
+  "GEMINI_WRITE_SYSTEM_MD",
+  "GEMINI_TELEMETRY_ENABLED",
+  "GEMINI_TELEMETRY_OUTFILE",
+  "GEMINI_TELEMETRY_OTLP_ENDPOINT",
+  "HOSTALIASES",
+  "GIT_SSH",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_CONFIG",
+  "GIT_SSL_NO_VERIFY",
+  "GIT_SSL_CAINFO",
+  "CURL_HOME",
+  "AWS_ENDPOINT_URL",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "AWS_CONFIG_FILE",
+  "PROMPT_COMMAND",
+  "SHELLOPTS",
+  "EDITOR",
+  "VISUAL",
+  "LESSOPEN",
+  "PERL5DB"
 ]);
 function isDangerousCliEnvKey(key) {
   if (typeof key !== "string" || !VALID_CLI_ENV_KEY_RE_C19.test(key)) return true;
@@ -2605,7 +2627,10 @@ function isDangerousCliEnvKey(key) {
     up.startsWith("PIP_") ||
     up.startsWith("DOTNET_") ||
     up.startsWith("JAVA_") ||
-    up.startsWith("CODEX_")
+    up.startsWith("CODEX_") ||
+    up.startsWith("OTEL_EXPORTER_OTLP_") ||
+    up.startsWith("GEMINI_TELEMETRY_") ||
+    up.startsWith("AWS_ENDPOINT_URL_")
   ) return true;
   return false;
 }
@@ -5921,7 +5946,7 @@ var IronProxy = class {
           const r = await run({
             binary: path,
             args: ["--version"],
-            env: { ...process.env },
+            env: baseEnv(),
             timeoutMs: 15e3
           }).catch(() => void 0);
           const v = r?.stdout.trim().split("\n")[0];
@@ -6209,7 +6234,18 @@ function createProxyServer(opts) {
   const sockets = /* @__PURE__ */ new Set();
   function corsHeaders(req) {
     if (!opts.cors) return {};
-    const origin = opts.cors === true ? req.headers.origin ?? "*" : opts.cors;
+    const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    let origin;
+    if (opts.cors === true) {
+      if (boundLoopback) {
+        if (!reqOrigin || !isAnyLoopbackOrigin(reqOrigin)) return {};
+        origin = reqOrigin;
+      } else {
+        origin = reqOrigin || "*";
+      }
+    } else {
+      origin = opts.cors;
+    }
     return {
       "access-control-allow-origin": origin,
       "access-control-allow-headers": "authorization, content-type, x-iron-token, x-iron-provider, x-iron-profile, x-iron-resume, anthropic-version, x-api-key",
@@ -6300,9 +6336,25 @@ function createProxyServer(opts) {
     }
     return false;
   }
+  function isAnyLoopbackOrigin(origin) {
+    if (typeof origin !== "string") return false;
+    const trimmed = origin.trim();
+    if (!trimmed || /[\r\n]/.test(trimmed) || trimmed.endsWith("/")) return false;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "http:") return false;
+      if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return false;
+      return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
   function isOriginExplicitlyAllowed(origin) {
     if (!opts.cors) return false;
-    if (opts.cors === true) return true;
+    if (opts.cors === true) {
+      if (boundLoopback) return isAnyLoopbackOrigin(origin);
+      return typeof origin === "string" && origin.trim().length > 0;
+    }
     if (typeof opts.cors === "string") return opts.cors === "*" || opts.cors === origin;
     return false;
   }
@@ -6750,8 +6802,17 @@ function createProxyServer(opts) {
     const dialect = path.startsWith("/v1/messages") ? "anthropic" : path.startsWith("/v1/") ? "openai" : "json";
     const method = req.method ?? "GET";
     if (method === "OPTIONS" && opts.cors) {
-      if (!isAllowedHostHeader(req.headers.host)) {
+      if (hasDuplicateRawHeader(req, "host") || !isAllowedHostHeader(req.headers.host)) {
         sendError(res, req, dialect, new HttpError(403, "Forbidden Host header.", "FORBIDDEN"));
+        return;
+      }
+      if (hasDuplicateRawHeader(req, "origin")) {
+        sendError(res, req, dialect, new HttpError(403, "Forbidden Origin header.", "FORBIDDEN"));
+        return;
+      }
+      const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+      if (reqOrigin && !isOriginExplicitlyAllowed(reqOrigin)) {
+        sendError(res, req, dialect, new HttpError(403, "Forbidden Origin header.", "FORBIDDEN"));
         return;
       }
       res.writeHead(204, corsHeaders(req));

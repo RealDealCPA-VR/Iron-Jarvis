@@ -19,7 +19,12 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from typing import Any
 from ...core.failures import plain_failure
 from ...projects.locate import project_context_block, project_for_path
-from ...terminals.backend import ShellStartStuck, StartFolderGone, clamp_terminal_size
+from ...terminals.backend import (
+    ShellStartStuck,
+    StartFolderGone,
+    clamp_terminal_size,
+    is_unc_or_device_path,
+)
 from ..chat_turn import _profile_section
 
 from ..app import _first_code_block, _ws_token_ok
@@ -346,7 +351,11 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
         raise ValueError(f"unsafe snippet filename: {name!r}")
 
     note = ""
-    if (cwd or "").strip():
+    if not (cwd or "").strip():
+        note = "this terminal has no working directory"
+    elif is_unc_or_device_path(cwd):
+        note = f"the terminal's folder is a network share or device path ({cwd})"
+    else:
         base = Path(cwd)
         if not base.is_dir():
             note = f"the terminal's folder does not exist ({cwd})"
@@ -424,8 +433,6 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
                             return target, "pane", ""
                 except OSError as exc:
                     note = f"the terminal's folder is not writable ({exc.__class__.__name__})"
-    else:
-        note = "this terminal has no working directory"
     uploads_path = Path(uploads)
     uploads_path.mkdir(parents=True, exist_ok=True)
     uploads_resolved = uploads_path.resolve(strict=True)

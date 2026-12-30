@@ -340,11 +340,9 @@ def _share_form(text: str) -> str:
     import re
 
     t = str(text).strip().replace("/", "\\")
-    low = t.lower()
-    for prefix in ("\\\\?\\unc\\", "\\\\.\\unc\\", "\\??\\unc\\"):
-        if low.startswith(prefix):
-            t = "\\\\" + t[len(prefix):]
-            break
+    m_unc = re.match(r"^(?:\\\\[?.]|\\\?\?)\\+unc\\+(.+)$", t, re.IGNORECASE)
+    if m_unc:
+        t = "\\\\" + m_unc.group(1)
     # Doubled separators (``\\\\server\\share``, as text pasted from an
     # escaped string) name the same share: two at the start, one elsewhere.
     lead = "\\\\" if t.startswith("\\\\") else ""
@@ -496,15 +494,23 @@ def _canonical(path: str | Path) -> Path:
     It is folded by its text alone (:func:`_share_form`); a share's links
     are not followed."""
     s = os.fspath(path)
-    if os.name == "nt" and _network_text(s):
-        return Path(_share_form(s))
+    if isinstance(s, bytes):
+        s = s.decode("utf-8", errors="surrogateescape")
     if os.name == "nt":
-        t = s.replace("/", "\\")
-        low = t.lower()
-        if low.startswith("\\\\?\\unc\\"):
-            t = "\\\\" + t[len("\\\\?\\UNC\\"):]
-        elif low.startswith("\\\\?\\") or low.startswith("\\\\.\\"):
-            t = t[4:]
+        # C22-C6: normalize Windows Win32/NT prefixes (`\\?\`, `\\.\`, `\??\`,
+        # including repeated slashes like `\??\\C:\...` and `/??//C:/...`)
+        # before `Path.resolve()` so NT Object Manager paths can never bypass
+        # protected-root containment.
+        t = str(s).replace("/", "\\")
+        t_lead = t.lstrip()
+        m_unc = re.match(r"^(?:\\\\[?.]|\\\?\?)\\+unc\\+(.+)$", t_lead, re.IGNORECASE)
+        if m_unc:
+            return Path(_share_form("\\\\" + m_unc.group(1)))
+        m_drv = re.match(r"^(?:\\\\[?.]|\\\?\?)\\+([A-Za-z]:(?:\\.*)?)$", t_lead)
+        if m_drv:
+            return Path(m_drv.group(1)).resolve()
+        if _network_text(s):
+            return Path(_share_form(s))
         s = t
     return Path(s).resolve()
 
@@ -897,12 +903,26 @@ def read_limits_set() -> bool:
 
 def is_protected_path(path: str | Path) -> bool:
     """True if *path* resolves inside any registered protected root (or is a key
-    file by name), robust to Windows ``\\\\?\\`` device-prefix, NTFS ADS
-    (``:stream`` / ``::$DATA``), trailing dots/spaces, and case tricks."""
+    file by name), robust to Windows ``\\\\?\\`` / ``\\??\\`` device-prefix,
+    NTFS ADS (``:stream`` / ``::$DATA``), trailing dots/spaces, and case tricks."""
+    raw_is_network = _network_text(path)
     try:
         target = _canonical(path)
     except Exception:
         return True  # un-resolvable → treat as protected (fail-closed)
+    if os.name == "nt":
+        target_norm = str(target).replace("/", "\\")
+        if target_norm.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
+            return True  # C22-C6: fail closed on any unstripped NT/device prefix
+        if raw_is_network and not _network_text(target):
+            try:
+                raw_text = os.fspath(path)
+                if isinstance(raw_text, bytes):
+                    raw_text = raw_text.decode("utf-8", errors="surrogateescape")
+                if _protected_by_text(Path(_share_form(str(raw_text)))):
+                    return True
+            except Exception:  # noqa: BLE001 — fail closed on malformed raw share
+                return True
     candidates: list[Path] = [target]
     if os.name == "nt" and not _network_text(target):
         sanitized_str = _sanitize_win_path_str(str(target))

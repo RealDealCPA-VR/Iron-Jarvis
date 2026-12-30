@@ -268,6 +268,8 @@ class _GatedTool(Tool):
         reason: str,
         args: dict[str, Any],
         ctx: ToolContext,
+        *,
+        page_url: str = "",
     ) -> ToolResult | None:
         """Enforce the human-approval gate for a sensitive/transactional action.
 
@@ -275,14 +277,24 @@ class _GatedTool(Tool):
         """
         run_id = getattr(ctx, "agent_run_id", "ad-hoc")
         queue = self.cu.approvals
-        prior = await asyncio.to_thread(queue.approved_unconsumed, run_id, action)
+        prior = await asyncio.to_thread(
+            queue.approved_unconsumed,
+            run_id,
+            action,
+            page_url=page_url,
+            reason=reason,
+        )
         if prior is not None:
             await asyncio.to_thread(queue.consume, prior.id)
             return None
         shot = await self.cu.snap()
         req = await asyncio.to_thread(
             lambda: queue.create_request(
-                run_id, action, reason, screenshot_b64=shot or ""
+                run_id,
+                action,
+                reason,
+                screenshot_b64=shot or "",
+                page_url=page_url,
             )
         )
         resolver = _risk_door.resolver_for(ctx, self.cu.approval_resolver)
@@ -472,7 +484,13 @@ class WebActionTool(_GatedTool):
         if getattr(decision, "requires_approval", False):
             field_for = getattr(self.cu.policy, "_field_for", ComputerUsePolicy._field_for)
             pre_field = field_for(action, page)
-            blocked = await self._require_approval(action, decision.reason, args, ctx)
+            blocked = await self._require_approval(
+                action,
+                decision.reason,
+                args,
+                ctx,
+                page_url=str(page.url or ""),
+            )
             if blocked is not None:
                 return blocked
             # C11-C5: Re-read the live page and re-verify origin/allowlist/policy

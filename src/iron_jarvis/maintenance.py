@@ -1133,20 +1133,107 @@ def boot_backup_delay_s(home: Path, interval_s: float, *, now: "float | None" = 
     return max(0.0, float(interval_s) - age)
 
 
-def extract_backup(archive: Path, dest: Path) -> None:
+#: C22-C13: bounded extraction limits preventing gzip/tar decompression bombs
+#: in :func:`extract_backup` (overridable via keyword arguments for tests).
+MAX_BACKUP_MEMBERS = 50_000
+MAX_BACKUP_MEMBER_BYTES = 512 * 1024 * 1024
+MAX_BACKUP_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def extract_backup(
+    archive: Path,
+    dest: Path,
+    *,
+    max_members: int = MAX_BACKUP_MEMBERS,
+    max_member_bytes: int = MAX_BACKUP_MEMBER_BYTES,
+    max_total_bytes: int = MAX_BACKUP_TOTAL_BYTES,
+) -> None:
     """Extract ``archive`` into ``dest`` (the PARENT of the home — members are
-    stored as ``.ironjarvis/...``). Rejects every symlink and hardlink member
-    before calling ``filter="data"``, which also blocks absolute paths, ``..``
-    traversal and special devices (C10-C9). The ``ironjarvis restore`` CLI calls
-    this directly over the live home (it runs with nothing open); the daemon
-    goes through :func:`restore_backup_live`."""
+    stored as ``.ironjarvis/...``). Rejects every symlink, hardlink, and
+    non-regular/non-dir special member (FIFO/device), enforces bounded member
+    count, per-member size, and total extracted size while streaming (C22-C13),
+    and applies ``tarfile.data_filter`` plus canonical containment checks
+    (C10-C9). The ``ironjarvis restore`` CLI calls this directly over the live
+    home (it runs with nothing open); the daemon goes through
+    :func:`restore_backup_live`."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest.resolve()
+    member_count = 0
+    total_bytes = 0
+    chunk_size = 64 * 1024
     with tarfile.open(archive, "r:gz") as tar:
-        for member in tar.getmembers():
+        for member in tar:
+            member_count += 1
+            if member_count > max_members:
+                raise ValueError(f"backup archive exceeds maximum member count ({max_members})")
             if member.issym() or member.islnk():
                 raise ValueError(f"backup archive contains disallowed link member: {member.name}")
-        tar.extractall(path=dest, filter="data")
+            if not (member.isdir() or member.isreg()):
+                raise ValueError(f"backup archive contains disallowed special member: {member.name}")
+            filtered = tarfile.data_filter(member, str(dest))
+            if filtered is None:
+                continue
+            if filtered.size < 0 or filtered.size > max_member_bytes:
+                raise ValueError(
+                    f"backup archive member {filtered.name!r} exceeds maximum size ({max_member_bytes} bytes)"
+                )
+            if total_bytes + filtered.size > max_total_bytes:
+                raise ValueError(
+                    f"backup archive exceeds maximum extracted size ({max_total_bytes} bytes)"
+                )
+            rel_parts = [p for p in Path(filtered.name).parts if p not in ("", ".")]
+            if any(p == ".." for p in rel_parts):
+                raise ValueError(f"backup archive contains unsafe member path: {filtered.name!r}")
+            if not rel_parts:
+                if filtered.isdir():
+                    continue
+                raise ValueError(f"backup archive contains unsafe member path: {filtered.name!r}")
+            target = dest.joinpath(*rel_parts)
+            try:
+                target.resolve().relative_to(dest_resolved)
+            except ValueError as exc:
+                raise ValueError(f"backup archive member escapes destination: {filtered.name!r}") from exc
+            if target.is_symlink() or _is_link_or_junction(str(target)):
+                raise ValueError(f"backup extraction destination is a disallowed link: {filtered.name!r}")
+            if filtered.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.parent.is_symlink() or _is_link_or_junction(str(target.parent)):
+                raise ValueError(f"backup extraction parent is a disallowed link: {filtered.name!r}")
+            src = tar.extractfile(filtered)
+            if src is None:
+                continue
+            written = 0
+            try:
+                with src, open(target, "wb") as out:
+                    while True:
+                        buf = src.read(chunk_size)
+                        if not buf:
+                            break
+                        written += len(buf)
+                        total_bytes += len(buf)
+                        if written > max_member_bytes:
+                            raise ValueError(
+                                f"backup archive member {filtered.name!r} exceeds maximum size ({max_member_bytes} bytes)"
+                            )
+                        if total_bytes > max_total_bytes:
+                            raise ValueError(
+                                f"backup archive exceeds maximum extracted size ({max_total_bytes} bytes)"
+                            )
+                        out.write(buf)
+            except BaseException:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            if filtered.mtime:
+                try:
+                    os.utime(target, (filtered.mtime, filtered.mtime))
+                except OSError:
+                    pass
 
 
 def _is_machine_local_file(name_low: str) -> bool:
@@ -1206,11 +1293,11 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             sidecar_backup.mkdir(exist_ok=True)
             moved_sidecars: list[tuple[Path, Path]] = []
             try:
-                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
+                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm", f"{_DB_NAME}-journal"):
                     live_side = home / side
                     if live_side.is_symlink() or _is_link_or_junction(str(live_side)):
                         raise ValueError(f"restore destination database sidecar is a disallowed link: {side}")
-                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
+                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm", f"{_DB_NAME}-journal"):
                     live_side = home / side
                     backup_side = sidecar_backup / side
                     try:
@@ -1241,7 +1328,25 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             "daemon.lock",
             "daemon.owner",
             "daemon-owner.json",
+            f"{_DB_NAME.lower()}-wal",
+            f"{_DB_NAME.lower()}-shm",
+            f"{_DB_NAME.lower()}-journal",
+            "iron_jarvis.db",
+            "iron_jarvis.db-wal",
+            "iron_jarvis.db-shm",
+            "iron_jarvis.db-journal",
         }
+        _sqlite_sidecar_suffixes = (
+            ".db-wal",
+            ".db-shm",
+            ".db-journal",
+            ".sqlite-wal",
+            ".sqlite-shm",
+            ".sqlite-journal",
+            ".sqlite3-wal",
+            ".sqlite3-shm",
+            ".sqlite3-journal",
+        )
         # C19-C6: never overwrite machine-local executable, auth, paired-device,
         # browser-profile, or excluded log/trash directories from an archive
         # (matches create_backup's exclusions while preserving secrets/ restore).
@@ -1277,7 +1382,17 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             if _norm_restore_seg(parts[0]) in _machine_local_restore_skip_dirs:
                 return True
             fname = _norm_restore_seg(parts[-1])
-            return fname in _skip_restore_names or _is_machine_local_file(fname)
+            if fname in _skip_restore_names or _is_machine_local_file(fname):
+                return True
+            # C22-C13: never replay untrusted SQLite journal/WAL/SHM sidecars
+            # or sibling DB copies (`ironjarvis.db.*`, `iron_jarvis.db*`, or
+            # any `*.db-wal`/`-shm`/`-journal` at home root).
+            db_low = _DB_NAME.lower()
+            if fname.startswith((f"{db_low}-", f"{db_low}.", "iron_jarvis.db")):
+                return True
+            if len(parts) == 1 and fname.endswith(_sqlite_sidecar_suffixes):
+                return True
+            return False
 
         for p in sorted(src_home.rglob("*")):
             if p.is_symlink() or _is_link_or_junction(str(p)):
