@@ -271,6 +271,128 @@ def test_h2_3d_cross_sheet_ranges_never_silently_drop_end_sheet(tmp_path: Path) 
         grid.close()
 
 
+def test_h2_3d_ranges_with_cell_like_sheet_names_q1_to_q4(tmp_path: Path) -> None:
+    """Bounce #2 [P0]: cell-like sheet names (Q1:Q4!B2, Q4:Q1!B2, Q1:Q4!B2:C2,
+    FY1:FY4!A1) must resolve as 3D cross-sheet ranges, never as 2D ranges on
+    the active sheet."""
+    p = tmp_path / "q1_q4.xlsx"
+    wb = openpyxl.Workbook()
+    summ = wb.active
+    summ.title = "Summary"
+    summ["B2"] = 99999  # sentinel on active sheet that must NOT be summed
+    for idx, (qname, fyname) in enumerate(
+        [("Q1", "FY1"), ("Q2", "FY2"), ("Q3", "FY3"), ("Q4", "FY4")], start=1
+    ):
+        qs = wb.create_sheet(qname)
+        qs["B2"] = idx * 100
+        qs["C2"] = idx * 1000
+        fys = wb.create_sheet(fyname)
+        fys["A1"] = idx * 10
+    wb.save(p)
+    wb.close()
+
+    grid = F.Grid(p)
+    try:
+        assert F.evaluate_formula("=SUM(Q1:Q4!B2)", grid, "Summary") == 1000.0
+        assert F.evaluate_formula("=SUM(Q4:Q1!B2)", grid, "Summary") == 1000.0
+        assert F.evaluate_formula("=SUM(Q1:Q4!B2:C2)", grid, "Summary") == 11000.0
+        assert F.evaluate_formula("=SUM(FY1:FY4!A1)", grid, "Summary") == 100.0
+        assert F.evaluate_formula("=AVERAGE(Q1:Q4!B2)", grid, "Summary") == 250.0
+    finally:
+        grid.close()
+
+
+def test_h2_xlookup_binary_search_handles_blank_cells(tmp_path: Path) -> None:
+    """Bounce #3 [P1]: XLOOKUP binary search (search_mode=2/-2, match_mode=0)
+    must not fail with #N/A when the sorted lookup array contains blank cells."""
+    p = tmp_path / "xlookup_blanks.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    for r, (asc_k, desc_k, val) in enumerate(
+        [
+            (10, 40, "v10"),
+            (20, 30, "v20"),
+            (None, None, "v_blank"),
+            (30, 20, "v30"),
+            (40, 10, "v40"),
+        ],
+        start=1,
+    ):
+        ws.cell(row=r, column=1, value=asc_k)
+        ws.cell(row=r, column=2, value=desc_k)
+        ws.cell(row=r, column=3, value=val)
+    wb.save(p)
+    wb.close()
+
+    grid = F.Grid(p)
+    try:
+        assert F.evaluate_formula('=XLOOKUP(10, A1:A5, C1:C5, "NF", 0, 2)', grid, "Data") == "v10"
+        assert F.evaluate_formula('=XLOOKUP(40, A1:A5, C1:C5, "NF", 0, 2)', grid, "Data") == "v40"
+        assert F.evaluate_formula('=XLOOKUP(25, A1:A5, C1:C5, "NF", 0, 2)', grid, "Data") == "NF"
+        assert F.evaluate_formula('=XLOOKUP(40, B1:B5, C1:C5, "NF", 0, -2)', grid, "Data") == "v10"
+        assert F.evaluate_formula('=XLOOKUP(10, B1:B5, C1:C5, "NF", 0, -2)', grid, "Data") == "v40"
+        assert F.evaluate_formula('=XLOOKUP(25, B1:B5, C1:C5, "NF", 0, -2)', grid, "Data") == "NF"
+    finally:
+        grid.close()
+
+
+def test_h1_malformed_double_sign_and_currency_percent_rejected() -> None:
+    """Bounce #5 [P1]: malformed double-sign and mixed currency+percent strings
+    must raise Excel #VALUE! rather than parsing as numbers."""
+    for bad in ("--100", "+-100", "-$ -100", "($-100)", "$100%", "$(100)%", "100%%", "$$100"):
+        assert F._parse_numeric_text(bad) is None, bad
+        with pytest.raises(F.ExcelError) as exc_info:
+            F.calculate(f'=VALUE("{bad}")')
+        assert exc_info.value.code == "#VALUE!", bad
+
+
+def test_h3_zero_percent_coercion_and_positive_zero_normalization() -> None:
+    """Bounce #4 [P1]: '0%' / '-0%' coerce to numeric 0.0 (not text), and
+    '($0.00)' / '(0)' / '(0%)' / '-0%' emit positive 0.0 (never -0.0)."""
+    for raw, expected_fmt in (
+        ("0%", "0%"),
+        ("-0%", "0%"),
+        ("0.00%", "0.00%"),
+        ("($0.00)", '$#,##0.00;($#,##0.00);"-"'),
+        ("(0)", '#,##0;(#,##0);"-"'),
+        ("(0%)", "0%;(0%)"),
+    ):
+        val, fmt = writers._xlsx_coerce(raw)
+        assert isinstance(val, float) and val == 0.0, (raw, val, fmt)
+        assert math.copysign(1.0, val) == 1.0, f"{raw!r} produced negative zero"
+        assert fmt == expected_fmt, (raw, fmt)
+
+    # Leading-zero identifiers still stay text.
+    for keep_text in ("007", "012", "-0042", "00%", "-00%"):
+        assert writers._xlsx_coerce(keep_text) == (keep_text, None), keep_text
+
+
+def test_h3_clipped_excel_read_resolves_uncached_formula_merged_anchor(tmp_path: Path) -> None:
+    """Bounce #6 [P2]: clipped excel_read(range='A3:C3') resolves merged anchor
+    A2 even when A2 is an uncached formula cell outside the requested window."""
+    p = tmp_path / "merged_formula_anchor.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "P&L"
+    ws.append(["Category", "Subcategory", "Amount"])
+    ws.append(['="Rev"&"enue"', "Advisory", 50000])
+    ws.append([None, "Tax Prep", 75000])
+    ws.merge_cells("A2:A3")
+    wb.save(p)
+    wb.close()
+
+    res = asyncio.run(
+        excel_tools.ExcelReadTool().execute(
+            {"path": "merged_formula_anchor.xlsx", "sheet": "P&L", "range": "A3:C3"},
+            _ctx(tmp_path),
+        )
+    )
+    assert res.ok, res.error
+    assert res.data["rows"] == [["Revenue", "Tax Prep", 75000]]
+    assert "A2:A3" in res.data.get("merged_ranges", [])
+
+
 # --------------------------------------------------------------------------- #
 # H3: Currency/accounting coercion, VALUE accounting, merged cells, readers
 # --------------------------------------------------------------------------- #

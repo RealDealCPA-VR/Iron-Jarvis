@@ -968,38 +968,61 @@ def _read_xlsx(
         formulas_map = sd.formulas
         fmts_map = sd.number_formats
         max_col = sd.max_col
-        for r in range(1, sd.max_row + 1):
-            rendered: list[str] = []
-            for c in range(1, max_col + 1):
-                key = (r, c)
-                v = values_map.get(key)
-                if v is not None:
-                    tv = type(v)
-                    if tv is str:
-                        rendered.append(v)
-                    elif tv is int or tv is float or tv is bool:
-                        rendered.append(str(v))
-                    else:
-                        rendered.append(_fmt_cell(v, fmts_map.get(key)))
-                elif (title, r, c) in computed_vals:
-                    cv = computed_vals[(title, r, c)]
-                    tcv = type(cv)
-                    if tcv is str:
-                        rendered.append(cv)
-                    elif tcv is int or tcv is float or tcv is bool:
-                        rendered.append(str(cv))
-                    else:
-                        rendered.append(_fmt_cell(cv, fmts_map.get(key)))
-                elif key in formulas_map:
-                    # Uncomputable / unsupported / error formula: fall back to raw formula text.
-                    rendered.append(formulas_map[key])
-                elif key in merged_fill:
-                    rendered.append(merged_fill[key])
+
+        def _render_cell(r_idx: int, c_idx: int) -> str:
+            key = (r_idx, c_idx)
+            v = values_map.get(key)
+            if v is not None:
+                tv = type(v)
+                if tv is str:
+                    return v
+                if tv is int or tv is float or tv is bool:
+                    return str(v)
+                return _fmt_cell(v, fmts_map.get(key))
+            if (title, r_idx, c_idx) in computed_vals:
+                cv = computed_vals[(title, r_idx, c_idx)]
+                tcv = type(cv)
+                if tcv is str:
+                    return cv
+                if tcv is int or tcv is float or tcv is bool:
+                    return str(cv)
+                return _fmt_cell(cv, fmts_map.get(key))
+            if key in formulas_map:
+                # Uncomputable / unsupported / error formula: fall back to raw formula text.
+                return formulas_map[key]
+            if key in merged_fill:
+                return merged_fill[key]
+            return ""
+
+        # Dense row/col padding only for normal-sized sheets (<= 400k grid
+        # cells); sparse / huge-coordinate sheets (e.g. A1 + XFD1048576) walk
+        # strictly populated rows/cols so a tiny 1 KB sparse XLSX can never DoS.
+        if sd.max_row * max_col <= 400_000:
+            for r in range(1, sd.max_row + 1):
+                rendered = [_render_cell(r, c) for c in range(1, max_col + 1)]
+                if layout is not None:
+                    places.append((len(parts), title, r))
+                parts.append("\t".join(rendered))
+        else:
+            by_row: dict[int, set[int]] = {}
+            for r, c in values_map:
+                by_row.setdefault(r, set()).add(c)
+            for r, c in formulas_map:
+                by_row.setdefault(r, set()).add(c)
+            for r, c in merged_fill:
+                by_row.setdefault(r, set()).add(c)
+            for (st, r, c) in computed_vals:
+                if st == title:
+                    by_row.setdefault(r, set()).add(c)
+            for r in sorted(by_row):
+                cols = sorted(by_row[r])
+                if cols[-1] <= 256:
+                    rendered = [_render_cell(r, c) for c in range(1, cols[-1] + 1)]
                 else:
-                    rendered.append("")
-            if layout is not None:
-                places.append((len(parts), title, r))
-            parts.append("\t".join(rendered))
+                    rendered = [_render_cell(r, c) for c in cols]
+                if layout is not None:
+                    places.append((len(parts), title, r))
+                parts.append("\t".join(rendered))
 
     if layout is not None:
         layout["kind"] = "sheet"

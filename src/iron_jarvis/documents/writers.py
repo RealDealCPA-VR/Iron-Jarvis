@@ -973,11 +973,12 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
     s = v.strip()
     if not s or s.startswith("="):
         return v, None
-    # A leading zero on a multi-digit integer means "identifier", keep as text.
-    if len(s) > 1 and s[0] == "0" and s[1] != ".":
+    # A leading zero on a multi-digit integer means "identifier", keep as text
+    # ("007", "012", "-0042" stay text; "0%", "-0%", "0.10" still coerce).
+    if len(s) > 1 and s[0] == "0" and s[1].isdigit():
         return v, None
     # v1.464.0: the same after a minus sign ("-0042" is a code, not -42).
-    if len(s) > 2 and s[0] == "-" and s[1] == "0" and s[2] != ".":
+    if len(s) > 2 and s[0] == "-" and s[1] == "0" and s[2].isdigit():
         return v, None
     # v1.464.0: a spreadsheet number holds 15 digits. A longer one (a card or
     # account number, an 18-digit id) written as a number comes back ROUNDED:
@@ -993,7 +994,8 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
             return v, None
     if _XLSX_FLOAT_RX.fullmatch(s):
         try:
-            return float(s), None
+            val = float(s)
+            return (0.0 if val == 0 else val), None
         except ValueError:
             return v, None
     if digit_count <= 15:
@@ -1004,7 +1006,8 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
                 raw_num = f"{sign_s}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
                 try:
                     if dec_p:
-                        return float(raw_num), f"#,##0.{'0' * len(dec_p)}"
+                        val = float(raw_num)
+                        return (0.0 if val == 0 else val), f"#,##0.{'0' * len(dec_p)}"
                     return int(raw_num), "#,##0"
                 except ValueError:
                     pass
@@ -1018,6 +1021,7 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
                 raw_num = f"{sign_s}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
                 try:
                     val = float(raw_num)
+                    val = 0.0 if val == 0 else val
                     if dec_p:
                         fmt = f"{sym}#,##0.{'0' * max(2, len(dec_p))}"
                     else:
@@ -1034,6 +1038,7 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
                 raw_num = f"-{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
                 try:
                     val = float(raw_num)
+                    val = 0.0 if val == 0 else val
                     dec_fmt = f".{'0' * max(2, len(dec_p))}" if dec_p else ""
                     pos_part = f"{sym}#,##0{dec_fmt}"
                     fmt = f'{pos_part};({pos_part});"-"'
@@ -1055,6 +1060,7 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
                 raw_num = f"{eff_sign}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
                 try:
                     val = float(raw_num) / 100.0
+                    val = 0.0 if val == 0 else val
                     base_fmt = f"0.{'0' * len(dec_p)}%" if dec_p else "0%"
                     fmt = f"{base_fmt};({base_fmt})" if has_open else base_fmt
                     return val, fmt

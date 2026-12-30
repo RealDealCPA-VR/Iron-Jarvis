@@ -571,6 +571,7 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
         )
     finally:
         wb.close()
+    recalc_res: Any = None
     if not include_formulas and any(v is None for r in rows for v in r):
         # v1.465.0: a formula no program saved a result for read as a blank
         # (null), which a model then reported as "no total". It is worked out.
@@ -578,6 +579,7 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
             from .excel_recalc import fill_rows
 
             res = fill_rows(path, title, rows, first_row=min_row, first_col=min_col)
+            recalc_res = res
             if res.filled:
                 out["worked_out"] = res.filled
                 out["worked_out_note"] = (
@@ -609,7 +611,8 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
             ]
             if not include_formulas:
                 # If a merge's top-left anchor sits outside the requested window,
-                # read its value cleanly so clipped reads still resolve the label.
+                # read its value (falling back to recalculated values when the
+                # anchor itself is an uncached formula) so clipped reads resolve it.
                 external_anchors: dict[tuple[int, int], Any] = {}
                 outside = [
                     (r1, c1)
@@ -620,12 +623,30 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
                     wb_fast = load_xlsx(path, only_sheets={title}, convert_dates=True, need_merges=False)
                     sd_fast = wb_fast.by_title.get(title) or wb_fast.by_lower.get(title.lower())
                     if sd_fast is not None:
+                        need_anchor_recalc = False
                         for coord in outside:
                             av = sd_fast.values.get(coord)
+                            if av is None and coord in sd_fast.formulas:
+                                if recalc_res is not None:
+                                    av = recalc_res.values.get((title, coord[0], coord[1]))
+                                else:
+                                    need_anchor_recalc = True
                             if av is not None:
                                 external_anchors[coord] = (
                                     str(av) if not isinstance(av, (int, float, bool)) else av
                                 )
+                        if need_anchor_recalc:
+                            from .excel_recalc import compute_missing
+
+                            anchor_res = compute_missing(path, [title])
+                            for coord in outside:
+                                if coord in external_anchors:
+                                    continue
+                                av = anchor_res.values.get((title, coord[0], coord[1]))
+                                if av is not None:
+                                    external_anchors[coord] = (
+                                        str(av) if not isinstance(av, (int, float, bool)) else av
+                                    )
                 _propagate_merges(
                     rows,
                     active_merges,

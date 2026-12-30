@@ -638,6 +638,19 @@ class _Parser:
         if kind == "colrange":
             return self._colrange(self.sheet, val)
         if kind == "cell":
+            # Excel native 3D range with cell-like sheet names (e.g. Q1:Q4!B2, FY1:FY4!A1:C1)
+            if (
+                self._peek() == ("op", ":")
+                and self.pos + 1 < len(self.tokens)
+                and self.tokens[self.pos + 1][0] == "sheet"
+            ):
+                self._take()  # :
+                _, sheet2_tok = self._take()
+                s2 = _unquote_sheet_token(sheet2_tok)
+                ck, cv = self._take()
+                if ck != "cell":
+                    raise FormulaError(f"expected a cell after {val}:{s2}!")
+                return self._ref_3d(val, s2, cv)
             return self._ref(self.sheet, val)
         if kind == "func":
             self._take()  # (
@@ -782,7 +795,8 @@ def _raise(exc: Exception) -> Any:
 
 
 _NUMBER_TEXT_RX = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
-_COMMA_NUMBER_RX = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?)$")
+_UNSIGNED_NUMBER_RX = re.compile(r"^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_UNSIGNED_COMMA_NUMBER_RX = re.compile(r"^(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?)$")
 _ISO_DATE_RX = re.compile(
     r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$"
 )
@@ -799,6 +813,7 @@ def _parse_numeric_text(s: str) -> "float | None":
     if not text:
         return None
     neg_paren = False
+    has_currency = False
     if text.startswith("(") and text.endswith(")"):
         inner = text[1:-1].strip()
         if not inner or inner[0] in ("+", "-"):
@@ -811,39 +826,48 @@ def _parse_numeric_text(s: str) -> "float | None":
         if not inner or inner[0] in ("+", "-"):
             return None
         neg_paren = True
+        has_currency = True
         text = inner
 
     percent = text.endswith("%")
     if percent:
+        if has_currency:
+            return None
         text = text[:-1].strip()
         if not text:
             return None
 
     sign = -1.0 if neg_paren else 1.0
-    if not neg_paren and text[0] in ("+", "-"):
+    has_sign = neg_paren
+    if not has_sign and text[0] in ("+", "-"):
         if text[0] == "-":
             sign = -1.0
+        has_sign = True
         text = text[1:].strip()
         if not text:
             return None
 
     if text[0] in _CURRENCY_SYMS:
+        if has_currency or percent:
+            return None
+        has_currency = True
         text = text[1:].strip()
         if not text:
             return None
-        if not neg_paren and sign == 1.0 and text[0] in ("+", "-"):
+        if not has_sign and text[0] in ("+", "-"):
             if text[0] == "-":
                 sign = -1.0
+            has_sign = True
             text = text[1:].strip()
             if not text:
                 return None
 
     if "," in text:
-        if _COMMA_NUMBER_RX.match(text) is None:
+        if _UNSIGNED_COMMA_NUMBER_RX.match(text) is None:
             return None
         digits = text.replace(",", "")
     else:
-        if _NUMBER_TEXT_RX.match(text) is None:
+        if _UNSIGNED_NUMBER_RX.match(text) is None:
             return None
         digits = text
     try:
@@ -855,7 +879,9 @@ def _parse_numeric_text(s: str) -> "float | None":
     val = sign * val
     if percent:
         val /= 100.0
-    return val if math.isfinite(val) else None
+    if not math.isfinite(val):
+        return None
+    return 0.0 if val == 0 else val
 
 
 def _parse_date_text(s: str) -> "float | None":
@@ -1965,18 +1991,17 @@ def _xlookup_match(keys: list[Any], want: Any, match_mode: int, search_mode: int
     target = _rank(want)
 
     if search_mode in (2, -2):
-        # Binary search over the ordered array (2=ascending, -2=descending).
+        # Binary search over non-blank entries in the ordered array (2=asc, -2=desc).
         ascending = search_mode == 2
-        lo, hi = 0, n - 1
+        non_blank = [(i, _rank(k)) for i, k in enumerate(keys) if k is not None]
+        if not non_blank:
+            raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+        lo, hi = 0, len(non_blank) - 1
         while lo <= hi:
             mid = (lo + hi) // 2
-            k = keys[mid]
-            if k is None:
-                # Skip blank linearly toward valid items in binary search.
-                break
-            rk = _rank(k)
+            orig_i, rk = non_blank[mid]
             if rk == target:
-                return mid
+                return orig_i
             go_right = (rk < target) if ascending else (rk > target)
             if go_right:
                 lo = mid + 1

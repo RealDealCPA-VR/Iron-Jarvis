@@ -258,3 +258,38 @@ def test_perf1_defusedxml_blocks_dtd_xxe_in_xlsx(tmp_path: Path) -> None:
 
     with pytest.raises((DTDForbidden, EntitiesForbidden)):
         X.load_xlsx(xxe)
+
+
+def test_perf1_sparse_huge_coordinate_xlsx_never_hangs_or_bloats(tmp_path: Path) -> None:
+    """Bounce #1 [P0]: a tiny sparse XLSX with A1='Hello' and XFD1048576='End'
+    must finish quickly with bounded output instead of iterating 17B cells."""
+    sparse = tmp_path / "sparse_xfd.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sparse"
+    ws["A1"] = "Hello"
+    ws["XFD1048576"] = "End"
+    wb.save(sparse)
+    wb.close()
+
+    layout: dict[str, Any] = {}
+    t0 = time.perf_counter()
+    txt = readers.extract_text(sparse, layout=layout)
+    elapsed_s = time.perf_counter() - t0
+    assert elapsed_s < 2.0, f"sparse XLSX took {elapsed_s:.2f}s"
+    assert "Hello" in txt and "End" in txt
+    assert len(txt) < 1024, f"sparse XLSX bloated output to {len(txt)} chars"
+    assert layout.get("rows") and layout["rows"][-1][-1] == 1048576
+
+    # Also verify sparse rows with narrow columns (A1 + Z50000) stay compact.
+    sparse_tall = tmp_path / "sparse_tall.xlsx"
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    ws2.title = "Tall"
+    ws2["A1"] = "Top"
+    ws2["Z50000"] = "Bottom"
+    wb2.save(sparse_tall)
+    wb2.close()
+    txt2 = readers.extract_text(sparse_tall)
+    assert "Top" in txt2 and "Bottom" in txt2
+    assert len(txt2) < 1024, f"sparse tall XLSX bloated output to {len(txt2)} chars"
