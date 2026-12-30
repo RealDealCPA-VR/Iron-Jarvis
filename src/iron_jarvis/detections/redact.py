@@ -1157,14 +1157,19 @@ _SAID_LABEL_GATE_MARKERS = (
 
 def _is_identity_spaced_ascii(value: str) -> bool:
     """True when ``_spaced(value)`` produces ``text == value`` (no non-ASCII
-    plain-form translations, no tabs/CR/vertical whitespace, no multi-space
-    runs, no mixed space+newline runs, and no 5+-newline runs)."""
+    plain-form translations, no tabs/CR/vertical/separator whitespace
+    ``\\r\\t\\x0b\\x0c\\x1c-\\x1f``, no multi-space runs, no mixed
+    space+newline runs, and no 5+-newline runs)."""
     return (
         value.isascii()
         and "\r" not in value
         and "\t" not in value
         and "\x0b" not in value
         and "\x0c" not in value
+        and "\x1c" not in value
+        and "\x1d" not in value
+        and "\x1e" not in value
+        and "\x1f" not in value
         and "  " not in value
         and " \n" not in value
         and "\n " not in value

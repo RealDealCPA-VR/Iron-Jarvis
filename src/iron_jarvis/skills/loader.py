@@ -77,14 +77,19 @@ def read_skill_md(
     """
     sdir = Path(skill_dir)
     md = sdir / SKILL_FILE
-    sdir_bad, _ = _lstat_safe(sdir)
-    if (
-        sdir_bad
-        or _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache, _skip_self=True)
-    ):
+    # Check ancestors BEFORE lstat(sdir) so a junction ancestor is never
+    # traversed (e.g., into a UNC share) before rejection.
+    if _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache, _skip_self=True):
         raise ValueError(
             "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
         )
+    sdir_bad, _ = _lstat_safe(sdir)
+    if sdir_bad:
+        raise ValueError(
+            "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
+        )
+    if _ancestor_cache is not None:
+        _ancestor_cache[os.path.normcase(os.path.abspath(str(sdir)))] = False
     md_bad, md_st = _lstat_safe(md)
     if md_bad:
         raise ValueError(
@@ -439,10 +444,12 @@ def _list_files(
     """Return sorted filenames directly inside ``directory`` (empty if absent),
     refusing symlinked/junctioned directories or entries (C21-A6)."""
     d = Path(directory)
+    # Verify ancestors BEFORE lstat(d) so a junctioned parent is never
+    # traversed (O(1) dict hit via _ancestor_cache during load_skill/repopulate).
+    if _has_link_or_junction_ancestor(d, _cache=_ancestor_cache, _skip_self=True):
+        return []
     is_bad, st = _lstat_safe(d)
     if is_bad or st is None or not stat.S_ISDIR(st.st_mode):
-        return []
-    if _has_link_or_junction_ancestor(d, _cache=_ancestor_cache, _skip_self=True):
         return []
     try:
         names: list[str] = []
@@ -525,6 +532,10 @@ def _codex_allows_implicit(
     false`` keeps a skill out of the model's list (measured with ``codex debug
     prompt-input``: ``review-agent`` is not listed). Absent/unreadable = True."""
     sdir = Path(skill_dir)
+    # Check skill_dir and its ancestors FIRST so a junctioned skill_dir is
+    # never traversed into agents/openai.yaml (O(1) cache hit in load_skill).
+    if _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache):
+        return True
     agents_dir = sdir / "agents"
     agents_bad, agents_st = _lstat_safe(agents_dir)
     if agents_bad or agents_st is None or not stat.S_ISDIR(agents_st.st_mode):
@@ -536,10 +547,6 @@ def _codex_allows_implicit(
         or path_st is None
         or not stat.S_ISREG(path_st.st_mode)
         or path_st.st_size > _OPENAI_YAML_BYTES
-    ):
-        return True
-    if _is_link_or_junction(sdir) or _has_link_or_junction_ancestor(
-        sdir, _cache=_ancestor_cache, _skip_self=True
     ):
         return True
     try:

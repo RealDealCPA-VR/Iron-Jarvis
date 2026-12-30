@@ -277,6 +277,28 @@ def test_secret_literals_catches_constructed_shapes_and_passes_clean(pre_ci):
     assert all(":1:" not in h for h in hits)
 
 
+def test_secret_literals_all_mode_catches_mongodb_uri_containing_s_in_git_repo(pre_ci, tmp_path):
+    """Regression guard: POSIX ERE `[^\\s]` treated 's' as a negated literal,
+    causing `git grep -E` to miss MongoDB Atlas URIs whose password or host
+    contained 's' (e.g. `cluster0`). Python-side scanning catches them cleanly."""
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    repo = tmp_path / "mini_git"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    uri = "mongodb+srv://user:" + "secretpass@cluster0.ab12c.mongo" + "db.net/prod"
+    (repo / "leak.py").write_text(f"DB = '{uri}'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "leak.py"], cwd=str(repo), check=True)
+
+    st, det = pre_ci.check_secret_literals(repo, "all", [], {})
+    assert st == "FAIL" and "leak.py:1" in det and "MongoDB Atlas" in det
+
+    # Clean repo passes
+    (repo / "leak.py").write_text("DB = 'sqlite:///local.db'\n", encoding="utf-8")
+    st_ok, det_ok = pre_ci.check_secret_literals(repo, "all", [], {})
+    assert st_ok == "PASS", det_ok
+
+
 def test_spaced_dashes_catches_ui_copy_and_ignores_comments(pre_ci):
     ts = (
         "// comment — allowed\n"

@@ -890,29 +890,57 @@ def check_secret_literals(
             return "FAIL", "; ".join(hits[:10])
         return "PASS", f"scanned {scanned} touched file(s), 0 secret-shaped literals"
 
-    # --all: zero tolerance on GitHub secret-scanning shapes across tracked files.
+    # --all: zero tolerance on GitHub secret-scanning shapes across tracked and
+    # untracked non-ignored text files using Python's compiled regexes (avoids
+    # POSIX ERE `[^\s]` vs literal 's' drift across git grep platforms).
+    candidate_paths: list[str] = []
     if (repo / ".git").exists() and shutil.which("git") is not None:
-        gh_hits: list[str] = []
-        for label, rx in GITHUB_SECRET_PATTERNS:
-            proc = _run_cmd(
-                ["git", "grep", "-n", "-I", "-E", rx.pattern],
-                cwd=repo,
-                env=dict(os.environ),
-                timeout=60,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                sample = [
-                    ":".join(ln.split(":", 2)[:2])
-                    for ln in proc.stdout.splitlines()[:5]
-                    if ln
-                ]
-                gh_hits.append(f"{label}: {sample}")
-            elif proc.returncode not in (0, 1):
-                return "FAIL", f"git grep failed: {_trim_output(proc, 200)}"
-        if gh_hits:
-            return "FAIL", "; ".join(gh_hits)
-        return "PASS", "0 GitHub secret-scanning shape hits across tracked files"
-    return "SKIP", "not a git checkout"
+        tracked = _run_cmd(["git", "ls-files", "-z"], cwd=repo, env=dict(os.environ), timeout=30)
+        untracked = _run_cmd(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=repo,
+            env=dict(os.environ),
+            timeout=30,
+        )
+        if tracked.returncode != 0 or untracked.returncode != 0:
+            return "FAIL", f"git ls-files failed: {_trim_output(tracked, 200)}"
+        seen: set[str] = set()
+        for blob in (tracked.stdout, untracked.stdout):
+            for entry in blob.split("\0"):
+                rel = entry.strip().replace("\\", "/")
+                if rel and rel not in seen:
+                    seen.add(rel)
+                    candidate_paths.append(rel)
+    else:
+        for p in sorted(repo.rglob("*")):
+            if p.is_file() and ".git" not in p.parts:
+                candidate_paths.append(p.relative_to(repo).as_posix())
+
+    gh_hits: list[str] = []
+    scanned = 0
+    for rel in candidate_paths:
+        p = repo / rel
+        if not p.is_file() or p.suffix.lower() in _BINARY_SUFFIXES:
+            continue
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:8192]:
+            continue
+        scanned += 1
+        # Exact literal superset pre-filter for the 3 GITHUB_SECRET_PATTERNS.
+        if b"mongodb.net" not in raw and b"AIza" not in raw and b":AA" not in raw:
+            continue
+        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        for lineno, line in enumerate(text.split("\n"), 1):
+            for label, rx in GITHUB_SECRET_PATTERNS:
+                if rx.search(line):
+                    gh_hits.append(f"{rel}:{lineno}: {label}")
+                    break
+    if gh_hits:
+        return "FAIL", "; ".join(gh_hits[:10])
+    return "PASS", f"scanned {scanned} text file(s), 0 GitHub secret-scanning shape hits"
 
 
 def check_spaced_dashes(
@@ -945,9 +973,26 @@ def check_spaced_dashes(
         if p.is_file():
             scanned += 1
             hits.extend(find_spaced_dashes_in_ts(rel, _read_lf(p)))
+    roster_file = repo / "src" / "iron_jarvis" / "agents" / "roster.py"
+    if roster_file.is_file():
+        roster_probe = (
+            "import re\n"
+            "from iron_jarvis.agents import roster\n"
+            "rx = re.compile(r'(^|\\s)[\\u2014\\u2013](\\s|$)')\n"
+            "bad = [k for k, v in roster._BUILTIN_STRENGTHS.items() if rx.search(v)]\n"
+            "assert not bad, f'builtin roster spaced dash in {bad}'\n"
+        )
+        proc = _run_cmd(
+            [sys.executable, "-c", roster_probe],
+            cwd=repo,
+            env=_subproc_env(repo),
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            hits.append(_trim_output(proc, 200))
     if hits:
-        return "FAIL", f"spaced em/en dash in polished dashboard copy: {', '.join(hits[:10])}"
-    return "PASS", f"checked {scanned} pinned dashboard file(s), 0 spaced dashes"
+        return "FAIL", f"spaced em/en dash in user-facing copy: {', '.join(hits[:10])}"
+    return "PASS", f"checked {scanned} pinned dashboard file(s) + builtin roster, 0 spaced dashes"
 
 
 def check_lint(repo: Path, base_ref: str) -> tuple[str, str]:

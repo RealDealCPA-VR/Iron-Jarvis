@@ -123,6 +123,60 @@ def test_perf2_skills_repopulate_reduces_lstat_syscalls_and_preserves_security(
         loader.read_skill_md(target_dir)
 
 
+def test_perf2_no_lstat_or_resolve_traversal_through_junction_before_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression guard: _codex_allows_implicit, _list_files, and
+    _resolve_excludes must reject a junction ancestor BEFORE calling lstat or
+    Path.resolve() on any descendant path inside it (C22-A15)."""
+    from iron_jarvis.skills import framework, loader
+
+    outside = tmp_path / "outside"
+    (outside / "agents").mkdir(parents=True)
+    (outside / "agents" / "openai.yaml").write_text(
+        "policy:\n  allow_implicit_invocation: false\n", encoding="utf-8"
+    )
+    (outside / "examples").mkdir()
+    (outside / "examples" / "ex.md").write_text("secret", encoding="utf-8")
+
+    evil_junc = tmp_path / "evil_junc"
+    _make_dir_link(evil_junc, outside)
+
+    lstat_probed: list[str] = []
+    real_lstat = os.lstat
+
+    def spy_lstat(path, *args, **kwargs):
+        lstat_probed.append(str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    resolved_probed: list[str] = []
+    real_resolve = Path.resolve
+
+    def spy_resolve(self: Path, *args, **kwargs) -> Path:
+        resolved_probed.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", spy_lstat)
+    monkeypatch.setattr(Path, "resolve", spy_resolve)
+
+    # 1. _codex_allows_implicit(evil_junc) must NOT lstat evil_junc/agents or openai.yaml
+    lstat_probed.clear()
+    assert loader._codex_allows_implicit(evil_junc) is True
+    assert not any("agents" in p or "openai.yaml" in p for p in lstat_probed), lstat_probed
+
+    # 2. _list_files(evil_junc/examples) must NOT lstat evil_junc/examples
+    lstat_probed.clear()
+    assert loader._list_files(evil_junc / "examples") == []
+    assert not any("examples" in p for p in lstat_probed), lstat_probed
+
+    # 3. _resolve_excludes([evil_junc/examples]) must return [] and NEVER lstat/resolve examples
+    lstat_probed.clear()
+    resolved_probed.clear()
+    assert framework._resolve_excludes([evil_junc / "examples"]) == []
+    assert not any("examples" in p for p in lstat_probed), lstat_probed
+    assert not any("examples" in p or "evil_junc" in p for p in resolved_probed), resolved_probed
+
+
 # --------------------------------------------------------------------------- #
 # PERF-3: detections/redact.py
 # --------------------------------------------------------------------------- #
@@ -261,6 +315,18 @@ def test_perf3_mask_and_said_secrets_measured_speedup_and_parity() -> None:
             assert "44179" not in out
         if "zq8841plum" in s:
             assert "zq8841plum" not in out
+
+    # Exhaustive range(128) proof: whenever _is_identity_spaced_ascii(s) is True,
+    # _spaced(s)[0] MUST equal s verbatim (catches ASCII control whitespace \x1c-\x1f).
+    for cp in range(128):
+        ch = chr(cp)
+        for sample in (ch, f"a{ch}b", ch + ch):
+            if R._is_identity_spaced_ascii(sample):
+                assert R._spaced(sample)[0] == sample, (hex(cp), repr(sample))
+    for sep in ("\x1c", "\x1d", "\x1e", "\x1f"):
+        assert R._is_identity_spaced_ascii(f"pass{sep}word: zq8841plum") is False
+        masked_out, masked_unsure = R.said_secrets(f"pass{sep}word: zq8841plum")
+        assert masked_out == f"pass{sep}word: ***" and masked_unsure is False
 
     # Measured speedup proof: gated mask() must beat ungated reference by >= 5x on 500KB clean text
     clean_500k = (

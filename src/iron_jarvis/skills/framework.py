@@ -193,15 +193,22 @@ def claude_trash_dirs(home: "Path | None" = None) -> list[Path]:
     return out
 
 
-def _resolve_excludes(exclude: "list[Path] | None") -> list[Path]:
+def _resolve_excludes(
+    exclude: "list[Path] | None",
+    *,
+    _ancestor_cache: dict[str, bool] | None = None,
+) -> list[Path]:
     """Pre-resolve safe exclusion roots once per discovery pass, skipping UNC
-    or symlinked/junctioned entries BEFORE calling ``Path.resolve()`` (C22-A15)."""
+    or symlinked/junctioned entries (and any path beneath a symlink/junction
+    ancestor) BEFORE calling ``Path.resolve()`` (C22-A15)."""
     out: list[Path] = []
     for raw in exclude or []:
         if _is_network_or_unc(raw):
             continue
         p = Path(raw)
-        if _is_link_or_junction(p):
+        if _has_link_or_junction_ancestor(
+            p, _cache=_ancestor_cache, _skip_self=True
+        ) or _is_link_or_junction(p):
             continue
         try:
             rp = p.resolve()
@@ -316,14 +323,12 @@ class SkillRegistry:
             if _is_network_or_unc(d):
                 continue
             base = Path(d)
-            base_bad, base_st = _lstat_safe(base)
-            if (
-                base_bad
-                or base_st is None
-                or not stat.S_ISDIR(base_st.st_mode)
-                or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
-            ):
+            if _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True):
                 continue
+            base_bad, base_st = _lstat_safe(base)
+            if base_bad or base_st is None or not stat.S_ISDIR(base_st.st_mode):
+                continue
+            cache[os.path.normcase(os.path.abspath(str(base)))] = False
             try:
                 with os.scandir(base) as it:
                     entries = sorted(it, key=lambda e: e.name)
@@ -370,15 +375,17 @@ class SkillRegistry:
             return self
         cache = _ancestor_cache if _ancestor_cache is not None else {}
         base = Path(root)
-        base_bad, base_st = _lstat_safe(base)
-        if (
-            base_bad
-            or base_st is None
-            or not stat.S_ISDIR(base_st.st_mode)
-            or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
-        ):
+        if _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True):
             return self
-        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
+        base_bad, base_st = _lstat_safe(base)
+        if base_bad or base_st is None or not stat.S_ISDIR(base_st.st_mode):
+            return self
+        cache[os.path.normcase(os.path.abspath(str(base)))] = False
+        skips = (
+            _resolved_excludes
+            if _resolved_excludes is not None
+            else _resolve_excludes(exclude, _ancestor_cache=cache)
+        )
         try:
             with os.scandir(base) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -409,16 +416,21 @@ class SkillRegistry:
             return self
         cache = _ancestor_cache if _ancestor_cache is not None else {}
         d = Path(skill_dir)
+        if _has_link_or_junction_ancestor(d, _cache=cache, _skip_self=True):
+            return self
         d_bad, d_st = _lstat_safe(d)
         if d_bad or d_st is None or not stat.S_ISDIR(d_st.st_mode):
             return self
-        if _has_link_or_junction_ancestor(d, _cache=cache, _skip_self=True):
-            return self
+        cache[os.path.normcase(os.path.abspath(str(d)))] = False
         md = d / SKILL_FILE
         md_bad, md_st = _lstat_safe(md)
         if md_bad or md_st is None or not stat.S_ISREG(md_st.st_mode):
             return self
-        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
+        skips = (
+            _resolved_excludes
+            if _resolved_excludes is not None
+            else _resolve_excludes(exclude, _ancestor_cache=cache)
+        )
         if skips and _under_any(md, skips, _already_checked=True):
             return self
         if is_archived_path(d):
@@ -456,19 +468,21 @@ class SkillRegistry:
         :func:`marketplace_catalog_dirs`).
         """
         cache = _ancestor_cache if _ancestor_cache is not None else {}
-        skips = _resolved_excludes if _resolved_excludes is not None else _resolve_excludes(exclude)
+        skips = (
+            _resolved_excludes
+            if _resolved_excludes is not None
+            else _resolve_excludes(exclude, _ancestor_cache=cache)
+        )
         for d in dirs:
             if _is_network_or_unc(d):
                 continue
             base = Path(d)
-            base_bad, base_st = _lstat_safe(base)
-            if (
-                base_bad
-                or base_st is None
-                or not stat.S_ISDIR(base_st.st_mode)
-                or _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True)
-            ):
+            if _has_link_or_junction_ancestor(base, _cache=cache, _skip_self=True):
                 continue
+            base_bad, base_st = _lstat_safe(base)
+            if base_bad or base_st is None or not stat.S_ISDIR(base_st.st_mode):
+                continue
+            cache[os.path.normcase(os.path.abspath(str(base)))] = False
             files: list[Path] = []
             try:
                 for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
@@ -531,7 +545,7 @@ class SkillRegistry:
         # installed — excluded so the catalog's sample/authoring plugins never
         # enter the registry (v1.98.0).
         catalogs = marketplace_catalog_dirs() + claude_trash_dirs()
-        resolved_catalogs = _resolve_excludes(catalogs)
+        resolved_catalogs = _resolve_excludes(catalogs, _ancestor_cache=ancestor_cache)
         for entry in external_skill_roots():
             root_raw = entry[0]
             if _is_network_or_unc(root_raw):
