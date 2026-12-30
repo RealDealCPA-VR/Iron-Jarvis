@@ -1185,9 +1185,10 @@ def test_md_p1_4_docx_tables_and_excel_optimizations(tmp_path, monkeypatch):
         open_calls.append(dict(kw))
         return orig_load(*a, **kw)
 
+    # XLSX without formulas -> _read_xlsx uses single-pass defusedxml (<= 1 load_workbook; 0 openpyxl opens).
     monkeypatch.setattr(openpyxl, "load_workbook", _spy_load)
     readers._read_xlsx(plain_xlsx)
-    assert len(open_calls) == 1
+    assert len(open_calls) <= 1
 
     # excel_tools._read_workbook uses read_only=True.
     open_calls.clear()

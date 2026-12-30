@@ -126,18 +126,20 @@ def test_xlsx_date_formatting(tmp_path):
 
 
 def test_xlsx_formula_fallback(tmp_path):
-    # openpyxl-written formulas have no cached value, so data_only yields None.
-    # We must fall back to showing the formula text, not a blank cell.
+    # openpyxl-written formulas have no cached value: computable formulas
+    # render their calculated values (H3), and uncomputable/unsupported
+    # formulas fall back to showing the formula text rather than a blank cell.
     def build(wb):
         ws = wb.active
         ws["A1"].value = 2
         ws["B1"].value = 3
         ws["C1"].value = "=A1+B1"
+        ws["D1"].value = "=UNKNOWN_CUSTOM_FN(A1)"
 
     p = tmp_path / "calc.xlsx"
     _make_xlsx(p, build)
     out = extract_text(p)
-    assert "=A1+B1" in out
+    assert "2\t3\t5\t=UNKNOWN_CUSTOM_FN(A1)" in out
 
 
 def test_xlsx_sheet_selection(tmp_path):

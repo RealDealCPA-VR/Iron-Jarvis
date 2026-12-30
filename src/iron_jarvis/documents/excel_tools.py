@@ -462,6 +462,58 @@ def _open_error(exc: Exception, path: Path) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _propagate_merges(
+    rows: list[list[Any]],
+    merges: list[tuple[int, int, int, int]],
+    *,
+    first_row: int = 1,
+    first_col: int = 1,
+    external_anchors: dict[tuple[int, int], Any] | None = None,
+    fill_empty_str_row0: bool = False,
+) -> None:
+    """Propagate each merged range's top-left value across empty cells within
+    *rows* (bounded by ``MAX_MERGE_CELLS`` per range so pathological merges
+    cannot OOM or spin CPU)."""
+    from ._xlsx_xml import MAX_MERGE_CELLS
+
+    if not merges or not rows:
+        return
+    last_row = first_row + len(rows) - 1
+    for r1, c1, r2, c2 in merges:
+        if r2 < first_row or r1 > last_row:
+            continue
+        if (r2 - r1 + 1) * (c2 - c1 + 1) > MAX_MERGE_CELLS:
+            continue
+        top_val: Any = None
+        top_ri = r1 - first_row
+        top_ci = c1 - first_col
+        if 0 <= top_ri < len(rows) and 0 <= top_ci < len(rows[top_ri]):
+            top_val = rows[top_ri][top_ci]
+        elif external_anchors and (r1, c1) in external_anchors:
+            top_val = external_anchors[(r1, c1)]
+        if top_val is None or (isinstance(top_val, str) and not top_val.strip()):
+            continue
+        r_start = max(r1, first_row)
+        r_end = min(r2, last_row)
+        for r in range(r_start, r_end + 1):
+            ri = r - first_row
+            row_vals = rows[ri]
+            c_start = max(c1, first_col)
+            c_end = min(c2, first_col + 16_384 - 1)
+            for c in range(c_start, c_end + 1):
+                if r == r1 and c == c1:
+                    continue
+                ci = c - first_col
+                if ci >= len(row_vals):
+                    continue
+                cur = row_vals[ci]
+                is_empty = cur is None or (
+                    fill_empty_str_row0 and ri == 0 and isinstance(cur, str) and not cur.strip()
+                )
+                if is_empty:
+                    row_vals[ci] = top_val
+
+
 def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
                    include_formulas: bool) -> dict[str, Any]:
     from openpyxl import load_workbook
@@ -540,6 +592,49 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
             if inside:
                 out["not_worked_out"] = dict(list(inside.items())[:20])
                 out["not_worked_out_count"] = len(inside)
+    # H3: preserve & resolve merged cells cleanly in excel_read.
+    try:
+        from ._xlsx_xml import index_to_col, load_xlsx, read_sheet_merges
+
+        merges = read_sheet_merges(path, title)
+        active_merges = [
+            m
+            for m in merges
+            if not (m[2] < min_row or m[0] > eff_max_row or m[3] < min_col or m[1] > eff_max_col)
+        ]
+        if active_merges:
+            out["merged_ranges"] = [
+                f"{index_to_col(c1)}{r1}:{index_to_col(c2)}{r2}"
+                for (r1, c1, r2, c2) in active_merges[:200]
+            ]
+            if not include_formulas:
+                # If a merge's top-left anchor sits outside the requested window,
+                # read its value cleanly so clipped reads still resolve the label.
+                external_anchors: dict[tuple[int, int], Any] = {}
+                outside = [
+                    (r1, c1)
+                    for (r1, c1, _r2, _c2) in active_merges
+                    if r1 < min_row or c1 < min_col
+                ]
+                if outside:
+                    wb_fast = load_xlsx(path, only_sheets={title}, convert_dates=True, need_merges=False)
+                    sd_fast = wb_fast.by_title.get(title) or wb_fast.by_lower.get(title.lower())
+                    if sd_fast is not None:
+                        for coord in outside:
+                            av = sd_fast.values.get(coord)
+                            if av is not None:
+                                external_anchors[coord] = (
+                                    str(av) if not isinstance(av, (int, float, bool)) else av
+                                )
+                _propagate_merges(
+                    rows,
+                    active_merges,
+                    first_row=min_row,
+                    first_col=min_col,
+                    external_anchors=external_anchors,
+                )
+    except Exception:  # noqa: BLE001 - merge resolution never breaks a read
+        pass
     return out
 
 
@@ -1170,7 +1265,10 @@ def _cell_str(v: Any) -> str:
 
 
 def _load_table(path: Path, sheet: "str | None") -> tuple[str, list[str], list[list[Any]], bool]:
-    """(sheet_title, headers, data_rows, truncated) — headers = first row."""
+    """(sheet_title, headers, data_rows, truncated) — headers = first row.
+
+    Resolves merged cells (e.g. category labels spanning ``A2:A3``) so
+    ``excel_query`` aggregates and filters never drop non-first rows."""
     from openpyxl import load_workbook
 
     _check_excel_ooxml(path)
@@ -1189,6 +1287,23 @@ def _load_table(path: Path, sheet: "str | None") -> tuple[str, list[str], list[l
         rows.append(list(row))
     title = ws.title
     wb.close()
+    try:
+        from ._xlsx_xml import read_sheet_merges
+
+        merges = read_sheet_merges(path, title)
+        if merges:
+            matrix: list[list[Any]] = [list(headers)] + rows
+            _propagate_merges(
+                matrix,
+                merges,
+                first_row=1,
+                first_col=1,
+                fill_empty_str_row0=True,
+            )
+            headers = [_cell_str(v).strip() for v in matrix[0]]
+            rows = matrix[1:]
+    except Exception:  # noqa: BLE001 - merge resolution never fails a query
+        pass
     return title, headers, rows, truncated
 
 
@@ -1281,10 +1396,21 @@ def _load_table_computed(path: Path, sheet: "str | None") -> tuple[Any, ...]:
 
     matrix = [list(headers)] + rows
     res = fill_rows(path, title, matrix, first_row=1, first_col=1)
+    if res.filled:
+        try:
+            from ._xlsx_xml import read_sheet_merges
+
+            merges = read_sheet_merges(path, title)
+            if merges:
+                _propagate_merges(
+                    matrix, merges, first_row=1, first_col=1, fill_empty_str_row0=True
+                )
+        except Exception:  # noqa: BLE001
+            pass
     if res.why_not and not res.computed:
         # Too large to work out: reuse the already-counted unsaved formula count.
         res.skipped = missing
-    return title, headers, matrix[1:], truncated, res
+    return title, [_cell_str(v).strip() for v in matrix[0]], matrix[1:], truncated, res
 
 
 def _col_index(column: str, headers: list[str]) -> int:
@@ -1308,11 +1434,13 @@ def _as_number(v: Any) -> "float | None":
     if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, (int, float)):
-        return float(v)
-    try:
-        return float(str(v).replace(",", "").strip())
-    except (ValueError, TypeError):
-        return None
+        import math
+
+        f = float(v)
+        return f if math.isfinite(f) else None
+    from .excel_formula import _parse_numeric_text
+
+    return _parse_numeric_text(str(v))
 
 
 _WHERE_OPS = ("eq", "ne", "contains", "gt", "lt", "ge", "le")
