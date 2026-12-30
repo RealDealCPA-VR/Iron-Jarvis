@@ -248,16 +248,32 @@ def _pane_folder(raw: Any, workspace: Any, engine: Any = None):
     BLOCKING (resolves the path)."""
     from pathlib import Path
 
+    from ..core import pathcase
     from ..core.fs_policy import fs_read_ok
-    from .base import _network_spelling
+    from .base import _network_spelling, _walk_links_safe
 
-    root = Path(workspace).resolve() if workspace is not None else None
+    root = None
+    if workspace is not None:
+        ws_raw = os.fspath(workspace)
+        if _network_spelling(ws_raw):
+            raise ValueError(
+                f"the folder '{ws_raw[:120]}' is on another computer; a terminal opens on this PC only"
+            )
+        try:
+            ws_walked, _ = _walk_links_safe(Path(ws_raw), label=ws_raw)
+        except PermissionError as exc:
+            raise ValueError(str(exc)) from None
+        root = ws_walked.resolve()
+        if _network_spelling(str(root)):
+            raise ValueError(
+                f"the folder '{ws_raw[:120]}' is on another computer; a terminal opens on this PC only"
+            )
     text = str(raw or "").strip()
     if not text or text == ".":
         if root is None:
             raise ValueError("there is no session folder to open a terminal in")
         folder = root
-    elif os.name == "nt" and _network_spelling(text):
+    elif _network_spelling(text):
         raise ValueError(
             f"the folder '{text[:120]}' is on another computer; a terminal opens on this PC only"
         )
@@ -272,11 +288,23 @@ def _pane_folder(raw: Any, workspace: Any, engine: Any = None):
                 "give its full path to open a terminal there"
             ) from None
     else:
-        folder = Path(text).resolve()
-        if root is None or not (folder == root or folder.is_relative_to(root)):
+        try:
+            walked, _ = _walk_links_safe(Path(text), label=text)
+        except PermissionError as exc:
+            raise ValueError(str(exc)) from None
+        folder = walked.resolve()
+        if _network_spelling(str(folder)):
+            raise ValueError(
+                f"the folder '{text[:120]}' is on another computer; a terminal opens on this PC only"
+            )
+        if root is None or not (pathcase.same(folder, root) or pathcase.within(folder, root)):
             ok, why = fs_read_ok(folder)
             if not ok:
                 raise ValueError(f"a terminal cannot be opened in '{text[:120]}': {why}")
+    if _network_spelling(str(folder)):
+        raise ValueError(
+            f"the folder '{text[:120]}' is on another computer; a terminal opens on this PC only"
+        )
     if not folder.is_dir():
         raise ValueError(f"'{text}' is not a folder")
 

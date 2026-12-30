@@ -588,6 +588,39 @@ def _uuid(value: Any) -> str:
     return text.lower() if _UUID_RX.match(text) else ""
 
 
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction_cc(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction (fails closed)."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(str(path)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor_cc(path: Path) -> bool:
+    """True if *path* or any non-OS ancestor is a symlink or NTFS junction."""
+    cur = Path(os.path.abspath(str(path)))
+    if _is_link_or_junction_cc(cur):
+        return True
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction_cc(cur):
+            return True
+    return False
+
+
 def signed_in_bucket() -> str:
     """The synced-plugins folder Claude Code reads for the SIGNED-IN account
     (2.1.307: ``<organization>_<account>``, both lower case, the account
@@ -600,7 +633,17 @@ def signed_in_bucket() -> str:
     v1.303.1 rule for that session's markers). "" when no account can be read
     (then every account's folder is offered, as before). Read-only."""
     raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    path = (Path(raw).expanduser() / ".claude.json") if raw else (Path.home() / ".claude.json")
+    if raw:
+        if _is_network_path(raw):
+            return ""
+        base = Path(raw).expanduser()
+        if _is_network_path(base) or _has_link_or_junction_ancestor_cc(base):
+            return ""
+        path = base / ".claude.json"
+    else:
+        path = Path.home() / ".claude.json"
+    if _is_network_path(path) or _is_link_or_junction_cc(path):
+        return ""
     oauth: Any = {}
     try:
         if path.is_file() and path.stat().st_size <= MAX_ACCOUNT_FILE_BYTES:
@@ -738,9 +781,36 @@ def _plugin_commands(plugin: Plugin, budget: list[int]) -> list[Command]:
     return out
 
 
+def _path_has_link_under_root(root: Path, target: Path) -> bool:
+    """Walk top-down from *root* through every intermediate segment of *target*
+    checking ``_is_link_or_junction_cc`` BEFORE calling ``resolve()``/``stat()``.
+    Refuses ``..`` traversal or any link/junction on *root* or intermediate
+    segments (C22-A12)."""
+    if _is_network_path(root) or _is_network_path(target):
+        return True
+    if _is_link_or_junction_cc(root):
+        return True
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return _has_link_or_junction_ancestor_cc(target)
+    cur = root
+    for part in rel.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return True
+        cur = cur / part
+        if _is_link_or_junction_cc(cur):
+            return True
+    return False
+
+
 def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
     """``skills/<name>/SKILL.md`` folders of a plugin (and the manifest's
     ``skills`` paths, which ADD to the default)."""
+    if _is_network_path(plugin.root) or _is_link_or_junction_cc(plugin.root):
+        return []
     bases = [plugin.root / "skills"]
     spec = plugin.manifest.get("skills")
     for raw in spec if isinstance(spec, list) else ([spec] if isinstance(spec, str) else []):
@@ -748,14 +818,29 @@ def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
             bases.append(plugin.root / raw.strip())
     out: list[Path] = []
     for base in bases:
-        if not _inside(base, plugin.root):
+        if _path_has_link_under_root(plugin.root, base) or not _inside(base, plugin.root):
             continue
-        if (base / "SKILL.md").is_file():
+        base_md = base / "SKILL.md"
+        if (
+            not _path_has_link_under_root(plugin.root, base_md)
+            and _inside(base_md, plugin.root)
+            and base_md.is_file()
+        ):
             out.append(base)
             continue
         try:
             for d in sorted(base.iterdir()):
-                if d.is_dir() and not d.name.startswith(".") and (d / "SKILL.md").is_file():
+                if d.name.startswith("."):
+                    continue
+                if _path_has_link_under_root(plugin.root, d) or not _inside(d, plugin.root):
+                    continue
+                md = d / "SKILL.md"
+                if (
+                    d.is_dir()
+                    and not _path_has_link_under_root(plugin.root, md)
+                    and _inside(md, plugin.root)
+                    and md.is_file()
+                ):
                     out.append(d)
         except OSError:
             continue

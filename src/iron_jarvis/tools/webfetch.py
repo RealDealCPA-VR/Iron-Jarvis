@@ -218,6 +218,8 @@ def _refusal_reason(url: str) -> str | None:
         return "unparseable URL"
     if parsed.scheme not in ("http", "https"):
         return f"scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
+    if parsed.username is not None or parsed.password is not None:
+        return "URL with embedded credentials is not allowed"
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
         return "URL has no host"
@@ -239,6 +241,24 @@ def _refusal_reason(url: str) -> str | None:
     if why:
         return f"IP {host!r} is {why}"
     return None
+
+
+def _redact_url_credentials(url: str) -> str:
+    """Strip embedded URL userinfo (``user:pass@``) before placing a URL in tool
+    results or refusal payloads, including invalid ports or malformed brackets (C22-A11)."""
+    raw = str(url or "")
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        if "@" in (parsed.netloc or ""):
+            hostport = parsed.netloc.rpartition("@")[2]
+            return parsed._replace(netloc=f"***@{hostport}").geturl()
+    except Exception:  # noqa: BLE001
+        pass
+    if "://" in raw and "@" in raw:
+        return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]+@", r"\1***@", raw)
+    return raw
 
 
 def _ip_refusal(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> str | None:
@@ -846,7 +866,11 @@ class WebFetchTool(Tool):
 
         reason = _refusal_reason(url)
         if reason:
-            return ToolResult(ok=False, error=f"refused: {reason}", data={"url": url})
+            return ToolResult(
+                ok=False,
+                error=f"refused: {reason}",
+                data={"url": _redact_url_credentials(url)},
+            )
 
         try:
             max_chars = int(args.get("max_chars", _DEFAULT_MAX_CHARS))
@@ -906,7 +930,11 @@ class WebFetchTool(Tool):
         except FetchRefused as exc:
             # Refused BEFORE the request to ``exc.url`` was sent (SSRF).
             where = "refused after redirect" if exc.hop else "refused"
-            return ToolResult(ok=False, error=f"{where}: {exc.reason}", data={"url": exc.url})
+            return ToolResult(
+                ok=False,
+                error=f"{where}: {exc.reason}",
+                data={"url": _redact_url_credentials(exc.url)},
+            )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
 
@@ -922,7 +950,7 @@ class WebFetchTool(Tool):
             return ToolResult(
                 ok=False,
                 error=f"refused after redirect: {reason}",
-                data={"url": final_url},
+                data={"url": _redact_url_credentials(final_url)},
             )
 
         # A real HTTP failure must never read as page content (honesty rule).
@@ -1092,6 +1120,8 @@ def plain_refusal_words(reason: str) -> str:
     text = str(reason or "").lower()
     if "scheme" in text:
         return "its address must start with https:// or http://"
+    if "credential" in text:
+        return "its address contains an embedded username or password, which is not allowed"
     if "no host" in text or "unparseable" in text:
         return "that is not the address of a web page"
     if "did not resolve" in text or "unreadable address" in text:
@@ -1134,6 +1164,10 @@ def read_public_page(url: str, http_get: HttpGet | None = None) -> tuple[str, st
     title, readable_text)``. No model reads this text here: the goal waker
     only fingerprints it. BLOCKING (call off the loop). Raises
     :class:`PageNotRead` with plain words."""
+    from ..providers import egress as _egress
+
+    if _egress.local_only_now():
+        raise PageNotRead("Local only is on, so public web pages cannot be read")
     url = str(url or "").strip()
     why = _refusal_reason(url)
     if why:

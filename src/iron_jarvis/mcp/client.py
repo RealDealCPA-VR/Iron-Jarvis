@@ -3261,6 +3261,64 @@ class LegacySseTransport(HttpTransport):
             except queue.Full:
                 pass
 
+    def _bounded_sse_stream_lines(self, response: Any, max_line_bytes: int) -> Any:
+        """Stream SSE lines via ``iter_bytes()`` with a per-line byte ceiling so an
+        unterminated multi-hundred-MB line cannot exhaust RAM before event dispatch,
+        while allowing long-lived legacy SSE sessions to receive many events (C22-A13)."""
+        iter_bytes = getattr(response, "iter_bytes", None)
+        if callable(iter_bytes):
+            pending = bytearray()
+            saw_cr = False
+            for chunk in iter_bytes():
+                if not chunk:
+                    continue
+                raw = bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
+                if saw_cr:
+                    saw_cr = False
+                    if raw.startswith(b"\n"):
+                        raw = raw[1:]
+                        if not raw:
+                            continue
+                pos = 0
+                n = len(raw)
+                while pos < n:
+                    nl = raw.find(b"\n", pos)
+                    cr = raw.find(b"\r", pos)
+                    if nl == -1 and cr == -1:
+                        if len(pending) + (n - pos) > max_line_bytes:
+                            raise MCPError(f"{self.label} sent an oversized SSE event (>16 MB)")
+                        pending.extend(raw[pos:])
+                        break
+                    sep = cr if (cr != -1 and (nl == -1 or cr < nl)) else nl
+                    if len(pending) + (sep - pos) > max_line_bytes:
+                        raise MCPError(f"{self.label} sent an oversized SSE event (>16 MB)")
+                    if pending:
+                        pending.extend(raw[pos:sep])
+                        line_bytes = bytes(pending)
+                        pending.clear()
+                    else:
+                        line_bytes = raw[pos:sep]
+                    yield line_bytes.decode("utf-8", "replace")
+                    if sep == cr:
+                        if sep + 1 < n and raw[sep + 1] == 10:
+                            pos = sep + 2
+                        else:
+                            pos = sep + 1
+                            if pos == n:
+                                saw_cr = True
+                    else:
+                        pos = sep + 1
+            if pending:
+                if len(pending) > max_line_bytes:
+                    raise MCPError(f"{self.label} sent an oversized SSE event (>16 MB)")
+                yield bytes(pending).decode("utf-8", "replace")
+            return
+        for raw in response.iter_lines():
+            raw_len = len(raw) if isinstance(raw, (bytes, bytearray)) else len(str(raw).encode("utf-8"))
+            if raw_len > max_line_bytes:
+                raise MCPError(f"{self.label} sent an oversized SSE event (>16 MB)")
+            yield raw
+
     def _sse_reader(self, stream_client: Any, bearer: str, gen: int) -> None:
         from urllib.parse import urljoin, urlsplit
 
@@ -3336,7 +3394,7 @@ class LegacySseTransport(HttpTransport):
                 event_type = ""
                 data_lines: list[str] = []
                 event_chars = 0
-                for raw in response.iter_lines():
+                for raw in self._bounded_sse_stream_lines(response, max_event_chars):
                     with self._waiters_lock:
                         if self._closing or self._stream_gen != gen:
                             break
@@ -3532,28 +3590,80 @@ class LegacySseTransport(HttpTransport):
         try:
             post_budget = None if deadline is None else max(0.05, deadline - time.monotonic())
             headers = self._base_headers(bearer, session_id=None)
-            response = self._timed(
-                lambda: client.post(
+            limit = max(1, int(MAX_HTTP_RESPONSE_BYTES))
+            stream_fn = getattr(client, "stream", None)
+
+            def _do_post() -> tuple[int, bytes, Any]:
+                if callable(stream_fn):
+                    with stream_fn(
+                        "POST",
+                        post_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=self._timeout(post_budget),
+                    ) as resp:
+                        self._check_status(resp)
+                        self._check_content_length(resp, limit)
+                        iter_bytes = getattr(resp, "iter_bytes", None)
+                        if callable(iter_bytes):
+                            buf = bytearray()
+                            for chunk in iter_bytes():
+                                if not chunk:
+                                    continue
+                                raw = (
+                                    bytes(chunk)
+                                    if isinstance(chunk, (bytes, bytearray))
+                                    else str(chunk).encode("utf-8")
+                                )
+                                buf.extend(raw)
+                                if len(buf) > limit:
+                                    raise MCPError(
+                                        f"{self.label} returned an oversized response "
+                                        f"(>{limit // (1024 * 1024)} MB)"
+                                    )
+                            return int(getattr(resp, "status_code", 202) or 202), bytes(buf), None
+                        resp.read()
+                        self._check_unstreamed_body_size(resp, limit)
+                        return int(getattr(resp, "status_code", 202) or 202), b"", resp
+                resp = client.post(
                     post_url,
                     json=payload,
                     headers=headers,
                     timeout=self._timeout(post_budget),
-                ),
-                post_budget,
-            )
-            self._check_status(response)
+                )
+                self._check_status(resp)
+                self._check_content_length(resp, limit)
+                self._check_unstreamed_body_size(resp, limit)
+                return int(getattr(resp, "status_code", 202) or 202), b"", resp
+
+            status_code, body_bytes, fallback_resp = self._timed(_do_post, post_budget)
             # Hybrid servers may return the JSON-RPC answer inline on HTTP 200;
             # standard legacy SSE returns 202 Accepted and delivers on the GET stream.
-            raw_text = getattr(response, "text", "") or ""
-            if getattr(response, "status_code", 202) == 200 and raw_text.strip():
-                try:
-                    inline = self._parse_body(response, rid, None, self.label, None)
-                    if isinstance(inline, dict) and (
-                        "result" in inline or "error" in inline
-                    ):
-                        return inline
-                except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
-                    pass
+            if status_code == 200:
+                if body_bytes.strip():
+                    try:
+                        parsed_inline = json.loads(body_bytes)
+                        if isinstance(parsed_inline, list):
+                            inline = HttpTransport._pick(parsed_inline, rid, None, None)
+                        else:
+                            inline = parsed_inline
+                        if isinstance(inline, dict) and (
+                            "result" in inline or "error" in inline
+                        ):
+                            return inline
+                    except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
+                        pass
+                elif fallback_resp is not None:
+                    raw_text = getattr(fallback_resp, "text", "") or ""
+                    if raw_text.strip():
+                        try:
+                            inline = self._parse_body(fallback_resp, rid, None, self.label, None)
+                            if isinstance(inline, dict) and (
+                                "result" in inline or "error" in inline
+                            ):
+                                return inline
+                        except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
+                            pass
             while True:
                 if deadline is None:
                     item = q.get()

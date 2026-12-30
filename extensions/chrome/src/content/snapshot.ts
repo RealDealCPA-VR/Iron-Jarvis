@@ -843,13 +843,13 @@ function formRows(registered: { id: string; node: Element }[]): FormRow[] {
   }
   const rows: FormRow[] = [];
   for (const [form, fields] of byForm) {
-    const named = form as Element & { action?: string };
+    const named = form as Element & { action?: unknown };
     rows.push({
       name:
         flatten(form.getAttribute("name")).trim() ||
         flatten(form.getAttribute("aria-label")).trim() ||
         flatten(form.getAttribute("id")).trim(),
-      action: named.action ?? (form.getAttribute("action") ?? ""),
+      action: typeof named.action === "string" ? named.action : (form.getAttribute("action") ?? ""),
       fields,
     });
   }

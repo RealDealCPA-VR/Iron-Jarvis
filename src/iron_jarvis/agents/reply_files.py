@@ -467,13 +467,95 @@ def _is_remote_run(engine: Any, session_id: str) -> bool:
         return True
 
 
-def files_made(engine: Any, session_id: str, caps: Caps, *, outside: bool | None = None) -> Picked:
+def _session_is_local_only(engine: Any, session_id: str) -> bool:
+    """True when ``session_id``, any delegated descendant, OR any parent/ancestor
+    session in its delegation chain has ``options_json["local_only"] is True``.
+    Fails closed (True) on unreadable options or DB errors (C22-A3)."""
+    if engine is None or not session_id:
+        return True
+    try:
+        import json as _json
+
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import AgentRun, Session
+        from .mission import _walk
+
+        with session_scope(engine) as db:
+            root = db.get(Session, session_id)
+            members, _runs = _walk(db, session_id)
+            # Walk upward along AgentRun.parent_id (bounded + cycle-guarded) so
+            # a delegated child inherits its parent/ancestor's local_only=True.
+            ancestors: list[Session] = []
+            seen_sids: set[str] = {session_id}
+            seen_runs: set[str] = set()
+            cur_runs = list(db.exec(select(AgentRun).where(AgentRun.session_id == session_id)))
+            for _depth in range(16):
+                parent_run_ids = [
+                    r.parent_id
+                    for r in cur_runs
+                    if getattr(r, "parent_id", None) and r.parent_id not in seen_runs
+                ]
+                if not parent_run_ids:
+                    break
+                seen_runs.update(parent_run_ids)
+                parent_runs = list(
+                    db.exec(select(AgentRun).where(AgentRun.id.in_(parent_run_ids)))  # type: ignore[attr-defined]
+                )
+                if not parent_runs:
+                    break
+                new_sids = [
+                    r.session_id
+                    for r in parent_runs
+                    if getattr(r, "session_id", None) and r.session_id not in seen_sids
+                ]
+                if new_sids:
+                    seen_sids.update(new_sids)
+                    ancestors.extend(
+                        db.exec(select(Session).where(Session.id.in_(new_sids)))  # type: ignore[attr-defined]
+                    )
+                cur_runs = parent_runs
+
+            rows = ([root] if root is not None else []) + list(members) + ancestors
+            for row in rows:
+                raw = getattr(row, "options_json", None)
+                if not raw:
+                    continue
+                opts = _json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(opts, dict):
+                    return True
+                if opts.get("local_only") is True:
+                    return True
+        return False
+    except Exception:  # noqa: BLE001 — fail closed on unreadable options/DB
+        log.warning("reply files: local_only state for %s could not be verified", session_id, exc_info=True)
+        return True
+
+
+def files_made(
+    engine: Any,
+    session_id: str,
+    caps: Caps,
+    *,
+    outside: bool | None = None,
+    allow_local_only: bool = False,
+) -> Picked:
     """What the run ``session_id`` (and its workers) made, read off its own
     ledger, inside the folders it worked in, within ``caps``. BLOCKING.
     Never raises (a run that cannot be read picks nothing)."""
     docs = run_documents(engine, session_id)
     if not docs:
         return Picked()
+    use_outside = _is_remote_run(engine, session_id) if outside is None else bool(outside)
+    if use_outside and not allow_local_only:
+        try:
+            from ..providers import egress as _egress
+
+            if _egress.local_only_now() or _session_is_local_only(engine, session_id):
+                return Picked()
+        except Exception:  # noqa: BLE001 — fail closed
+            return Picked()
     folders = run_folders(engine, session_id)
     wall_turn = None
     wall_map = None
@@ -483,7 +565,6 @@ def files_made(engine: Any, session_id: str, caps: Caps, *, outside: bool | None
         if engine is None:
             wall_turn, wall_map = TurnWall(ok=False), client_store.EMPTY_MAP
         else:
-            use_outside = _is_remote_run(engine, session_id) if outside is None else bool(outside)
             if use_outside:
                 wall_turn, wall_map = wall.outside_and_map(engine)
             else:

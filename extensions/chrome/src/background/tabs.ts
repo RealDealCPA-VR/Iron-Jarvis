@@ -56,6 +56,41 @@ export interface TabRow {
   needs_host_permission: boolean;
 }
 
+const RESERVED_LOCAL_PORTS: ReadonlySet<string> = new Set(["8787", "8788", "8765"]);
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  "127.0.0.1",
+  "localhost",
+  "[::1]",
+  "::1",
+  "[::]",
+  "::",
+  "0.0.0.0",
+]);
+
+function isLoopbackHost(hostname: string): boolean {
+  const low = hostname.trim().toLowerCase().replace(/\.$/, "");
+  if (LOOPBACK_HOSTS.has(low) || low.endsWith(".localhost")) {
+    return true;
+  }
+  const bare = low.startsWith("[") && low.endsWith("]") ? low.slice(1, -1) : low;
+  if (
+    bare === "::1" ||
+    bare === "::" ||
+    bare === "0:0:0:0:0:0:0:1" ||
+    bare === "0:0:0:0:0:0:0:0" ||
+    bare === "::ffff:127.0.0.1" ||
+    bare === "::ffff:7f00:1" ||
+    bare === "::ffff:0:0" ||
+    bare === "::ffff:0.0.0.0" ||
+    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare) ||
+    /^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * The scheme to name in an UNSUPPORTED_PAGE refusal, or `""` when the page is fine.
  *
@@ -86,6 +121,10 @@ export function unsupportedScheme(url: string): string {
           if (normHost === host) {
             return parsed.protocol;
           }
+        }
+        const effPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+        if (isLoopbackHost(parsed.hostname) && RESERVED_LOCAL_PORTS.has(effPort)) {
+          return parsed.origin;
         }
       }
     } catch {
@@ -514,40 +553,6 @@ export async function closeTab(params: Record<string, unknown>): Promise<Record<
 }
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const RESERVED_LOCAL_PORTS: ReadonlySet<string> = new Set(["8787", "8788", "8765"]);
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-  "127.0.0.1",
-  "localhost",
-  "[::1]",
-  "::1",
-  "[::]",
-  "::",
-  "0.0.0.0",
-]);
-
-function isLoopbackHost(hostname: string): boolean {
-  const low = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (LOOPBACK_HOSTS.has(low) || low.endsWith(".localhost")) {
-    return true;
-  }
-  const bare = low.startsWith("[") && low.endsWith("]") ? low.slice(1, -1) : low;
-  if (
-    bare === "::1" ||
-    bare === "::" ||
-    bare === "0:0:0:0:0:0:0:1" ||
-    bare === "0:0:0:0:0:0:0:0" ||
-    bare === "::ffff:127.0.0.1" ||
-    bare === "::ffff:7f00:1" ||
-    bare === "::ffff:0:0" ||
-    bare === "::ffff:0.0.0.0" ||
-    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare) ||
-    /^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
-  ) {
-    return true;
-  }
-  return false;
-}
 
 /**
  * Allowlist check for navigation/tab creation URLs (C17-A10 + C21-A15): only

@@ -32,6 +32,68 @@ def _agents_mod():
 
     return agents
 
+
+_LOCAL_ONLY_MCP_MSG = "Local only is on, so remote extensions cannot be contacted off this network."
+
+
+def _is_local_only_mode(d: Any) -> bool:
+    cfg = getattr(getattr(d, "platform", None), "config", None)
+    if bool(getattr(cfg, "local_only", False)):
+        return True
+    try:
+        from ...providers import egress as _egress
+
+        return bool(_egress.local_only_now())
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+
+def _mcp_pack_blocked_by_local_only(d: Any, cfg: dict[str, Any]) -> bool:
+    """True when Local-only is active and *cfg* points to a non-private remote MCP server (C22-A7)."""
+    if not _is_local_only_mode(d):
+        return False
+    transport = str(cfg.get("transport") or "stdio").strip().lower()
+    url = str(cfg.get("url") or "").strip()
+    url_secret = str(cfg.get("url_secret") or "").strip()
+    is_remote = transport in ("http", "sse", "streamable_http", "streamable-http") or (
+        (bool(url) or bool(url_secret)) and transport != "stdio"
+    )
+    if not is_remote:
+        return False
+    # mcp.secrets.resolve_url prefers url_secret over literal url: resolve and
+    # enforce url_secret FIRST (fail closed if unreadable/empty), and also
+    # validate literal url whenever present.
+    candidates: list[str] = []
+    if url_secret:
+        try:
+            secrets = getattr(getattr(d, "platform", None), "secrets", None)
+            resolved = str(secrets.get(url_secret) or "").strip() if secrets is not None else ""
+        except Exception:  # noqa: BLE001 — fail closed
+            return True
+        if not resolved:
+            return True
+        candidates.append(resolved)
+    if url:
+        candidates.append(url)
+    if not candidates:
+        return True
+    try:
+        from ...providers import egress as _egress
+
+        return any(not _egress.private_host(u) for u in candidates)
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+
+def _mask_mcp_failure_text(value: Any) -> str:
+    """Redact URL userinfo, secret query parameters, and tokens from MCP error text (C22-A7)."""
+    raw = str(value or "")
+    if not raw:
+        return ""
+    from ...mcp.tools import _mask_text
+
+    return _mask_text(raw, limit=max(len(raw), 4000))
+
 def switch_mcp_pack(d, name: str, enabled: bool) -> dict[str, Any]:
     """Switch a configured pack ON or OFF without losing it (v1.356.0, G78):
     :func:`iron_jarvis.mcp.pack_door.set_pack_enabled` (the one door — a pack
@@ -1297,6 +1359,15 @@ def update_mcp_pack(d, name: str, body: McpServerPatchBody) -> dict[str, Any]:
             "note": "; ".join(off_notes),
         }
     _unload_pack_tools(d.platform.registry, name)
+    if _mcp_pack_blocked_by_local_only(d, new):
+        lo_notes = ["saved, but Local only is on so this remote extension was not started"]
+        if body.auto_approve is not None and bool(body.auto_approve) != bool(old.get("auto_approve")):
+            lo_notes.append("restart Iron Jarvis for autonomous agents to pick up the auto-approve change")
+        return {
+            **_agents_mod().mcp_server_row(d, new),
+            "reloaded": False,
+            "note": "; ".join(lo_notes),
+        }
     loaded = 0
     errors: dict[str, dict[str, Any]] = {}
     try:
@@ -1318,7 +1389,7 @@ def update_mcp_pack(d, name: str, body: McpServerPatchBody) -> dict[str, Any]:
     if not loaded:
         failure = errors.get(name)
         if failure is not None:
-            reason = failure.get("reason") or failure.get("error") or "it did not start"
+            reason = _mask_mcp_failure_text(failure.get("reason") or failure.get("error")) or "it did not start"
             notes.append(f"saved, but it did not start: {reason}; see its row for the fix")
         else:
             notes.append("saved; it connected but advertised no tools, see its row")
@@ -1699,6 +1770,16 @@ def register(
         cfg = next((s for s in servers if s.get("name") == name), None)
         if cfg is None:
             raise HTTPException(status_code=404, detail="no such server")
+        if _mcp_pack_blocked_by_local_only(d, cfg):
+            return {
+                "ok": False,
+                "count": 0,
+                "tools": [],
+                "error": _LOCAL_ONLY_MCP_MSG,
+                "reason": _LOCAL_ONLY_MCP_MSG,
+                "fix": "Turn off Local only or use an extension on this PC or network.",
+                "stderr_tail": "",
+            }
         from ...mcp.tools import mcp_tools as _mcp_tools
 
         # v1.342.0: the loader hands a probe's failure back through `errors`,
@@ -1726,10 +1807,10 @@ def register(
                 "ok": False,
                 "count": 0,
                 "tools": [],
-                "error": failure.get("error") or "the extension did not start",
-                "reason": failure.get("reason") or "",
-                "fix": failure.get("fix") or "",
-                "stderr_tail": failure.get("stderr_tail") or "",
+                "error": _mask_mcp_failure_text(failure.get("error")) or "the extension did not start",
+                "reason": _mask_mcp_failure_text(failure.get("reason") or ""),
+                "fix": _mask_mcp_failure_text(failure.get("fix") or ""),
+                "stderr_tail": _mask_mcp_failure_text(failure.get("stderr_tail") or ""),
             }
         names = [t.name.split("__", 2)[-1] for t in tools]
         return {

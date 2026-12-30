@@ -1537,7 +1537,50 @@ def _handed_over(engine: Any, session_id: str) -> bool:
         return False
 
 
-def _reply_files(engine: Any, session_id: str) -> tuple[list[dict[str, str]], list[str]]:
+def _target_is_private_network(target: str) -> bool:
+    """True only when *target* resolves textually to a private/LAN/tailnet host (C22-A3)."""
+    if not target:
+        return False
+    try:
+        from ..providers import egress as _egress
+
+        return bool(_egress.private_host(target))
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+def _local_only_active(platform: Any, session: Any, engine: Any, sid: str) -> tuple[bool, bool]:
+    """Return ``(any_local_only, session_pinned_local_only)``. Fails closed."""
+    session_local = False
+    raw_opts = getattr(session, "options_json", None)
+    if raw_opts:
+        try:
+            opts = json.loads(raw_opts) if isinstance(raw_opts, str) else raw_opts
+            if not isinstance(opts, dict) or opts.get("local_only") is True:
+                session_local = True
+        except Exception:  # noqa: BLE001 — fail closed
+            session_local = True
+    if not session_local and engine is not None and sid:
+        try:
+            from .reply_files import _session_is_local_only
+
+            if _session_is_local_only(engine, sid):
+                session_local = True
+        except Exception:  # noqa: BLE001 — fail closed
+            session_local = True
+    cfg_local = bool(getattr(getattr(platform, "config", None), "local_only", False))
+    try:
+        from ..providers import egress as _egress
+
+        scope_local = bool(_egress.local_only_now())
+    except Exception:  # noqa: BLE001 — fail closed
+        scope_local = True
+    return (session_local or cfg_local or scope_local), session_local
+
+
+def _reply_files(
+    engine: Any, session_id: str, *, allow_local_only: bool = False
+) -> tuple[list[dict[str, str]], list[str]]:
     """What the run made, as ``[{name, content_b64}]`` within the caps, and the
     names left behind (BLOCKING). Never raises.
 
@@ -1563,12 +1606,13 @@ def _reply_files(engine: Any, session_id: str) -> tuple[list[dict[str, str]], li
         import inspect as _inspect
 
         _sig = _inspect.signature(files_made)
-        if "outside" in _sig.parameters or any(
-            p.kind == _inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values()
-        ):
-            picked = files_made(engine, session_id, caps, outside=True)
-        else:
-            picked = files_made(engine, session_id, caps)
+        has_var_kw = any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values())
+        kw: dict[str, Any] = {}
+        if "outside" in _sig.parameters or has_var_kw:
+            kw["outside"] = True
+        if "allow_local_only" in _sig.parameters or has_var_kw:
+            kw["allow_local_only"] = allow_local_only
+        picked = files_made(engine, session_id, caps, **kw)
     except Exception:  # noqa: BLE001
         return [], []
     left.extend(safe_filename(name) for name, _why in picked.left)
@@ -1816,6 +1860,11 @@ async def post_to_sender(platform: Any, session: Any, body: dict[str, Any]) -> d
         target, why = "", PAIRINGS_UNREADABLE
     if not target:
         return nothing(why or "its address is not known here")
+    is_local, _ = await asyncio.to_thread(
+        _local_only_active, platform, session, getattr(platform, "engine", None), sid
+    )
+    if is_local and not _target_is_private_network(target):
+        return nothing("Local only is on, so nothing is sent off this network")
     body = {**body, "conversation_id": spec["conversation_id"]}
     status, _text, exc, timed_out = await _bounded_post(target, body, token)
     if exc is None and status // 100 == 2:
@@ -1881,6 +1930,16 @@ async def _send_once(
                 "this computer does not know that paired computer's address any more (pair them again)"
             )
         )
+    is_local, session_local = await asyncio.to_thread(
+        _local_only_active, platform, session, engine, sid
+    )
+    target_private = _target_is_private_network(target) if target else False
+    if is_local and not target_private:
+        detail = "Local only is on, so this answer is not sent off this network"
+        if session_local:
+            return await final(detail)
+        await _record_reply(platform, session, ok=False, detail=detail, caller=caller)
+        return {"ok": False, "sent": False, "detail": detail}
     # Where it stands is written BEFORE the try: a restart in the middle of
     # it finds the answer owed, with its next try due.
     tries += 1
@@ -1904,7 +1963,9 @@ async def _send_once(
             log.warning("task %s: how the run ended could not be read", sid, exc_info=True)
             ending = {}
         message = _reply_message(session, caller, ending.get("outcome_words", ""))
-        files, left = await asyncio.to_thread(_reply_files, engine, sid)
+        files, left = await asyncio.to_thread(
+            _reply_files, engine, sid, allow_local_only=target_private
+        )
         if left:
             message += "\n\nAlso made on this computer, not sent: " + ", ".join(left)
             if len(message) > REPLY_MESSAGE_CHARS:

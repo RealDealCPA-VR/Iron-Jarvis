@@ -192,6 +192,11 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=409, detail=no_branch_words(row))
         return row, facts
 
+    def _local_only_for(row: Any) -> bool:
+        return bool(getattr(getattr(d, "platform", None), "config", None) and getattr(d.platform.config, "local_only", False)) or (
+            _setup_of(row).get("local_only") is True
+        )
+
     def _adapter(thread_id: str, facts: dict[str, str] | None = None) -> CS.CodeSessionAdapter:
         return CS.CodeSessionAdapter(
             session_id=thread_id,
@@ -336,17 +341,22 @@ def register(app: FastAPI, d: Any) -> None:
     @app.get("/build/sessions/{thread_id}/git")
     async def git_status(thread_id: str) -> Any:
         """The session's branch as the Branch view shows it."""
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
         # 26-c (D-26.4): a night task made from a GitHub issue opens its pull
         # request with "Closes #12" filled in (the Branch view and the morning
         # row's Open a pull request both read this prefill).
         from ...harness.github_issues import closes_ref
+        from ...providers import egress as _egress
 
         closes = await asyncio.to_thread(closes_ref, engine_of(), thread_id)
+
+        def _read_status() -> Any:
+            with _egress.local_only_scope(is_lo):
+                return B.status(facts, closes=closes) if closes else B.status(facts)
+
         try:
-            return await asyncio.to_thread(
-                _locked, thread_id, lambda: B.status(facts, closes=closes) if closes else B.status(facts),
-            )
+            return await asyncio.to_thread(_locked, thread_id, _read_status)
         except B.GitRefused as exc:
             return _refused(exc)
 
@@ -379,10 +389,13 @@ def register(app: FastAPI, d: Any) -> None:
     async def git_commit(thread_id: str, body: CommitBody) -> Any:
         """Commit everything in the worktree on the session's branch with the
         user's (edited) message."""
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
 
         def run() -> dict[str, Any]:
-            return CS.run_branch_commit(_adapter(thread_id, facts), facts, body.message, include_status=True)
+            with _egress.local_only_scope(is_lo):
+                return CS.run_branch_commit(_adapter(thread_id, facts), facts, body.message, include_status=True)
 
         return await _pressed("commit", thread_id, facts, await _held(thread_id, run))
 
@@ -395,10 +408,13 @@ def register(app: FastAPI, d: Any) -> None:
         """``git push -u <remote> ij/<name>`` — never a force."""
         if (no := P.refusal("push")) is not None:
             return no  # 11-b review: a phone signed in over a day ago
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
 
         def run() -> dict[str, Any]:
-            return CS.run_branch_push(_adapter(thread_id, facts), facts, include_status=True)
+            with _egress.local_only_scope(is_lo):
+                return CS.run_branch_push(_adapter(thread_id, facts), facts, include_status=True)
 
         return await _pressed("push", thread_id, facts, await _held(thread_id, run))
 
@@ -410,10 +426,13 @@ def register(app: FastAPI, d: Any) -> None:
         screen then offers the compare link."""
         if (no := P.refusal("pull_request")) is not None:
             return no  # 11-b review: a phone signed in over a day ago
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
 
         def run() -> dict[str, Any]:
-            return CS.run_branch_pr(_adapter(thread_id, facts), facts, body.title, body.body)
+            with _egress.local_only_scope(is_lo):
+                return CS.run_branch_pr(_adapter(thread_id, facts), facts, body.title, body.body)
 
         return await _pressed("pull_request", thread_id, facts, await _held(thread_id, run))
 
@@ -421,9 +440,16 @@ def register(app: FastAPI, d: Any) -> None:
     async def git_pr_status(thread_id: str) -> Any:
         """The branch's pull request and its checks — read when asked (the
         screen's slow poll at most), never in a loop here."""
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
+
+        def _read_pr() -> Any:
+            with _egress.local_only_scope(is_lo):
+                return B.pr_status(facts)
+
         try:
-            return await asyncio.to_thread(_locked, thread_id, lambda: B.pr_status(facts))
+            return await asyncio.to_thread(_locked, thread_id, _read_pr)
         except B.GitRefused as exc:
             return _refused(exc)
 
@@ -530,32 +556,35 @@ def register(app: FastAPI, d: Any) -> None:
         """Inline ReplyGit status for a Chat › Code session (both branch and
         folder sessions), reusing ``hosted/session_git`` rules."""
         from ...hosted import session_git as SG
+        from ...providers import egress as _egress
 
         row = await asyncio.to_thread(S.get_row, engine_of(), thread_id)
         if row is None:
             raise HTTPException(status_code=404, detail="no such coding session")
         facts = B.facts_of(_setup_of(row))
         home = d.platform.config.home
+        is_lo = _local_only_for(row)
 
         def read() -> dict[str, Any]:
-            if facts is not None:
-                events = _reply_git_events(row, thread_id, facts["worktree"])
-                return CS.branch_status_payload(facts, events)
-            if S.is_folderless(row):
-                return {"kind": "none", "note": SG.NO_FOLDER_YET}
-            folder = S.folder_of(row)
-            if not folder:
-                return {"kind": "none", "note": SG.NO_FOLDER_YET}
-            events = _reply_git_events(row, thread_id, folder)
-            standin = SimpleNamespace(folder=folder, git_json="")
-            res = SG.folder_status(home, thread_id, standin, events)
-            if res.get("kind") == "folder":
-                # Chat › Code PR/push routes require a branch session; keep
-                # commit direct and guide the user to branch for PRs.
-                res["can_pr"] = False
-                if not res.get("pr_note"):
-                    res["pr_note"] = SG.ON_MAIN_PR
-            return res
+            with _egress.local_only_scope(is_lo):
+                if facts is not None:
+                    events = _reply_git_events(row, thread_id, facts["worktree"])
+                    return CS.branch_status_payload(facts, events)
+                if S.is_folderless(row):
+                    return {"kind": "none", "note": SG.NO_FOLDER_YET}
+                folder = S.folder_of(row)
+                if not folder:
+                    return {"kind": "none", "note": SG.NO_FOLDER_YET}
+                events = _reply_git_events(row, thread_id, folder)
+                standin = SimpleNamespace(folder=folder, git_json="")
+                res = SG.folder_status(home, thread_id, standin, events)
+                if res.get("kind") == "folder":
+                    # Chat › Code PR/push routes require a branch session; keep
+                    # commit direct and guide the user to branch for PRs.
+                    res["can_pr"] = False
+                    if not res.get("pr_note"):
+                        res["pr_note"] = SG.ON_MAIN_PR
+                return res
 
         try:
             return await asyncio.to_thread(_locked, thread_id, read)
@@ -567,6 +596,7 @@ def register(app: FastAPI, d: Any) -> None:
         """Inline ReplyGit commit for a Chat › Code session (both branch and
         folder sessions)."""
         from ...hosted import session_git as SG
+        from ...providers import egress as _egress
 
         row = await asyncio.to_thread(S.get_row, engine_of(), thread_id)
         if row is None:
@@ -574,17 +604,19 @@ def register(app: FastAPI, d: Any) -> None:
         if getattr(row, "archived_at", None) is not None:
             return JSONResponse(status_code=409, content={"detail": "This coding session is archived."})
         facts = B.facts_of(_setup_of(row))
+        is_lo = _local_only_for(row)
 
         def run() -> dict[str, Any]:
-            if facts is not None:
-                done = B.commit(facts, body.message)
+            with _egress.local_only_scope(is_lo):
+                if facts is not None:
+                    done = B.commit(facts, body.message)
+                    _settle(thread_id, "kept", "committed")
+                    return {**done, "kind": "branch"}
+                if S.is_folderless(row) or not S.folder_of(row):
+                    raise B.GitRefused(SG.NO_FOLDER_YET, 409)
+                done = SG.folder_commit(S.folder_of(row), body.message, list(body.paths))
                 _settle(thread_id, "kept", "committed")
-                return {**done, "kind": "branch"}
-            if S.is_folderless(row) or not S.folder_of(row):
-                raise B.GitRefused(SG.NO_FOLDER_YET, 409)
-            done = SG.folder_commit(S.folder_of(row), body.message, list(body.paths))
-            _settle(thread_id, "kept", "committed")
-            return {**done, "kind": "folder"}
+                return {**done, "kind": "folder"}
 
         done = await _held(thread_id, run)
         if facts is not None:

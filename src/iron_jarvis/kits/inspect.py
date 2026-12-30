@@ -32,7 +32,19 @@ from .contract import (
 )
 
 MAX_SPEC_BYTES = 10 * 1024 * 1024  # 10 MB cap for OpenAPI / JSON files
+MAX_LOCKFILE_BYTES = 16 * 1024 * 1024  # 16 MB cap for package-lock.json
 MAX_TEXT_READ = 256 * 1024
+
+
+def _read_bytes_capped(path: Path, limit: int) -> bytes:
+    """Read at most *limit* bytes from *path* without loading the full file into RAM."""
+    with path.open("rb") as fh:
+        return fh.read(limit)
+
+
+def _read_text_capped(path: Path, limit: int) -> str:
+    """Read and UTF-8 decode at most *limit* bytes from *path*."""
+    return _read_bytes_capped(path, limit).decode("utf-8", errors="replace")
 DOC_EXTENSIONS = frozenset({".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".csv", ".txt", ".rtf"})
 SCRIPT_EXTENSIONS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1"})
 HTML_EXTENSIONS = frozenset({".html", ".htm"})
@@ -294,7 +306,7 @@ def inspect_openapi_spec(raw: bytes, source_label: str) -> dict[str, Any]:
 
 
 def _inspect_html_screen(path: Path) -> dict[str, Any]:
-    raw = path.read_bytes()[:MAX_TEXT_READ]
+    raw = _read_bytes_capped(path, MAX_TEXT_READ)
     text = raw.decode("utf-8", errors="replace")
     title_match = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
     name = _clean_text(title_match.group(1) if title_match else path.stem, 80) or path.stem
@@ -389,7 +401,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
         return _inspect_html_screen(path)
 
     if suffix in PROGRAM_EXTENSIONS:
-        fingerprint = _sha256_bytes(path.read_bytes()[:MAX_TEXT_READ]) if path.is_file() else ""
+        fingerprint = _sha256_bytes(_read_bytes_capped(path, MAX_TEXT_READ)) if path.is_file() else ""
         kit_id = _safe_id(path.stem)
         manifest = {
             "contract": CONTRACT,
@@ -420,7 +432,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
         }
 
     if suffix == ".md" or path.name.lower() == "skill.md":
-        raw = path.read_bytes()[:MAX_TEXT_READ]
+        raw = _read_bytes_capped(path, MAX_TEXT_READ)
         text = raw.decode("utf-8", errors="replace")
         kit_id = _safe_id(path.parent.name if path.name.lower() == "skill.md" else path.stem)
         name = _clean_text(path.parent.name if path.name.lower() == "skill.md" else path.stem, 80)
@@ -454,7 +466,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
         }
 
     if suffix in (".json", ".yaml", ".yml"):
-        raw = path.read_bytes()[:MAX_SPEC_BYTES]
+        raw = _read_bytes_capped(path, MAX_SPEC_BYTES)
         text = raw.decode("utf-8", errors="replace")
         parsed: Any = None
         try:
@@ -550,7 +562,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
     if suffix in SCRIPT_EXTENSIONS:
         from .script_tools import inspect_script
 
-        raw = path.read_bytes()[:MAX_TEXT_READ]
+        raw = _read_bytes_capped(path, MAX_TEXT_READ)
         text = raw.decode("utf-8", errors="replace")
         kit_id = _safe_id(path.stem)
         fingerprint = _sha256_bytes(raw)
@@ -689,8 +701,12 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
 
     if pkg_json.is_file():
         try:
-            pkg = json.loads(pkg_json.read_text(encoding="utf-8", errors="replace"))
-        except ValueError:
+            if pkg_json.stat().st_size > MAX_SPEC_BYTES:
+                pkg = {}
+                warnings.append("package.json exceeded the maximum inspection size and was skipped.")
+            else:
+                pkg = json.loads(_read_text_capped(pkg_json, MAX_SPEC_BYTES))
+        except (OSError, ValueError):
             pkg = {}
         if isinstance(pkg, dict):
             name = _clean_text(str(pkg.get("name") or folder.name), 80)
@@ -714,10 +730,13 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
             lock = folder / "package-lock.json"
             if lock.is_file() and not _child_is_link(lock):
                 try:
-                    ldata = json.loads(lock.read_text(encoding="utf-8", errors="replace"))
-                    if isinstance(ldata.get("packages"), dict):
-                        installs_packages = max(0, len(ldata["packages"]) - 1)
-                except ValueError:
+                    if lock.stat().st_size > MAX_LOCKFILE_BYTES:
+                        installs_packages = len(deps)
+                    else:
+                        ldata = json.loads(_read_text_capped(lock, MAX_LOCKFILE_BYTES))
+                        if isinstance(ldata.get("packages"), dict):
+                            installs_packages = max(0, len(ldata["packages"]) - 1)
+                except (OSError, ValueError):
                     installs_packages = len(deps)
             else:
                 installs_packages = len(deps)
@@ -731,7 +750,7 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
                 start_cmd = ["node", pkg["main"]]
 
     elif pyproject.is_file():
-        raw_py = pyproject.read_text(encoding="utf-8", errors="replace")[:MAX_TEXT_READ]
+        raw_py = _read_text_capped(pyproject, MAX_TEXT_READ)
         low = raw_py.lower()
         if "mcp" in low or "fastmcp" in low:
             is_mcp = True

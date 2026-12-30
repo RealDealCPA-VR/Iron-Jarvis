@@ -1472,7 +1472,13 @@ def _check_mcp_resource_access(
         if raw_uri.lower().startswith("file://"):
             parsed_uri = urlparse(raw_uri)
             uri_path = unquote(parsed_uri.path or "")
-            if os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
+            netloc = unquote(parsed_uri.netloc or "").strip()
+            if netloc and netloc.lower() != "localhost":
+                if len(netloc) == 2 and netloc[0].isalpha() and netloc[1] == ":":
+                    uri_path = f"{netloc}{uri_path}"
+                else:
+                    uri_path = f"//{netloc}{uri_path}"
+            elif os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
                 uri_path = uri_path[1:]
             if uri_path:
                 reach_args["path"] = uri_path
@@ -1484,8 +1490,10 @@ def _check_mcp_resource_access(
             except Exception:  # noqa: BLE001 — fail closed
                 local_only_active = True
         remote_http = bool(
-            str(row.get("transport") or "").strip().lower() in ("http", "sse")
+            str(row.get("transport") or "").strip().lower()
+            in ("http", "sse", "streamable-http", "streamable_http")
             or str(row.get("url") or "").strip()
+            or str(row.get("url_secret") or "").strip()
         )
         policy_deny = check_extension_scope_and_reach(
             home,

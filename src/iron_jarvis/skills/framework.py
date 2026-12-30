@@ -90,6 +90,17 @@ def external_skill_roots() -> list[tuple[Path, str, str]]:
     return user_roots()
 
 
+def _is_network_or_unc(raw: Path | str) -> bool:
+    """True if *raw* spells a UNC/SMB/device network path (checked BEFORE any
+    filesystem ``stat``/``is_dir``/``resolve``; C22-A15)."""
+    from ..tools.base import _network_spelling
+
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    return bool(_network_spelling(text) or text.startswith(("\\\\", "//")))
+
+
 def marketplace_catalog_dirs(home: "Path | None" = None) -> list[Path]:
     """Cloned plugin-MARKETPLACE checkouts, which must NOT be read as installed
     skills (v1.98.0).
@@ -109,27 +120,39 @@ def marketplace_catalog_dirs(home: "Path | None" = None) -> list[Path]:
     missing or unreadable manifest. Genuinely installed plugins living ELSEWHERE
     under ``plugins/`` keep loading exactly as before.
     """
+    from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
+
     root = claude_dir(home) / "plugins"
-    if not root.is_dir():
+    if _is_network_or_unc(root) or _is_link_or_junction(root) or not root.is_dir():
         return []
     found: list[Path] = []
     manifest = root / "known_marketplaces.json"
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        for entry in (data or {}).values():
-            loc = str((entry or {}).get("installLocation") or "").strip()
-            if loc:
-                found.append(Path(loc))
+        if not _is_link_or_junction(manifest) and manifest.is_file():
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            for entry in (data or {}).values():
+                loc = str((entry or {}).get("installLocation") or "").strip()
+                if not loc or _is_network_or_unc(loc):
+                    continue
+                p_loc = Path(loc)
+                if _is_link_or_junction(p_loc) or _has_link_or_junction_ancestor(p_loc):
+                    continue
+                found.append(p_loc)
     except Exception:  # noqa: BLE001 — absent/corrupt manifest -> use the layout
         pass
     # Fallback + belt-and-braces: the conventional location, whether or not the
     # manifest listed it. A catalog missed here would silently re-pollute.
     conventional = root / "marketplaces"
-    if conventional.is_dir():
-        found.extend(p for p in conventional.iterdir() if p.is_dir())
+    if not _is_network_or_unc(conventional) and not _is_link_or_junction(conventional) and conventional.is_dir():
+        found.extend(
+            p for p in conventional.iterdir()
+            if not _is_link_or_junction(p) and p.is_dir()
+        )
         found.append(conventional)
     out: list[Path] = []
     for p in found:
+        if _is_network_or_unc(p) or _is_link_or_junction(p):
+            continue
         try:
             rp = p.resolve()
         except OSError:
@@ -146,9 +169,13 @@ def claude_trash_dirs(home: "Path | None" = None) -> list[Path]:
     does not load either, so neither may the app — the recursive scan walked
     straight into a removed plugin's copy and, sorting first, served ITS
     skill text over the installed copy of the same name."""
+    from .loader import _is_link_or_junction
+
     base = claude_dir(home)
     out: list[Path] = []
     for p in (base / "plugins" / ".trash", base / "skills" / ".trash"):
+        if _is_network_or_unc(p) or _is_link_or_junction(p):
+            continue
         if p.is_dir():
             try:
                 out.append(p.resolve())
@@ -160,6 +187,10 @@ def claude_trash_dirs(home: "Path | None" = None) -> list[Path]:
 def _under_any(path: Path, roots: list[Path]) -> bool:
     """True when ``path`` lives inside any of ``roots`` (resolved, so a symlinked
     or differently-cased marketplace clone is still recognised)."""
+    from .loader import _is_link_or_junction
+
+    if _is_network_or_unc(path) or _is_link_or_junction(path):
+        return False
     try:
         rp = path.resolve()
     except OSError:
@@ -249,13 +280,19 @@ class SkillRegistry:
         holds ``<name>/SKILL.md`` bundles one level deeper and so would be
         invisible here anyway) is never entered. Returns self for chaining.
         """
+        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
+
         for d in dirs:
+            if _is_network_or_unc(d):
+                continue
             base = Path(d)
-            if not base.is_dir():
+            if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base) or not base.is_dir():
                 continue
             for child in sorted(base.iterdir()):
                 if child.name.startswith("."):
                     continue  # .archive (and any other dot folder) is not a skill
+                if _is_link_or_junction(child) or _is_link_or_junction(child / SKILL_FILE):
+                    continue
                 if child.is_dir() and (child / SKILL_FILE).is_file():
                     try:
                         skill = load_skill(child, source=source)
@@ -274,14 +311,20 @@ class SkillRegistry:
         external skill never replaces a builtin or user one. Dot folders
         (``synced``'s buckets are read as roots of their own; ``.trash``,
         ``.archive``) are skipped."""
+        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
+
+        if _is_network_or_unc(root):
+            return self
         base = Path(root)
-        skips = [Path(p) for p in (exclude or [])]
+        if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
+            return self
+        skips = [Path(p) for p in (exclude or []) if not _is_network_or_unc(p)]
         try:
             children = sorted(base.iterdir()) if base.is_dir() else []
         except OSError:
             return self
         for child in children:
-            if child.name.startswith("."):
+            if child.name.startswith(".") or _is_link_or_junction(child):
                 continue
             self.add_first(child, source=source, exclude=skips)
         return self
@@ -290,13 +333,24 @@ class SkillRegistry:
         self, skill_dir: Path, *, source: str, exclude: "list[Path] | None" = None
     ) -> "SkillRegistry":
         """Load ONE skill folder unless its name is already registered."""
+        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
+
+        if _is_network_or_unc(skill_dir):
+            return self
         d = Path(skill_dir)
+        md = d / SKILL_FILE
+        if (
+            _is_link_or_junction(d)
+            or _has_link_or_junction_ancestor(d)
+            or _is_link_or_junction(md)
+        ):
+            return self
         try:
-            if not (d / SKILL_FILE).is_file():
+            if not md.is_file():
                 return self
         except OSError:
             return self
-        if exclude and _under_any(d / SKILL_FILE, [Path(p) for p in exclude]):
+        if exclude and _under_any(md, [Path(p) for p in exclude if not _is_network_or_unc(p)]):
             return self
         if is_archived_path(d):
             return self
@@ -330,26 +384,37 @@ class SkillRegistry:
         rather than skills the user installed (see
         :func:`marketplace_catalog_dirs`).
         """
-        skips = [Path(p) for p in (exclude or [])]
+        from .loader import _has_link_or_junction_ancestor, _is_link_or_junction
+
+        skips = [Path(p) for p in (exclude or []) if not _is_network_or_unc(p)]
         for d in dirs:
+            if _is_network_or_unc(d):
+                continue
             base = Path(d)
+            if _is_link_or_junction(base) or _has_link_or_junction_ancestor(base):
+                continue
             if not base.is_dir():
                 continue
             files: list[Path] = []
             try:
-                for dirpath, dirnames, filenames in os.walk(base):
-                    # Prune noisy / archived / excluded trees in-place so os.walk
-                    # never descends into node_modules, .git, .venv, or catalogs.
+                for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                    # Prune noisy / archived / linked / excluded trees in-place
+                    # BEFORE calling _under_any (which calls Path.resolve()).
                     cur = Path(dirpath)
                     dirnames[:] = sorted(
                         dn
                         for dn in dirnames
                         if dn not in _SKILL_PRUNE_DIRS
+                        and not _is_link_or_junction(cur / dn)
                         and (not skips or not _under_any(cur / dn, skips))
                     )
                     if SKILL_FILE in filenames:
                         candidate = cur / SKILL_FILE
-                        if (not skips or not _under_any(candidate, skips)) and not is_archived_path(candidate):
+                        if (
+                            not _is_link_or_junction(candidate)
+                            and (not skips or not _under_any(candidate, skips))
+                            and not is_archived_path(candidate)
+                        ):
                             files.append(candidate)
             except OSError:
                 continue
@@ -388,7 +453,10 @@ class SkillRegistry:
         # enter the registry (v1.98.0).
         catalogs = marketplace_catalog_dirs() + claude_trash_dirs()
         for entry in external_skill_roots():
-            root, tag = Path(entry[0]), str(entry[1])
+            root_raw = entry[0]
+            if _is_network_or_unc(root_raw):
+                continue
+            root, tag = Path(root_raw), str(entry[1])
             how = str(entry[2]) if len(entry) > 2 else "tree"
             if how == "one":
                 fresh.discover_first(root, source=tag, exclude=catalogs)
@@ -397,8 +465,14 @@ class SkillRegistry:
             else:
                 fresh.discover_recursive(root, source=tag, exclude=catalogs)
         for extra in extra_paths or []:
+            raw_extra = str(extra or "").strip()
+            if not raw_extra or _is_network_or_unc(raw_extra):
+                continue
             try:
-                fresh.discover_recursive(Path(extra).expanduser(), source="custom")
+                expanded = Path(raw_extra).expanduser()
+                if _is_network_or_unc(expanded):
+                    continue
+                fresh.discover_recursive(expanded, source="custom")
             except (OSError, ValueError):
                 continue
         with self._lock:

@@ -119,6 +119,7 @@ import {
   hideSign,
   inOrder,
   newRecording,
+  pageUrl,
   readRecording,
   showSign,
   writeRecording,
@@ -140,6 +141,32 @@ export async function openJarvis(
   jarvisUrl: string = JARVIS_URL,
 ): Promise<{ tab_id: number | null; reused: boolean }> {
   return focusOrOpen(jarvisUrl, sitePattern(jarvisUrl));
+}
+
+/**
+ * C22-A10: Allowlist and sanitize untrusted `PICKED_KIND` payloads from a page
+ * content script before broadcasting to the sidebar. Keeps only the 9
+ * `PickedElement` keys, enforces `http:`/`https:` on `url` (stripping query
+ * and fragment via `pageUrl`), coerces types, and clamps string lengths.
+ */
+export function cleanPickedElement(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const s = (k: string, limit: number): string =>
+    typeof r[k] === "string" ? (r[k] as string).replace(/\s+/g, " ").trim().slice(0, limit) : "";
+  return {
+    url: pageUrl(s("url", 300)).slice(0, 300),
+    title: s("title", 200),
+    role: s("role", 40),
+    name: s("name", 200),
+    tag: s("tag", 30).toLowerCase(),
+    input_type: s("input_type", 30).toLowerCase(),
+    text: s("text", 300),
+    css: s("css", 300),
+    unique_name: r["unique_name"] === true,
+  };
 }
 
 /** Messages the side panel and the setup page send this worker.
@@ -803,9 +830,9 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
         const from = sender.tab?.id;
         if (typeof from === "number" && from === pickTab) {
           pickTab = null;
-          const element = (message as { element?: unknown }).element;
-          if (element && typeof element === "object") {
-            broadcast({ kind: "pointed", tab_id: from, element });
+          const cleaned = cleanPickedElement((message as { element?: unknown }).element);
+          if (cleaned !== null) {
+            broadcast({ kind: "pointed", tab_id: from, element: cleaned });
           }
         }
         respond({ noted: true });

@@ -76,6 +76,11 @@ log = logging.getLogger(__name__)
 
 #: Comments kept per session (the newest).
 MAX_KEPT = 200
+#: C22-A4: Hard ceilings on paginated ``gh api`` response size, JSON pages,
+#: and decoded comment/review items so huge PRs cannot exhaust daemon memory.
+MAX_API_BYTES = 8 * 1024 * 1024
+MAX_API_PAGES = 20
+MAX_API_ITEMS = 2_000
 #: A comment's words and its quoted code are cut at this many characters.
 BODY_CHARS = 4_000
 QUOTE_CHARS = 4_000
@@ -649,14 +654,14 @@ class Read:
     cut: bool = False
 
 
-def _pages(text: str) -> list[Any]:
-    """Every JSON value ``gh api --paginate`` wrote. A newer ``gh`` joins the
-    pages into one array; an older one writes one array per page, back to
-    back. Both are read; anything else raises ``ValueError``."""
+def _pages(text: str, *, max_pages: int = MAX_API_PAGES) -> list[Any]:
+    """Every JSON value ``gh api --paginate`` wrote (up to ``max_pages``). A
+    newer ``gh`` joins the pages into one array; an older one writes one array
+    per page, back to back. Both are read; anything else raises ``ValueError``."""
     dec = json.JSONDecoder()
     out: list[Any] = []
     i, n = 0, len(text)
-    while i < n:
+    while i < n and len(out) < max_pages:
         while i < n and text[i].isspace():
             i += 1
         if i >= n:
@@ -666,13 +671,19 @@ def _pages(text: str) -> list[Any]:
     return out
 
 
-def _items(text: str) -> list[dict[str, Any]]:
+def _items(text: str, *, max_items: int = MAX_API_ITEMS) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for page in _pages(text or ""):
         if isinstance(page, list):
-            items.extend(x for x in page if isinstance(x, dict))
+            for x in page:
+                if isinstance(x, dict):
+                    items.append(x)
+                    if len(items) >= max_items:
+                        return items
         elif isinstance(page, dict):
             items.append(page)
+            if len(items) >= max_items:
+                return items
         else:
             raise ValueError("not a JSON page")
     return items
@@ -702,7 +713,13 @@ def _api(ref: PrRef, path: str, wt: Path, *, paginate: bool = False) -> str:
     if not got.ok:
         raise B.GitRefused("The pull request's review comments could not be read.", 409,
                            B._masked((got.err or "") + (got.out or "")))
-    return got.out or ""
+    out = got.out or ""
+    if len(out.encode("utf-8", "ignore")) > MAX_API_BYTES:
+        raise B.GitRefused(
+            "The pull request's review comments exceeded the maximum allowed response size.",
+            409,
+        )
+    return out
 
 
 def read(facts: dict[str, str]) -> Read:

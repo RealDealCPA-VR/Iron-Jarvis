@@ -39,6 +39,33 @@ from .reach import clear_reach, get_reach, set_reach
 from .scope import clear_all_scopes_for_item
 
 
+MAX_KIT_FILE_BYTES = 32 * 1024 * 1024  # 32 MB ceiling per kit source/config file
+
+
+def _read_bounded_kit_bytes(path: Path, limit: int = MAX_KIT_FILE_BYTES) -> bytes:
+    """Read *path* up to *limit* bytes, failing closed with ``file_too_large``."""
+    try:
+        st_size = path.stat().st_size
+    except OSError as exc:
+        raise KitLifecycleError("unreadable_file", f"Could not inspect file '{path.name}'.") from exc
+    if st_size > limit:
+        raise KitLifecycleError(
+            "file_too_large",
+            f"File '{path.name}' exceeds the maximum allowed size ({limit // (1024 * 1024)} MB).",
+        )
+    try:
+        with path.open("rb") as fh:
+            data = fh.read(limit + 1)
+    except OSError as exc:
+        raise KitLifecycleError("unreadable_file", f"Could not read file '{path.name}'.") from exc
+    if len(data) > limit:
+        raise KitLifecycleError(
+            "file_too_large",
+            f"File '{path.name}' exceeds the maximum allowed size ({limit // (1024 * 1024)} MB).",
+        )
+    return data
+
+
 _IMDS_HOSTS: frozenset[str] = frozenset({
     "metadata.google.internal",
     "metadata.goog",
@@ -614,7 +641,7 @@ def add_from_target(
             resolved = candidate.resolve()
         else:
             resolved = _safe_existing_bundle_path(bundle_root_resolved, candidate)
-        return resolved.read_bytes()
+        return _read_bounded_kit_bytes(resolved)
 
     unit_files: dict[str, bytes] = {}
     side_effects: list[dict[str, Any]] = []
@@ -717,7 +744,7 @@ def add_from_target(
                         "symlink_refused",
                         "Custom script file destination cannot be a symbolic link or junction.",
                     )
-                dest_script.write_bytes(script_src.read_bytes())
+                dest_script.write_bytes(_read_bounded_kit_bytes(script_src))
                 copied_files = [str(dest_script)]
                 sidecar_src = _sidecar_path_for(script_src)
                 if sidecar_src is not None and not is_link_or_junction(sidecar_src) and sidecar_src.is_file():
@@ -727,7 +754,7 @@ def add_from_target(
                             "symlink_refused",
                             "Custom script sidecar destination cannot be a symbolic link or junction.",
                         )
-                    dest_sidecar.write_bytes(sidecar_src.read_bytes())
+                    dest_sidecar.write_bytes(_read_bounded_kit_bytes(sidecar_src))
                     copied_files.append(str(dest_sidecar))
 
                 tool_meta = {
@@ -1083,7 +1110,9 @@ def add_from_target(
                             try:
                                 cfg_p = _safe_existing_bundle_path(bundle_root_resolved, src_cfg_raw)
                                 if cfg_p.is_file():
-                                    raw_cfg = json.loads(cfg_p.read_text(encoding="utf-8", errors="replace"))
+                                    raw_cfg = json.loads(
+                                        _read_bounded_kit_bytes(cfg_p).decode("utf-8", errors="replace")
+                                    )
                                     srv_map = raw_cfg.get("mcpServers") or raw_cfg.get("servers") or {}
                                     raw_entry = srv_map.get(str(match_mcp.get("name") or uname)) if isinstance(srv_map, dict) else None
                                     if isinstance(raw_entry, dict):
