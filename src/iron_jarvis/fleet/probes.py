@@ -269,6 +269,128 @@ def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
     )
 
 
+def _read_bounded_raw_bytes(resp: Any, max_bytes: int) -> bytes:
+    """Read a streaming HTTP response body up to *max_bytes* while bounding
+    BOTH compressed wire bytes AND incremental zlib decompression output
+    (preventing gzip/deflate decompression bombs from expanding in RAM,
+    C22-B2). Raises :class:`ValueError` on overflow or unsupported/stacked
+    ``Content-Encoding``."""
+    import zlib
+
+    headers_raw = getattr(resp, "headers", None) or {}
+
+    def _hdr(name: str) -> str:
+        low = name.lower()
+        if hasattr(headers_raw, "get"):
+            val = headers_raw.get(name)
+            if val is None:
+                val = headers_raw.get(low)
+            if val is not None:
+                return str(val)
+        try:
+            for k, v in dict(headers_raw).items():
+                if str(k).lower() == low:
+                    return str(v)
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    declared = _hdr("content-length").strip()
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise ValueError(f"response exceeded {max_bytes} bytes")
+
+    ce_raw = _hdr("content-encoding").strip().lower()
+    encodings = [
+        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
+    ]
+    iter_raw = getattr(resp, "iter_raw", None)
+    if callable(iter_raw):
+        try:
+            raw_chunks = iter_raw(chunk_size=65_536)
+        except TypeError:
+            raw_chunks = iter_raw()
+        body = bytearray()
+        if not encodings:
+            for chunk in raw_chunks:
+                if not chunk:
+                    continue
+                if len(body) + len(chunk) > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+                body.extend(chunk)
+            return bytes(body)
+        if len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
+            enc = encodings[0]
+            is_gzip = enc in ("gzip", "x-gzip")
+            wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+            decomp = zlib.decompressobj(wbits)
+            raw_fallback_tried = False
+            raw_total = 0
+
+            def _feed(data_chunk: bytes) -> None:
+                nonlocal decomp, raw_fallback_tried
+                pending = data_chunk
+                while pending:
+                    remaining = max_bytes - len(body)
+                    try:
+                        out = decomp.decompress(pending, remaining + 1)
+                    except zlib.error as exc:
+                        if not is_gzip and not raw_fallback_tried and not body:
+                            raw_fallback_tried = True
+                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                            try:
+                                out = decomp.decompress(pending, remaining + 1)
+                            except zlib.error as exc2:
+                                raise ValueError(f"invalid compressed response: {exc2}") from exc2
+                        else:
+                            raise ValueError(f"invalid compressed response: {exc}") from exc
+                    if len(body) + len(out) > max_bytes or decomp.unconsumed_tail:
+                        raise ValueError(f"response exceeded {max_bytes} bytes")
+                    body.extend(out)
+                    if is_gzip and decomp.eof and decomp.unused_data:
+                        pending = decomp.unused_data
+                        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    else:
+                        pending = b""
+
+            for chunk in raw_chunks:
+                if not chunk:
+                    continue
+                raw_total += len(chunk)
+                if raw_total > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+                _feed(chunk)
+            try:
+                tail = decomp.flush(max(1, max_bytes - len(body) + 1))
+            except zlib.error as exc:
+                raise ValueError(f"invalid compressed response: {exc}") from exc
+            if len(body) + len(tail) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            body.extend(tail)
+            return bytes(body)
+        raise ValueError(f"unsupported or stacked Content-Encoding: {ce_raw}")
+
+    iter_bytes = getattr(resp, "iter_bytes", None)
+    if callable(iter_bytes):
+        body = bytearray()
+        try:
+            chunks = iter_bytes(chunk_size=65_536)
+        except TypeError:
+            chunks = iter_bytes()
+        for chunk in chunks:
+            if not chunk:
+                continue
+            if len(body) + len(chunk) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            body.extend(chunk)
+        return bytes(body)
+    raw_content = getattr(resp, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)):
+        if len(raw_content) > max_bytes:
+            raise ValueError(f"response exceeded {max_bytes} bytes")
+        return bytes(raw_content)
+    return b""
+
+
 def _probe_headers(headers: dict[str, str] | None) -> dict[str, str]:
     merged = dict(headers or {})
     if not any(str(k).lower() == "accept-encoding" for k in merged):

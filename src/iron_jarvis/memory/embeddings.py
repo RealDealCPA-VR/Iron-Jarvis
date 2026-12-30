@@ -431,6 +431,7 @@ class OpenAICompatEmbedder:
         timeout: float = _EMBED_TIMEOUT,
         http: Any = None,
         upstream_place: Any = None,
+        max_response_bytes: int | None = None,
     ) -> None:
         self.base_url = _openai_root(base_url)
         self.model = model
@@ -438,6 +439,7 @@ class OpenAICompatEmbedder:
         self._headers = dict(headers or {})
         self._http = http
         self._upstream_place = upstream_place
+        self._max_response_bytes = max_response_bytes
         self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
@@ -469,20 +471,81 @@ class OpenAICompatEmbedder:
             owns_http=self._http is None,
         )
 
-    def embed(self, text: str) -> list[float]:
-        self._check_egress()
-        url = f"{self.base_url}/v1/embeddings"
+    def _post_embeddings_json(self, url: str, body: dict[str, Any]) -> Any:
+        """POST an embeddings request with bounded streaming + incremental zlib
+        decompression protection when ``max_response_bytes`` is set (C22-B2)."""
+        import json as _json
+
+        client = self._client()
+        limit = self._max_response_bytes
+        stream_fn = getattr(client, "stream", None)
+        use_stream = (
+            limit is not None
+            and callable(stream_fn)
+            and str(getattr(type(client), "__module__", "") or "").startswith("httpx")
+        )
+        if use_stream:
+            from ..fleet.probes import _probe_headers, _read_bounded_raw_bytes
+
+            try:
+                with client.stream(
+                    "POST", url, json=body, headers=_probe_headers(self._headers)
+                ) as resp:
+                    status = getattr(resp, "status_code", 0)
+                    if status != 200:
+                        raise EmbedderError(f"the search model's server answered HTTP {status}")
+                    raw_bytes = _read_bounded_raw_bytes(resp, limit)
+            except EmbedderError:
+                raise
+            except ValueError as exc:
+                raise EmbedderError(
+                    "the search model's server sent an answer that exceeded size limits"
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 — connection error / timeout / DNS
+                raise EmbedderError(
+                    f"the search model's server did not answer: {type(exc).__name__}"
+                ) from exc
+            try:
+                return _json.loads(raw_bytes.decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                raise EmbedderError(
+                    "the search model's server sent an answer it could not read"
+                ) from exc
+
         try:
-            resp = self._client().post(
-                url, json={"model": self.model, "input": text}, headers=self._headers
-            )
+            resp = client.post(url, json=body, headers=self._headers)
         except Exception as exc:  # noqa: BLE001 — connection error / timeout / DNS
-            raise EmbedderError(f"the search model's server did not answer: {type(exc).__name__}") from exc
+            raise EmbedderError(
+                f"the search model's server did not answer: {type(exc).__name__}"
+            ) from exc
         status = getattr(resp, "status_code", 0)
         if status != 200:
             raise EmbedderError(f"the search model's server answered HTTP {status}")
+        if limit is not None:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                cl = str(hdrs.get("content-length") or "").strip()
+                if cl.isdigit() and int(cl) > limit:
+                    raise EmbedderError(
+                        "the search model's server sent an answer that exceeded size limits"
+                    )
+            raw_content = getattr(resp, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > limit:
+                raise EmbedderError(
+                    "the search model's server sent an answer that exceeded size limits"
+                )
         try:
-            data = resp.json()
+            return resp.json()
+        except Exception as exc:  # noqa: BLE001
+            raise EmbedderError(
+                "the search model's server sent an answer it could not read"
+            ) from exc
+
+    def embed(self, text: str) -> list[float]:
+        self._check_egress()
+        url = f"{self.base_url}/v1/embeddings"
+        data = self._post_embeddings_json(url, {"model": self.model, "input": text})
+        try:
             if not isinstance(data, dict):
                 raise TypeError("expected JSON object")
             rows = data.get("data")
@@ -507,19 +570,8 @@ class OpenAICompatEmbedder:
         step = max(1, int(batch_size))
         for start in range(0, len(texts), step):
             chunk = texts[start : start + step]
+            payload = self._post_embeddings_json(url, {"model": self.model, "input": chunk})
             try:
-                resp = self._client().post(
-                    url, json={"model": self.model, "input": chunk}, headers=self._headers
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise EmbedderError(
-                    f"the search model's server did not answer: {type(exc).__name__}"
-                ) from exc
-            status = getattr(resp, "status_code", 0)
-            if status != 200:
-                raise EmbedderError(f"the search model's server answered HTTP {status}")
-            try:
-                payload = resp.json()
                 if not isinstance(payload, dict):
                     raise TypeError("expected JSON object")
                 rows = payload.get("data") or []

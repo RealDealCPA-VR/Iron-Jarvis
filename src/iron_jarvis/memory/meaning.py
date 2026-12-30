@@ -824,28 +824,17 @@ def _read_probe_json(
         getattr(type(client), "__module__", "") or ""
     ).startswith("httpx")
     if use_stream:
-        kw: dict[str, Any] = {"headers": headers, "timeout": timeout}
+        from ..fleet.probes import _probe_headers, _read_bounded_raw_bytes
+
+        kw: dict[str, Any] = {"headers": _probe_headers(headers), "timeout": timeout}
         if json_body is not None:
             kw["json"] = json_body
         with client.stream(method, url, **kw) as r:
             status = int(getattr(r, "status_code", 0) or 0)
             if status != 200:
                 return status, None
-            cl = str((getattr(r, "headers", None) or {}).get("content-length") or "").strip()
-            if cl.isdigit() and int(cl) > _MAX_PROBE_RESPONSE_BYTES:
-                raise ValueError("probe response exceeded size limit")
-            buf = bytearray()
-            try:
-                chunk_iter = r.iter_bytes(chunk_size=65_536)
-            except TypeError:
-                chunk_iter = r.iter_bytes()
-            for chunk in chunk_iter:
-                if not chunk:
-                    continue
-                if len(buf) + len(chunk) > _MAX_PROBE_RESPONSE_BYTES:
-                    raise ValueError("probe response exceeded size limit")
-                buf.extend(chunk)
-            return status, json.loads(buf.decode("utf-8"))
+            raw_bytes = _read_bounded_raw_bytes(r, _MAX_PROBE_RESPONSE_BYTES)
+            return status, json.loads(raw_bytes.decode("utf-8"))
     if method.upper() == "POST":
         r = client.post(url, headers=headers, json=json_body)
     else:
@@ -931,7 +920,13 @@ def _probe(cand: dict[str, Any], headers: dict[str, str], budget_s: float) -> di
     from .embeddings import EmbedderError, OpenAICompatEmbedder
 
     try:
-        vec = OpenAICompatEmbedder(root, cand["model"], headers=headers, timeout=left()).embed(PROBE_TEXT)
+        vec = OpenAICompatEmbedder(
+            root,
+            cand["model"],
+            headers=headers,
+            timeout=left(),
+            max_response_bytes=_MAX_PROBE_RESPONSE_BYTES,
+        ).embed(PROBE_TEXT)
     except EmbedderError as exc:
         log.info("search by meaning: %s did not pass its probe: %s", cand["model"], exc)
         return {"works": False, "why": plain_why(exc), "memory_bytes": None}

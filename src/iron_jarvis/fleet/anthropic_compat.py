@@ -211,36 +211,11 @@ _MAX_STREAM_ERROR_BYTES = 65_536
 
 
 async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYTES) -> bytes:
-    """Read at most *limit* bytes from a streaming HTTP error response so a
-    hostile or misconfigured error body cannot OOM the daemon (C22-B13)."""
-    aiter = getattr(resp, "aiter_bytes", None)
-    if callable(aiter):
-        buf = bytearray()
-        try:
-            stream_iter = aiter(chunk_size=16_384)
-        except TypeError:
-            stream_iter = aiter()
-        async for chunk in stream_iter:
-            if not chunk:
-                continue
-            rem = limit - len(buf)
-            if rem <= 0:
-                break
-            buf.extend(chunk[:rem])
-            if len(buf) >= limit:
-                break
-        data = bytes(buf)
-        try:
-            resp._content = data
-        except Exception:  # noqa: BLE001
-            pass
-        return data
-    aread = getattr(resp, "aread", None)
-    if callable(aread):
-        raw = await aread()
-        if isinstance(raw, (bytes, bytearray)):
-            return bytes(raw[:limit])
-    return b""
+    """Read at most *limit* bytes from a streaming HTTP error response without
+    unbounded ``await resp.aread()`` or gzip-bomb expansion (C22-B13)."""
+    from ..providers.adapters.openai import _read_bounded_error_body as _bounded_read
+
+    return await _bounded_read(resp, limit=limit)
 
 
 def _finish(stop_reason: Any) -> str:

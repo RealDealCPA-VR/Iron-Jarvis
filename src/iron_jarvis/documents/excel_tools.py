@@ -94,7 +94,7 @@ def _check_excel_ooxml(path: Path) -> None:
 
 def _excel_wall_slug_ok(wall_mod: Any, turn: Any, cmap: Any, label: str) -> bool:
     """Unslugified client-name guard for workbook stems & path segments (C22-B6)."""
-    spaced = " ".join(re.sub(r"[-_.]+", " ", str(label or "")).split())
+    spaced = " ".join(re.sub(r"[-_./\\]+", " ", str(label or "")).split())
     if not spaced:
         return True
     try:
@@ -147,13 +147,65 @@ def _excel_wall_check_path(path: Path, ctx: ToolContext) -> tuple[bool, str]:
     return True, ""
 
 
+def _collect_nested_strings(obj: Any, *, _depth: int = 0) -> list[str]:
+    """Recursively collect string payloads from Excel ``features``, ``charts``,
+    and ``options`` structures so Client Wall & external-link checks inspect
+    every written string (C22-B7). Prepends ``"="`` for ``formula`` entries
+    matching ``excel_features.py:165``."""
+    if _depth > 8 or obj is None:
+        return []
+    out: list[str] = []
+    if isinstance(obj, str):
+        if obj.strip():
+            out.append(obj)
+        return out
+    if isinstance(obj, dict):
+        is_formula_rule = str(obj.get("rule") or "").strip().lower() == "formula"
+        for k, v in obj.items():
+            key_low = str(k or "").strip().lower()
+            if isinstance(v, str):
+                s = v.strip()
+                if not s:
+                    continue
+                if key_low == "formula" or (is_formula_rule and key_low in ("formula", "value")):
+                    out.append(s if s.startswith("=") else "=" + s)
+                else:
+                    out.append(v)
+            elif isinstance(v, (dict, list, tuple)):
+                out.extend(_collect_nested_strings(v, _depth=_depth + 1))
+        return out
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            out.extend(_collect_nested_strings(item, _depth=_depth + 1))
+    return out
+
+
+def _excel_wall_slug_ok_chunked(wall_mod: Any, turn: Any, cmap: Any, text: str) -> bool:
+    """Sliding-window unslugified client-name guard across the ENTIRE string
+    (3500-char window, 3000-char step, no truncation blind spot, C22-B7)."""
+    full = str(text or "")
+    if not full:
+        return True
+    if not _excel_wall_slug_ok(wall_mod, turn, cmap, full[:_WALL_CHUNK_CHARS]):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = 3000
+    while pos < len(full):
+        if not _excel_wall_slug_ok(wall_mod, turn, cmap, full[pos : pos + _WALL_CHUNK_CHARS]):
+            return False
+        pos += 3000
+    return True
+
+
 def _excel_wall_check_write_payload(
     target: Path,
     texts: list[str],
     ctx: ToolContext,
 ) -> tuple[bool, str]:
-    """C22-B7 (P0): Wall-check written cell formulas, values, and sheet names
-    (including external workbook link targets) under an active Client Wall."""
+    """C22-B7 (P0): Wall-check written cell formulas, values, features, charts,
+    options, and sheet names (including external workbook link targets) under
+    an active Client Wall."""
     from .excel_formula import link_reason
 
     active, turn, cmap, err = _excel_wall_context(ctx)
@@ -163,13 +215,21 @@ def _excel_wall_check_write_payload(
         return False, err
     from ..workmap.clients import wall
 
+    eng = getattr(ctx, "engine", None)
     for raw in texts:
         s = str(raw or "")
         if not s:
             continue
         stripped = s.lstrip()
         if stripped[:1] in ("=", "+", "-", "@"):
-            why = link_reason(s, workbook_path=target, engine=getattr(ctx, "engine", None))
+            why = link_reason(s, workbook_path=target, engine=eng)
+            if why:
+                return False, (
+                    f"that formula is not written from chat: {why}. "
+                    "The user can type it in Excel themselves."
+                )
+        elif "[" in stripped and "]" in stripped and "!" in stripped:
+            why = link_reason("=" + stripped, workbook_path=target, engine=eng)
             if why:
                 return False, (
                     f"that formula is not written from chat: {why}. "
@@ -178,7 +238,7 @@ def _excel_wall_check_write_payload(
         t_ok, t_err = _excel_wall_check_text(target, s, ctx)
         if not t_ok:
             return False, t_err
-        if not _excel_wall_slug_ok(wall, turn, cmap, s[:3500]):
+        if not _excel_wall_slug_ok_chunked(wall, turn, cmap, s):
             return False, "That workbook edit references another client's work and cannot be written here."
     return True, ""
 
@@ -924,6 +984,8 @@ class ExcelEditTool(Tool):
         add_sheets = [str(s) for s in (args.get("add_sheets") or []) if str(s).strip()]
         features = args.get("features") or []
         write_texts: list[str] = list(add_sheets)
+        if isinstance(args.get("sheet"), str) and args["sheet"].strip():
+            write_texts.append(args["sheet"].strip())
         for e in edits:
             if "formula" in e and e.get("formula") is not None:
                 f_txt = str(e["formula"]).strip()
@@ -932,6 +994,8 @@ class ExcelEditTool(Tool):
                 write_texts.append(f_txt)
             elif "value" in e and isinstance(e.get("value"), str):
                 write_texts.append(e["value"])
+        if features:
+            write_texts.extend(_collect_nested_strings(features))
         if write_texts:
             p_ok, p_err = await asyncio.to_thread(
                 _excel_wall_check_write_payload, target, write_texts, ctx
@@ -2051,9 +2115,14 @@ class ExcelApplySpecTool(Tool):
             if not isinstance(entry, dict):
                 continue
             if isinstance(entry.get("formula"), str):
-                spec_texts.append(entry["formula"])
+                f_s = entry["formula"].strip()
+                spec_texts.append(f_s if f_s.startswith("=") else "=" + f_s)
             if isinstance(entry.get("value"), str):
                 spec_texts.append(entry["value"])
+        if spec.get("charts"):
+            spec_texts.extend(_collect_nested_strings(spec.get("charts")))
+        if spec.get("options"):
+            spec_texts.extend(_collect_nested_strings(spec.get("options")))
         if spec_texts:
             sp_ok, sp_err = await asyncio.to_thread(
                 _excel_wall_check_write_payload, target, spec_texts, ctx

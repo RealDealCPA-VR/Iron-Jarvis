@@ -1498,7 +1498,14 @@ class Notifier:
                 continue
             try:
                 row = (buttons or {}).get(name)
-                results[name] = channel.send(message, buttons=row) if row else channel.send(message)
+                res = channel.send(message, buttons=row) if row else channel.send(message)
+                if isinstance(res, dict) and not res.get("ok") and res.get("detail"):
+                    res = dict(res)
+                    raw_detail = str(res["detail"])
+                    res["detail"] = _scrub_notifier_error(
+                        raw_detail, limit=max(300, len(raw_detail))
+                    )
+                results[name] = res
             except Exception as exc:  # a channel must never break the fan-out
                 results[name] = {
                     "ok": False,

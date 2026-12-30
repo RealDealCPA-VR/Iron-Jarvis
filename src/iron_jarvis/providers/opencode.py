@@ -227,6 +227,7 @@ def _passthrough_aliases(
 
         eff_dns = (
             getattr(_core_http_check.get, "__module__", "") == "iron_jarvis.core.http"
+            and getattr(_core_http_check.client, "__module__", "") == "iron_jarvis.core.http"
             and getattr(_httpx.Client, "__module__", "").startswith("httpx")
         )
     if not root or _fleet_addr_problem(root, keyed=False, resolve_dns=eff_dns):
@@ -242,7 +243,6 @@ def _passthrough_aliases(
 
             use_streaming = (
                 getattr(_http.get, "__module__", "") == "iron_jarvis.core.http"
-                and getattr(_http.client, "__module__", "") == "iron_jarvis.core.http"
                 and getattr(_httpx.Client, "__module__", "").startswith("httpx")
             )
             if not use_streaming:
@@ -259,36 +259,48 @@ def _passthrough_aliases(
 
         if use_streaming:
             from ..core import http as _http
+            from ..fleet.probes import _probe_headers, _read_bounded_raw_bytes
 
             with _http.client(
                 timeout=_PROBE_TIMEOUT,
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
-                with client.stream("GET", url, headers=dict(headers or {})) as resp:
+                stream_fn = getattr(client, "stream", None)
+                if callable(stream_fn):
+                    with stream_fn("GET", url, headers=_probe_headers(headers)) as resp:
+                        status = getattr(resp, "status_code", None)
+                        if isinstance(status, int):
+                            if status in (404, 405):
+                                return out
+                            if not (200 <= status < 300):
+                                return None
+                        try:
+                            raw_bytes = _read_bounded_raw_bytes(resp, _MAX_PASSTHROUGH_BYTES)
+                            data = json.loads(raw_bytes.decode("utf-8"))
+                        except Exception:  # noqa: BLE001 — overflow / bomb / non-JSON fails closed
+                            return None
+                else:
+                    resp = client.get(url, headers=dict(headers) if headers else {})
                     status = getattr(resp, "status_code", None)
                     if isinstance(status, int):
                         if status in (404, 405):
                             return out
                         if not (200 <= status < 300):
                             return None
-                    cl = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
-                    if cl.isdigit() and int(cl) > _MAX_PASSTHROUGH_BYTES:
-                        return None
-                    buf = bytearray()
-                    try:
-                        chunk_iter = resp.iter_bytes(chunk_size=65_536)
-                    except TypeError:
-                        chunk_iter = resp.iter_bytes()
-                    for chunk in chunk_iter:
-                        if not chunk:
-                            continue
-                        if len(buf) + len(chunk) > _MAX_PASSTHROUGH_BYTES:
+                    resp_headers = getattr(resp, "headers", None)
+                    if resp_headers is not None and hasattr(resp_headers, "get"):
+                        cl = str(resp_headers.get("content-length") or "").strip()
+                        if cl.isdigit() and int(cl) > _MAX_PASSTHROUGH_BYTES:
                             return None
-                        buf.extend(chunk)
+                    raw_content = getattr(resp, "content", None)
+                    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > _MAX_PASSTHROUGH_BYTES:
+                        return None
+                    if not hasattr(resp, "json"):
+                        return None
                     try:
-                        data = json.loads(buf.decode("utf-8"))
-                    except Exception:  # noqa: BLE001 — non-JSON 200 fails closed
+                        data = resp.json()
+                    except Exception:  # noqa: BLE001
                         return None
         else:
             assert http_get is not None

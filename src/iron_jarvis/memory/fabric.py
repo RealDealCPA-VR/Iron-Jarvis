@@ -829,6 +829,8 @@ class MemoryFabric:
                     .replace("-", " ")
                     .replace("_", " ")
                     .replace(".", " ")
+                    .replace("/", " ")
+                    .replace("\\", " ")
                     .split()
                 )
                 if not spaced:

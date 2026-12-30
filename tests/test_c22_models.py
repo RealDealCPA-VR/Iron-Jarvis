@@ -9,8 +9,11 @@ Client Wall / real OOXML fixtures where applicable.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
+import os
 import socket
+import tracemalloc
 import types
 import zipfile
 from pathlib import Path
@@ -296,6 +299,64 @@ def test_c22_b2_meaning_probe_and_embedders_block_imds_and_control_ports(monkeyp
     assert embeddings.OpenAICompatEmbedder("http://127.0.0.1:4000", "nomic", http=_FakeClient()).embed("hello") == [0.1, 0.2]
 
 
+def test_c22_b2_gzip_bomb_and_kind_openai_size_cap_bounded_ram(monkeypatch):
+    from iron_jarvis.core import http as core_http
+    from iron_jarvis.memory import meaning
+    from iron_jarvis.providers import opencode
+
+    bomb_gz = gzip.compress(b"A" * (40 * 1024 * 1024), compresslevel=9)
+    assert len(bomb_gz) < 100_000
+
+    class _SyncGzBombStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for i in range(0, len(bomb_gz), 8192):
+                yield bomb_gz[i : i + 8192]
+
+    def _gz_client(**kw):
+        def _handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+                stream=_SyncGzBombStream(),
+            )
+        return httpx.Client(transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(core_http, "client", _gz_client)
+
+    # 1. opencode._passthrough_aliases refuses 40 MiB gzip bomb with bounded peak RAM.
+    tracemalloc.start()
+    try:
+        res_oc = opencode._passthrough_aliases("http://127.0.0.1:4000")
+        _cur, peak_oc = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert res_oc is None
+    assert peak_oc < 8 * 1024 * 1024, f"opencode gzip peak too high: {peak_oc}"
+
+    # 2. meaning._probe (KIND_OLLAMA & KIND_OPENAI) refuses 40 MiB gzip bomb with bounded peak RAM.
+    for kind in (meaning.KIND_OLLAMA, meaning.KIND_OPENAI):
+        tracemalloc.start()
+        try:
+            res_m = meaning._probe({"kind": kind, "where": "http://127.0.0.1:4000", "model": "nomic"}, {}, 5.0)
+            _cur, peak_m = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert res_m["works"] is False
+        assert peak_m < 8 * 1024 * 1024, f"meaning._probe({kind}) gzip peak too high: {peak_m}"
+
+    # 3. meaning._probe (KIND_OPENAI) refuses plain >2 MiB response.
+    big_plain = b" " * (3 * 1024 * 1024)
+    monkeypatch.setattr(
+        core_http,
+        "client",
+        lambda **kw: httpx.Client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, content=big_plain))
+        ),
+    )
+    res_big = meaning._probe({"kind": meaning.KIND_OPENAI, "where": "http://127.0.0.1:4000", "model": "nomic"}, {}, 5.0)
+    assert res_big["works"] is False
+
+
 # ===========================================================================
 # C22-B3 — http_rag port 8765 + IPv6 [::1] order fix
 # ===========================================================================
@@ -426,6 +487,68 @@ def test_c22_b4_proposal_tools_blocks_slugged_base_cross_client_refs_and_oracle(
         assert r5.ok, r5.error
 
 
+def test_c22_b4_proposal_tools_blocks_unc_and_escape_refs_on_note_op_unsupported(tmp_path, monkeypatch):
+    from iron_jarvis.ltm.base import NoteOpUnsupported
+    from iron_jarvis.memory.proposal_tools import MemoryProposeTool
+    from iron_jarvis.memory.proposals import MemoryProposalStore
+    from iron_jarvis.workmap.clients import wall
+
+    engine, _acme_dir, beta_dir, _shared_dir, _acme_id, beta_id = _setup_real_client_wall(tmp_path)
+    base_dir = tmp_path / "unsupported_base"
+    base_dir.mkdir()
+    outside_note = tmp_path / "outside.md"
+    outside_note.write_text("# Secret\nAcme Corp numbers\n", encoding="utf-8")
+
+    class _UnsupportedConn:
+        dir = base_dir
+
+        def read(self, ref: str) -> str:
+            raise NoteOpUnsupported("cannot read")
+
+    class _FakeLTM:
+        def sources(self):
+            return ["brain"]
+
+        def get(self, name: str):
+            return _UnsupportedConn() if name == "brain" else None
+
+    touched_unc: list[str] = []
+    orig_is_file = Path.is_file
+
+    def _spy_is_file(self_p: Path):
+        if "attacker.example" in str(self_p):
+            touched_unc.append(str(self_p))
+            raise AssertionError(f"UNC Path.is_file attempted: {self_p}")
+        return orig_is_file(self_p)
+
+    monkeypatch.setattr(Path, "is_file", _spy_is_file)
+    tool = MemoryProposeTool(MemoryProposalStore(engine, ltm=_FakeLTM()))
+    ctx = _make_tool_ctx(beta_dir, engine=engine, session_id="s-beta")
+    beta_turn = wall.TurnWall(ok=True, owner=f"client:{beta_id}", folder_key=wall._key(beta_dir))
+
+    with wall.turn_scope(beta_turn):
+        r_unc = asyncio.run(tool.execute({
+            "kind": "stale",
+            "base": "brain",
+            "refs": ["\\\\attacker.example\\share\\note.md"],
+            "rationale": "stale",
+            "suggested_action": "delete",
+            "remove_refs": ["\\\\attacker.example\\share\\note.md"],
+        }, ctx))
+        assert not r_unc.ok
+        assert touched_unc == []
+
+        r_esc = asyncio.run(tool.execute({
+            "kind": "stale",
+            "base": "brain",
+            "refs": ["../outside.md"],
+            "rationale": "stale",
+            "suggested_action": "delete",
+            "remove_refs": ["../outside.md"],
+        }, ctx))
+        assert not r_esc.ok
+
+
 # ===========================================================================
 # C22-B5 — Client Wall in memory/fabric.py:_walled_files
 # ===========================================================================
@@ -511,7 +634,7 @@ def test_c22_b7_excel_blocks_cross_client_external_workbook_links(tmp_path):
     _make_valid_xlsx(acme_dir / "taxes.xlsx", value=99999)
     beta_wb = _make_valid_xlsx(beta_dir / "beta.xlsx", value=100)
 
-    abs_formula = f"='{acme_dir}\\[taxes.xlsx]Sheet1'!A2"
+    abs_formula = f"='{acme_dir}{os.sep}[taxes.xlsx]Sheet1'!A2"
     rel_formula = "='..\\Acme Corp\\[taxes.xlsx]Sheet1'!A2"
     ctx = _make_tool_ctx(tmp_path, engine=engine)
     beta_turn = wall.TurnWall(ok=True, owner=f"client:{beta_id}", folder_key=wall._key(beta_dir))
@@ -535,6 +658,21 @@ def test_c22_b7_excel_blocks_cross_client_external_workbook_links(tmp_path):
         }, ctx))
         assert not r_rel.ok
 
+        # Bounce regression (C22-B7b): cross-client text in features is refused.
+        r_feat_note = asyncio.run(edit_tool.execute({
+            "path": str(beta_wb.relative_to(tmp_path)),
+            "edits": [],
+            "features": [{"op": "note", "cell": "A1", "text": "Copied from Acme Corp tax filing"}],
+        }, ctx))
+        assert not r_feat_note.ok
+
+        # Bounce regression (C22-B7c): >3500-char slugged value is refused.
+        r_long_slug = asyncio.run(edit_tool.execute({
+            "path": str(beta_wb.relative_to(tmp_path)),
+            "edits": [{"cell": "C1", "value": ("x" * 3600) + " acme-corp-secret"}],
+        }, ctx))
+        assert not r_long_slug.ok
+
         spec_tool = ExcelApplySpecTool()
         r_spec = asyncio.run(spec_tool.execute({
             "path": str(beta_wb.relative_to(tmp_path)),
@@ -542,10 +680,22 @@ def test_c22_b7_excel_blocks_cross_client_external_workbook_links(tmp_path):
         }, ctx))
         assert not r_spec.ok
 
+        # Bounce regression (C22-B7d): cross-client chart title in spec["charts"] is refused.
+        r_chart = asyncio.run(spec_tool.execute({
+            "path": str(beta_wb.relative_to(tmp_path)),
+            "spec": {
+                "sheet": "Sheet1",
+                "cells": {},
+                "charts": [{"type": "bar", "title": "Acme Corp Confidential", "data_range": "A1:A2"}],
+            },
+        }, ctx))
+        assert not r_chart.ok
+
         # Verify workbook stayed untouched on disk.
         wb = load_workbook(str(beta_wb), data_only=False)
         assert wb["Sheet1"]["B1"].value is None
         assert wb["Sheet1"]["B2"].value is None
+        assert wb["Sheet1"]["C1"].value is None
         wb.close()
 
         # Legitimate intra-workbook formula still succeeds.
@@ -554,6 +704,26 @@ def test_c22_b7_excel_blocks_cross_client_external_workbook_links(tmp_path):
             "edits": [{"cell": "B1", "formula": "=A2*2"}],
         }, ctx))
         assert r_ok.ok, r_ok.error
+
+    # Bounce regression (C22-B7a): unowned turn (owner=None, named=frozenset())
+    # injecting external link via features conditional_format is refused.
+    work_dir = tmp_path / "Work"
+    work_dir.mkdir(exist_ok=True)
+    work_wb = _make_valid_xlsx(work_dir / "book.xlsx", value=10)
+    unowned_turn = wall.TurnWall(ok=True, owner=None, named=frozenset(), folder_key=wall._key(work_dir))
+    with wall.turn_scope(unowned_turn):
+        r_cf = asyncio.run(ExcelEditTool().execute({
+            "path": str(work_wb.relative_to(tmp_path)),
+            "edits": [],
+            "features": [{
+                "op": "conditional_format",
+                "range": "A1",
+                "rule": "formula",
+                "formula": f"='{acme_dir}{os.sep}[taxes.xlsx]Sheet1'!A1>0",
+                "fill": "FF0000",
+            }],
+        }, ctx))
+        assert not r_cf.ok
 
 
 # ===========================================================================
@@ -671,15 +841,32 @@ def test_c22_b9_comm_and_integrations_scrub_credentials(tmp_path):
         def send(self, msg, **kw):
             raise RuntimeError("connection refused")
 
+    class _ReturnFailChan:
+        def send(self, msg, **kw):
+            return {
+                "ok": False,
+                "detail": f"RuntimeError: https://api.telegram.org/bot{tg}/sendMessage Bearer {ant}",
+            }
+
+    class _ReturnPlainFailChan:
+        def send(self, msg, **kw):
+            return {"ok": False, "detail": "connection refused"}
+
     notifier = Notifier()
     notifier.add_channel("tg1", _FailChan())
     notifier.add_channel("plain", _PlainFailChan())
-    res = notifier.notify("hello", ["tg1", "plain"])
+    notifier.add_channel("ret_secret", _ReturnFailChan())
+    notifier.add_channel("ret_plain", _ReturnPlainFailChan())
+    res = notifier.notify("hello", ["tg1", "plain", "ret_secret", "ret_plain"])
     assert res["tg1"]["ok"] is False
     assert tg not in res["tg1"]["detail"]
     assert ant not in res["tg1"]["detail"]
     assert len(res["tg1"]["detail"]) <= 300
     assert res["plain"] == {"ok": False, "detail": "RuntimeError: connection refused"}
+    assert res["ret_secret"]["ok"] is False
+    assert tg not in res["ret_secret"]["detail"]
+    assert ant not in res["ret_secret"]["detail"]
+    assert res["ret_plain"] == {"ok": False, "detail": "connection refused"}
 
     # 2. InboundPoller.poll_once
     engine = make_engine(tmp_path / "comm.db")
@@ -1017,6 +1204,38 @@ def test_c22_b13_streaming_error_reads_are_bounded_across_adapters():
                 return b"legacy-err"
 
         assert await _read_bounded_error_body(_LegacyResp()) == b"legacy-err"
+
+        # Bounce regression (C22-B13): real 40 MiB gzip bomb through real httpx.Response
+        # must stay strictly bounded in BOTH output bytes and peak RAM (no 85 MiB blowup).
+        bomb_gz = gzip.compress(b"E" * (40 * 1024 * 1024), compresslevel=9)
+
+        class _AsyncGzBombStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for i in range(0, len(bomb_gz), 8192):
+                    yield bomb_gz[i : i + 8192]
+
+        real_gz_resp = httpx.Response(
+            500,
+            headers={"Content-Encoding": "gzip", "Content-Type": "text/plain"},
+            stream=_AsyncGzBombStream(),
+        )
+        tracemalloc.start()
+        try:
+            got_gz = await _read_bounded_error_body(real_gz_resp, limit=65_536)
+            _cur, peak_gz = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(got_gz) == 65_536
+        assert len(real_gz_resp.text) == 65_536
+        assert peak_gz < 4 * 1024 * 1024, f"gzip bomb peak RAM too high: {peak_gz}"
+
+        # Stacked encoding ("gzip, gzip") must be refused without decompressing.
+        stacked_resp = httpx.Response(
+            500,
+            headers={"Content-Encoding": "gzip, gzip"},
+            stream=_AsyncGzBombStream(),
+        )
+        assert await _read_bounded_error_body(stacked_resp, limit=65_536) == b""
 
     asyncio.run(_check_all())
 

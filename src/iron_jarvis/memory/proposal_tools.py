@@ -317,7 +317,12 @@ class MemoryProposeTool(Tool):
         ltm = getattr(self.store, "ltm", None)
         engine = getattr(self.store, "engine", None)
         try:
-            from ..ltm.base import LTMWriteRefused, NoteOpUnsupported
+            from ..ltm.base import (
+                LTMWriteRefused,
+                NoteOpUnsupported,
+                _is_unsafe_local_path,
+                _lexically_inside,
+            )
             from ..workmap.clients import store as _cstore
             from ..workmap.clients import wall as _wall
 
@@ -353,14 +358,20 @@ class MemoryProposeTool(Tool):
                 if not self._slug_allowed(_wall, turn, cmap, r):
                     return True, False
                 is_url = r.lower().startswith(("http://", "https://"))
+                if not is_url and _is_unsafe_local_path(r):
+                    return True, False
                 resolved_ref = r
                 if not is_url and conn_dir:
+                    if _is_unsafe_local_path(conn_dir):
+                        return True, False
                     try:
                         p_ref = Path(r)
                         if not p_ref.is_absolute():
                             resolved_ref = str(Path(conn_dir) / p_ref)
                     except (OSError, ValueError):
                         resolved_ref = r
+                    if _is_unsafe_local_path(resolved_ref):
+                        return True, False
                 folder = "" if is_url else (_wall.parent_folder(resolved_ref) or conn_dir)
                 files = [resolved_ref] if (not is_url and resolved_ref) else []
                 try:
@@ -402,12 +413,20 @@ class MemoryProposeTool(Tool):
                     except Exception:  # noqa: BLE001 — fail closed on unreadable note
                         return True, False
                 if body_text is None and not is_url and resolved_ref and conn_dir:
+                    if _is_unsafe_local_path(conn_dir) or _is_unsafe_local_path(resolved_ref):
+                        return True, False
                     try:
+                        base_dir_p = Path(conn_dir)
                         p_full = Path(resolved_ref)
-                        if p_full.is_file():
-                            with p_full.open("r", encoding="utf-8", errors="replace") as fh:
+                        if not _lexically_inside(p_full, base_dir_p):
+                            return True, False
+                        resolved_base = base_dir_p.resolve()
+                        resolved_full = p_full.resolve()
+                        resolved_full.relative_to(resolved_base)
+                        if resolved_full.is_file():
+                            with resolved_full.open("r", encoding="utf-8", errors="replace") as fh:
                                 body_text = fh.read(200_000)
-                    except Exception:  # noqa: BLE001 — fail closed on unreadable file
+                    except Exception:  # noqa: BLE001 — fail closed on escaping or unreadable file
                         return True, False
                 if body_text is not None and not self._chunked_wall_ok(
                     _wall, turn, cmap, body_text, folder=folder, title=ref_stem, files=files
