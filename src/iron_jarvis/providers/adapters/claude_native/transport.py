@@ -295,8 +295,9 @@ def _private_dir(path: str | Path) -> bool:
         return False
     if hasattr(os, "getuid"):
         return info.st_uid == os.getuid() and not info.st_mode & 0o077  # type: ignore[attr-defined]
-    isjunction = getattr(os.path, "isjunction", None)
-    return not (isjunction is not None and isjunction(path))
+    from ....core.safe_paths import is_junction
+
+    return not is_junction(path)
 
 
 def _shared_candidate() -> Path | None:

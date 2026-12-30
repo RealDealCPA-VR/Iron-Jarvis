@@ -710,11 +710,11 @@ def folder_for(home: str | os.PathLike[str]) -> Path:
     return home_path / FOLDER
 
 
-def _is_link(path: Path) -> bool:
-    try:
-        return os.path.islink(path) or bool(getattr(os.path, "isjunction", lambda _p: False)(path))
-    except OSError:
-        return False
+from functools import partial as _partial
+
+from ..core.safe_paths import is_link_or_junction as _safe_is_link_or_junction
+
+_is_link = _partial(_safe_is_link_or_junction, allow_cloud_placeholders=True, fail_closed=False)
 
 
 def _link_target(path: Path) -> str:

@@ -503,48 +503,28 @@ def _is_secret_filename(name: str) -> bool:
     return False
 
 
+from ...core.safe_paths import (
+    is_link_or_junction as _is_reparse_or_link,
+    is_unc_or_device_path as _core_is_unc_or_device,
+)
+
+
 def _is_unc_or_unsafe_raw(raw: Any) -> bool:
-    """Pure string-level guard (ZERO filesystem I/O): catches UNC/SMB paths
-    (including mixed slashes ``\\/`` and ``/\\``), NUL bytes, and NTFS
-    alternate data streams (``:`` outside a leading Windows drive letter)."""
+    """Pure string-level guard (ZERO filesystem I/O): catches UNC/SMB/device
+    paths, NUL bytes, and NTFS alternate data streams (``:`` outside a leading
+    Windows drive letter)."""
+    if _core_is_unc_or_device(raw):
+        return True
     s = str(raw or "").strip()
     if not s:
         return False
-    if "\x00" in s:
-        return True
-    norm = s.replace("\\", "/")
-    if norm.startswith("//"):
-        return True
-    parts = [p for p in norm.split("/") if p]
+    parts = [p for p in s.replace("\\", "/").split("/") if p]
     for idx, part in enumerate(parts):
         if ":" in part:
             # Only a single leading Windows drive designator like "C:" is allowed.
             if not (idx == 0 and len(part) == 2 and part[0].isalpha() and part[1] == ":"):
                 return True
     return False
-
-
-def _is_reparse_or_link(path: Any) -> bool:
-    """True for symlinks, Windows NTFS directory junctions, or any reparse
-    point (fail-closed on OSError). BLOCKING (one lstat)."""
-    import os
-    import stat
-
-    try:
-        if os.path.islink(path):
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(path):
-            return True
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode):
-            return True
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-        if getattr(st, "st_file_attributes", 0) & reparse_flag:
-            return True
-        return False
-    except OSError:
-        return True
 
 
 def _raw_path_has_blocked_segment(raw: Any) -> bool:

@@ -266,67 +266,7 @@ def _work_folder() -> str:
 _GLOB_RX = re.compile(r"[*?\[]")
 
 
-def _strip_local_win_prefix(text: str) -> str:
-    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
-        return text[4:]
-    return text
-
-
-def _is_network_or_network_link(path: Path | str, *, _hops: int = 16) -> bool:
-    """True if ``path``, any ancestor component, or any symlink/junction chain
-    (walked strictly top-down up to 16 hops) spells or points to a UNC/SMB/device
-    path. Checked BEFORE any stat/is_file/lexists/resolve call (C14-A9)."""
-    from ..tools.base import _network_spelling
-
-    raw = str(path or "").strip()
-    if not raw:
-        return False
-    if _network_spelling(raw):
-        return True
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    try:
-        p = Path(raw)
-        if not p.is_absolute():
-            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
-    except (OSError, ValueError):
-        return True
-    parts = p.parts
-    if not parts:
-        return False
-    cur = Path(parts[0])
-    if _network_spelling(str(cur)):
-        return True
-    for idx in range(1, len(parts)):
-        part = parts[idx]
-        if part in ("", "."):
-            continue
-        if part == "..":
-            cur = cur.parent
-            continue
-        cur = cur / part
-        if _network_spelling(str(cur)):
-            return True
-        try:
-            is_link = cur.is_symlink() or bool(is_junction(cur))
-        except (OSError, ValueError):
-            return True
-        if is_link:
-            if _hops <= 0:
-                return True
-            try:
-                raw_target = os.readlink(cur)
-            except OSError:
-                return True
-            if _network_spelling(raw_target):
-                return True
-            clean = _strip_local_win_prefix(raw_target)
-            nxt = Path(clean)
-            if not nxt.is_absolute():
-                nxt = cur.parent / nxt
-            rest = parts[idx + 1 :]
-            next_full = nxt.joinpath(*rest) if rest else nxt
-            return _is_network_or_network_link(next_full, _hops=_hops - 1)
-    return False
+from ..core.safe_paths import has_network_link as _is_network_or_network_link
 
 
 def _in_tree(word: str) -> bool:

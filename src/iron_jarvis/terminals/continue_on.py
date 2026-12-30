@@ -376,21 +376,11 @@ def _replace_keeping_old(source: Path, target: Path, trash: Path | None, rel: Pa
             log.debug("could not remove a carry temp file", exc_info=True)
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True when *path* is a symlink or a Windows NTFS directory junction (C12-C11)."""
-    try:
-        if path.is_symlink():
-            return True
-        isjunction = getattr(os.path, "isjunction", None)
-        if callable(isjunction):
-            return bool(isjunction(os.fspath(path)))
-        if os.name == "nt":
-            st = os.lstat(os.fspath(path))
-            # 0x400 = FILE_ATTRIBUTE_REPARSE_POINT (fallback for Python < 3.12).
-            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
-    except OSError:
-        return False
-    return False
+from functools import partial as _partial
+
+from ..core.safe_paths import is_link_or_junction as _safe_is_link_or_junction
+
+_is_link_or_junction = _partial(_safe_is_link_or_junction, fail_closed=False)
 
 
 def _check_no_links_between(path: Path, base: Path) -> None:

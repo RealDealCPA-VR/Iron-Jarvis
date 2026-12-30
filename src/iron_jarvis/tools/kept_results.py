@@ -381,43 +381,10 @@ _WALL_REFUSED = (
 )
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """C21-A10: True if *path* is a symlink or Windows NTFS junction (fail closed)."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-        os_is_junc = getattr(os.path, "isjunction", None)
-        if callable(os_is_junc) and os_is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """C21-A10: True if *path* or any ancestor up to *stop_at* is a link/junction."""
-    try:
-        cur = Path(os.path.abspath(str(path)))
-    except (OSError, ValueError):
-        return True
-    if _is_link_or_junction(cur):
-        return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    while True:
-        if stop_abs is not None and cur == stop_abs:
-            return False
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if os.name != "nt" and stop_abs is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(cur):
-            return True
-    return False
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _has_link_or_junction_ancestor,
+    is_link_or_junction as _is_link_or_junction,
+)
 
 
 def _safe_store_root(root: Path) -> bool:

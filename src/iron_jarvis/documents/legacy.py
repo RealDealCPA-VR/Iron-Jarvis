@@ -310,17 +310,7 @@ _STALE_WORK_S = max(600, 2 * DOC_CONVERT_TIMEOUT_S)
 _ACTIVE: set[str] = set()
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True for POSIX/Windows symlinks AND Windows NTFS directory junctions (C19-B6)."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(path):
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _safe_remove_dir(target: Path, root_res: Path, *, _depth: int = 0) -> bool:

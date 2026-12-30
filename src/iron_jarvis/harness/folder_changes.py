@@ -246,12 +246,7 @@ class Snapshot:
         return not self.problem
 
 
-def _is_junction(entry: Any) -> bool:
-    fn = getattr(entry, "is_junction", None)
-    try:
-        return bool(fn()) if fn is not None else False
-    except OSError:
-        return True
+from ..core.safe_paths import entry_is_link_or_junction as _is_junction
 
 
 def _git_cap() -> int:

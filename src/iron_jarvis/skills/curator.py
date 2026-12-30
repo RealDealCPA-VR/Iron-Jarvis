@@ -111,21 +111,7 @@ def _days(delta_s: float) -> float:
     return round(max(0.0, delta_s) / 86400.0, 2)
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True if *path* is a symbolic link or a Windows NTFS directory junction."""
-    try:
-        if path.is_symlink():
-            return True
-    except OSError:
-        return True
-    isj = getattr(os.path, "isjunction", None)
-    if callable(isj):
-        try:
-            if bool(isj(path)):
-                return True
-        except OSError:
-            return True
-    return False
+
 
 
 def skill_view(skill: Skill) -> dict[str, Any]:

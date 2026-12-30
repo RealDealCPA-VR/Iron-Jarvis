@@ -304,18 +304,7 @@ def _snippet_reference(cli: str, path) -> str:
     return f'"{text}"' if " " in text else text
 
 
-def _is_link_or_junction(p: Path) -> bool:
-    """True when ``p`` is a POSIX/Windows symlink or a Windows NTFS junction
-    (or cannot be stat'd safely, fail closed; C11-C4)."""
-    try:
-        if p.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(os.fspath(p)):
-            return True
-    except OSError:
-        return True
-    return False
+from ...core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _store_snippet(cwd: str, uploads, name: str, blob: bytes):

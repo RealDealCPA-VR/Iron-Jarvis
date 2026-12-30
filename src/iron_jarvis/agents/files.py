@@ -410,16 +410,7 @@ def _in_model_turn() -> bool:
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import is_link_or_junction as _is_link_or_junction
 
 
 def _reject_symlink_path(path: Path, *, root: Path | None = None) -> None:

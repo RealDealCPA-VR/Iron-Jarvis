@@ -71,17 +71,10 @@ def _is_git_link_or_outside(folder: Path, git: Path) -> bool:
     """True when ``<folder>/.git`` is a symlink, Windows NTFS junction/mount
     point, or resolves outside ``folder`` (C10-C4). Fails closed on OSError."""
     try:
-        if git.is_symlink():
+        from ..core.safe_paths import is_link_or_junction
+
+        if is_link_or_junction(git, allow_cloud_placeholders=True):
             return True
-        isjunction = getattr(os.path, "isjunction", None)
-        if callable(isjunction) and isjunction(git):
-            return True
-        if os.name == "nt":
-            st = os.lstat(git)
-            reparse_tag = getattr(st, "st_reparse_tag", 0)
-            # IO_REPARSE_TAG_MOUNT_POINT (0xA0000003) / IO_REPARSE_TAG_SYMLINK (0xA000000C)
-            if reparse_tag in (0xA0000003, 0xA000000C):
-                return True
         folder_real = folder.resolve()
         git_real = git.resolve()
         try:

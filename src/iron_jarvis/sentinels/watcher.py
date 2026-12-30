@@ -53,33 +53,17 @@ def _pruned_dir_names() -> frozenset[str]:
     return frozenset(os.path.normcase(d) for d in _PRUNED_DIRS)
 
 
-_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
-_IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+from functools import partial as _partial
 
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _safe_has_link_or_junction_ancestor,
+    is_link_or_junction as _safe_is_link_or_junction,
+    is_unc_or_device_path as _safe_is_unc_or_device_path,
+)
 
-def _is_link_or_junction(path: str) -> bool:
-    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions,
-    without false-flagging Windows cloud placeholder reparse points (OneDrive
-    Files-On-Demand)."""
-    if os.path.islink(path):
-        return True
-    isj = getattr(os.path, "isjunction", None)
-    if isj is not None:
-        try:
-            if isj(path):
-                return True
-        except OSError:
-            pass
-    try:
-        st = os.lstat(path)
-        tag = getattr(st, "st_reparse_tag", 0) or 0
-        if tag:
-            return tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
-        if isj is None and (getattr(st, "st_file_attributes", 0) & 0x400):
-            return True
-    except OSError:
-        pass
-    return False
+_is_link_or_junction = _partial(
+    _safe_is_link_or_junction, allow_cloud_placeholders=True, fail_closed=False
+)
 
 
 def _match_segments(rel_parts: tuple[str, ...], pat_parts: tuple[str, ...]) -> bool:
@@ -145,18 +129,14 @@ def _validate_relative_pattern(pattern: str) -> None:
 def _has_link_or_junction_between(path: Path, root: Path) -> bool:
     """True if *path* or any ancestor strictly below *root* is a symlink or
     NTFS directory junction (C11-B11)."""
-    if _is_link_or_junction(str(path)):
-        return True
-    try:
-        rel_parts = path.relative_to(root).parts
-    except ValueError:
-        return True
-    cur = root
-    for seg in rel_parts:
-        cur = cur / seg
-        if _is_link_or_junction(str(cur)):
-            return True
-    return False
+    return _safe_has_link_or_junction_ancestor(
+        path,
+        root=root,
+        allow_cloud_placeholders=True,
+        fail_closed=False,
+        check_stop_at=False,
+        require_under_root=True,
+    )
 
 
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset(
@@ -164,31 +144,15 @@ _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset(
 )
 
 
-def _is_unc_or_device_path(raw: str) -> bool:
-    r"""C22-C14: lexically reject UNC shares (``\\``, ``//``, ``\/``, ``/\``),
-    Win32/NT device prefixes (``\\?\``, ``\\.\``, ``\??\``, ``/??/``), and
-    NUL bytes BEFORE any ``Path.exists()`` / ``os.stat()`` / glob call."""
-    if not isinstance(raw, str) or "\x00" in raw:
-        return True
-    norm = raw.lstrip().replace("/", "\\")
-    return norm.startswith(("\\\\", "\\??\\")) or norm == "\\??"
+_is_unc_or_device_path = _partial(_safe_is_unc_or_device_path, reject_non_str=True)
 
 
-def _has_ancestor_link_or_junction(path: Path) -> bool:
-    """C22-C14: True when *path* or any of its non-OS-root ancestors is a
-    symlink or NTFS directory junction (closes single-file watches reaching
-    through an ancestor junction)."""
-    if _is_link_or_junction(str(path)):
-        return True
-    for parent in path.parents:
-        if parent == parent.parent:
-            break
-        sp = str(parent)
-        if os.name != "nt" and sp in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(sp):
-            return True
-    return False
+_has_ancestor_link_or_junction = _partial(
+    _safe_has_link_or_junction_ancestor,
+    allow_cloud_placeholders=True,
+    fail_closed=False,
+    posix_os_symlink_dirs=_POSIX_OS_SYMLINK_DIRS,
+)
 
 
 def _walk_pruned_glob(base: Path, pattern: str):

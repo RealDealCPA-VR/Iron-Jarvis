@@ -74,20 +74,7 @@ DEFAULT_IGNORE: frozenset[str] = frozenset(
 )
 
 
-def _is_link_or_junction(entry: os.DirEntry) -> bool:
-    """True for symlinks AND Windows NTFS junctions / reparse points."""
-    try:
-        if entry.is_symlink():
-            return True
-        if hasattr(entry, "is_junction") and entry.is_junction():
-            return True
-        if os.name == "nt":
-            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
-                return True
-    except OSError:
-        return True
-    return False
+from ..core.safe_paths import entry_is_link_or_junction as _is_link_or_junction
 
 #: Files larger than this are treated as non-text and skipped (75 MiB — large
 #: enough for real tax returns, K-1 packets, scanned PDFs, and multi-tab Excel

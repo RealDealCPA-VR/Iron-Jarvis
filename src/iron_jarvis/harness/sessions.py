@@ -2049,16 +2049,7 @@ class FolderFileRefused(ValueError):
     folder. The message is one plain sentence naming it."""
 
 
-def _network_spelling(path: str) -> bool:
-    """Is ``path`` spelled as a network location (``\\\\host\\share``,
-    ``//host/share``, ``\\\\?\\UNC\\…``)? Read from the TEXT only — nothing is
-    resolved or opened. Only ``\\\\?\\C:\\…`` and ``\\\\.\\C:\\…`` (a local
-    drive behind a device prefix) are let through; any other device path
-    (``\\\\?\\GLOBALROOT\\…``, a pipe) counts as one too."""
-    t = str(path or "").strip().replace("/", "\\")
-    if not t.startswith("\\\\"):
-        return False
-    return not re.match(r"^\\\\[?.]\\[A-Za-z]:(\\|$)", t)
+from ..core.safe_paths import is_network_spelling as _network_spelling
 
 
 def folder_files(folder: str, paths: Iterable[Any]) -> list[str]:

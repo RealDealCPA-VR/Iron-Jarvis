@@ -117,14 +117,10 @@ class Walked:
     blocked: "set[str]" = field(default_factory=set)
 
 
-def _is_link(entry: "os.DirEntry[str]") -> bool:
-    try:
-        if entry.is_symlink():
-            return True
-        isjunction = getattr(os.path, "isjunction", None)
-        return bool(isjunction and isjunction(entry.path))
-    except OSError:
-        return True
+from ..core.safe_paths import (
+    entry_is_link_or_junction as _is_link,
+    is_link_or_junction as _is_link_path,
+)
 
 
 def walk(root: "str | Path") -> Walked:
@@ -552,14 +548,7 @@ def clean_file_name(raw: Any, original: str) -> str:
     return f"{cleaned}{suffix}" if cleaned else original
 
 
-def _is_link_path(p: Path) -> bool:
-    try:
-        if os.path.islink(p):
-            return True
-        isjunction = getattr(os.path, "isjunction", None)
-        return bool(isjunction and isjunction(p))
-    except OSError:
-        return True
+
 
 
 def target_problem(rel_to: str, blocked: "Iterable[str]" = (), root: "Path | None" = None) -> str:

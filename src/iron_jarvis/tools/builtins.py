@@ -403,19 +403,8 @@ def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
     import time
 
     from ..core import pathcase
+    from ..core.safe_paths import is_link_or_junction as _is_link_or_junc
     from .base import _network_spelling, _walk_links_safe
-
-    _isjunction = getattr(os.path, "isjunction", None)
-
-    def _is_link_or_junc(p: Path) -> bool:
-        try:
-            if os.path.islink(p):
-                return True
-            if callable(_isjunction) and _isjunction(p):
-                return True
-        except OSError:
-            return True
-        return False
 
     try:
         base_resolved = base.resolve()

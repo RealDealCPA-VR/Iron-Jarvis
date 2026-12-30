@@ -257,18 +257,10 @@ MAX_TRACKED_DOWNLOADS = 16
 DOWNLOAD_SETTLE_S = 5.0
 
 
-def _is_network_or_device_path(text: str) -> bool:
-    """True for UNC network shares (``\\\\host\\share``, ``//host/share``) or
-    Windows device / NT object-manager paths (``\\\\?\\...``, ``\\\\.\\...``,
-    ``\\??\\...``). Checked cross-platform by text alone (C10-C11)."""
-    s = text.strip()
-    if not s:
-        return False
-    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
-        return True
-    if len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/"):
-        return True
-    return False
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _is_link_or_junction,
+    is_unc_or_device_path as _is_network_or_device_path,
+)
 
 
 def _has_ntfs_ads_colon(text: str) -> bool:
@@ -278,29 +270,7 @@ def _has_ntfs_ads_colon(text: str) -> bool:
     return ":" in after_drive
 
 
-def _is_link_or_junction(text: str) -> bool:
-    """True when *text* or any ancestor directory component is a symlink or
-    Windows NTFS junction (C14-C13). Walks top-down from root/anchor so a
-    symlink/junction targeting a UNC share is refused BEFORE any child
-    component is lstat'd through it."""
-    is_junc = getattr(os.path, "isjunction", lambda _: False)
-    parts = Path(text).parts
-    if not parts:
-        return False
-    if len(parts) > 129:
-        return True
-    os_skip = frozenset({"/var", "/tmp", "/etc"}) if os.name != "nt" else frozenset()
-    cur = Path(parts[0])
-    for part in parts[1:]:
-        cur = cur / part
-        if os_skip and str(cur) in os_skip:
-            continue
-        try:
-            if os.path.islink(cur) or is_junc(cur):
-                return True
-        except OSError:
-            return True  # fail closed if lstat cannot inspect an existing path
-    return False
+
 
 
 def absolute_local_path(claim: Any) -> str:

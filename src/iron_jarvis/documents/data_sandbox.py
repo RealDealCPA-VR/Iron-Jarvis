@@ -3451,20 +3451,11 @@ def _sandbox_wall_preflight(
         ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
         ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", "dist", "build",
     })
+    from ..core.safe_paths import entry_is_link_or_junction as _entry_is_link
+
     _MAX_WALL_DEPTH = 6
     _MAX_WALL_DIRS = 2000
     _MAX_WALL_FILES = 10000
-    _is_path_junction = getattr(os.path, "isjunction", None)
-
-    def _entry_is_link(ent: Any) -> bool:
-        if ent.is_symlink():
-            return True
-        ent_is_junc = getattr(ent, "is_junction", None)
-        if callable(ent_is_junc):
-            return bool(ent_is_junc())
-        if callable(_is_path_junction):
-            return bool(_is_path_junction(ent.path))
-        return False
 
     def _file_name_wall_ok(file_path: Path) -> bool:
         if not wall.may_tell(

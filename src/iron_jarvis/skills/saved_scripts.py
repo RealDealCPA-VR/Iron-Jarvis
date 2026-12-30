@@ -35,64 +35,7 @@ from .loader import SKILL_FILE, slugify
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def is_link_or_junction(path: Path) -> bool:
-    """C5-A15: True if *path* is a symbolic link OR a Windows NTFS directory
-    junction (``Path.is_symlink()`` returns False for NTFS junctions on Windows
-    Python 3.12+). Fails closed on OS errors."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-        os_is_junc = getattr(os.path, "isjunction", None)
-        if callable(os_is_junc) and os_is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """C5-A15 + C18-A6: True if *path* itself or any ancestor up to *stop_at*
-    (or root) is a symbolic link or Windows NTFS directory junction."""
-    try:
-        cur = Path(os.path.abspath(str(path)))
-    except (OSError, ValueError):
-        return True
-    if is_link_or_junction(cur):
-        return True
-    stop_abs: Path | None = None
-    stop_resolved: Path | None = None
-    if stop_at is not None:
-        try:
-            stop_abs = Path(os.path.abspath(str(stop_at)))
-        except (OSError, ValueError):
-            return True
-        if is_link_or_junction(stop_abs):
-            return True
-        try:
-            stop_resolved = stop_abs.resolve()
-        except (OSError, ValueError):
-            return True
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if stop_resolved is not None:
-            if cur == stop_abs:
-                return is_link_or_junction(cur)
-            try:
-                if cur.resolve() == stop_resolved:
-                    return is_link_or_junction(cur)
-            except OSError:
-                return True
-        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if is_link_or_junction(cur):
-            return True
-    return False
+from ..core.safe_paths import has_link_or_junction_ancestor, is_link_or_junction
 
 SCRIPT_DIR = "scripts"
 SCRIPT_FILE = "main.py"

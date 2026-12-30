@@ -162,50 +162,22 @@ def _sanitize_restored_terminal_list(path: Path) -> bool:
     return True
 
 
-def _is_link_or_junction(path: str) -> bool:
-    """True when *path* is a symlink or a Windows NTFS directory junction
-    (reparse mount point) that ``create_backup`` must never descend into."""
-    try:
-        if os.path.islink(path):
-            return True
-        isjunction = getattr(os.path, "isjunction", None)
-        if callable(isjunction):
-            return bool(isjunction(path))
-        if os.name == "nt":
-            st = os.lstat(path)
-            # 0x400 = FILE_ATTRIBUTE_REPARSE_POINT (fallback for Python < 3.12).
-            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
-    except OSError:
-        return False
-    return False
+from functools import partial as _partial
 
+from .core.safe_paths import (
+    has_link_or_junction_ancestor as _safe_has_link_or_junction_ancestor,
+    is_link_or_junction as _safe_is_link_or_junction,
+    is_unc_or_device_path as _safe_is_unc_or_device_path,
+)
 
-def _is_unc_or_device(raw: str) -> bool:
-    """True for Windows UNC shares (``\\\\host\\share``, ``//host/share``, ``\\/host/share``)
-    or NT device/namespace paths (``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``, ``/??/...``).
-    Pure string check: never touches the filesystem or triggers SMB/NTLM probes (C19-C7)."""
-    cleaned = str(raw or "").strip().strip('"').replace("/", "\\")
-    return cleaned.startswith("\\\\") or cleaned.startswith("\\??\\")
-
-
-def _has_link_ancestor(path: Path) -> bool:
-    """True when *path* or any existing ancestor is a symlink or NTFS junction
-    (exempting OS-standard POSIX symlinks /var, /tmp, /etc on non-Windows; C19-C7)."""
-    raw = str(path)
-    if _is_unc_or_device(raw):
-        return True
-    cur = Path(os.path.abspath(raw))
-    if _is_unc_or_device(str(cur)):
-        return True
-    for _ in range(64):
-        is_posix_os_link = os.name != "nt" and str(cur) in ("/var", "/tmp", "/etc")
-        if not is_posix_os_link and _is_link_or_junction(str(cur)):
-            return True
-        parent = cur.parent
-        if parent == cur:
-            return False
-        cur = parent
-    return True
+_is_link_or_junction = _partial(_safe_is_link_or_junction, fail_closed=False)
+_is_unc_or_device = _partial(_safe_is_unc_or_device_path, strip_quotes=True)
+_has_link_ancestor = _partial(
+    _safe_has_link_or_junction_ancestor,
+    fail_closed=False,
+    reject_unc=True,
+    max_depth=64,
+)
 
 
 def create_backup(
@@ -2105,12 +2077,7 @@ def sweep_cleared_records(
     return removed
 
 
-def _is_link(p: Path) -> bool:
-    """A symlink or (Windows) junction: never walked into, never deleted through."""
-    try:
-        return p.is_symlink() or p.is_junction()
-    except OSError:
-        return True
+_is_link = _partial(_safe_is_link_or_junction, allow_cloud_placeholders=True)
 
 
 #: The stamp folder name ``clear_media`` used before ``cleared-media`` existed

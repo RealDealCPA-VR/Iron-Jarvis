@@ -739,15 +739,15 @@ def _stand_ins_working_tree(top: Path) -> None:
     referenced ``filter=*``, ``diff=*``, and ``merge=*`` driver in the copy's
     local ``.git/config`` so an uncommitted patch cannot activate global
     ``git-lfs`` or custom drivers. BLOCKING; raises :class:`_GitFailed`."""
+    from ..core.safe_paths import is_link_or_junction
+
     filters: set[str] = set()
     diffs: set[str] = set()
     merges: set[str] = set()
-    isj = getattr(os.path, "isjunction", lambda _p: False)
 
     def _read_attr_file(path: Path) -> None:
         try:
-            sp = str(path)
-            if os.path.islink(sp) or isj(sp):
+            if is_link_or_junction(path, allow_cloud_placeholders=True, fail_closed=False):
                 return
             if not path.is_file():
                 return
@@ -764,8 +764,9 @@ def _stand_ins_working_tree(top: Path) -> None:
             d
             for d in dirnames
             if d.lower() != ".git"
-            and not os.path.islink(os.path.join(dirpath, d))
-            and not isj(os.path.join(dirpath, d))
+            and not is_link_or_junction(
+                os.path.join(dirpath, d), allow_cloud_placeholders=True, fail_closed=False
+            )
         ]
         for fname in filenames:
             if fname.lower() == ".gitattributes":

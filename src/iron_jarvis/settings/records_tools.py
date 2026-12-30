@@ -338,33 +338,7 @@ def _secret_args(args: dict[str, Any], declared: frozenset[str]) -> list[str]:
     return out
 
 
-def _network_spelling(text: Any) -> bool:
-    """A UNC share, mixed-slash UNC, a ``//host`` spelling without a scheme, a
-    device/NT namespace path (``\\\\?\\``, ``\\\\.\\``, ``\\??\\``), or a NUL
-    byte (including flag-value suffixes after ``=``) - refused by its TEXT,
-    never looked at (v1.379.0 + C21-C12)."""
-    raw = str(text or "")
-    if "\x00" in raw:
-        return True
-    t = raw.strip()
-    if not t:
-        return False
-    low = t.lower()
-    if low.startswith(("file:", "smb:", "unc:")):
-        return True
-    norm = t.replace("/", "\\")
-    if norm.startswith("\\\\") and not low.startswith(("http://", "https://")):
-        return True
-    if norm.startswith("\\??\\"):
-        return True
-    if "\\\\?\\" in norm or "\\\\.\\" in norm or "\\??\\" in norm:
-        return True
-    if "=" in t and not low.startswith(("http://", "https://")):
-        _, rhs = t.split("=", 1)
-        rhs_clean = rhs.strip().strip("\"'")
-        if rhs_clean and _network_spelling(rhs_clean):
-            return True
-    return False
+from ..core.safe_paths import is_network_arg_spelling as _network_spelling
 
 
 # =========================================================================== #

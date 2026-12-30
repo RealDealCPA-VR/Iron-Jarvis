@@ -79,16 +79,7 @@ def _unique(path: Path) -> Path:
     raise OSError(f"no free name for {path.name} in {path.parent}")
 
 
-def _network_spelling(raw: str) -> bool:
-    """True for UNC / network / Windows device spellings (``\\\\host\\share``,
-    ``//host/share``, ``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``) checked
-    purely by text BEFORE any ``Path.is_absolute()`` or ``Path.resolve()``
-    call (C17-B9, cross-OS Linux+Windows)."""
-    s = str(raw or "").strip()
-    if not s:
-        return False
-    norm = s.replace("/", "\\")
-    return norm.startswith("\\\\") or norm.startswith("\\??\\")
+from ..core.safe_paths import is_unc_or_device_path as _network_spelling
 
 
 def _inside(child: Path, parent: Path) -> bool:

@@ -606,24 +606,10 @@ _TEST_DIR_OPT_PROGS: frozenset[str] = frozenset({
 _DRIVE_REL_RX = re.compile(r"^[A-Za-z]:(?![\\/])")
 
 
-def _is_unc_or_device(raw: str) -> bool:
-    """True when *raw* is spelled as a UNC/network share or Windows device path
-    (checked lexically BEFORE any ``resolve()``/``stat()``, including
-    mixed-slash variants ``\\/host\\share`` and ``/\\host/share``; C15-C2/C18-C4)."""
-    s = str(raw or "").strip()
-    if not s:
-        return False
-    norm = s.replace("/", "\\")
-    if norm.startswith(("\\\\", "\\??\\")):
-        return True
-    if os.name == "nt":
-        try:
-            from ..tools.base import _network_spelling
-
-            return bool(_network_spelling(s))
-        except Exception:  # noqa: BLE001 — fail closed on unexpected spelling
-            return True
-    return False
+from .safe_paths import (
+    is_link_or_junction as _safe_is_link_or_junction,
+    is_unc_or_device_path as _is_unc_or_device,
+)
 
 
 def _is_drive_or_root_relative_cwd(raw: str) -> bool:
@@ -663,11 +649,10 @@ def _walk_subdir_confined(
     parts = [p for p in re.split(r"[\\/]+", raw) if p and p != "."]
     if any(p == ".." for p in parts):
         return None
-    is_junc = getattr(os.path, "isjunction", lambda _: False)
     cur = base_dir
     for part in parts:
         cur = cur / part
-        if os.path.lexists(cur) and (os.path.islink(cur) or is_junc(cur)):
+        if _safe_is_link_or_junction(cur, allow_cloud_placeholders=True):
             return None
         cur_res = cur.resolve()
         if cur_res != ws_res and ws_res not in cur_res.parents:
@@ -685,7 +670,7 @@ def _walk_subdir_confined(
     for _ in range(64):
         if anc == ws_res:
             break
-        if os.path.lexists(anc) and (os.path.islink(anc) or is_junc(anc)):
+        if _safe_is_link_or_junction(anc, allow_cloud_placeholders=True):
             return None
         if anc not in check_dirs:
             check_dirs.append(anc)
@@ -741,7 +726,6 @@ def _effective_command_context(args: Any, workspace: "Path | None") -> "tuple[li
         ws_path = Path(workspace)
         ws_res = ws_path.resolve()
         p = Path(raw_cwd)
-        is_junc = getattr(os.path, "isjunction", lambda _: False)
         dirs: list[Path] = [ws_path]
         if ws_res not in dirs:
             dirs.append(ws_res)
@@ -763,7 +747,7 @@ def _effective_command_context(args: Any, workspace: "Path | None") -> "tuple[li
             for _ in range(64):
                 if cur == ws_path:
                     break
-                if os.path.lexists(cur) and (os.path.islink(cur) or is_junc(cur)):
+                if _safe_is_link_or_junction(cur, allow_cloud_placeholders=True):
                     return None
                 if cur not in dirs:
                     dirs.append(cur)
@@ -775,7 +759,7 @@ def _effective_command_context(args: Any, workspace: "Path | None") -> "tuple[li
         for _ in range(64):
             if cur_res == ws_res:
                 break
-            if os.path.lexists(cur_res) and (os.path.islink(cur_res) or is_junc(cur_res)):
+            if _safe_is_link_or_junction(cur_res, allow_cloud_placeholders=True):
                 return None
             if cur_res not in dirs:
                 dirs.append(cur_res)
@@ -805,7 +789,6 @@ def _has_planted_binaries(
     """True when any executable in *progs* (or exact filename in *exact_files*)
     is planted in any dir of *check_dirs* (or inside ``node_modules/.bin`` when
     *check_node_modules* is True; C15-C2)."""
-    is_junc = getattr(os.path, "isjunction", lambda _: False)
     planted_exts = _planted_exts()
     bin_exts = tuple(dict.fromkeys(("", *planted_exts, ".ps1", ".sh")))
     prog_list = [p for p in dict.fromkeys(progs) if p]
@@ -818,10 +801,7 @@ def _has_planted_binaries(
         nm_bin = nm_dir / ".bin"
         if check_node_modules:
             for link_cand in (nm_dir, nm_bin):
-                try:
-                    if os.path.lexists(link_cand) and (os.path.islink(link_cand) or is_junc(link_cand)):
-                        return True
-                except OSError:
+                if _safe_is_link_or_junction(link_cand, allow_cloud_placeholders=True):
                     return True
         for exact in exact_list:
             try:
@@ -1522,7 +1502,6 @@ def is_check_command(
             progs.update(p_list)
             target_prog = t_prog
 
-        is_junc = getattr(os.path, "isjunction", None)
         check_dirs: list[Path] = []
         ws_path: Path | None = Path(workspace) if workspace is not None else None
         if ws_path is not None:
@@ -1546,9 +1525,7 @@ def is_check_command(
                             cur_res = cur.resolve()
                             if cur_res == ws_res:
                                 break
-                            if in_ws_lex and (
-                                os.path.islink(cur) or (callable(is_junc) and is_junc(cur))
-                            ):
+                            if in_ws_lex and _safe_is_link_or_junction(cur, allow_cloud_placeholders=True):
                                 return False
                             if ws_res not in cur_res.parents and not in_ws_lex:
                                 break
@@ -1566,12 +1543,7 @@ def is_check_command(
         bin_exts = tuple(dict.fromkeys((*_planted_exts(), ".ps1", ".sh")))
         for folder in check_dirs:
             nm_bin = folder / "node_modules" / ".bin"
-            try:
-                if os.path.lexists(nm_bin) and (
-                    os.path.islink(nm_bin) or (callable(is_junc) and is_junc(nm_bin))
-                ):
-                    return False
-            except OSError:
+            if _safe_is_link_or_junction(nm_bin, allow_cloud_placeholders=True):
                 return False
             for prog in progs:
                 for ext in _planted_exts():
@@ -1656,7 +1628,7 @@ def is_check_command(
                             if dn.lower() in skip_eslint_dirs:
                                 continue
                             full_d = os.path.join(dirpath, dn)
-                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                            if _safe_is_link_or_junction(full_d, allow_cloud_placeholders=True):
                                 return False
                             pruned.append(dn)
                         dirnames[:] = pruned
@@ -1695,7 +1667,7 @@ def is_check_command(
                             if dn.lower() in skip_mypy_dirs:
                                 continue
                             full_d = os.path.join(dirpath, dn)
-                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                            if _safe_is_link_or_junction(full_d, allow_cloud_placeholders=True):
                                 return False
                             pruned.append(dn)
                         dirnames[:] = pruned
@@ -1829,7 +1801,7 @@ def is_check_command(
                             if dn.lower() in skip_dirs:
                                 continue
                             full_d = os.path.join(dirpath, dn)
-                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                            if _safe_is_link_or_junction(full_d, allow_cloud_placeholders=True):
                                 return False  # fail closed on symlink/junction dir in Rust tree
                             pruned.append(dn)
                         dirnames[:] = pruned

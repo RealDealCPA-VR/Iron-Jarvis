@@ -78,29 +78,10 @@ _WINDOWS_RESERVED_PREIMAGE: frozenset[str] = frozenset(
 )
 
 
-def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """C21-A11: True if *path* or any ancestor up to *stop_at* is a link/junction."""
-    import os
-
-    try:
-        cur = Path(os.path.abspath(str(path)))
-    except (OSError, ValueError):
-        return True
-    if _is_link_or_junction(cur):
-        return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    while True:
-        if stop_abs is not None and cur == stop_abs:
-            return False
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if os.name != "nt" and stop_abs is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(cur):
-            return True
-    return False
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _has_link_or_junction_ancestor,
+    is_link_or_junction as _is_link_or_junction,
+)
 
 
 def _safe_preimage_path(home: str | Path, ref: str) -> Path:
@@ -644,21 +625,6 @@ def _revert_interrupted(
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    """True when *path* is a symbolic link or Windows NTFS directory junction."""
-    import os
-
-    is_junc = getattr(os.path, "isjunction", None)
-    try:
-        if os.path.islink(path):
-            return True
-        if callable(is_junc) and is_junc(path):
-            return True
-    except OSError:
-        return True
-    return False
-
-
 def _raw_path_has_link(workspace: str | Path, raw_path: str) -> str | None:
     """Inspect *raw_path* lexically BEFORE ``safe_path`` / ``resolve()`` so
     dangling symlinks, file symlinks, or Windows NTFS junctions are refused
@@ -667,17 +633,17 @@ def _raw_path_has_link(workspace: str | Path, raw_path: str) -> str | None:
     import re
 
     from ..core.model_cwd import remap
-    from .base import _network_spelling
+    from ..core.safe_paths import is_network_spelling
 
     text = str(raw_path or "").strip()
     if not text:
         return "empty path"
-    if _network_spelling(text):
+    if is_network_spelling(text):
         return "network or device path is not allowed"
     # Mirror safe_path(): remap <temp>/ironjarvis-claude-cwd/... BEFORE lexical
     # link inspection so remapped dangling symlinks cannot bypass the check.
     text = remap(text, workspace)
-    if _network_spelling(text):
+    if is_network_spelling(text):
         return "network or device path is not allowed"
     p = Path(text)
     if (not p.is_absolute() and bool(p.drive)) or re.match(r"^[A-Za-z]:(?![\\/])", text):

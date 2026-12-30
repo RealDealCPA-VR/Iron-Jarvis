@@ -99,15 +99,7 @@ def external_skill_roots() -> list[tuple[Path, str, str]]:
     return user_roots()
 
 
-def _is_network_or_unc(raw: Path | str) -> bool:
-    """True if *raw* spells a UNC/SMB/device network path (checked BEFORE any
-    filesystem ``stat``/``is_dir``/``resolve``; C22-A15)."""
-    from ..tools.base import _network_spelling
-
-    text = str(raw or "").strip()
-    if not text:
-        return False
-    return bool(_network_spelling(text) or text.startswith(("\\\\", "//")))
+from ..core.safe_paths import is_unc_or_device_path as _is_network_or_unc
 
 
 def marketplace_catalog_dirs(home: "Path | None" = None) -> list[Path]:

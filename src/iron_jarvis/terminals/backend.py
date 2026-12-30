@@ -1301,23 +1301,7 @@ class StartFolderGone(ShellStartStuck):
 FOLDER_CHECK_WAIT_S = 10.0
 
 
-def is_unc_or_device_path(raw: Any) -> bool:
-    r"""C22-C12: pure lexical check rejecting NUL bytes, UNC shares
-    (``\\``, ``//``, ``\/``, ``/\``), and Windows device/NT Object Manager
-    prefixes (``\\?\``, ``\\.\``, ``\??\``, ``/??/``) cross-platform BEFORE
-    any ``os.stat`` / ``Path.is_dir`` call so SMB/NTLM credentials never leak."""
-    try:
-        text = os.fspath(raw)
-    except TypeError:
-        text = str(raw or "")
-    if isinstance(text, bytes):
-        text = text.decode("utf-8", errors="surrogateescape")
-    if not isinstance(text, str):
-        text = str(text)
-    if "\x00" in text:
-        return True
-    norm = text.lstrip().replace("/", "\\")
-    return norm.startswith(("\\\\", "\\??\\")) or norm == "\\??"
+from ..core.safe_paths import is_unc_or_device_path
 
 
 def check_start_folder(cwd, *, wait_s: float | None = None, _stat=None) -> None:

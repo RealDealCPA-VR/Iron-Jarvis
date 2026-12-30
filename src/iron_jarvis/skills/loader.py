@@ -24,12 +24,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from functools import partial as _partial
 import yaml
 
+from ..core.safe_paths import (
+    POSIX_OS_SYMLINK_DIRS as _POSIX_OS_SYMLINK_DIRS,
+    entry_is_link_or_junction as _safe_entry_is_link_or_junction,
+    has_link_or_junction_ancestor as _safe_has_link_or_junction_ancestor,
+    is_link_or_junction as _safe_is_link_or_junction,
+    lstat_link_or_junction as _safe_lstat_link_or_junction,
+)
+
 _YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-_REAL_OS_ISJUNCTION = getattr(os.path, "isjunction", None)
-_REPARSE_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-_REPARSE_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", None)
+_lstat_safe = _partial(_safe_lstat_link_or_junction, allow_cloud_placeholders=True)
+_entry_is_link_or_junction = _partial(_safe_entry_is_link_or_junction, allow_cloud_placeholders=True)
+_is_link_or_junction = _partial(_safe_is_link_or_junction, allow_cloud_placeholders=True)
+_has_link_or_junction_ancestor = _partial(
+    _safe_has_link_or_junction_ancestor, allow_cloud_placeholders=True
+)
 
 SKILL_FILE = "SKILL.md"
 
@@ -79,7 +91,7 @@ def read_skill_md(
     md = sdir / SKILL_FILE
     # Check ancestors BEFORE lstat(sdir) so a junction ancestor is never
     # traversed (e.g., into a UNC share) before rejection.
-    if _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache, _skip_self=True):
+    if _has_link_or_junction_ancestor(sdir, _cache=_ancestor_cache, skip_self=True):
         raise ValueError(
             "skill folder or SKILL.md cannot be or traverse a symbolic link or junction"
         )
@@ -100,162 +112,7 @@ def read_skill_md(
     return _parse_frontmatter(md.read_text(encoding="utf-8"))
 
 
-_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
-
-def _lstat_safe(path: Path) -> tuple[bool, os.stat_result | None]:
-    """Single-``lstat`` symlink + Windows NTFS junction check (C15-A5 / PERF-2).
-
-    Returns ``(is_link_or_junction_or_error, stat_result_or_None)``. Fails
-    closed (``(True, None)``) on unexpected OS/value errors; a missing path
-    returns ``(False, None)``. Honors test monkeypatches on
-    ``os.path.isjunction`` while avoiding a redundant second ``lstat`` syscall
-    in production.
-    """
-    cur_isj = getattr(os.path, "isjunction", None)
-    if cur_isj is not _REAL_OS_ISJUNCTION and callable(cur_isj):
-        try:
-            if cur_isj(str(path)):
-                return True, None
-        except OSError:
-            return True, None
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False, None
-    except (OSError, ValueError):
-        return True, None
-    if stat.S_ISLNK(st.st_mode):
-        return True, st
-    if _REPARSE_MOUNT_POINT is not None:
-        tag = getattr(st, "st_reparse_tag", 0)
-        if tag == _REPARSE_MOUNT_POINT or (
-            _REPARSE_SYMLINK is not None and tag == _REPARSE_SYMLINK
-        ):
-            return True, st
-    elif os.name == "nt" and callable(_REAL_OS_ISJUNCTION):
-        try:
-            if _REAL_OS_ISJUNCTION(str(path)):
-                return True, st
-        except OSError:
-            return True, st
-    return False, st
-
-
-def _entry_is_link_or_junction(entry: os.DirEntry[str]) -> bool:
-    """Zero-syscall symlink/junction check on an ``os.DirEntry`` (falls back
-    to ``_lstat_safe`` when ``os.path.isjunction`` is monkeypatched)."""
-    cur_isj = getattr(os.path, "isjunction", None)
-    if cur_isj is not _REAL_OS_ISJUNCTION and callable(cur_isj):
-        return _lstat_safe(Path(entry.path))[0]
-    try:
-        if entry.is_symlink():
-            return True
-        is_junc = getattr(entry, "is_junction", None)
-        if callable(is_junc):
-            if is_junc():
-                return True
-        elif _REPARSE_MOUNT_POINT is not None:
-            st = entry.stat(follow_symlinks=False)
-            tag = getattr(st, "st_reparse_tag", 0)
-            if tag == _REPARSE_MOUNT_POINT or (
-                _REPARSE_SYMLINK is not None and tag == _REPARSE_SYMLINK
-            ):
-                return True
-    except (OSError, ValueError):
-        return True
-    return False
-
-
-def _is_link_or_junction(path: Path) -> bool:
-    """C15-A5 (P0): True if *path* is a symlink or Windows NTFS directory
-    junction; fails closed on OS errors."""
-    return _lstat_safe(path)[0]
-
-
-def _has_link_or_junction_ancestor(
-    path: Path,
-    *,
-    stop_at: Path | None = None,
-    _cache: dict[str, bool] | None = None,
-    _skip_self: bool = False,
-) -> bool:
-    """C15-A5 (P0): True if *path* or any ancestor up to *stop_at* (or root)
-    is a symlink or Windows NTFS directory junction.
-
-    Optional per-scan ``_cache`` memoizes ancestor verdicts strictly within a
-    single discovery/load pass (never shared globally across calls).
-    """
-    cur = Path(os.path.abspath(str(path)))
-    if stop_at is None and _cache is not None:
-        chain: list[str] = []
-        node = cur
-        first = True
-        bad = False
-        while True:
-            if first and _skip_self:
-                first = False
-                parent = node.parent
-                if parent == node:
-                    break
-                node = parent
-                continue
-            if not first and os.name != "nt" and str(node) in _POSIX_OS_SYMLINK_DIRS:
-                parent = node.parent
-                if parent == node:
-                    break
-                node = parent
-                continue
-            key = os.path.normcase(str(node))
-            cached = _cache.get(key)
-            if cached is not None:
-                bad = cached
-                break
-            chain.append(key)
-            if _is_link_or_junction(node):
-                bad = True
-                break
-            first = False
-            parent = node.parent
-            if parent == node:
-                break
-            node = parent
-        for k in chain:
-            _cache[k] = bad
-        return bad
-    if not _skip_self and _is_link_or_junction(cur):
-        return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved: Path | None = None
-    if stop_at is not None:
-        # C15-A5: Inspect stop_at for link/junction BEFORE calling Path.resolve()
-        # so a junction pointing at a UNC share is rejected without resolving it.
-        if _is_link_or_junction(Path(stop_at)) or (
-            stop_abs is not None and _is_link_or_junction(stop_abs)
-        ):
-            return True
-        try:
-            stop_resolved = Path(stop_at).resolve()
-        except OSError:
-            return True
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if os.name != "nt" and stop_resolved is None and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction(cur):
-            return True
-        if stop_resolved is not None:
-            if cur == stop_abs:
-                return False
-            try:
-                if cur.resolve() == stop_resolved:
-                    return False
-            except OSError:
-                return True
-    return False
 
 
 def write_skill_md(
@@ -446,7 +303,7 @@ def _list_files(
     d = Path(directory)
     # Verify ancestors BEFORE lstat(d) so a junctioned parent is never
     # traversed (O(1) dict hit via _ancestor_cache during load_skill/repopulate).
-    if _has_link_or_junction_ancestor(d, _cache=_ancestor_cache, _skip_self=True):
+    if _has_link_or_junction_ancestor(d, _cache=_ancestor_cache, skip_self=True):
         return []
     is_bad, st = _lstat_safe(d)
     if is_bad or st is None or not stat.S_ISDIR(st.st_mode):

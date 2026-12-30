@@ -534,10 +534,10 @@ def snapshot(root: Path, skip: "tuple[Path, ...]") -> "tuple[dict, bool]":
             if len(found) >= MAX_WATCH_ENTRIES:
                 return found, False
             try:
+                from ..core.safe_paths import entry_is_link_or_junction
+
                 st = entry.stat(follow_symlinks=False)
-                is_link = entry.is_symlink() or bool(
-                    getattr(st, "st_file_attributes", 0) & 0x400
-                )
+                is_link = entry_is_link_or_junction(entry)
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue

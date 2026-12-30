@@ -171,67 +171,11 @@ def plugins_root() -> Path:
     return Path(raw).expanduser() if raw else config_dir() / "plugins"
 
 
-def _strip_local_win_prefix(text: str) -> str:
-    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
-        return text[4:]
-    return text
-
-
-def _is_network_path(path: Path | str, *, _hops: int = 16) -> bool:
-    """True if ``path``, any ancestor component, or any symlink/junction chain
-    (walked strictly top-down up to 16 hops) spells or targets a UNC/SMB/device
-    location. Checked BEFORE any ``resolve()``/``stat()``/``is_dir()`` (C14-A11)."""
-    from ..tools.base import _network_spelling
-
-    raw = str(path or "").strip()
-    if not raw:
-        return False
-    if _network_spelling(raw):
-        return True
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    try:
-        p = Path(raw)
-        if not p.is_absolute():
-            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
-    except (OSError, ValueError):
-        return True
-    parts = p.parts
-    if not parts:
-        return False
-    cur = Path(parts[0])
-    if _network_spelling(str(cur)):
-        return True
-    for idx in range(1, len(parts)):
-        part = parts[idx]
-        if part in ("", "."):
-            continue
-        if part == "..":
-            cur = cur.parent
-            continue
-        cur = cur / part
-        if _network_spelling(str(cur)):
-            return True
-        try:
-            is_link = cur.is_symlink() or bool(is_junction(cur))
-        except (OSError, ValueError):
-            return True
-        if is_link:
-            if _hops <= 0:
-                return True
-            try:
-                raw_target = os.readlink(cur)
-            except OSError:
-                return True
-            if _network_spelling(raw_target):
-                return True
-            clean = _strip_local_win_prefix(raw_target)
-            nxt = Path(clean)
-            if not nxt.is_absolute():
-                nxt = cur.parent / nxt
-            rest = parts[idx + 1 :]
-            next_full = nxt.joinpath(*rest) if rest else nxt
-            return _is_network_path(next_full, _hops=_hops - 1)
-    return False
+from ..core.safe_paths import (
+    has_link_or_junction_ancestor as _has_link_or_junction_ancestor_cc,
+    has_network_link as _is_network_path,
+    is_link_or_junction as _is_link_or_junction_cc,
+)
 
 
 def _read_json(path: Path) -> Any:
@@ -591,34 +535,7 @@ def _uuid(value: Any) -> str:
 _POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 
 
-def _is_link_or_junction_cc(path: Path) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction (fails closed)."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(os.path, "isjunction", None)
-        if callable(is_junc) and is_junc(str(path)):
-            return True
-    except OSError:
-        return True
-    return False
 
-
-def _has_link_or_junction_ancestor_cc(path: Path) -> bool:
-    """True if *path* or any non-OS ancestor is a symlink or NTFS junction."""
-    cur = Path(os.path.abspath(str(path)))
-    if _is_link_or_junction_cc(cur):
-        return True
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if _is_link_or_junction_cc(cur):
-            return True
-    return False
 
 
 def signed_in_bucket() -> str:

@@ -405,55 +405,7 @@ def is_unsafe_path_spelling(raw: str) -> str:
     return ""
 
 
-def is_link_or_junction(path: Path) -> bool:
-    """True if *path* is a symbolic link OR a Windows NTFS directory junction.
-
-    On Windows Python 3.12, ``Path.is_symlink()`` returns False for NTFS
-    junctions (``mklink /J``); ``Path.is_junction()`` catches them. Fails closed
-    on OS errors.
-    """
-    try:
-        if path.is_symlink():
-            return True
-        is_junc = getattr(path, "is_junction", None)
-        if callable(is_junc) and is_junc():
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
-    """True if *path* itself or any ancestor up to *stop_at* (or root) is a
-    symbolic link or Windows NTFS directory junction.
-
-    Anchors relative paths against CWD via ``os.path.abspath`` WITHOUT
-    resolving symlinks/junctions so relative paths inside a junction cannot
-    bypass ancestor checks.
-    """
-    cur = Path(os.path.abspath(str(path)))
-    if is_link_or_junction(cur):
-        return True
-    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
-    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
-    while True:
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-        if stop_resolved is not None:
-            if cur == stop_abs:
-                return is_link_or_junction(cur)
-            try:
-                if cur.resolve() == stop_resolved:
-                    return is_link_or_junction(cur)
-            except OSError:
-                return True
-        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
-            continue
-        if is_link_or_junction(cur):
-            return True
-    return False
+from ..core.safe_paths import has_link_or_junction_ancestor, is_link_or_junction
 
 
 def validate_script_path(path: Path | str, *, root: Path | None = None) -> Path:
