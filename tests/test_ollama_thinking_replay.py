@@ -19,6 +19,7 @@ from iron_jarvis.providers.adapters.ollama import (
     _NO_REPLAY_THINKING_MODELS,
     _NO_THINK_MODELS,
     OllamaAdapter,
+    _rejects_message_thinking,
     _rejects_think,
 )
 from iron_jarvis.providers.adapters.openai import (
@@ -228,10 +229,17 @@ def test_h6_ollama_400_rejecting_message_thinking_retries_cleanly_both_lanes(mon
     _NO_REPLAY_THINKING_MODELS.clear()
     _NO_THINK_MODELS.clear()
     try:
-        # _rejects_think must match whole-word "think", never "thinking"
-        assert _rejects_think("invalid field thinking in messages") is False
-        assert _rejects_think("unknown field 'thinking' in messages[1]") is False
+        # _rejects_think matches top-level "think" AND upstream Ollama's
+        # model-capability error ('"llama3.1" does not support thinking'), while
+        # NOT misclassifying per-message "thinking" field rejections.
+        assert _rejects_think('"llama3.1" does not support thinking') is True
+        assert _rejects_message_thinking('"llama3.1" does not support thinking') is False
+        assert _rejects_think("think value false is not supported for this model") is True
         assert _rejects_think("unknown field 'think'") is True
+        assert _rejects_think("invalid field thinking in messages") is False
+        assert _rejects_message_thinking("invalid field thinking in messages") is True
+        assert _rejects_think("unknown field 'thinking' in messages[1]") is False
+        assert _rejects_message_thinking("unknown field 'thinking' in messages[1]") is True
 
         msgs = [
             LLMMessage(role="user", content="go"),
@@ -293,6 +301,34 @@ def test_h6_ollama_400_rejecting_message_thinking_retries_cleanly_both_lanes(mon
         assert "thinking" not in http_s.bodies[1]["messages"][2]
         assert _NO_THINK_MODELS == set()
         assert (ad_s._native_endpoint, "qwen4-35b-a3b") in _NO_REPLAY_THINKING_MODELS
+
+        # 3. Non-thinking model (e.g. llama3.1) returning upstream Ollama's
+        #    '"llama3.1" does not support thinking' on complete(..., think=False)
+        #    strips top-level "think", memoizes _NO_THINK_MODELS, and succeeds!
+        _NO_REPLAY_THINKING_MODELS.clear()
+        _NO_THINK_MODELS.clear()
+        reject_nt = _FakeResp(400, {"error": '"llama3.1" does not support thinking'})
+        ok_nt = _FakeResp(
+            200,
+            {"message": {"role": "assistant", "content": "Non-thinking OK."}, "done": True, "done_reason": "stop"},
+        )
+        http_nt = _ScriptedHttp([reject_nt, ok_nt])
+        ad_nt = OllamaAdapter(model="llama3.1", base_url="http://127.0.0.1:11437", http=http_nt)
+        monkeypatch.setattr(ad_nt, "_should_memo_compat", lambda: True)
+        res_nt = asyncio.run(
+            ad_nt.complete(
+                system="s",
+                messages=[LLMMessage(role="user", content="hello")],
+                tools=[],
+                think=False,
+            )
+        )
+        assert res_nt.text == "Non-thinking OK."
+        assert len(http_nt.bodies) == 2
+        assert http_nt.bodies[0].get("think") is False
+        assert "think" not in http_nt.bodies[1]
+        assert (ad_nt._native_endpoint, "llama3.1") in _NO_THINK_MODELS
+        assert _NO_REPLAY_THINKING_MODELS == set()
     finally:
         _NO_REPLAY_THINKING_MODELS.clear()
         _NO_THINK_MODELS.clear()

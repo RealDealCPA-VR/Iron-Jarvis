@@ -227,14 +227,27 @@ _THINK_WORD_RX = re.compile(r"\bthink\b")
 
 def _rejects_think(detail: str) -> bool:
     d = str(detail or "").lower()
-    return bool(_THINK_WORD_RX.search(d)) and (
-        "unknown" in d
-        or "unsupported" in d
-        or "not supported" in d
-        or "does not support" in d
-        or "invalid" in d
-        or "unrecognized" in d
-        or "cannot" in d
+    if _THINK_WORD_RX.search(d):
+        return (
+            "unknown" in d
+            or "unsupported" in d
+            or "not supported" in d
+            or "does not support" in d
+            or "invalid" in d
+            or "unrecognized" in d
+            or "cannot" in d
+        )
+    # Upstream Ollama v0.9+ returns e.g. '"llama3.1" does not support thinking'
+    # when top-level "think": true/false is sent to a non-thinking model.
+    return (
+        "thinking" in d
+        and "field" not in d
+        and "message" not in d
+        and (
+            "does not support" in d
+            or "not supported" in d
+            or "unsupported" in d
+        )
     )
 
 
