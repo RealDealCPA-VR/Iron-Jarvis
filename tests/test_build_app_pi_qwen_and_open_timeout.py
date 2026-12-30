@@ -79,8 +79,15 @@ def test_check_model_accepts_pi_local_model_ids_and_refuses_unsafe_inputs():
         "claude-opus-4-6[1m]",
         "p/" + ("m" * 158),
     ):
-        assert S.check_model(valid) == valid
-        assert MT._MODEL_RX.fullmatch(valid) is not None, valid
+        assert S.check_model(valid, "pi") == valid
+        assert S.check_model(valid, "opencode") == valid
+        assert MT._valid_model(valid, "pi"), valid
+        assert MT._valid_model(valid, "opencode"), valid
+
+    # Subscription CLIs (claude-code, codex) still refuse spaces in model IDs.
+    with pytest.raises(S.Refused):
+        S.check_model("a b", "claude-code")
+    assert not MT._valid_model("a b", "claude-code")
 
     for bad in (
         "--approve",
@@ -98,8 +105,8 @@ def test_check_model_accepts_pi_local_model_ids_and_refuses_unsafe_inputs():
         "p/" + ("m" * 159),
     ):
         with pytest.raises(S.Refused):
-            S.check_model(bad)
-        assert MT._MODEL_RX.fullmatch(bad) is None, bad
+            S.check_model(bad, "pi")
+        assert not MT._valid_model(bad, "pi"), bad
 
 
 def test_resolve_model_matches_exact_and_unique_substring_only():

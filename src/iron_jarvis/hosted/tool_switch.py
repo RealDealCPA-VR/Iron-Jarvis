@@ -707,13 +707,13 @@ async def _plan(svc: Any, row: Any, want: str, model: Any, effort: Any, *, ours:
     resumed = bool(plan.resumes and kept)
     if model is not None:
         try:
-            plan.model = check_model(model)
+            plan.model = check_model(model, want)
         except Refused as r:
             r.field = r.field or "model"
             raise
     else:
         try:
-            plan.model = check_model(kept["model"] if resumed else (prefer_model or ""))
+            plan.model = check_model(kept["model"] if resumed else (prefer_model or ""), want)
         except Refused:
             plan.model = ""
     rows = await asyncio.to_thread(svc._models, want) if want in LISTED_MODELS else None
