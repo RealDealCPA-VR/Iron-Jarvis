@@ -131,6 +131,10 @@ class CustomSourceStore:
             raise ValueError(
                 f"unknown LTM source kind {kind!r}; expected one of {SOURCE_KINDS}"
             )
+        if kind == "markdown":
+            from .base import validate_local_source_path
+
+            path = validate_local_source_path(path, label="markdown source path")
         if kind == "ssh":
             host, validated_port, path, key_path, _kh = validate_ssh_source(
                 host,
@@ -146,6 +150,7 @@ class CustomSourceStore:
         if kind == "mcp":
             import json as _json
 
+            from .base import validate_local_source_path
             from .mcp_brain import validate_mcp_brain_url
 
             mcp_cfg: dict[str, Any] = {}
@@ -166,6 +171,18 @@ class CustomSourceStore:
                         allow_local=allow_local_mcp,
                         resolve_dns=False,
                     )
+            if "command" in mcp_cfg and mcp_cfg.get("command") is not None:
+                raw_cmd = mcp_cfg.get("command")
+                if not isinstance(raw_cmd, str):
+                    raise ValueError("mcp command must be a string")
+                if raw_cmd.strip() or (not endpoint_url and not cfg_url):
+                    validate_local_source_path(raw_cmd, label="mcp command")
+            if "cwd" in mcp_cfg and mcp_cfg.get("cwd") is not None:
+                raw_cwd = mcp_cfg.get("cwd")
+                if not isinstance(raw_cwd, str):
+                    raise ValueError("mcp cwd must be a string")
+                if raw_cwd.strip():
+                    validate_local_source_path(raw_cwd, label="mcp cwd")
         if kind == "http_rag":
             if not endpoint_url.strip():
                 raise ValueError("an http_rag source needs an endpoint_url")

@@ -118,9 +118,38 @@ def _wall_may_tell_chunked(
     return True
 
 
+def _wall_slug_ok(wall_mod: Any, turn: Any, cmap: Any, label: str) -> bool:
+    """Unslugified client-name guard for file/folder stems & segments (C22-B6)."""
+    spaced = " ".join(re.sub(r"[-_.]+", " ", str(label or "")).split())
+    if not spaced:
+        return True
+    try:
+        found = wall_mod.names_in(cmap, spaced)
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if found is None:
+        return False
+    if not found:
+        return True
+    if getattr(turn, "outside", False):
+        return False
+    owner = getattr(turn, "owner", None)
+    if owner is not None:
+        return found <= {owner}
+    confirmed = {
+        o[len("client:") :]
+        for o in found
+        if str(o).startswith("client:")
+    }
+    if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+        return False
+    return True
+
+
 def _wall_check_path(path: Path, ctx: ToolContext, *, is_dir: bool = False) -> tuple[bool, str]:
     """Verify *path* against the active Client Wall (both as written and
-    resolved). BLOCKING."""
+    resolved, including unslugified filename stems and path segments, C22-B6).
+    BLOCKING."""
     from ..workmap.clients import wall
 
     active, turn, cmap, err = _wall_context(ctx)
@@ -139,9 +168,19 @@ def _wall_check_path(path: Path, ctx: ToolContext, *, is_dir: bool = False) -> t
         if is_dir:
             if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
                 return False, "That folder belongs to a client and cannot be shared here."
+            if not _wall_slug_ok(wall, turn, cmap, cand.name) or any(
+                part and not _wall_slug_ok(wall, turn, cmap, part) for part in cand.parts
+            ):
+                return False, "That folder belongs to a client and cannot be shared here."
         else:
             if not wall.may_tell(
                 turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+            ):
+                return False, "That document belongs to a client and cannot be shared here."
+            if (
+                not _wall_slug_ok(wall, turn, cmap, cand.stem)
+                or not _wall_slug_ok(wall, turn, cmap, cand.name)
+                or any(part and not _wall_slug_ok(wall, turn, cmap, part) for part in cand.parts)
             ):
                 return False, "That document belongs to a client and cannot be shared here."
     return True, ""
@@ -1110,7 +1149,9 @@ def _put_chart_pictures(path: Path, wanted: "list[dict[str, Any]]") -> "set[str]
 
     from ..tools.base import atomic_target
     from .chart_file import render_png
+    from .readers import _check_ooxml_unpacked_size
 
+    _check_ooxml_unpacked_size(path, "DOCX")
     doc = docx.Document(str(path))
     by_token = {w["token"]: w for w in todo}
     done: set[str] = set()
@@ -1486,6 +1527,9 @@ def _xlsx_content(source: Path, *, keep_sheets: bool) -> Any:
     """Re-extract real rows from a workbook via openpyxl (not flattened text)."""
     from openpyxl import load_workbook
 
+    from .readers import _check_ooxml_unpacked_size
+
+    _check_ooxml_unpacked_size(source, "XLSX")
     # xlsx->xlsx keeps formulas (data_only=False); xlsx->csv wants cached values.
     wb = load_workbook(
         filename=str(source), read_only=True, data_only=not keep_sheets

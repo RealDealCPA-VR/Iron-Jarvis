@@ -146,11 +146,15 @@ def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) 
         raise ValueError("model discovery URL scheme is not allowed")
     try:
         host = (parsed.hostname or "").strip().rstrip(".").lower()
-        _ = parsed.port
+        port = parsed.port
     except ValueError as exc:
         raise ValueError("model discovery URL host or port is invalid") from exc
     if not host:
         raise ValueError("model discovery URL has no host")
+    eff_port = port if port is not None else (443 if (parsed.scheme or "").lower() == "https" else 80)
+    from ..fleet.probes import _is_loopback_ip, _reserved_control_ports
+
+    reserved_ports = _reserved_control_ports()
     if (
         host in egress_mod._IMDS_HOSTS
         or host == "ipv6-literal.net"
@@ -159,6 +163,8 @@ def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) 
     ):
         raise ValueError("model discovery URL targets a blocked metadata or link-local address")
     if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        if eff_port in reserved_ports:
+            raise ValueError("model discovery URL targets a reserved local control port")
         return
     bare = host.split("%", 1)[0] if ":" in host else host
     try:
@@ -168,6 +174,8 @@ def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) 
     if literal is not None:
         if _discovery_blocked_ip(literal, egress_mod):
             raise ValueError("model discovery URL targets a blocked metadata or link-local address")
+        if eff_port in reserved_ports and _is_loopback_ip(literal):
+            raise ValueError("model discovery URL targets a reserved local control port")
         return
     if not resolve_dns or _discovery_dns_guard_active():
         return
@@ -183,6 +191,8 @@ def _assert_safe_discovery_url(url: str, *, resolve_dns: bool, egress_mod: Any) 
             raise ValueError("model discovery host resolved to an invalid address") from exc
         if _discovery_blocked_ip(ip, egress_mod):
             raise ValueError("model discovery host resolves to a blocked metadata or link-local address")
+        if eff_port in reserved_ports and _is_loopback_ip(ip):
+            raise ValueError("model discovery host resolves to a reserved local control port")
 
 
 def _is_local_target(provider: str, base_url: str) -> bool:

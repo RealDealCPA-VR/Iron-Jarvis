@@ -1043,7 +1043,9 @@ class OllamaAdapter(OpenAIAdapter):
             ) as resp:
                 status = getattr(resp, "status_code", 200)
                 if status in (404, 405):
-                    await resp.aread()
+                    from .openai import _read_bounded_error_body
+
+                    await _read_bounded_error_body(resp)
                     detail_404 = _error_detail(resp)
                     if status == 404 and _is_missing_model_404(resp, detail_404):
                         raise provider_error_from_response(self.provider, resp, detail_404)
@@ -1052,7 +1054,9 @@ class OllamaAdapter(OpenAIAdapter):
                     fallback_compat = True
                     break
                 if status >= 400:
-                    await resp.aread()
+                    from .openai import _read_bounded_error_body
+
+                    await _read_bounded_error_body(resp)
                     detail = _error_detail(resp)
                     if (
                         status == 400

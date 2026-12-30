@@ -39,6 +39,22 @@ _MAX_SSH_READ_BYTES = 2 * 1024 * 1024
 _SSH_HOST_RE = re.compile(
     r"^[a-z0-9_](?:[a-z0-9_-]{0,62})(?:\.[a-z0-9_](?:[a-z0-9_-]{0,62}))*$"
 )
+_SSH_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _scrub_ssh_error(exc: BaseException, *, limit: int = 300) -> str:
+    """Mask credential/token shapes and URL query secrets in SSH/SFTP error
+    details surfaced to tools and routes (C22-B10)."""
+    raw = f"{type(exc).__name__}: {exc}"
+    try:
+        cleaned = _mask_ltm_text(raw)
+    except Exception:  # noqa: BLE001
+        cleaned = type(exc).__name__
+    cleaned = _SSH_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
 
 
 #: AWS IPv6 IMDS endpoint and IPv6-transition networks (always blocked, C14-B7 / C16-B5).
@@ -373,7 +389,7 @@ class SSHBrainConnector(LTMConnector):
                 pass
             raise ValueError(
                 f"could not connect to {self.host}:{self.port}: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_scrub_ssh_error(exc)}"
             ) from exc
         try:
             sftp = client.open_sftp()
@@ -384,7 +400,7 @@ class SSHBrainConnector(LTMConnector):
                 pass
             raise ValueError(
                 f"could not open SFTP session on {self.host}:{self.port}: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_scrub_ssh_error(exc)}"
             ) from exc
 
         def _close() -> None:

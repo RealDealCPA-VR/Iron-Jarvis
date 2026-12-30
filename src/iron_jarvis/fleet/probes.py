@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import ipaddress
 import math
+import os
 import re
 import threading
 import time
@@ -266,6 +267,138 @@ def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
         content=bytes(body),
         request=req,
     )
+
+
+def _read_bounded_raw_bytes(resp: Any, max_bytes: int) -> bytes:
+    """Read a streaming HTTP response body up to *max_bytes* while bounding
+    BOTH compressed wire bytes AND incremental zlib decompression output
+    (preventing gzip/deflate decompression bombs from expanding in RAM,
+    C22-B2). Raises :class:`ValueError` on overflow or unsupported/stacked
+    ``Content-Encoding``."""
+    import zlib
+
+    headers_raw = getattr(resp, "headers", None) or {}
+
+    def _hdr(name: str) -> str:
+        low = name.lower()
+        if hasattr(headers_raw, "get"):
+            val = headers_raw.get(name)
+            if val is None:
+                val = headers_raw.get(low)
+            if val is not None:
+                return str(val)
+        try:
+            for k, v in dict(headers_raw).items():
+                if str(k).lower() == low:
+                    return str(v)
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    declared = _hdr("content-length").strip()
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise ValueError(f"response exceeded {max_bytes} bytes")
+
+    if getattr(resp, "is_stream_consumed", False):
+        raw_content = getattr(resp, "_content", None)
+        if not isinstance(raw_content, (bytes, bytearray)):
+            raw_content = getattr(resp, "content", b"")
+        if isinstance(raw_content, (bytes, bytearray)):
+            if len(raw_content) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            return bytes(raw_content)
+        return b""
+
+    ce_raw = _hdr("content-encoding").strip().lower()
+    encodings = [
+        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
+    ]
+    iter_raw = getattr(resp, "iter_raw", None)
+    if callable(iter_raw):
+        try:
+            raw_chunks = iter_raw(chunk_size=65_536)
+        except TypeError:
+            raw_chunks = iter_raw()
+        body = bytearray()
+        if not encodings:
+            for chunk in raw_chunks:
+                if not chunk:
+                    continue
+                if len(body) + len(chunk) > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+                body.extend(chunk)
+            return bytes(body)
+        if len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
+            enc = encodings[0]
+            is_gzip = enc in ("gzip", "x-gzip")
+            wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+            decomp = zlib.decompressobj(wbits)
+            raw_fallback_tried = False
+            raw_total = 0
+
+            def _feed(data_chunk: bytes) -> None:
+                nonlocal decomp, raw_fallback_tried
+                pending = data_chunk
+                while pending:
+                    remaining = max_bytes - len(body)
+                    try:
+                        out = decomp.decompress(pending, remaining + 1)
+                    except zlib.error as exc:
+                        if not is_gzip and not raw_fallback_tried and not body:
+                            raw_fallback_tried = True
+                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                            try:
+                                out = decomp.decompress(pending, remaining + 1)
+                            except zlib.error as exc2:
+                                raise ValueError(f"invalid compressed response: {exc2}") from exc2
+                        else:
+                            raise ValueError(f"invalid compressed response: {exc}") from exc
+                    if len(body) + len(out) > max_bytes or decomp.unconsumed_tail:
+                        raise ValueError(f"response exceeded {max_bytes} bytes")
+                    body.extend(out)
+                    if is_gzip and decomp.eof and decomp.unused_data:
+                        pending = decomp.unused_data
+                        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    else:
+                        pending = b""
+
+            for chunk in raw_chunks:
+                if not chunk:
+                    continue
+                raw_total += len(chunk)
+                if raw_total > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+                _feed(chunk)
+            try:
+                tail = decomp.flush(max(1, max_bytes - len(body) + 1))
+            except zlib.error as exc:
+                raise ValueError(f"invalid compressed response: {exc}") from exc
+            if len(body) + len(tail) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            body.extend(tail)
+            return bytes(body)
+        raise ValueError(f"unsupported or stacked Content-Encoding: {ce_raw}")
+
+    iter_bytes = getattr(resp, "iter_bytes", None)
+    if callable(iter_bytes):
+        body = bytearray()
+        try:
+            chunks = iter_bytes(chunk_size=65_536)
+        except TypeError:
+            chunks = iter_bytes()
+        for chunk in chunks:
+            if not chunk:
+                continue
+            if len(body) + len(chunk) > max_bytes:
+                raise ValueError(f"response exceeded {max_bytes} bytes")
+            body.extend(chunk)
+        return bytes(body)
+    raw_content = getattr(resp, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)):
+        if len(raw_content) > max_bytes:
+            raise ValueError(f"response exceeded {max_bytes} bytes")
+        return bytes(raw_content)
+    return b""
 
 
 def _probe_headers(headers: dict[str, str] | None) -> dict[str, str]:
@@ -591,8 +724,11 @@ def detect_kind(
     root = normalize_root(base_url)
     if not root:
         return "unknown", "no base_url"
-    if _is_blocked_probe_host(_url_host(root), resolve_dns=(get is _get or _probe_dns_is_custom_stub())):
+    eff_dns = get is _get or _probe_dns_is_custom_stub()
+    if _is_blocked_probe_host(_url_host(root), resolve_dns=eff_dns):
         return "unknown", "blocked metadata or link-local address"
+    if _is_reserved_control_target(root, resolve_dns=eff_dns):
+        return "unknown", "blocked reserved local control port"
     last = ""  # last real transport failure
     last_status = ""  # last "host answered, just not this API"
     refused = False  # a 401/403 — a keyed server: stop asking
@@ -1042,18 +1178,134 @@ def _url_host(url: str) -> str:
         return ""
 
 
+_RESERVED_CONTROL_PORTS = frozenset({8787, 8788, 8765})
+_CONTROL_PORT_ENV_VARS = (
+    "IRONJARVIS_PORT",
+    "IRONJARVIS_DAEMON_PORT",
+    "IRONJARVIS_DASHBOARD_PORT",
+    "IRONJARVIS_PROXY_PORT",
+    "IRON_PROXY_PORT",
+)
+
+
+def _reserved_control_ports() -> frozenset[int]:
+    """Reserved Iron Jarvis loopback control-plane ports (daemon, dashboard,
+    iron-proxy) plus any configured env overrides (C22-B1)."""
+    ports = set(_RESERVED_CONTROL_PORTS)
+    for var in _CONTROL_PORT_ENV_VARS:
+        raw = str(os.environ.get(var, "") or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for IPv4/IPv6 loopback addresses and IPv6-embedded loopback IPv4."""
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None and mapped.is_loopback:
+            return True
+        if ip.sixtofour is not None and ip.sixtofour.is_loopback:
+            return True
+        if ip.teredo is not None and any(a.is_loopback for a in ip.teredo):
+            return True
+        if (
+            (ip in _PROBE_IPV4_COMPAT and ip not in (_PROBE_UNSPEC_V6, _PROBE_LOOPBACK_V6))
+            or ip in _PROBE_SIIT_NET
+            or ip in _PROBE_NAT64_WK
+            or ip in _PROBE_NAT64_LOCAL
+        ):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF).is_loopback
+    return False
+
+
+def _is_loopback_host_literal(host: str) -> bool:
+    """True for localhost/loopback hostnames or literal loopback IP addresses."""
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return False
+    if h in ("localhost", "ip6-localhost", "ip6-loopback") or h.endswith(".localhost"):
+        return True
+    bare = h.split("%", 1)[0] if ":" in h else h
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    return _is_loopback_ip(ip)
+
+
+def _is_reserved_control_target(url: str, *, resolve_dns: bool = False) -> bool:
+    """True when *url* targets a reserved Iron Jarvis control-plane port on
+    loopback/localhost (or a hostname resolving to loopback when *resolve_dns*
+    is True, C22-B1). Non-control loopback/LAN ports always return False."""
+    try:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        if "://" not in raw:
+            raw = "http://" + raw
+        parts = urlsplit(raw)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return False
+    if not host:
+        return False
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    if eff_port not in _reserved_control_ports():
+        return False
+    if _is_loopback_host_literal(host):
+        return True
+    if not resolve_dns or _probe_dns_guard_active():
+        return False
+    bare = host.split("%", 1)[0] if ":" in host else host
+    try:
+        ipaddress.ip_address(bare)
+        return False  # non-loopback literal IP
+    except ValueError:
+        pass
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        if _is_loopback_ip(ip):
+            return True
+    return False
+
+
+def _is_blocked_probe_url(url: str, *, resolve_dns: bool = True) -> bool:
+    """True when *url* has an unreadable/blocked IMDS/link-local host or
+    targets a reserved Iron Jarvis loopback control port (C22-B1)."""
+    host = _url_host(url)
+    if not host:
+        return True
+    if _is_blocked_probe_host(host, resolve_dns=resolve_dns):
+        return True
+    return _is_reserved_control_target(url, resolve_dns=resolve_dns)
+
+
 def _child_on_this_network(url: str) -> bool:
     """May a proxy-reported address be called from here (second review F11 /
     C16-B4 / C17-B4)? Only when it is on this network, by the one test Local
     only uses (``egress.private_host``), AND never a cloud metadata, link-local,
-    unspecified, multicast, DNS-rebound IMDS, or non-canonical host. Never
-    raises; anything unreadable is not."""
+    unspecified, multicast, DNS-rebound IMDS, reserved control port, or
+    non-canonical host. Never raises; anything unreadable is not."""
     try:
-        host = _url_host(url)
-        if not host or _is_blocked_probe_host(
-            host,
-            resolve_dns=(_probe_dns_is_custom_stub() or not _probe_dns_guard_active()),
-        ):
+        eff_dns = _probe_dns_is_custom_stub() or not _probe_dns_guard_active()
+        if _is_blocked_probe_url(url, resolve_dns=eff_dns):
             return False
         from ..providers.egress import private_host
 
@@ -2198,9 +2450,10 @@ def probe_node(
         post_fn = _keyed_post(_within_post(_post, deadline), headers)
     started = time.perf_counter()
     root = normalize_root(node.base_url)
-    blocked_target = bool(root) and _is_blocked_probe_host(
-        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
-    )
+    eff_dns = real_transport or _probe_dns_is_custom_stub()
+    blocked_host = bool(root) and _is_blocked_probe_host(_url_host(root), resolve_dns=eff_dns)
+    blocked_port = bool(root) and not blocked_host and _is_reserved_control_target(root, resolve_dns=eff_dns)
+    blocked_target = blocked_host or blocked_port
     if not root or blocked_target or (node.parent_id and not _child_on_this_network(root)):
         # Second review F11 / C16-B4: a topology child's address is one a PROXY
         # wrote (its ``api_base``), so it is called only when it is on this
@@ -2227,7 +2480,9 @@ def probe_node(
                 ),
                 [],
             )
-        if blocked_target:
+        if blocked_port:
+            return _unreadable(node, "blocked reserved local control port", started), []
+        if blocked_host:
             return _unreadable(node, "blocked metadata or link-local address", started), []
         return _unreadable(node, "no base_url configured", started), []
 
@@ -2288,8 +2543,8 @@ def litellm_child_health(
     real_transport = get is _get
     get = _keyed(_within(get, time.monotonic() + PROBE_TOTAL_S), headers)
     root = normalize_root(node.base_url)
-    if not root or _is_blocked_probe_host(
-        _url_host(root), resolve_dns=(real_transport or _probe_dns_is_custom_stub())
+    if not root or _is_blocked_probe_url(
+        root, resolve_dns=(real_transport or _probe_dns_is_custom_stub())
     ):
         return {}
     try:

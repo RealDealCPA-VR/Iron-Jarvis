@@ -679,12 +679,159 @@ def _safe_nonneg_int(val: Any) -> int:
         return 0
 
 
+#: C22-B13: Cap streaming HTTP error-body reads to 64 KiB.
+_MAX_STREAM_ERROR_BYTES = 65_536
+
+
+async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYTES) -> bytes:
+    """Read at most *limit* bytes from a streaming HTTP error response without
+    unbounded ``await resp.aread()`` OR unbounded gzip/deflate decompression
+    buffering (C22-B13). Uses ``aiter_raw`` + incremental ``zlib.decompressobj``
+    with ``max_length`` whenever available so a compressed bomb cannot inflate
+    in RAM."""
+    import zlib
+
+    headers_raw = getattr(resp, "headers", None) or {}
+
+    def _hdr(name: str) -> str:
+        low = name.lower()
+        if hasattr(headers_raw, "get"):
+            val = headers_raw.get(name)
+            if val is None:
+                val = headers_raw.get(low)
+            if val is not None:
+                return str(val)
+        try:
+            for k, v in dict(headers_raw).items():
+                if str(k).lower() == low:
+                    return str(v)
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    def _store(data: bytes) -> bytes:
+        try:
+            resp._content = data
+        except Exception:  # noqa: BLE001
+            pass
+        return data
+
+    if getattr(resp, "is_stream_consumed", False):
+        raw_content = getattr(resp, "_content", None)
+        if not isinstance(raw_content, (bytes, bytearray)):
+            raw_content = getattr(resp, "content", b"")
+        if isinstance(raw_content, (bytes, bytearray)):
+            return _store(bytes(raw_content[:limit]))
+        return _store(b"")
+
+    ce_raw = _hdr("content-encoding").strip().lower()
+    encodings = [
+        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
+    ]
+    aiter_raw = getattr(resp, "aiter_raw", None)
+    if callable(aiter_raw):
+        try:
+            raw_iter = aiter_raw(chunk_size=16_384)
+        except TypeError:
+            raw_iter = aiter_raw()
+        buf = bytearray()
+        if not encodings:
+            async for chunk in raw_iter:
+                if not chunk:
+                    continue
+                rem = limit - len(buf)
+                if rem <= 0:
+                    break
+                buf.extend(chunk[:rem])
+                if len(buf) >= limit:
+                    break
+            return _store(bytes(buf))
+        if len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
+            enc = encodings[0]
+            is_gzip = enc in ("gzip", "x-gzip")
+            wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+            decomp = zlib.decompressobj(wbits)
+            raw_fallback_tried = False
+            raw_total = 0
+            async for chunk in raw_iter:
+                if not chunk:
+                    continue
+                raw_total += len(chunk)
+                pending = chunk
+                while pending and len(buf) < limit:
+                    remaining = limit - len(buf)
+                    try:
+                        out = decomp.decompress(pending, remaining)
+                    except zlib.error:
+                        if not is_gzip and not raw_fallback_tried and not buf:
+                            raw_fallback_tried = True
+                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                            try:
+                                out = decomp.decompress(pending, remaining)
+                            except zlib.error:
+                                return _store(bytes(buf))
+                        else:
+                            return _store(bytes(buf))
+                    if out:
+                        buf.extend(out[:remaining])
+                    if len(buf) >= limit or decomp.unconsumed_tail:
+                        return _store(bytes(buf[:limit]))
+                    if is_gzip and decomp.eof and decomp.unused_data:
+                        pending = decomp.unused_data
+                        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    else:
+                        pending = b""
+                if len(buf) >= limit or raw_total >= limit:
+                    break
+            if len(buf) < limit:
+                try:
+                    tail = decomp.flush(limit - len(buf))
+                    if tail:
+                        buf.extend(tail[: limit - len(buf)])
+                except zlib.error:
+                    pass
+            return _store(bytes(buf[:limit]))
+        # Stacked or unsupported encoding (e.g. "gzip, gzip", br, zstd): do NOT
+        # hand to httpx's unbounded decoder.
+        return _store(b"")
+
+    aiter = getattr(resp, "aiter_bytes", None)
+    if callable(aiter):
+        buf = bytearray()
+        try:
+            stream_iter = aiter(chunk_size=16_384)
+        except TypeError:
+            stream_iter = aiter()
+        async for chunk in stream_iter:
+            if not chunk:
+                continue
+            rem = limit - len(buf)
+            if rem <= 0:
+                break
+            buf.extend(chunk[:rem])
+            if len(buf) >= limit:
+                break
+        return _store(bytes(buf))
+    aread = getattr(resp, "aread", None)
+    if callable(aread):
+        raw = await aread()
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw[:limit])
+    return b""
+
+
 _RESERVED_LOOPBACK_PORTS = frozenset({8787, 8788, 8765})
 
 
 def _reserved_loopback_ports() -> frozenset[int]:
     ports = set(_RESERVED_LOOPBACK_PORTS)
-    for var in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+    for var in (
+        "IRONJARVIS_PORT",
+        "IRONJARVIS_DAEMON_PORT",
+        "IRONJARVIS_DASHBOARD_PORT",
+        "IRONJARVIS_PROXY_PORT",
+        "IRON_PROXY_PORT",
+    ):
         raw = str(os.environ.get(var, "") or "").strip()
         if raw.isdigit():
             val = int(raw)
@@ -2371,11 +2518,11 @@ class OpenAIAdapter(LLMAdapter):
             ) as resp:
                 status = getattr(resp, "status_code", 200)
                 if status >= 400:
-                    # A streamed response body isn't auto-read: load it, then
-                    # raise a typed error so the router fails over on a
-                    # transient 429/5xx and raises honestly on a permanent 4xx
-                    # — never a blank reply.
-                    await resp.aread()
+                    # A streamed response body isn't auto-read: load a bounded
+                    # prefix (C22-B13), then raise a typed error so the router
+                    # fails over on a transient 429/5xx and raises honestly on
+                    # a permanent 4xx — never a blank reply.
+                    await _read_bounded_error_body(resp)
                     detail_short = _error_detail(resp)
                     if (
                         status == 400
@@ -2840,7 +2987,7 @@ class OpenAIAdapter(LLMAdapter):
                 ) as resp:
                     status = getattr(resp, "status_code", 200)
                     if status >= 400:
-                        await resp.aread()  # streamed error body isn't auto-read
+                        await _read_bounded_error_body(resp)  # bounded streamed error read
                         detail = _error_detail(resp)
                         detail_l = detail.lower()
                         if (

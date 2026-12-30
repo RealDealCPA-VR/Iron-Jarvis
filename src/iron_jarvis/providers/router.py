@@ -2549,11 +2549,7 @@ class ModelRouter:
         self._forget_answered(adapter)  # v1.332.0: a death mid-answer is a failure
         await self._publish_provider_event(
             EventType.PROVIDER_FAILED,
-            {
-                "provider": adapter.provider,
-                "error": f"{type(exc).__name__}: {exc}",
-                "partial": True,
-            },
+            _failed_payload(adapter.provider, exc, partial=True),
             session_id=session_id,
         )
         if local_failure_kind(exc):
@@ -3393,10 +3389,7 @@ class ModelRouter:
             tried_providers.add(adapter.provider)
             await self._publish_provider_event(
                 EventType.PROVIDER_FAILED,
-                # v1.422.0 review: `retry` on a patience's later try (see
-                # `_failed_payload`); byte-identical everywhere else.
-                {"provider": adapter.provider, "error": f"{type(exc).__name__}: {exc}",
-                 **_retry_round.payload_extra()},
+                _failed_payload(adapter.provider, exc),
                 session_id=session_id,
             )
             # STRICT MODEL PIN: the explicit pick failed — surface ITS error
@@ -3502,7 +3495,7 @@ class ModelRouter:
                         tried_providers.add(alt.provider)
                         await self._publish_provider_event(
                             EventType.PROVIDER_FAILED,
-                            {"provider": alt.provider, "error": f"{type(dexc).__name__}: {dexc}"},
+                            _failed_payload(alt.provider, dexc),
                             session_id=session_id,
                         )
             # (B) SIDEWAYS FAILOVER — TRANSIENT only (rate-limit arbitrage): when
@@ -4001,10 +3994,7 @@ class ModelRouter:
             tried_providers.add(adapter.provider)
             await self._publish_provider_event(
                 EventType.PROVIDER_FAILED,
-                # v1.422.0 review: `retry` on a patience's later try (see
-                # `_failed_payload`); byte-identical everywhere else.
-                {"provider": adapter.provider, "error": f"{type(exc).__name__}: {exc}",
-                 **_retry_round.payload_extra()},
+                _failed_payload(adapter.provider, exc),
                 session_id=session_id,
             )
             # STRICT MODEL PIN: the explicit pick failed — surface ITS error
@@ -4105,7 +4095,7 @@ class ModelRouter:
                     tried_providers.add(alt.provider)
                     await self._publish_provider_event(
                         EventType.PROVIDER_FAILED,
-                        {"provider": alt.provider, "error": f"{type(dexc).__name__}: {dexc}"},
+                        _failed_payload(alt.provider, dexc),
                         session_id=session_id,
                     )
 

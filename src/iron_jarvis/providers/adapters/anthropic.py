@@ -27,9 +27,11 @@ from .base import (
 from ..reasoning import (
     ADAPTIVE,
     EXTRA,
+    OFF,
     anthropic_thinking_mode,
     budget_tokens,
     normalize_level,
+    reasoning_default,
     reasoning_levels,
 )
 
@@ -685,17 +687,24 @@ class AnthropicAdapter(LLMAdapter):
                 )
         finish = _finish(resp.stop_reason)
         usage_dict = _anthropic_usage(getattr(resp, "usage", None))
+        kept_blocks = [b for i, b in enumerate(resp.content) if i != cut_at]
+        has_thinking_blocks = any(
+            getattr(b, "type", None) in ("thinking", "redacted_thinking")
+            for b in kept_blocks
+        )
+        keep_raw_blocks = bool(thinking_kw) or (
+            has_thinking_blocks and reasoning_default(self.provider, self.model) != OFF
+        )
         return LLMResponse(
             text="".join(text_parts),
             tool_calls=tool_calls,
             finish_reason=finish,
             usage=usage_dict,
             # (review: a cut call is never replayed — a tool_use with no
-            # tool_result makes the API refuse the whole conversation)
-            raw_blocks=(
-                _raw_blocks([b for i, b in enumerate(resp.content) if i != cut_at])
-                if thinking_kw else []
-            ),
+            # tool_result makes the API refuse the whole conversation; C22-B14:
+            # also preserve raw_blocks when default-on thinking models return
+            # thinking/redacted_thinking blocks under reasoning="")
+            raw_blocks=_raw_blocks(kept_blocks) if keep_raw_blocks else [],
             thinking=_thinking_text(resp.content),
             cut_calls=cut_calls,
         )
@@ -871,6 +880,14 @@ class AnthropicAdapter(LLMAdapter):
                 )
         finish = _finish(final.stop_reason)
         usage_dict = _anthropic_usage(getattr(final, "usage", None))
+        kept_blocks = [b for i, b in enumerate(final.content) if i != cut_at]
+        has_thinking_blocks = any(
+            getattr(b, "type", None) in ("thinking", "redacted_thinking")
+            for b in kept_blocks
+        )
+        keep_raw_blocks = bool(thinking_kw) or (
+            has_thinking_blocks and reasoning_default(self.provider, self.model) != OFF
+        )
         yield {
             "type": "final",
             "response": LLMResponse(
@@ -878,10 +895,7 @@ class AnthropicAdapter(LLMAdapter):
                 tool_calls=tool_calls,
                 finish_reason=finish,
                 usage=usage_dict,
-                raw_blocks=(
-                    _raw_blocks([b for i, b in enumerate(final.content) if i != cut_at])
-                    if thinking_kw else []
-                ),
+                raw_blocks=_raw_blocks(kept_blocks) if keep_raw_blocks else [],
                 thinking=_thinking_text(final.content),
                 cut_calls=cut_calls,
             ),

@@ -171,6 +171,9 @@ class Grid:
             return
         from openpyxl import load_workbook
 
+        from .readers import _check_ooxml_unpacked_size
+
+        _check_ooxml_unpacked_size(Path(path), "XLSX")
         self._wb = load_workbook(str(path), data_only=True, read_only=False)
         self.sheetnames = list(self._wb.sheetnames)
         self.active = self._wb.active.title
@@ -192,6 +195,9 @@ class Grid:
         if self._fwb is None and self._path is not None:
             from openpyxl import load_workbook
 
+            from .readers import _check_ooxml_unpacked_size
+
+            _check_ooxml_unpacked_size(Path(self._path), "XLSX")
             self._fwb = load_workbook(str(self._path), data_only=False, read_only=False)
         return self._fwb
 
@@ -1766,11 +1772,117 @@ def _link_hits_protected_text(folder: str, name: str, fs_policy: Any) -> bool:
     return False
 
 
+LINK_CLIENT_WALL = (
+    "it links to another client's workbook, which cannot be referenced in this turn"
+)
+
+
+def _link_slug_allowed(wall_mod: Any, turn: Any, cmap: Any, label: str) -> bool:
+    spaced = " ".join(re.sub(r"[-_./\\]+", " ", str(label or "")).split())
+    if not spaced:
+        return True
+    try:
+        found = wall_mod.names_in(cmap, spaced)
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if found is None:
+        return False
+    if not found:
+        return True
+    if getattr(turn, "outside", False):
+        return False
+    owner = getattr(turn, "owner", None)
+    if owner is not None:
+        return found <= {owner}
+    confirmed = {
+        o[len("client:") :]
+        for o in found
+        if str(o).startswith("client:")
+    }
+    if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+        return False
+    return True
+
+
+def _link_wall_context(engine: Any) -> tuple[bool, Any, Any, Any, bool]:
+    """Return ``(active, wall_mod, turn, cmap, ok)`` for external-link Client
+    Wall checks (C22-B7). Always loads via ``store.load_wall_map(engine)``."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, wall, None, None, True
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return True, wall, turn, client_store.EMPTY_MAP, False
+    if engine is None and not strict:
+        return False, wall, turn, None, True
+    try:
+        if getattr(turn, "outside", False):
+            turn, cmap = wall.outside_and_map(engine)
+        else:
+            cmap = client_store.load_wall_map(engine)
+        if not getattr(turn, "ok", True) or not isinstance(cmap, client_store.ClientMap):
+            return True, wall, turn, None, False
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        return True, wall, turn, None, False
+    non_empty = bool(
+        getattr(cmap, "confirmed", None)
+        or getattr(cmap, "waiting", None)
+        or getattr(cmap, "names", None)
+        or getattr(cmap, "waiting_names", None)
+    )
+    if not (strict or non_empty or bool(getattr(turn, "folder_key", ""))):
+        return False, wall, turn, cmap, True
+    return True, wall, turn, cmap, True
+
+
+def _link_wall_allows_path(
+    wall_mod: Any, turn: Any, cmap: Any, raw_target: str, folder_text: str, name_text: str
+) -> bool:
+    """True when an external workbook target is allowed by the active Client
+    Wall (raw, resolved, folder, filename, and unslugified segments, C22-B7)."""
+    if folder_text and not _link_slug_allowed(wall_mod, turn, cmap, folder_text):
+        return False
+    if name_text and not _link_slug_allowed(wall_mod, turn, cmap, name_text):
+        return False
+    if raw_target:
+        if not _link_slug_allowed(wall_mod, turn, cmap, raw_target):
+            return False
+        candidates: list[Path] = []
+        try:
+            p = Path(raw_target)
+            candidates.append(p)
+            try:
+                rp = p.resolve()
+                if str(rp) != str(p):
+                    candidates.append(rp)
+            except OSError:
+                pass
+        except (OSError, ValueError):
+            return False
+        for cand in candidates:
+            if not wall_mod.may_tell(
+                turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+            ):
+                return False
+            if any(part and not _link_slug_allowed(wall_mod, turn, cmap, part) for part in cand.parts):
+                return False
+    return True
+
+
 def link_reason(
     formula: Any,
     *,
     open_books: "dict[str, str] | None" = None,
     workbook_path: "Path | str | None" = None,
+    engine: Any = None,
 ) -> str:
     """Why a link to another workbook in *formula* may not be written, or "".
 
@@ -1787,10 +1899,12 @@ def link_reason(
       saved file's own link number, [1]Sheet!A1) is checked against protected
       folders (and against *workbook_path* when supplied), and otherwise
       refused while reading is limited to listed folders.
+    - Under an active Client Wall turn (``not wall.on_owner_screen()``), every
+      external workbook target is also gated against the Client Wall (C22-B7).
 
-    With no folder limit set and no protected folder named, every link is
-    ordinary, exactly as before. BLOCKING when a link names a folder (the
-    folder check resolves the path); never raises."""
+    With no folder limit set and no protected folder named (and on the owner's
+    own screen), every link is ordinary, exactly as before. BLOCKING when a
+    link names a folder (the folder check resolves the path); never raises."""
     if not isinstance(formula, str):
         return ""
     from ..excel_worker import workbook_links
@@ -1806,6 +1920,10 @@ def link_reason(
         except Exception:  # noqa: BLE001 - a check that fails is a refusal
             return False
 
+    wall_active, wall_mod, wall_turn, wall_cmap, wall_ok = _link_wall_context(engine)
+    if wall_active and not wall_ok:
+        return LINK_CLIENT_WALL
+
     limited: "bool | None" = None
     for link in links:
         folder, name = str(link.get("dir") or ""), str(link.get("file") or "")
@@ -1813,20 +1931,33 @@ def link_reason(
             return LINK_NETWORK
         if _ABSOLUTE_DIR.match(folder):
             sep = "" if folder.endswith(("\\", "/")) else "\\"
-            if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
+            target_str = folder + sep + name
+            if _link_hits_protected_text(folder, name, fs_policy) or not readable(target_str):
                 return _link_unreadable(name)
+            if wall_active and not _link_wall_allows_path(
+                wall_mod, wall_turn, wall_cmap, target_str, folder, name
+            ):
+                return LINK_CLIENT_WALL
             continue
         if folder.startswith(("/", "\\")):
             # C13-B5: POSIX absolute (/home/alice/.ironjarvis/[secret.xlsx]S!A1)
             # or drive-rooted Windows (\secret\[taxes.xlsx]S!A1) path.
             sep = "" if folder.endswith(("/", "\\")) else ("\\" if folder.startswith("\\") else "/")
-            if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
+            target_str = folder + sep + name
+            if _link_hits_protected_text(folder, name, fs_policy) or not readable(target_str):
                 return _link_unreadable(name)
+            if wall_active and not _link_wall_allows_path(
+                wall_mod, wall_turn, wall_cmap, target_str, folder, name
+            ):
+                return LINK_CLIENT_WALL
             continue
         if folder or link.get("index"):
+            if wall_active and link.get("index") and not folder:
+                return LINK_CLIENT_WALL
             if folder:
                 if _link_hits_protected_text(folder, name, fs_policy):
                     return _link_unreadable(name)
+                rel_target = ""
                 if workbook_path is not None:
                     try:
                         base_dir = Path(workbook_path).parent
@@ -1835,6 +1966,13 @@ def link_reason(
                         return _link_unreadable(name)
                     if not readable(rel_target):
                         return _link_unreadable(name)
+                if wall_active:
+                    if not rel_target and ".." in folder.replace("\\", "/").split("/"):
+                        return LINK_CLIENT_WALL
+                    if not _link_wall_allows_path(
+                        wall_mod, wall_turn, wall_cmap, rel_target, folder, name
+                    ):
+                        return LINK_CLIENT_WALL
             if limited is None:
                 try:
                     limited = fs_policy.read_limits_set()
@@ -1849,10 +1987,26 @@ def link_reason(
         where = str((open_books or {}).get(name.lower()) or "")
         if where and "://" not in where and (_ABSOLUTE_DIR.match(where) or where.startswith(("\\\\", "/"))) and not readable(where):
             return _link_unreadable(name)
+        if wall_active:
+            target_str = where
+            if not target_str and workbook_path is not None and name:
+                try:
+                    target_str = str((Path(workbook_path).parent / name).resolve())
+                except Exception:  # noqa: BLE001
+                    target_str = ""
+            if not _link_wall_allows_path(
+                wall_mod, wall_turn, wall_cmap, target_str, "", name
+            ):
+                return LINK_CLIENT_WALL
     return ""
 
 
-def for_file(formula: Any) -> Any:
+def for_file(
+    formula: Any,
+    *,
+    workbook_path: "Path | str | None" = None,
+    engine: Any = None,
+) -> Any:
     """*formula* as Excel must find it in a file: newer functions carry their
     prefix. Text inside quotes is never touched; a formula already prefixed is
     left alone; anything that is not a formula is returned as it came.
@@ -1866,7 +2020,9 @@ def for_file(formula: Any) -> Any:
     stripped = formula.lstrip()
     if stripped[:1] not in ("=", "+", "-", "@"):
         return formula
-    why = outside_reason(formula) or link_reason(formula)
+    why = outside_reason(formula) or link_reason(
+        formula, workbook_path=workbook_path, engine=engine
+    )
     if why:
         raise OutsideFormula(f"that formula is not written from chat: {why}. The user can type it in Excel themselves.")
     if not formula.startswith("="):

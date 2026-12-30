@@ -180,6 +180,8 @@ class MarkdownDirConnector(LTMConnector):
         recursive: bool = True,
         create: bool = True,
     ) -> None:
+        self._raw_dir = str(directory or "")
+        self._unsafe_dir = _is_unsafe_local_path(self._raw_dir)
         self.dir = Path(directory)
         self.embedder = embedder
         self.recursive = recursive
@@ -192,7 +194,7 @@ class MarkdownDirConnector(LTMConnector):
         # brain, under the state home) is created on demand; a configured user
         # path is left alone and reports itself missing.
         self.create = bool(create)
-        if self.create:
+        if self.create and not self._unsafe_dir:
             self.dir.mkdir(parents=True, exist_ok=True)
         # Instance-level (mtime_ns, size) cache for note text + normalized
         # float32 embedding matrix so repeated search / _expanded_search passes
@@ -207,7 +209,10 @@ class MarkdownDirConnector(LTMConnector):
 
     @property
     def missing(self) -> bool:
-        """True when a user-configured directory is not there right now."""
+        """True when a user-configured directory is not there right now (or
+        uses a blocked UNC/SMB/device path spelling, C22-B15)."""
+        if self._unsafe_dir:
+            return True
         try:
             return not self.dir.is_dir()
         except OSError:  # unreadable/offline share — treat as missing, loudly
@@ -234,6 +239,8 @@ class MarkdownDirConnector(LTMConnector):
         for every ``.md`` note inside ``self.dir``, pruning ``.trash`` and
         skipping symlinks and Windows NTFS junctions that escape ``self.dir``
         (C17-B14)."""
+        if self._unsafe_dir:
+            return []
         if not self.dir.is_dir():
             return []
         try:
@@ -460,6 +467,10 @@ class MarkdownDirConnector(LTMConnector):
         # `missing` then went False, health() flipped back to available:True and
         # masked the breakage permanently. Only the app's OWN store (create=True,
         # the built-in brain under the state home) still self-creates.
+        if self._unsafe_dir:
+            raise LTMWriteRefused(
+                f"{self.name}: {self._raw_dir} is a network or device path, not a valid local folder"
+            )
         if self.create:
             self.dir.mkdir(parents=True, exist_ok=True)
         elif self.missing:
@@ -641,6 +652,38 @@ class MarkdownDirConnector(LTMConnector):
             dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(path, dest)
         return str(dest)
+
+
+def _is_unsafe_local_path(raw: str) -> bool:
+    """True when *raw* is blank, contains control/NUL characters, or uses a
+    UNC/SMB network or Windows device path spelling (``\\\\...``, ``//...``,
+    ``\\\\.\\...``, ``\\\\?\\...``, ``\\??\\...``, ``/??/...``, C22-B15).
+    Pure string check: never touches disk or network."""
+    text = str(raw or "")
+    if not text.strip():
+        return True
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return True
+    norm = text.strip().replace("/", "\\")
+    return norm.startswith("\\\\") or norm.startswith("\\??\\")
+
+
+def validate_local_source_path(raw: str, *, label: str = "path") -> str:
+    """Validate a local markdown source path or MCP stdio command/cwd against
+    blank values, control/NUL characters, and UNC/SMB/Windows device spellings
+    without touching the filesystem (C22-B15)."""
+    text = str(raw or "")
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError(f"{label} is required")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ValueError(f"{label} contains control characters")
+    norm = stripped.replace("/", "\\")
+    if norm.startswith("\\\\") or norm.startswith("\\??\\"):
+        raise ValueError(
+            f"{label} cannot use a network (UNC/SMB) or Windows device path"
+        )
+    return stripped
 
 
 def _refuse_network_path(source: str, raw: str) -> None:

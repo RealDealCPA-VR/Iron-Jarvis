@@ -83,6 +83,43 @@ def _excel_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
     return True, turn, cmap, ""
 
 
+def _check_excel_ooxml(path: Path) -> None:
+    """Guard .xlsx/.xlsm workbooks against OOXML zip bombs before openpyxl
+    opens them (C22-B12)."""
+    if path.suffix.lower() in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+        from .readers import _check_ooxml_unpacked_size
+
+        _check_ooxml_unpacked_size(path, path.suffix.lstrip(".").upper())
+
+
+def _excel_wall_slug_ok(wall_mod: Any, turn: Any, cmap: Any, label: str) -> bool:
+    """Unslugified client-name guard for workbook stems & path segments (C22-B6)."""
+    spaced = " ".join(re.sub(r"[-_./\\]+", " ", str(label or "")).split())
+    if not spaced:
+        return True
+    try:
+        found = wall_mod.names_in(cmap, spaced)
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if found is None:
+        return False
+    if not found:
+        return True
+    if getattr(turn, "outside", False):
+        return False
+    owner = getattr(turn, "owner", None)
+    if owner is not None:
+        return found <= {owner}
+    confirmed = {
+        o[len("client:") :]
+        for o in found
+        if str(o).startswith("client:")
+    }
+    if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+        return False
+    return True
+
+
 def _excel_wall_check_path(path: Path, ctx: ToolContext) -> tuple[bool, str]:
     from ..workmap.clients import wall
 
@@ -101,6 +138,108 @@ def _excel_wall_check_path(path: Path, ctx: ToolContext) -> tuple[bool, str]:
     for cand in candidates:
         if not wall.may_tell(turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]):
             return False, "That workbook belongs to a client and cannot be shared here."
+        if (
+            not _excel_wall_slug_ok(wall, turn, cmap, cand.stem)
+            or not _excel_wall_slug_ok(wall, turn, cmap, cand.name)
+            or any(part and not _excel_wall_slug_ok(wall, turn, cmap, part) for part in cand.parts)
+        ):
+            return False, "That workbook belongs to a client and cannot be shared here."
+    return True, ""
+
+
+def _collect_nested_strings(obj: Any, *, _depth: int = 0) -> list[str]:
+    """Recursively collect string payloads from Excel ``features``, ``charts``,
+    and ``options`` structures so Client Wall & external-link checks inspect
+    every written string (C22-B7). Prepends ``"="`` for ``formula`` entries
+    matching ``excel_features.py:165``."""
+    if _depth > 8 or obj is None:
+        return []
+    out: list[str] = []
+    if isinstance(obj, str):
+        if obj.strip():
+            out.append(obj)
+        return out
+    if isinstance(obj, dict):
+        is_formula_rule = str(obj.get("rule") or "").strip().lower() == "formula"
+        for k, v in obj.items():
+            key_low = str(k or "").strip().lower()
+            if isinstance(v, str):
+                s = v.strip()
+                if not s:
+                    continue
+                if key_low == "formula" or (is_formula_rule and key_low in ("formula", "value")):
+                    out.append(s if s.startswith("=") else "=" + s)
+                else:
+                    out.append(v)
+            elif isinstance(v, (dict, list, tuple)):
+                out.extend(_collect_nested_strings(v, _depth=_depth + 1))
+        return out
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            out.extend(_collect_nested_strings(item, _depth=_depth + 1))
+    return out
+
+
+def _excel_wall_slug_ok_chunked(wall_mod: Any, turn: Any, cmap: Any, text: str) -> bool:
+    """Sliding-window unslugified client-name guard across the ENTIRE string
+    (3500-char window, 3000-char step, no truncation blind spot, C22-B7)."""
+    full = str(text or "")
+    if not full:
+        return True
+    if not _excel_wall_slug_ok(wall_mod, turn, cmap, full[:_WALL_CHUNK_CHARS]):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = 3000
+    while pos < len(full):
+        if not _excel_wall_slug_ok(wall_mod, turn, cmap, full[pos : pos + _WALL_CHUNK_CHARS]):
+            return False
+        pos += 3000
+    return True
+
+
+def _excel_wall_check_write_payload(
+    target: Path,
+    texts: list[str],
+    ctx: ToolContext,
+) -> tuple[bool, str]:
+    """C22-B7 (P0): Wall-check written cell formulas, values, features, charts,
+    options, and sheet names (including external workbook link targets) under
+    an active Client Wall."""
+    from .excel_formula import link_reason
+
+    active, turn, cmap, err = _excel_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    from ..workmap.clients import wall
+
+    eng = getattr(ctx, "engine", None)
+    for raw in texts:
+        s = str(raw or "")
+        if not s:
+            continue
+        stripped = s.lstrip()
+        if stripped[:1] in ("=", "+", "-", "@"):
+            why = link_reason(s, workbook_path=target, engine=eng)
+            if why:
+                return False, (
+                    f"that formula is not written from chat: {why}. "
+                    "The user can type it in Excel themselves."
+                )
+        elif "[" in stripped and "]" in stripped and "!" in stripped:
+            why = link_reason("=" + stripped, workbook_path=target, engine=eng)
+            if why:
+                return False, (
+                    f"that formula is not written from chat: {why}. "
+                    "The user can type it in Excel themselves."
+                )
+        t_ok, t_err = _excel_wall_check_text(target, s, ctx)
+        if not t_ok:
+            return False, t_err
+        if not _excel_wall_slug_ok_chunked(wall, turn, cmap, s):
+            return False, "That workbook edit references another client's work and cannot be written here."
     return True, ""
 
 
@@ -209,6 +348,7 @@ def _excel_wall_check_workbook(path: Path, ctx: ToolContext) -> tuple[bool, str]
         elif suffix in (".xlsx", ".xlsm"):
             from openpyxl import load_workbook
 
+            _check_excel_ooxml(path)
             for data_only in (True, False):
                 wb = load_workbook(str(path), read_only=True, data_only=data_only)
                 try:
@@ -327,6 +467,7 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
     from openpyxl import load_workbook
     from openpyxl.utils import range_boundaries
 
+    _check_excel_ooxml(path)
     wb = load_workbook(str(path), read_only=True, data_only=not include_formulas)
     try:
         out: dict[str, Any] = {"sheets": wb.sheetnames}
@@ -487,9 +628,10 @@ def _read_cells_map(path: Path, data: dict[str, Any], cell_range: "str | None") 
 
 def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
                  add_sheets: list[str], features: "list[dict[str, Any]] | None" = None,
-                 *, rich_text: bool = False) -> dict[str, Any]:
+                 *, rich_text: bool = False, engine: Any = None) -> dict[str, Any]:
     from openpyxl import load_workbook
 
+    _check_excel_ooxml(path)
     # keep_vba MUST track the extension: this saves back over the SAME path, and
     # openpyxl drops the vbaProject part when keep_vba is False — a .xlsm saved
     # that way loses every macro and Excel often refuses to open it at all.
@@ -514,7 +656,7 @@ def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
                 text = "=" + text
             from .excel_formula import for_file
 
-            target[cell] = for_file(text)
+            target[cell] = for_file(text, workbook_path=path, engine=engine)
             written.append((target.title, cell.upper().replace("$", ""), text))
         elif "value" in e or not any(k in e for k in _FORMAT_KEYS):
             # A text value that starts with "=" IS a formula once it is in the
@@ -522,7 +664,7 @@ def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
             # refusal of a formula that would reach outside the workbook).
             from .excel_formula import for_file as _for_file
 
-            target[cell] = _for_file(e.get("value"))
+            target[cell] = _for_file(e.get("value"), workbook_path=path, engine=engine)
         # else: a formatting-only edit (it may name a range) changes no value
         _apply_cell_format(target, cell, e)
         applied += 1
@@ -675,6 +817,7 @@ def uncached_formulas(path: Path, sheet: "str | None", max_rows: int = 50_000) -
         if not has_formulas(path):
             return 0  # v1.465.0: no formula anywhere, so neither pass is paid
 
+        _check_excel_ooxml(path)
         values = load_workbook(str(path), data_only=True, read_only=True)
         formulas = load_workbook(str(path), data_only=False, read_only=True)
         try:
@@ -840,6 +983,25 @@ class ExcelEditTool(Tool):
         edits = [e for e in (args.get("edits") or []) if isinstance(e, dict)]
         add_sheets = [str(s) for s in (args.get("add_sheets") or []) if str(s).strip()]
         features = args.get("features") or []
+        write_texts: list[str] = list(add_sheets)
+        if isinstance(args.get("sheet"), str) and args["sheet"].strip():
+            write_texts.append(args["sheet"].strip())
+        for e in edits:
+            if "formula" in e and e.get("formula") is not None:
+                f_txt = str(e["formula"]).strip()
+                if f_txt and not f_txt.startswith("="):
+                    f_txt = "=" + f_txt
+                write_texts.append(f_txt)
+            elif "value" in e and isinstance(e.get("value"), str):
+                write_texts.append(e["value"])
+        if features:
+            write_texts.extend(_collect_nested_strings(features))
+        if write_texts:
+            p_ok, p_err = await asyncio.to_thread(
+                _excel_wall_check_write_payload, target, write_texts, ctx
+            )
+            if not p_ok:
+                return ToolResult(ok=False, error=f"{p_err} Nothing was changed.")
         if str(args.get("scope_range") or "").strip():
             # Idea 34-c: only the cells the user selected on the canvas.
             if add_sheets or features:
@@ -861,7 +1023,13 @@ class ExcelEditTool(Tool):
             return ToolResult(ok=False, error="nothing to do — pass edits, add_sheets and/or features")
         try:
             result = await asyncio.to_thread(
-                _apply_edits, target, args.get("sheet"), edits, add_sheets, features
+                _apply_edits,
+                target,
+                args.get("sheet"),
+                edits,
+                add_sheets,
+                features,
+                engine=ctx.engine,
             )
         except Exception as exc:  # noqa: BLE001
             from .excel_features import FeatureRefused
@@ -1005,6 +1173,7 @@ def _load_table(path: Path, sheet: "str | None") -> tuple[str, list[str], list[l
     """(sheet_title, headers, data_rows, truncated) — headers = first row."""
     from openpyxl import load_workbook
 
+    _check_excel_ooxml(path)
     wb = load_workbook(str(path), data_only=True, read_only=True)
     ws = wb[sheet] if sheet else wb.active
     headers: list[str] = []
@@ -1246,6 +1415,7 @@ class ExcelProfileTool(Tool):
         def _profile() -> dict[str, Any]:
             from openpyxl import load_workbook
 
+            _check_excel_ooxml(path)
             wb = load_workbook(str(path), data_only=True, read_only=True)
             sheets = []
             for ws in wb.worksheets:
@@ -1643,6 +1813,7 @@ class ExcelFormulaCheckTool(Tool):
                 if cell and not formula:
                     from openpyxl import load_workbook
 
+                    _check_excel_ooxml(path)
                     fwb = load_workbook(str(path), data_only=False, read_only=True)
                     raw = fwb[sheet][cell].value if sheet in fwb.sheetnames else None
                     fwb.close()
@@ -1762,6 +1933,7 @@ class ExcelSheetSpecTool(Tool):
             from openpyxl import load_workbook
             from openpyxl.utils import get_column_letter, column_index_from_string
 
+            _check_excel_ooxml(path)
             fwb = load_workbook(str(path), data_only=False)
             vwb = load_workbook(str(path), data_only=True)
             want = str(args.get("sheet") or "").strip()
@@ -1935,6 +2107,28 @@ class ExcelApplySpecTool(Tool):
             return ToolResult(ok=False, error="spec must be an excel_sheet_spec object")
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"target must be a workbook: {target.name}")
+        spec_texts: list[str] = []
+        for s_cand in (args.get("sheet"), spec.get("sheet")):
+            if isinstance(s_cand, str) and s_cand.strip():
+                spec_texts.append(s_cand.strip())
+        for _ref, entry in spec["cells"].items():
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("formula"), str):
+                f_s = entry["formula"].strip()
+                spec_texts.append(f_s if f_s.startswith("=") else "=" + f_s)
+            if isinstance(entry.get("value"), str):
+                spec_texts.append(entry["value"])
+        if spec.get("charts"):
+            spec_texts.extend(_collect_nested_strings(spec.get("charts")))
+        if spec.get("options"):
+            spec_texts.extend(_collect_nested_strings(spec.get("options")))
+        if spec_texts:
+            sp_ok, sp_err = await asyncio.to_thread(
+                _excel_wall_check_write_payload, target, spec_texts, ctx
+            )
+            if not sp_ok:
+                return ToolResult(ok=False, error=f"{sp_err} Nothing was changed.")
         links: dict[str, Any] = {}
 
         def _apply() -> dict[str, Any]:
@@ -1955,6 +2149,7 @@ class ExcelApplySpecTool(Tool):
             if target.is_file():
                 # Same in-place save hazard as _apply_edits: without keep_vba an
                 # existing .xlsm comes back macro-free (and often unopenable).
+                _check_excel_ooxml(target)
                 wb = load_workbook(str(target), keep_vba=target.suffix.lower() == ".xlsm")
             else:
                 wb = Workbook()
@@ -1968,7 +2163,9 @@ class ExcelApplySpecTool(Tool):
                 if isinstance(entry.get("formula"), str):
                     from .excel_formula import for_file
 
-                    ws[ref] = for_file(entry["formula"])
+                    ws[ref] = for_file(
+                        entry["formula"], workbook_path=target, engine=ctx.engine
+                    )
                     applied["formulas"] += 1
                     formula_cells.append(ref)
                 styled = False
@@ -2164,6 +2361,7 @@ class ExcelAccountsDiffTool(Tool):
             from openpyxl import load_workbook
             from openpyxl.utils import column_index_from_string
 
+            _check_excel_ooxml(path)
             wb = load_workbook(str(path), data_only=True, read_only=True)
             ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb.active
             li = column_index_from_string(

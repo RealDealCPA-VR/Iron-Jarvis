@@ -192,6 +192,9 @@ def _docx_findings(path: Path) -> list[dict[str, str]]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    from .readers import _check_ooxml_unpacked_size
+
+    _check_ooxml_unpacked_size(path, "DOCX")
     doc = docx.Document(str(path))
     # Walk the body's DIRECT children in document order — doc.paragraphs loses
     # the paragraph/table interleaving the empty-section check depends on.
@@ -358,6 +361,10 @@ def _xlsx_findings(path: Path) -> list[dict[str, str]]:
 
     from openpyxl import load_workbook
 
+    from .readers import _check_ooxml_unpacked_size, _check_size
+
+    _check_size(path, "XLSX")
+    _check_ooxml_unpacked_size(path, "XLSX")
     # Default (non-data_only, non-read_only) load: formulas stay as their "="
     # strings for the reference scan, and charts are materialized on ws._charts.
     # Loaded from bytes because openpyxl rejects non-.xlsx EXTENSIONS on string

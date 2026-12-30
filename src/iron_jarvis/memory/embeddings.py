@@ -162,12 +162,55 @@ def _check_embedder_egress(
     model: str,
     upstream_place: Any,
     label: str,
+    *,
+    owns_http: bool = False,
 ) -> None:
-    """Enforce Local-only egress for network embedders: private host, non-cloud
-    model name (Ollama ``:cloud`` / ``-cloud``), and proxy upstream locality
-    when an upstream oracle is available (failing closed on oracle error)."""
+    """Enforce baseline SSRF safety (IMDS, link-local, unspecified/multicast,
+    reserved loopback control ports — even when Local-only is off, C22-B2) plus
+    Local-only egress (private host, non-cloud model name, and proxy upstream
+    locality when an upstream oracle is available)."""
+    from urllib.parse import urlsplit
+
+    from ..core import http as _http
     from ..fleet.library import is_cloud_name
+    from ..fleet.probes import (
+        _is_blocked_probe_url,
+        _probe_dns_guard_active,
+        _probe_dns_is_custom_stub,
+    )
     from ..providers import egress as _egress
+
+    raw_url = str(base_url or "").strip()
+    if (
+        not raw_url
+        or "\\" in raw_url
+        or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw_url)
+    ):
+        raise EmbedderError(f"{label}: invalid endpoint address")
+    try:
+        parsed_u = urlsplit(raw_url)
+        _ = parsed_u.port
+        scheme_u = (parsed_u.scheme or "").lower()
+        host_u = parsed_u.hostname
+    except ValueError as exc:
+        raise EmbedderError(f"{label}: invalid endpoint address") from exc
+    if scheme_u not in ("http", "https") or not host_u:
+        raise EmbedderError(f"{label}: endpoint address must use http:// or https://")
+
+    eff_dns = False
+    if _probe_dns_is_custom_stub():
+        eff_dns = True
+    elif owns_http and not _probe_dns_guard_active():
+        import httpx as _httpx
+
+        eff_dns = (
+            getattr(_http.client, "__module__", "") == "iron_jarvis.core.http"
+            and getattr(_httpx.Client, "__module__", "").startswith("httpx")
+        )
+    if _is_blocked_probe_url(raw_url, resolve_dns=eff_dns):
+        raise EmbedderError(
+            f"{label}: endpoint targets a blocked metadata, link-local, or reserved control address"
+        )
 
     sc = _egress.current_scope()
     if not (sc.on or sc.unread):
@@ -258,7 +301,11 @@ class OllamaEmbedder:
 
     def _check_egress(self) -> None:
         _check_embedder_egress(
-            self.base_url, self.model, self._upstream_place, "embedding server"
+            self.base_url,
+            self.model,
+            self._upstream_place,
+            "embedding server",
+            owns_http=self._http is None,
         )
 
     def embed(self, text: str) -> list[float]:
@@ -384,6 +431,7 @@ class OpenAICompatEmbedder:
         timeout: float = _EMBED_TIMEOUT,
         http: Any = None,
         upstream_place: Any = None,
+        max_response_bytes: int | None = None,
     ) -> None:
         self.base_url = _openai_root(base_url)
         self.model = model
@@ -391,6 +439,7 @@ class OpenAICompatEmbedder:
         self._headers = dict(headers or {})
         self._http = http
         self._upstream_place = upstream_place
+        self._max_response_bytes = max_response_bytes
         self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
@@ -415,23 +464,88 @@ class OpenAICompatEmbedder:
 
     def _check_egress(self) -> None:
         _check_embedder_egress(
-            self.base_url, self.model, self._upstream_place, "search model's server"
+            self.base_url,
+            self.model,
+            self._upstream_place,
+            "search model's server",
+            owns_http=self._http is None,
         )
+
+    def _post_embeddings_json(self, url: str, body: dict[str, Any]) -> Any:
+        """POST an embeddings request with bounded streaming + incremental zlib
+        decompression protection when ``max_response_bytes`` is set (C22-B2)."""
+        import json as _json
+
+        client = self._client()
+        limit = self._max_response_bytes
+        stream_fn = getattr(client, "stream", None)
+        use_stream = (
+            limit is not None
+            and callable(stream_fn)
+            and str(getattr(type(client), "__module__", "") or "").startswith("httpx")
+        )
+        if use_stream:
+            from ..fleet.probes import _probe_headers, _read_bounded_raw_bytes
+
+            try:
+                with client.stream(
+                    "POST", url, json=body, headers=_probe_headers(self._headers)
+                ) as resp:
+                    status = getattr(resp, "status_code", 0)
+                    if status != 200:
+                        raise EmbedderError(f"the search model's server answered HTTP {status}")
+                    raw_bytes = _read_bounded_raw_bytes(resp, limit)
+            except EmbedderError:
+                raise
+            except ValueError as exc:
+                raise EmbedderError(
+                    "the search model's server sent an answer that exceeded size limits"
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 — connection error / timeout / DNS
+                raise EmbedderError(
+                    f"the search model's server did not answer: {type(exc).__name__}"
+                ) from exc
+            try:
+                return _json.loads(raw_bytes.decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                raise EmbedderError(
+                    "the search model's server sent an answer it could not read"
+                ) from exc
+
+        try:
+            resp = client.post(url, json=body, headers=self._headers)
+        except Exception as exc:  # noqa: BLE001 — connection error / timeout / DNS
+            raise EmbedderError(
+                f"the search model's server did not answer: {type(exc).__name__}"
+            ) from exc
+        status = getattr(resp, "status_code", 0)
+        if status != 200:
+            raise EmbedderError(f"the search model's server answered HTTP {status}")
+        if limit is not None:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                cl = str(hdrs.get("content-length") or "").strip()
+                if cl.isdigit() and int(cl) > limit:
+                    raise EmbedderError(
+                        "the search model's server sent an answer that exceeded size limits"
+                    )
+            raw_content = getattr(resp, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > limit:
+                raise EmbedderError(
+                    "the search model's server sent an answer that exceeded size limits"
+                )
+        try:
+            return resp.json()
+        except Exception as exc:  # noqa: BLE001
+            raise EmbedderError(
+                "the search model's server sent an answer it could not read"
+            ) from exc
 
     def embed(self, text: str) -> list[float]:
         self._check_egress()
         url = f"{self.base_url}/v1/embeddings"
+        data = self._post_embeddings_json(url, {"model": self.model, "input": text})
         try:
-            resp = self._client().post(
-                url, json={"model": self.model, "input": text}, headers=self._headers
-            )
-        except Exception as exc:  # noqa: BLE001 — connection error / timeout / DNS
-            raise EmbedderError(f"the search model's server did not answer: {type(exc).__name__}") from exc
-        status = getattr(resp, "status_code", 0)
-        if status != 200:
-            raise EmbedderError(f"the search model's server answered HTTP {status}")
-        try:
-            data = resp.json()
             if not isinstance(data, dict):
                 raise TypeError("expected JSON object")
             rows = data.get("data")
@@ -456,19 +570,8 @@ class OpenAICompatEmbedder:
         step = max(1, int(batch_size))
         for start in range(0, len(texts), step):
             chunk = texts[start : start + step]
+            payload = self._post_embeddings_json(url, {"model": self.model, "input": chunk})
             try:
-                resp = self._client().post(
-                    url, json={"model": self.model, "input": chunk}, headers=self._headers
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise EmbedderError(
-                    f"the search model's server did not answer: {type(exc).__name__}"
-                ) from exc
-            status = getattr(resp, "status_code", 0)
-            if status != 200:
-                raise EmbedderError(f"the search model's server answered HTTP {status}")
-            try:
-                payload = resp.json()
                 if not isinstance(payload, dict):
                     raise TypeError("expected JSON object")
                 rows = payload.get("data") or []

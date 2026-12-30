@@ -195,6 +195,26 @@ def _default_slack_api(method: str, token: str, params: dict[str, Any]) -> dict[
     return data
 
 
+_SLACK_ERR_QUERY_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth|ticket|app_token)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _scrub_slack_error_text(text: str, *, limit: int = 300) -> str:
+    """Mask Slack/bot/API credentials and query secrets before storing in
+    ``LISTENING[name]["channel_note"]`` (C22-B9)."""
+    raw = str(text or "")
+    try:
+        from ..detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001
+        cleaned = ""
+    cleaned = _SLACK_ERR_QUERY_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
+
+
 def own_channel_words(channel: str, error: str) -> str:
     """Why Jarvis cannot answer in the destination's own channel, in words."""
     where = channel if channel.startswith("#") else f"#{channel}"
@@ -216,8 +236,9 @@ def own_channel_words(channel: str, error: str) -> str:
             f"write there. In {where}, type /invite @Iron Jarvis. Until then, "
             "message Jarvis directly in Slack."
         )
+    safe_error = _scrub_slack_error_text(error)
     return (
-        f"Jarvis couldn't look up {where} in Slack ({error}). Message Jarvis "
+        f"Jarvis couldn't look up {where} in Slack ({safe_error}). Message Jarvis "
         "directly in Slack (Apps, Iron Jarvis) in the meantime."
     )
 
@@ -461,7 +482,11 @@ class SlackSocketMode:
                 if found is not None or not cursor:
                     break
         except Exception as exc:  # noqa: BLE001 - a failed look-up is a sentence
-            _note(name, own_channel=None, channel_note=own_channel_words(target, str(exc)))
+            _note(
+                name,
+                own_channel=None,
+                channel_note=own_channel_words(target, _scrub_slack_error_text(str(exc))),
+            )
             return None
         if found is None:
             _note(name, own_channel=None, channel_note=own_channel_words(target, "not_found"))

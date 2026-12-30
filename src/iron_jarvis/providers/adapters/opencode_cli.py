@@ -77,10 +77,30 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 from typing import Any, Callable
+
+_OPENCODE_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:key|api[_-]?key|token|access_token|secret|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _scrub_cli_detail(text: str, *, limit: int = 400) -> str:
+    """Mask API keys, Bearer tokens, and URL query credentials in CLI stderr/
+    stdout snippets before raising (C22-B10)."""
+    raw = str(text or "").strip()[:2000]
+    try:
+        from ...detections.redact import mask as _redact_mask
+
+        cleaned = str(_redact_mask(raw))
+    except Exception:  # noqa: BLE001
+        cleaned = ""
+    cleaned = _OPENCODE_QUERY_SECRET_RE.sub(r"\1***", cleaned)
+    return cleaned[:limit]
 
 from .base import LLMAdapter, LLMMessage, LLMResponse, ProviderError
 from .subprocess_cli import _run as _cli_run, run_cli
@@ -498,7 +518,7 @@ class OpencodeCliAdapter(LLMAdapter):
                 + ") outside Iron Jarvis, so its answer was not used."
             )
         if code != 0:
-            detail = (err or out).strip()[:400]
+            detail = _scrub_cli_detail(err or out, limit=400)
             raise RuntimeError(f"opencode-cli: CLI exited {code}: {detail}")
         text, usage = parse_events(out)
         if not text:

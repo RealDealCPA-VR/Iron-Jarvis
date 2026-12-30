@@ -60,8 +60,14 @@ def _markitdown_convert(path: Path) -> str:
     """
     from markitdown import MarkItDown, StreamInfo
 
+    ext = path.suffix.lower()
+    if ext in (".docx", ".pptx", ".xlsx", ".xlsm"):
+        from .readers import _check_ooxml_unpacked_size, _guard_office_encrypted
+
+        _guard_office_encrypted(path)
+        _check_ooxml_unpacked_size(path, ext.lstrip(".").upper())
     # Extension-only hint => type detection is by suffix, not the magika model.
-    stream_info = StreamInfo(extension=path.suffix.lower())
+    stream_info = StreamInfo(extension=ext)
     md = getattr(_MD_LOCAL, "instance", None)
     if md is None or getattr(_MD_LOCAL, "cls", None) is not MarkItDown:
         md = MarkItDown(enable_plugins=False)
@@ -81,6 +87,11 @@ def document_to_markdown(path: str | Path) -> str:
     """
     p = Path(path)
     suffix = p.suffix.lower()
+    if suffix in (".docx", ".pptx", ".xlsx", ".xlsm"):
+        from .readers import _check_ooxml_unpacked_size, _guard_office_encrypted
+
+        _guard_office_encrypted(p)
+        _check_ooxml_unpacked_size(p, suffix.lstrip(".").upper())
 
     if suffix in MARKITDOWN_SUFFIXES:
         try:

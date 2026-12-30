@@ -773,34 +773,44 @@ class MemoryFabric:
         except Exception:  # noqa: BLE001
             return []
         out: list[FabricHit] = []
+        full_texts: dict[int, str] = {}
         for r in raw:
             path = r.get("path", "")
             if not path or is_protected_path(path) or not fs_path_allowed(path):
                 continue
             line = r.get("line")
             ref = f"{path}:{line}" if line is not None else path
-            out.append(
-                FabricHit(
-                    source="files",
-                    ref=ref,
-                    snippet=_clip(r.get("text", "")),
-                    score=float(r.get("score") or 0.5),
-                    extra={"path": path, "line": line},
-                )
+            raw_text = str(r.get("text", "") or "")
+            hit = FabricHit(
+                source="files",
+                ref=ref,
+                snippet=_clip(raw_text),
+                score=float(r.get("score") or 0.5),
+                extra={"path": path, "line": line},
             )
+            full_texts[id(hit)] = raw_text
+            out.append(hit)
         if not out:
             return out
-        return self._walled_files(out)[:k]
+        return self._walled_files(out, full_texts=full_texts)[:k]
 
-    def _walled_files(self, hits: list[FabricHit]) -> list[FabricHit]:
-        """THE CLIENT WALL over file passages (the independent review): a
-        passage from a file in another client's folder is not recalled into
-        this turn (``may_tell`` with the file's own folder, its name and its
-        text). The owner's own screens are not walled. A turn that failed
-        closed, or a client record that cannot be read, recalls NO file. A
-        fabric with no database has no client record to wall by. Runs in the
-        store's job thread, which carries the caller's context. Never raises."""
+    def _walled_files(
+        self,
+        hits: list[FabricHit],
+        *,
+        full_texts: "dict[int, str] | None" = None,
+    ) -> list[FabricHit]:
+        """THE CLIENT WALL over file passages (the independent review, C22-B5):
+        a passage from a file in another client's folder, with a slugged client
+        filename/path segment, or mentioning another client anywhere in the
+        unclipped passage text is not recalled into this turn. The owner's own
+        screens are not walled. A turn that failed closed, or a client record
+        that cannot be read, recalls NO file. A fabric with no database has no
+        client record to wall by. Runs in the store's job thread, which carries
+        the caller's context. Never raises."""
         try:
+            from pathlib import Path
+
             from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
@@ -812,11 +822,84 @@ class MemoryFabric:
             # H-37 review rounds 3-4: EVERY turn reads the client list where
             # it really is (``store.load_wall_map``).
             cmap = client_store.load_wall_map(self.engine)
+
+            def _slug_allowed_file(label: str) -> bool:
+                spaced = " ".join(
+                    str(label or "")
+                    .replace("-", " ")
+                    .replace("_", " ")
+                    .replace(".", " ")
+                    .replace("/", " ")
+                    .replace("\\", " ")
+                    .split()
+                )
+                if not spaced:
+                    return True
+                try:
+                    found = wall.names_in(cmap, spaced)
+                except Exception:  # noqa: BLE001 — fail closed
+                    return False
+                if found is None:
+                    return False
+                if not found:
+                    return True
+                if getattr(turn, "outside", False):
+                    return False
+                owner = getattr(turn, "owner", None)
+                if owner is not None:
+                    return found <= {owner}
+                confirmed = {
+                    o[len("client:") :]
+                    for o in found
+                    if str(o).startswith("client:")
+                }
+                if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+                    return False
+                return True
+
+            def _may_tell_file_text(folder: str, path_str: str, text: str) -> bool:
+                full = str(text or "")[:200_000]
+                if not wall.may_tell(
+                    turn,
+                    cmap,
+                    folder=folder,
+                    files=[path_str] if path_str else (),
+                    snippet=full[:3500],
+                ):
+                    return False
+                if len(full) <= 3500:
+                    return True
+                pos = 3000
+                while pos < len(full):
+                    if not wall.may_tell(
+                        turn,
+                        cmap,
+                        folder=folder,
+                        files=[path_str] if path_str else (),
+                        snippet=full[pos : pos + 3500],
+                    ):
+                        return False
+                    pos += 3000
+                return True
+
             out: list[FabricHit] = []
             for h in hits:
                 path = str((h.extra or {}).get("path") or "")
-                if wall.may_tell(turn, cmap, folder=wall.parent_folder(path),
-                                 files=[path], snippet=h.snippet or ""):
+                folder = wall.parent_folder(path)
+                if path:
+                    try:
+                        p_obj = Path(path)
+                        seg_ok = (
+                            _slug_allowed_file(p_obj.stem)
+                            and _slug_allowed_file(p_obj.name)
+                            and all(_slug_allowed_file(part) for part in p_obj.parts if part)
+                        )
+                    except (OSError, ValueError):
+                        seg_ok = False
+                    if not seg_ok:
+                        continue
+                full_text = (full_texts or {}).get(id(h), h.snippet or "")
+                if _may_tell_file_text(folder, path, full_text):
                     out.append(h)
             return out
         except Exception:  # noqa: BLE001 — unsure: no file passage

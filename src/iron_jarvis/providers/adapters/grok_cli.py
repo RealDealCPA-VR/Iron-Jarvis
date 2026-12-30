@@ -964,10 +964,13 @@ class GrokCliAdapter(LLMAdapter):
         ) as resp:
             status = getattr(resp, "status_code", 200)
             if status >= 400:
-                # Drain the streamed body so .json()/.text is populated, then
-                # raise a typed error honestly (never replayed via complete()).
+                # Drain a bounded prefix of the streamed error body (C22-B13)
+                # so .json()/.text is populated without OOM risk, then raise a
+                # typed error honestly (never replayed via complete()).
+                from .openai import _read_bounded_error_body
+
                 try:
-                    await resp.aread()
+                    await _read_bounded_error_body(resp)
                 except Exception:  # noqa: BLE001
                     pass
                 detail = _error_detail(resp)
