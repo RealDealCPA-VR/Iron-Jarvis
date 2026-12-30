@@ -78,6 +78,15 @@ _NO_NATIVE_CHAT_ENDPOINTS: set[str] = set()
 _NO_THINK_MODELS: set[tuple[str, str]] = set()
 #: ``(native_endpoint, model)`` pairs where Ollama returned 400 rejecting ``format``.
 _NO_FORMAT_MODELS: set[tuple[str, str]] = set()
+#: ``(native_endpoint, model)`` pairs where Ollama returned 400 rejecting
+#: replayed ``message.thinking`` fields on assistant tool-call turns.
+_NO_REPLAY_THINKING_MODELS: set[tuple[str, str]] = set()
+
+#: Raw-block marker carrying interleaved native Ollama ``thinking`` across
+#: rounds of the SAME tool-calling turn (replayed only inside an active tool
+#: loop, stripped on user-turn rollover, never persisted to chat history).
+_OLLAMA_THINKING_BLOCK = "ollama_thinking"
+_OPENAI_REASONING_BLOCK = "openai_reasoning_content"
 
 #: Sampling options forwarded into Ollama ``options`` when ``sampling`` is given.
 _OLLAMA_SAMPLING_KEYS: frozenset[str] = frozenset({
@@ -136,6 +145,58 @@ def _native_chat_url(base_url: str | None) -> str:
 
     root = normalize_root(str(base_url or ""))
     return f"{root}/api/chat" if root else ""
+
+
+def _rejects_message_thinking(detail: str) -> bool:
+    """True when an Ollama 400 body explicitly rejects replayed ``thinking``
+    fields inside ``messages`` (distinct from the top-level ``think`` flag)."""
+    low = (detail or "").lower()
+    if "thinking" not in low:
+        return False
+    return any(
+        w in low
+        for w in (
+            "unknown",
+            "unexpected",
+            "unsupported",
+            "invalid",
+            "extra",
+            "unrecognized",
+            "not allowed",
+            "cannot unmarshal",
+        )
+    )
+
+
+def _strip_message_thinking(body: dict[str, Any]) -> dict[str, Any]:
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return body
+    cleaned = [
+        {k: v for k, v in m.items() if k != "thinking"}
+        if isinstance(m, dict) and "thinking" in m
+        else m
+        for m in msgs
+    ]
+    return {**body, "messages": cleaned}
+
+
+def _extract_replayed_thinking(msg: LLMMessage) -> str:
+    """Read preserved interleaved thinking from ``msg.raw_blocks``, if any."""
+    blocks = getattr(msg, "raw_blocks", None)
+    if not blocks:
+        return ""
+    for blk in blocks:
+        if not isinstance(blk, dict):
+            continue
+        btype = blk.get("type")
+        if btype == _OLLAMA_THINKING_BLOCK and isinstance(blk.get("thinking"), str) and blk["thinking"]:
+            return blk["thinking"]
+        if btype == _OPENAI_REASONING_BLOCK and isinstance(blk.get("reasoning_content"), str) and blk["reasoning_content"]:
+            return blk["reasoning_content"]
+        if isinstance(blk.get("_ollama_thinking"), str) and blk["_ollama_thinking"]:
+            return blk["_ollama_thinking"]
+    return ""
 
 
 def _is_missing_model_404(resp: Any, detail: str) -> bool:
@@ -560,36 +621,51 @@ class OllamaAdapter(OpenAIAdapter):
 
     # -- wire shaping -------------------------------------------------------
     @staticmethod
-    def _to_ollama_messages(system: str, messages: list[LLMMessage]) -> list[dict[str, Any]]:
+    def _to_ollama_messages(
+        system: str,
+        messages: list[LLMMessage],
+        *,
+        replay_thinking: bool = True,
+    ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         if system:
             out.append({"role": "system", "content": system})
-        for m in messages:
+        # Replay interleaved `thinking` ONLY on assistant tool-calling turns
+        # within the active user turn (after the final `role="user"` message)
+        # so prior-turn thinking is stripped on user-turn rollover to save KV.
+        last_user_idx = -1
+        for idx, m in enumerate(messages):
+            if m.role == "user":
+                last_user_idx = idx
+        for idx, m in enumerate(messages):
             if m.role == "tool":
                 entry: dict[str, Any] = {"role": "tool", "content": m.content}
                 if m.name:
                     entry["tool_name"] = m.name
                 out.append(entry)
             elif m.role == "assistant" and m.tool_calls:
-                out.append(
-                    {
-                        "role": "assistant",
-                        "content": m.content or "",
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": (
-                                        tc.arguments
-                                        if isinstance(tc.arguments, dict)
-                                        else {}
-                                    ),
-                                }
+                asst_entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": m.content or "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": tc.name,
+                                "arguments": (
+                                    tc.arguments
+                                    if isinstance(tc.arguments, dict)
+                                    else {}
+                                ),
                             }
-                            for tc in m.tool_calls
-                        ],
-                    }
-                )
+                        }
+                        for tc in m.tool_calls
+                    ],
+                }
+                if replay_thinking and idx > last_user_idx:
+                    replayed = _extract_replayed_thinking(m)
+                    if replayed:
+                        asst_entry["thinking"] = replayed
+                out.append(asst_entry)
             elif m.role == "user" and m.images:
                 imgs = [
                     str(img["data_b64"])
@@ -618,7 +694,10 @@ class OllamaAdapter(OpenAIAdapter):
         sampling: dict[str, Any] | None = None,
         format: str | dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], int, int]:
-        wire = self._to_ollama_messages(system, messages)
+        replay_thinking = (self._native_endpoint, self.model) not in _NO_REPLAY_THINKING_MODELS
+        wire = self._to_ollama_messages(
+            system, messages, replay_thinking=replay_thinking
+        )
         tools_wire = self._to_openai_tools(tools) if tools else None
         num_ctx = self.requested_num_ctx()
         limit, _raw = self._reply_limit(wire, tools_wire, stream=stream)
@@ -770,11 +849,17 @@ class OllamaAdapter(OpenAIAdapter):
         extra: dict[str, Any] = {**telemetry, "num_ctx": num_ctx, "max_tokens": limit}
         if repetition_aborted:
             extra["repetition_aborted"] = True
+        raw_blocks: list[dict[str, Any]] = (
+            [{"type": _OLLAMA_THINKING_BLOCK, "thinking": thinking}]
+            if (thinking and calls)
+            else []
+        )
         return LLMResponse(
             text=text,
             tool_calls=calls,
             finish_reason=finish,
             usage=usage,
+            raw_blocks=raw_blocks,
             thinking=thinking,
             cut_calls=cut_calls,
             extra=extra,
@@ -864,10 +949,11 @@ class OllamaAdapter(OpenAIAdapter):
         )
         complete_kw = self._complete_kw()
         think_retried = False
+        replay_retried = False
         fmt_retries = 0
         resp: Any = None
         status = 200
-        for _ in range(4):
+        for _ in range(5):
             resp = await self._client().post(
                 self._native_endpoint,
                 headers=headers,
@@ -906,6 +992,16 @@ class OllamaAdapter(OpenAIAdapter):
                     _NO_THINK_MODELS.add((self._native_endpoint, self.model))
                 body = {k: v for k, v in body.items() if k != "think"}
                 think_retried = True
+                continue
+            if (
+                not replay_retried
+                and any(isinstance(m, dict) and "thinking" in m for m in body.get("messages") or ())
+                and _rejects_message_thinking(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_REPLAY_THINKING_MODELS.add((self._native_endpoint, self.model))
+                body = _strip_message_thinking(body)
+                replay_retried = True
                 continue
             if fmt_retries < 2 and "format" in body and _rejects_format(detail_short):
                 fmt_retries += 1
@@ -1030,6 +1126,7 @@ class OllamaAdapter(OpenAIAdapter):
         attempts: list[dict[str, Any]] = [body]
         fallback_compat = False
         think_retried = False
+        replay_retried = False
         fmt_retries = 0
         idx = 0
         while idx < len(attempts):
@@ -1068,6 +1165,21 @@ class OllamaAdapter(OpenAIAdapter):
                             _NO_THINK_MODELS.add((self._native_endpoint, self.model))
                         think_retried = True
                         attempts.append({k: v for k, v in attempt_body.items() if k != "think"})
+                        idx += 1
+                        continue
+                    if (
+                        status == 400
+                        and not replay_retried
+                        and any(
+                            isinstance(m, dict) and "thinking" in m
+                            for m in attempt_body.get("messages") or ()
+                        )
+                        and _rejects_message_thinking(detail)
+                    ):
+                        if self._should_memo_compat():
+                            _NO_REPLAY_THINKING_MODELS.add((self._native_endpoint, self.model))
+                        replay_retried = True
+                        attempts.append(_strip_message_thinking(attempt_body))
                         idx += 1
                         continue
                     if (

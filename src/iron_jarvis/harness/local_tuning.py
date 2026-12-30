@@ -113,25 +113,62 @@ _SHELL_FAIL_RE = re.compile(
 LOCAL_CODING_AGENT_TYPES = frozenset({"builder", "maintainer", "reviewer"})
 
 
-def resolve_effective_pair(platform: Any, provider: str = "", model: str = "") -> tuple[str, str]:
-    """Resolve the effective ``(provider, model)`` for a call without ever
-    borrowing ``config.default_model`` (which may belong to another provider,
-    e.g. ``claude-opus-4-8``) when an explicit local provider was named with
-    ``model=""``.
+def resolve_effective_provider_model(
+    platform: Any,
+    provider: str = "",
+    model: str = "",
+    *,
+    has_images: bool = False,
+    coding: bool = False,
+) -> tuple[str, str]:
+    """Resolve the effective ``(provider, model)`` for a call, including
+    ``provider="auto"`` / ``default_provider="auto"`` via ``config.model_roles``
+    (``"vision"`` when images are attached, ``"code"`` on coding/harness turns,
+    ``"fast"`` otherwise), without ever borrowing ``config.default_model`` when
+    an explicit provider was named with ``model=""``.
 
-    Order:
-      1. Explicit ``provider`` or ``config.default_provider``.
-      2. Explicit ``model``; if empty:
-         - when ``provider`` was explicit: ``config.<prov>_model``, else
-           ``providers.default_model(prov)``;
-         - when ``provider`` was empty: ``config.default_model``, else
-           ``config.<prov>_model``, else ``providers.default_model(prov)``.
+    Honors Local-only scope (never resolves ``auto`` to an off-network role
+    target while Local only is active unless allowed once) and respects
+    availability/strict-refuse semantics from :func:`providers.roles.resolve_role`.
     Pure cached lookup; never makes network calls; never raises."""
     cfg = getattr(platform, "config", None)
+    providers = getattr(platform, "providers", None)
     explicit_prov = str(provider or "").strip()
     prov = explicit_prov or str(getattr(cfg, "default_provider", "") or "").strip()
     mod = str(model or "").strip()
-    if not mod and prov:
+
+    if prov.lower() == "auto" and cfg is not None:
+        roles = getattr(cfg, "model_roles", None)
+        if isinstance(roles, dict) and roles:
+            role = "vision" if has_images else ("code" if coding else "fast")
+            try:
+                from ..providers import egress as _egress
+                from ..providers import roles as _roles
+
+                res = _roles.resolve_role(
+                    cfg,
+                    providers,
+                    role,
+                    fallback_provider=None,
+                    fallback_model=None,
+                )
+                if res.applied and res.provider and str(res.provider).strip().lower() != "auto":
+                    cand_prov = str(res.provider).strip()
+                    cand_mod = str(res.model or "").strip()
+                    sc = _egress.current_scope()
+                    blocked_by_local = (
+                        bool(sc.on)
+                        and not _egress.is_allowed_once(sc, "auto")
+                        and not _egress.stays_on_this_network(cand_prov, providers, cfg, cand_mod)
+                    )
+                    if not blocked_by_local:
+                        prov = cand_prov
+                        mod = cand_mod
+                        explicit_prov = cand_prov
+            except Exception:  # noqa: BLE001 — fail open to ("auto", mod)
+                pass
+
+    if not mod and prov and prov.lower() != "auto":
         prov_attr = f"{prov.replace('-', '_')}_model"
         if explicit_prov:
             mod = str(getattr(cfg, prov_attr, "") or "").strip()
@@ -141,7 +178,6 @@ def resolve_effective_pair(platform: Any, provider: str = "", model: str = "") -
                 or str(getattr(cfg, prov_attr, "") or "").strip()
             )
         if not mod:
-            providers = getattr(platform, "providers", None)
             default_fn = getattr(providers, "default_model", None) if providers is not None else None
             if callable(default_fn):
                 try:
@@ -149,6 +185,20 @@ def resolve_effective_pair(platform: Any, provider: str = "", model: str = "") -
                 except Exception:  # noqa: BLE001
                     mod = ""
     return prov, mod
+
+
+def resolve_effective_pair(
+    platform: Any,
+    provider: str = "",
+    model: str = "",
+    *,
+    has_images: bool = False,
+    coding: bool = False,
+) -> tuple[str, str]:
+    """Alias for :func:`resolve_effective_provider_model`."""
+    return resolve_effective_provider_model(
+        platform, provider, model, has_images=has_images, coding=coding
+    )
 
 
 def is_local_coding_model(provider: str, model: str = "") -> bool:
@@ -168,13 +218,18 @@ def is_verified_local_coding_target(
     platform: Any,
     provider: str = "",
     model: str = "",
+    *,
+    has_images: bool = False,
+    coding: bool = True,
 ) -> tuple[bool, str, str]:
     """Resolve ``(provider, model)`` and return ``(ok, resolved_prov, resolved_mod)``
     where ``ok`` is True iff the resolved target is genuine local hardware:
     not cloud/CLI/mock/Ollama-``:cloud``, not routed to cloud by a model proxy
     (``egress.proxy_routes_to_cloud``), and not targeting a public host when
     an endpoint URL is known. Never raises; zero network I/O."""
-    prov, mod = resolve_effective_pair(platform, provider, model)
+    prov, mod = resolve_effective_provider_model(
+        platform, provider, model, has_images=has_images, coding=coding
+    )
     if not is_local_coding_model(prov, mod):
         return False, prov, mod
     try:
@@ -278,7 +333,9 @@ async def yield_if_local_background(
     resolved ``(provider, model)`` targets a genuine local model server.
     Returns ``True`` immediately when idle, cloud, Ollama ``:cloud``,
     cloud-proxied, or public. Never raises."""
-    ok, eff_prov, eff_mod = is_verified_local_coding_target(platform, provider, model)
+    ok, eff_prov, eff_mod = is_verified_local_coding_target(
+        platform, provider, model, coding=False
+    )
     if not ok:
         return True
     try:
@@ -300,7 +357,9 @@ def background_slot_kw(
     accepts ``slot_id`` and the resolved target is genuinely local; empty dict
     for cloud/mock/Ollama-``:cloud``/cloud-proxied/public or legacy router doubles."""
     if platform is not None:
-        ok, _eff_prov, _eff_mod = is_verified_local_coding_target(platform, provider, model)
+        ok, _eff_prov, _eff_mod = is_verified_local_coding_target(
+            platform, provider, model, coding=False
+        )
     else:
         ok = is_local_coding_model(provider, model)
     if not ok:
@@ -483,6 +542,7 @@ def select_local_step_tuning(
     prev_rounds: Sequence[StepRoundSummary] = (),
     slot_id: int = 0,
     effort_config: dict[str, str] | None = None,
+    platform: Any = None,
 ) -> LocalStepTuning:
     """Choose adaptive thinking effort, family coding sampling, and KV ``slot_id``
     for one step of a local coding harness turn. Pure and never raises.
@@ -506,6 +566,10 @@ def select_local_step_tuning(
          (``think=False`` or ``"low"`` for ``gpt-oss``) +
          ``coding_sampling_defaults(model, thinking=False)``.
     """
+    if platform is not None and (not provider or str(provider).strip().lower() == "auto"):
+        provider, model = resolve_effective_provider_model(
+            platform, provider, model, coding=harness_active
+        )
     if not harness_active or not is_local_coding_model(provider, model):
         return LocalStepTuning()
 
@@ -711,7 +775,10 @@ __all__ = [
     "effective_reasoning_kw",
     "is_local_coding_model",
     "is_thinking_capable_local_model",
+    "is_verified_local_coding_target",
     "local_server_url",
+    "resolve_effective_pair",
+    "resolve_effective_provider_model",
     "router_kwargs_for_fn",
     "router_kwargs_for_router",
     "select_local_step_tuning",

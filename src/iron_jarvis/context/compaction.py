@@ -351,6 +351,76 @@ KEEP_RECENT_BLOCKS = 3
 MIN_COVERED_BLOCKS = 2
 
 
+#: Argument keys prioritized when rendering compact tool-call summaries for
+#: agent compaction transcripts (keeps file paths, queries, and commands visible
+#: to both the summarizer and :func:`verify` without dumping full file bodies).
+_CALL_SUMMARY_KEYS = (
+    "path",
+    "file_path",
+    "new_path",
+    "target",
+    "paths",
+    "command",
+    "query",
+    "pattern",
+    "key",
+    "layer",
+    "url",
+    "name",
+)
+_PATCH_FILE_RX = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:\s*(.+?)\s*$", re.M)
+
+
+def _format_tool_calls(tool_calls: Any) -> str:
+    """Render a compact one-line-per-call summary of ``tool_calls`` so agent
+    compaction transcripts and :func:`verify` see every tool invoked and every
+    file path read or modified (M1)."""
+    if not tool_calls:
+        return ""
+    parts: list[str] = []
+    for tc in tool_calls:
+        if isinstance(tc, dict):
+            name = str(tc.get("name") or "").strip()
+            args = tc.get("arguments")
+        else:
+            name = str(getattr(tc, "name", "") or "").strip()
+            args = getattr(tc, "arguments", None)
+        if not name:
+            continue
+        arg_bits: list[str] = []
+        if isinstance(args, dict) and args:
+            seen_keys: set[str] = set()
+            for key in _CALL_SUMMARY_KEYS:
+                if key not in args or args[key] is None:
+                    continue
+                val = args[key]
+                seen_keys.add(key)
+                if isinstance(val, list):
+                    joined = ", ".join(str(v)[:80] for v in val[:6])
+                    arg_bits.append(f'{key}=[{joined}]')
+                else:
+                    s = " ".join(str(val).split())[:120]
+                    arg_bits.append(f'{key}="{s}"')
+                if len(arg_bits) >= 3:
+                    break
+            if name == "apply_patch" and not arg_bits:
+                patch_txt = str(args.get("patch") or args.get("input") or "")
+                pfiles = [m.group(1).strip() for m in _PATCH_FILE_RX.finditer(patch_txt) if m.group(1).strip()]
+                if pfiles:
+                    arg_bits.append("files=[" + ", ".join(pfiles[:6]) + "]")
+            if not arg_bits:
+                for key, val in args.items():
+                    if key in seen_keys or val is None:
+                        continue
+                    s = " ".join(str(val).split())[:80]
+                    if s:
+                        arg_bits.append(f'{key}="{s}"')
+                    if len(arg_bits) >= 2:
+                        break
+        parts.append(f"[call: {name}({', '.join(arg_bits)})]")
+    return " ".join(parts)
+
+
 def agent_coverage(
     messages: list[Any], *, covered: int = 0
 ) -> tuple[list[tuple[str, str]], int]:
@@ -386,10 +456,16 @@ def agent_coverage(
     msgs = [m for b in take for m in b]
     if len(msgs) <= covered:  # nothing new since the last summary
         return [], covered
-    pairs = [
-        (getattr(m, "role", "") or "user", getattr(m, "content", "") or "")
-        for m in msgs
-    ]
+    pairs: list[tuple[str, str]] = []
+    for m in msgs:
+        role = getattr(m, "role", "") or "user"
+        text = str(getattr(m, "content", "") or "")
+        calls = getattr(m, "tool_calls", None)
+        if calls:
+            summary = _format_tool_calls(calls)
+            if summary:
+                text = f"{text}\n{summary}".strip() if text.strip() else summary
+        pairs.append((role, text))
     return pairs, len(msgs)
 
 

@@ -96,6 +96,25 @@ async def finalize_context_placement(
 ) -> TurnPrepState:
     """Run ``_stable.place`` + Turn-1 local pre-turn hydration + local-coding
     KV-prefix stabilization + window-scaled compactor & loop guard setup."""
+    _has_imgs = bool(images)
+    _is_coding_turn = harness is not None
+    _platform = getattr(d, "platform", None)
+    _verified_local, active_prov, active_model = _local_tuning.is_verified_local_coding_target(
+        _platform,
+        provider_choice,
+        model_choice,
+        has_images=_has_imgs,
+        coding=_is_coding_turn,
+    )
+    _raw_prov = (provider_choice or "").strip() or str(
+        getattr(getattr(_platform, "config", None), "default_provider", "") or ""
+    ).strip()
+    _place_prov = (
+        active_prov
+        if _raw_prov.lower() == "auto" and active_prov and active_prov.lower() != "auto"
+        else provider_choice
+    )
+    _place_model = active_model if _place_prov != provider_choice else model_choice
     system, placed_msgs, placed_plan = await stable.place(
         d,
         body,
@@ -105,13 +124,10 @@ async def finalize_context_placement(
         msgs=msgs,
         images=images,
         tool_specs=tool_specs,
-        provider=provider_choice,
-        model=model_choice,
+        provider=_place_prov,
+        model=_place_model,
         ctx_messages=ctx_messages,
         outside=prompt.outside,
-    )
-    _verified_local, active_prov, active_model = _local_tuning.is_verified_local_coding_target(
-        getattr(d, "platform", None), provider_choice, model_choice
     )
     is_local = _verified_local
     is_local_coding = (

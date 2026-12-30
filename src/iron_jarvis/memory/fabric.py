@@ -90,6 +90,12 @@ _MAX_SESSION_SCAN = 400
 _MAX_LESSON_SCAN = 300
 #: Chars kept per hit snippet.
 _SNIPPET_CHARS = 280
+#: Sentinel meaning caller did not precompute ``local_only_thread_ids``.
+_UNSET_KEPT_HOME = object()
+#: Patterns stripped by ``MemoryFabric._dedupe`` so FTS5 ``[marked]`` highlights
+#: collapse with unmarked memory/note snippets (H8).
+_DEDUPE_MARK_RX = re.compile(r"[\[\]]")
+_DEDUPE_WS_RX = re.compile(r"\s+")
 
 #: The history-index kinds that ARE conversations (``session`` is the other
 #: kind the index holds, and it has its own fabric source).
@@ -430,6 +436,19 @@ class MemoryFabric:
             meaning_down=meaning_down,
         )
 
+        # PERF-5: precompute local_only_thread_ids ONCE per recall when chats
+        # participates (and share with lessons) so a cloud recall never scans
+        # chatthreadrecord twice.
+        pre_kept_home: Any = _UNSET_KEPT_HOME
+        if (
+            "chats" in wanted
+            and self.engine is not None
+            and not _may_recall_local_only()
+        ):
+            from ..providers import egress as _egress
+
+            pre_kept_home = _egress.local_only_thread_ids(self.engine)
+
         # The stores are independent, so they are asked AT THE SAME TIME
         # (v1.311.0): a turn used to wait for the SUM of a semantic file search
         # (a query embed), remote notes bases (a 2.5 s fallback budget) and the
@@ -453,12 +472,16 @@ class MemoryFabric:
                 query, per_source, project_id, qvec=pre_qvec
             )))
         if "lessons" in wanted:
-            jobs.append(("lessons", lambda: self._lessons(per_source, qtokens)))
+            jobs.append(("lessons", lambda: self._lessons(
+                per_source, qtokens, kept_home=pre_kept_home
+            )))
         if "sessions" in wanted:
             jobs.append(("sessions", lambda: self._sessions(query, per_source, qtokens, meaning=meaning,
                                                             notes=meaning_down)))
         if "chats" in wanted:
-            jobs.append(("chats", lambda: self._chats(query, per_source, meaning=meaning, notes=meaning_down)))
+            jobs.append(("chats", lambda: self._chats(
+                query, per_source, meaning=meaning, notes=meaning_down, kept_home=pre_kept_home
+            )))
         if "sessions" in wanted or "chats" in wanted:
             # Resolve (and cache) the shared history index HERE, on the calling
             # thread, so the two jobs that read it never race its lazy first
@@ -1469,7 +1492,9 @@ class MemoryFabric:
             log.debug("memory fabric: project knowledge could not be judged for the client wall", exc_info=True)
             return []
 
-    def _without_local_only_lessons(self, lessons: list) -> list:
+    def _without_local_only_lessons(
+        self, lessons: list, *, kept_home: Any = _UNSET_KEPT_HOME
+    ) -> list:
         """C7-A2 (P0): Exclude Local-only lessons when the turn in flight is
         not allowed to recall Local-only work (cloud chat/run). Fails closed
         when Local-only thread or session status cannot be read."""
@@ -1479,11 +1504,12 @@ class MemoryFabric:
             from ..providers import egress as _egress
             from ..workmap.clients.wall import PASSAGE_CHAT, PASSAGE_RUN
 
-            kept_home: "frozenset[str] | None" = (
-                _egress.local_only_thread_ids(self.engine)
-                if self.engine is not None
-                else None
-            )
+            if kept_home is _UNSET_KEPT_HOME:
+                kept_home = (
+                    _egress.local_only_thread_ids(self.engine)
+                    if self.engine is not None
+                    else None
+                )
             sources = [_lesson_sources(les) for les in lessons]
             run_ids = sorted({
                 ref
@@ -1527,7 +1553,9 @@ class MemoryFabric:
             log.debug("memory fabric: Local-only lesson filter failed; withholding lessons", exc_info=True)
             return []
 
-    def _lessons(self, k: int, qtokens: set[str]) -> list[FabricHit]:
+    def _lessons(
+        self, k: int, qtokens: set[str], *, kept_home: Any = _UNSET_KEPT_HOME
+    ) -> list[FabricHit]:
         """Lessons, by lexical relevance and weight. v1.501.0 (north-star
         1.1): task reflections are left out, as ``apply_to_prompt`` leaves
         them out (the learning engine's one ``_PROMPT_EXCLUDED_SOURCES``),
@@ -1550,7 +1578,8 @@ class MemoryFabric:
         relevant = [(les, _lexical(qtokens, getattr(les, "text", ""))) for les in lessons]
         relevant = [(les, rel) for les, rel in relevant if rel > 0.0]
         allowed_lessons = self._without_local_only_lessons(
-            self._walled_lessons([les for les, _r in relevant])
+            self._walled_lessons([les for les, _r in relevant]),
+            kept_home=kept_home,
         )
         kept = {id(les) for les in allowed_lessons}
         out: list[FabricHit] = []
@@ -2037,7 +2066,8 @@ class MemoryFabric:
         return out[:k]
 
     def _chats(self, query: str, k: int, *, meaning: bool = False,
-               notes: "list[str] | None" = None) -> list[FabricHit]:
+               notes: "list[str] | None" = None,
+               kept_home: Any = _UNSET_KEPT_HOME) -> list[FabricHit]:
         """The conversations themselves — desktop chat, phone/comm, and round
         tables — from the history index.
 
@@ -2068,11 +2098,16 @@ class MemoryFabric:
         # desktop chats are: fail closed). One indexed read, only then.
         from ..providers import egress as _egress
 
-        kept_home: "frozenset[str] | None" = frozenset()
+        kept_home_val: "frozenset[str] | None" = frozenset()
         kept_rounds: "frozenset[str] | None" = frozenset()
         if not _egress.may_recall_local_only_chats():
-            kept_home = _egress.local_only_thread_ids(self.engine)
-            kept_rounds = self._local_only_round_ids(kept_home)
+            kept_home_val = (
+                _egress.local_only_thread_ids(self.engine)
+                if kept_home is _UNSET_KEPT_HOME
+                else kept_home
+            )
+            kept_rounds = self._local_only_round_ids(kept_home_val)
+        kept_home = kept_home_val
         raw = self._index_search(
             index, query, list(_CHAT_KINDS), max(k, 4) * _CHAT_OVERSCAN
         )
@@ -2318,7 +2353,11 @@ class MemoryFabric:
         out: list[FabricHit] = []
         for h in hits:
             key = (h.source, h.ref)
-            snip = h.snippet[:120].lower()
+            # H8: strip FTS5 `[marked]` highlight brackets, leading ellipsis,
+            # and collapse whitespace so identical text across `chats` and
+            # `memory` collapses to a single grounding slot.
+            raw = _DEDUPE_MARK_RX.sub("", str(h.snippet or "")).lstrip("…").strip()
+            snip = _DEDUPE_WS_RX.sub(" ", raw).lower()[:120]
             if key in seen_ref or (snip and snip in seen_snip):
                 continue
             seen_ref.add(key)

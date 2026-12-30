@@ -70,12 +70,18 @@ def _local_only_sets(
 
     local_sessions: frozenset[str] | None = frozenset()
     try:
+        from types import SimpleNamespace as _NS
+
         from ..core.models import Session
 
         with session_scope(engine) as db:
-            rows = list(db.exec(select(Session)))
+            # PERF-5: project only (id, options_json) instead of SELECT * across
+            # all 30 Session columns (summary/task/used_json).
+            rows = list(db.exec(select(Session.id, Session.options_json)))
         local_sessions = frozenset(
-            str(s.id) for s in rows if _session_is_local_only(s)
+            str(sid)
+            for sid, opts_json in rows
+            if _session_is_local_only(_NS(options_json=opts_json))
         )
     except Exception as exc:  # noqa: BLE001 — fail closed unless table absent
         if "no such table" not in str(exc).lower():

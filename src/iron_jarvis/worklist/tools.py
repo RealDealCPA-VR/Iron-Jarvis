@@ -190,12 +190,21 @@ class WorklistAddTool(_WorklistTool):
     input_schema = {
         "type": "object",
         "properties": {
-            # No inner item type on purpose: BOTH a list of key strings and a
-            # list of {key, label} objects are accepted (see `_entries`), and a
-            # schema that admitted only one of them would make the other look
-            # like a model error when it is a shape we deliberately handle.
             "items": {
                 "type": "array",
+                "items": {
+                    "anyOf": [
+                        {"type": "string"},
+                        {
+                            "type": "object",
+                            "properties": {
+                                "key": {"type": "string"},
+                                "label": {"type": "string"},
+                            },
+                            "required": ["key"],
+                        },
+                    ]
+                },
                 "description": "Item keys (full paths), or {key, label} objects.",
             }
         },
@@ -386,6 +395,8 @@ class WorklistDoneTool(_WorklistTool):
         "required": ["key"],
     }
     permission_key = "worklist_done"
+    enum_aliases = {"status": ("complete", "completed", "ok", "error")}
+    arg_aliases = ("result",)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         key = str(args.get("key") or "").strip()
