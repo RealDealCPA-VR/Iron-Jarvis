@@ -10,6 +10,7 @@
  */
 
 import { appOriginLabel } from "./appTasks";
+import { safeInternalHref } from "./safeExternalUrl";
 
 export interface WorkFolder {
   folder: string;
@@ -107,8 +108,7 @@ function count(v: unknown): number {
 
 /** Only an address inside the app: one leading slash, never "//host". */
 export function insideLink(v: unknown): string {
-  const s = text(v);
-  return s.startsWith("/") && !s.startsWith("//") && !s.includes("\\") ? s : "";
+  return safeInternalHref(v);
 }
 
 export function decodeRecap(raw: unknown): WorkRecap | null {

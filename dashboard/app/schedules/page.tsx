@@ -217,6 +217,17 @@ function triggerLabel(s: Schedule): string {
   return "—";
 }
 
+function parsePayloadObject(raw: string | null | undefined): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Which agent a task row fires as (v1.171.0). Prefers the server-decoded
  * `agent_type` field; falls back to the payload blob for a daemon older than
  * this dashboard. "" / garbage decays to "builder" — the fire's own default —
@@ -224,25 +235,16 @@ function triggerLabel(s: Schedule): string {
 function scheduleAgent(s: Schedule): string {
   const decoded = (s as { agent_type?: unknown }).agent_type;
   if (typeof decoded === "string" && decoded.trim()) return decoded.trim();
-  try {
-    const p = JSON.parse(s.payload_json || "{}") as Record<string, unknown>;
-    if (typeof p.agent_type === "string" && p.agent_type.trim()) {
-      return p.agent_type.trim();
-    }
-  } catch {
-    /* unparseable payload — the default below is the honest answer */
+  const p = parsePayloadObject(s.payload_json);
+  if (typeof p.agent_type === "string" && p.agent_type.trim()) {
+    return p.agent_type.trim();
   }
   return "builder";
 }
 
 /** One-line "what this schedule does" for the row (task text > workflow name). */
 function whatLabel(s: Schedule): string {
-  let p: Record<string, unknown> = {};
-  try {
-    p = JSON.parse(s.payload_json || "{}");
-  } catch {
-    /* unparseable payload — fall through to bare labels */
-  }
+  const p = parsePayloadObject(s.payload_json);
   if (s.kind === "task") return String(p.task ?? "");
   if (s.kind === "workflow") return `Workflow: ${p.workflow ?? p.name ?? "?"}`;
   return `Event: ${p.type ?? "schedule.fired"}`;
@@ -275,12 +277,7 @@ interface ScheduleKnobs {
 }
 
 function knobsOf(s: Schedule): ScheduleKnobs {
-  let p: Record<string, unknown> = {};
-  try {
-    p = JSON.parse(s.payload_json || "{}") as Record<string, unknown>;
-  } catch {
-    /* unparseable payload — the row's own fields are all we have */
-  }
+  const p = parsePayloadObject(s.payload_json);
   const pick = <T,>(key: (typeof KNOB_KEYS)[number], ok: (v: unknown) => v is T): T | undefined => {
     if (ok(s[key])) return s[key];
     if (ok(p[key])) return p[key];
@@ -306,11 +303,7 @@ function knobsOf(s: Schedule): ScheduleKnobs {
 /** 10-c review 3: is this schedule set to "Don't notify" (`payload.notify`
  *  false)? Then it sends no files either, and its row never says it does. */
 function silenced(s: Schedule): boolean {
-  try {
-    return (JSON.parse(s.payload_json || "{}") as Record<string, unknown>).notify === false;
-  } catch {
-    return false;
-  }
+  return parsePayloadObject(s.payload_json).notify === false;
 }
 
 /** The pre-run script object the payload carries — only the keys that are set. */
@@ -545,7 +538,7 @@ export default function SchedulesPage() {
     get<{ rehearsals?: unknown[] }>("/rehearsals?kind=schedule")
       .then((r) => {
         if (!alive) return;
-        const back = (r.rehearsals ?? [])
+        const back = (Array.isArray(r?.rehearsals) ? r.rehearsals : [])
           .map(decodeRehearsal)
           .filter((v): v is RehearsalView => !!v);
         setRehearsals((cur) => withRehearsals(cur, back));
@@ -631,6 +624,16 @@ export default function SchedulesPage() {
 
   const busyRef = useRef(false);
   const actingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+      actingRef.current = false;
+    };
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -689,6 +692,7 @@ export default function SchedulesPage() {
 
     try {
       await post("/schedules", body);
+      if (!mountedRef.current) return;
       setOk(`Schedule "${finalName}" added.`);
       setName("");
       setTaskText("");
@@ -711,12 +715,13 @@ export default function SchedulesPage() {
       setSendFiles(false);
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       // The daemon's 400 detail is already specific (bad cron, duplicate name,
       // missing task text, unknown destination) — show it verbatim.
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -735,6 +740,7 @@ export default function SchedulesPage() {
         last_status: string;
         last_detail: string;
       }>(`/schedules/${encodeURIComponent(schedName)}/run`);
+      if (!mountedRef.current) return;
       // v1.351.0 (G01): the same verdict the row shows — amber for a run
       // that finished but needs the user, partly failed, or did not run.
       const note = runNowNote(schedName, r.last_status, r.last_detail);
@@ -743,10 +749,11 @@ export default function SchedulesPage() {
       else setOk(note.text);
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actingRef.current = false;
-      setActing(null);
+      if (mountedRef.current) setActing(null);
     }
   }
 
@@ -762,13 +769,15 @@ export default function SchedulesPage() {
     setFormError(null);
     try {
       const view = decodeRehearsal(await post<unknown>("/rehearsals", { kind: "schedule", id: schedName }));
+      if (!mountedRef.current) return;
       // The new one goes first; another schedule's report stays on screen.
       if (view) setRehearsals((cur) => withRehearsals([view], cur));
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actingRef.current = false;
-      setActing(null);
+      if (mountedRef.current) setActing(null);
     }
   }
 
@@ -784,13 +793,15 @@ export default function SchedulesPage() {
     setFormError(null);
     try {
       await patch(`/schedules/${encodeURIComponent(s.name)}`, { enabled });
+      if (!mountedRef.current) return;
       setOk(pauseDoneWords(s.name, enabled));
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actingRef.current = false;
-      setActing(null);
+      if (mountedRef.current) setActing(null);
     }
   }
 
@@ -801,12 +812,14 @@ export default function SchedulesPage() {
     setFormError(null);
     try {
       await del(`/schedules/${encodeURIComponent(schedName)}`);
+      if (!mountedRef.current) return;
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       actingRef.current = false;
-      setActing(null);
+      if (mountedRef.current) setActing(null);
     }
   }
 

@@ -140,6 +140,7 @@ function useOnBattery(): boolean {
     nav
       .getBattery()
       .then((b) => {
+        if (!alive) return;
         battery = b;
         sync();
         b.addEventListener?.("chargingchange", sync);
@@ -173,19 +174,23 @@ export function BackgroundLayer() {
 
   const [state, setState] = useState<BackgroundState | "unknown">("unknown");
   const refreshed = useRef<Set<string>>(new Set());
+  const reqSeqRef = useRef(0);
 
   // What the daemon has on this PC for this background.
   useEffect(() => {
     if (!id) {
+      reqSeqRef.current += 1;
       setState("unknown");
       return;
     }
     let alive = true;
-    const read = () =>
+    const read = () => {
+      const seq = ++reqSeqRef.current;
       listBackgrounds()
         .then((list) => {
-          if (!alive) return;
-          const row = list.backgrounds.find((b) => b.id === id);
+          if (!alive || seq !== reqSeqRef.current) return;
+          const rows = Array.isArray(list?.backgrounds) ? list.backgrounds : [];
+          const row = rows.find((b) => b && b.id === id);
           const next = row?.state ?? "absent";
           setState(next);
           // Updated after an app update: fetch the new file once, on use.
@@ -194,11 +199,15 @@ export function BackgroundLayer() {
             downloadBackground(id).catch(() => {});
           }
         })
-        .catch(() => alive && setState("unknown"));
+        .catch(() => {
+          if (alive && seq === reqSeqRef.current) setState("unknown");
+        });
+    };
     read();
     window.addEventListener(BACKGROUNDS_EVENT, read);
     return () => {
       alive = false;
+      reqSeqRef.current += 1;
       window.removeEventListener(BACKGROUNDS_EVENT, read);
     };
   }, [id, online]);

@@ -840,17 +840,20 @@ export function DocPreview({
     tok ? `&token=${encodeURIComponent(tok)}` : ""
   }`;
   // The Word-faithful page: server HTML wrapped in our page chrome, rendered
-  // in a FULLY sandboxed frame (no scripts/forms/navigation can run).
+  // in a FULLY sandboxed frame (no scripts/forms/navigation can run) with a
+  // strict CSP blocking outbound network loads and meta-refresh/base stripped.
   // v1.549.0: a figure's place lights the figure wherever the page writes it.
-  const docSrcDoc = useMemo(
-    () =>
-      data?.kind === "html"
-        ? `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_CSS}${
-            at?.shown ? ".ij-at{background:#ffe08a;outline:2px solid #ea580c;border-radius:2px;}" : ""
-          }</style></head><body><div class="page">${markFigureInHtml(data.html ?? "", at?.shown)}</div></body></html>`
-        : "",
-    [data, at?.shown],
-  );
+  const docSrcDoc = useMemo(() => {
+    if (data?.kind !== "html") return "";
+    const safeHtml = (data.html ?? "")
+      .replace(/<meta\b[^>]*\bhttp-equiv\s*=\s*["']?\s*refresh\b[^>]*>/gi, "")
+      .replace(/<base\b[^>]*>/gi, "");
+    const cspMeta =
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none';">`;
+    return `<!doctype html><html><head>${cspMeta}<meta charset="utf-8"><style>${PAGE_CSS}${
+      at?.shown ? ".ij-at{background:#ffe08a;outline:2px solid #ea580c;border-radius:2px;}" : ""
+    }</style></head><body><div class="page">${markFigureInHtml(safeHtml, at?.shown)}</div></body></html>`;
+  }, [data, at?.shown]);
   // v1.549.0: the cell or line a figure's place lights. A file that changed
   // since it was read lights nothing by position: what sits there now may
   // be another figure (the place header says the file changed).
@@ -1338,6 +1341,7 @@ export function DocPreview({
               // v1.549.0: the whole file, at the figure's page when there is one.
               src={at?.page ? `${fileUrl}#page=${at.page}` : fileUrl}
               title={`Preview of ${name}`}
+              referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0"
             />
             <FiguresLine links={data.links} />
@@ -1349,6 +1353,7 @@ export function DocPreview({
               sandbox=""
               srcDoc={docSrcDoc}
               title={`Preview of ${name}`}
+              referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0"
             />
             <FiguresLine links={data.links} />

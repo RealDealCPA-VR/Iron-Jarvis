@@ -13,6 +13,7 @@
  */
 
 import { offerDismissed } from "./goalOffers";
+import { safeInternalHref } from "./safeExternalUrl";
 
 export interface ImprovementAction {
   label: string;
@@ -420,8 +421,8 @@ export function missingExtensions(item: ImprovementItem): { lead: string; items:
     if (!r) continue;
     const id = text(r.id, 64);
     const name = text(r.name, 80).trim() || id;
-    const href = text(r.href, 300);
-    if (!id || !href.startsWith("/") || href.startsWith("//")) continue;
+    const href = safeInternalHref(r.href).slice(0, 300);
+    if (!id || !href) continue;
     items.push({ id, name, href });
     if (items.length >= 2) break;
   }

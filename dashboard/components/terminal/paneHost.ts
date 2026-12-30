@@ -845,6 +845,24 @@ export class PaneHost {
     this.view?.onConn(state, lostLink);
   }
 
+  private scheduleReconnect(): void {
+    const delay = terminalReconnectDelayMs(this.attempts, this.daemonOnline);
+    if (delay !== null) {
+      this.attempts += 1;
+      this.setConn("reconnecting", false);
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connect();
+      }, delay);
+    } else {
+      this.setConn("closed", true);
+    }
+  }
+
   private connect(): void {
     if (this.disposed) return;
     // A new socket is a new stream: the daemon starts it unpaused, and bytes
@@ -852,7 +870,16 @@ export class PaneHost {
     this.flowGen += 1;
     this.flowPending = 0;
     this.flowPaused = false;
-    const ws = this.openSocket(this.id);
+    let ws: WebSocket;
+    try {
+      ws = this.openSocket(this.id);
+    } catch {
+      this.ws = null;
+      this.cancelReplay();
+      if (this.disposed) return;
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = ws;
     ws.binaryType = "arraybuffer";
     ws.onopen = () => {
@@ -875,10 +902,17 @@ export class PaneHost {
         return;
       }
       // Server -> client: PTY output as binary (ArrayBuffer); text just in case.
-      if (typeof data === "string") this.writeCounted(data, data.length);
-      else {
-        const buf = data as ArrayBuffer;
-        this.writeCounted(new Uint8Array(buf), buf.byteLength);
+      if (typeof data === "string") {
+        this.writeCounted(data, data.length);
+      } else if (data instanceof ArrayBuffer) {
+        this.writeCounted(new Uint8Array(data), data.byteLength);
+      } else if (ArrayBuffer.isView(data)) {
+        this.writeCounted(
+          new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+          data.byteLength,
+        );
+      } else {
+        return;
       }
       this.view?.onOutput(data, this.replaying);
     };
@@ -908,17 +942,7 @@ export class PaneHost {
       // v1.226.0: quick retries, then keep going with capped backoff while the
       // daemon is offline (a restart rehydrates this same terminal id); see
       // terminalReconnectDelayMs for the schedule.
-      const delay = terminalReconnectDelayMs(this.attempts, this.daemonOnline);
-      if (delay !== null) {
-        this.attempts += 1;
-        this.setConn("reconnecting", false);
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null;
-          this.connect();
-        }, delay);
-      } else {
-        this.setConn("closed", true);
-      }
+      this.scheduleReconnect();
     };
     ws.onerror = () => {
       try {

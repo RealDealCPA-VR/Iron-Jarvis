@@ -12,6 +12,7 @@
 // Nothing here fetches; the components own their own calls.
 import { timeAgo } from "./format";
 import { CODING_SESSION } from "./buildWords";
+import { safeInternalHref } from "./safeExternalUrl";
 
 /** One piece of evidence: the user's own words, where and when. */
 export interface PrefQuote {
@@ -82,10 +83,10 @@ export function decodeQuote(raw: unknown): PrefQuote | null {
     at: str(o.at) || str(o.when),
     where: str(o.where),
   };
-  const link = str(o.link);
+  const link = safeInternalHref(o.link);
   // Only an in-app path is a door: a quote is the user's text and its link
   // is daemon data, but nothing here should navigate off the dashboard.
-  if (link && link.startsWith("/")) out.link = link;
+  if (link) out.link = link;
   return out;
 }
 

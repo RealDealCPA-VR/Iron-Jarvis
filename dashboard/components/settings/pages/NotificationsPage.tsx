@@ -341,8 +341,8 @@ export default function ChannelsPage() {
   const { data, error, loading, reload } = useApi<{ channels: ChannelInfo[] }>("/comm/channels");
   const { data: typesData } = useApi<{ types: ChannelType[] }>("/comm/channel-types");
   const offline = error && error.status === 0;
-  const channels = testLogLast(data?.channels ?? []);
-  const channelTypes = typesData?.types ?? [];
+  const channels = testLogLast(Array.isArray(data?.channels) ? data.channels : []);
+  const channelTypes = Array.isArray(typesData?.types) ? typesData.types : [];
 
   /* --- Send test message --------------------------------------------------- */
   const [message, setMessage] = useState("");
@@ -415,6 +415,9 @@ export default function ChannelsPage() {
     return () => {
       detectMountedRef.current = false;
       deletingIdsRef.current.clear();
+      testBusyRef.current.clear();
+      sendBusyRef.current = false;
+      addBusyRef.current = false;
       stopDetect();
       if (manifestCopyTimerRef.current !== null) {
         window.clearTimeout(manifestCopyTimerRef.current);
@@ -467,13 +470,14 @@ export default function ChannelsPage() {
           { token },
         );
         if (!detectMountedRef.current || gen !== detectGenRef.current) return;
-        if (r.chats.length === 1) {
+        const chats = Array.isArray(r?.chats) ? r.chats : [];
+        if (chats.length === 1) {
           // One chat answered — that's you. Fill and stop. With chat already
           // ticked, the id also becomes the allowed sender (lib/phoneChat).
-          setAddValues((v) => withPhoneChat({ ...v, chat_id: String(r.chats[0].id) }));
+          setAddValues((v) => withPhoneChat({ ...v, chat_id: String(chats[0].id) }));
           stopDetect();
-        } else if (r.chats.length > 1) {
-          setDetectChats(r.chats); // several chats — let the user pick
+        } else if (chats.length > 1) {
+          setDetectChats(chats); // several chats — let the user pick
           stopDetect();
         }
       } catch (err) {
@@ -536,8 +540,10 @@ export default function ChannelsPage() {
       const res = await post<ChannelTestResult>(
         `/comm/channels/${encodeURIComponent(name)}/test`,
       );
+      if (!detectMountedRef.current) return;
       setTestResult({ name, ok: res.ok, detail: res.detail });
     } catch (err) {
+      if (!detectMountedRef.current) return;
       // Honest failure: surface the daemon's detail instead of pretending.
       setTestResult({
         name,
@@ -546,7 +552,7 @@ export default function ChannelsPage() {
       });
     } finally {
       testBusyRef.current.delete(name);
-      setTestBusyIds(new Set(testBusyRef.current));
+      if (detectMountedRef.current) setTestBusyIds(new Set(testBusyRef.current));
     }
   }
 
@@ -580,12 +586,14 @@ export default function ChannelsPage() {
       const body: { message: string; channels?: string[] } = { message: message.trim() };
       if (channel) body.channels = [channel];
       const res = await post<unknown>("/comm/notify", body);
+      if (!detectMountedRef.current) return;
       setResults(normalize(res));
     } catch (err) {
+      if (!detectMountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       sendBusyRef.current = false;
-      setBusy(false);
+      if (detectMountedRef.current) setBusy(false);
     }
   }
 
@@ -631,6 +639,7 @@ export default function ChannelsPage() {
         type: addType,
         config,
       });
+      if (!detectMountedRef.current) return;
       const twoWayNote = (saved && typeof saved === "object" && saved.two_way_note) || "";
       // ADDING IS TESTING (v1.118.0): a destination that only fails later, the
       // night it mattered, is the exact trap this flow exists to remove. Send
@@ -647,6 +656,7 @@ export default function ChannelsPage() {
           detail: err instanceof ApiError ? err.message : String(err),
         };
       }
+      if (!detectMountedRef.current) return;
       reload();
       setBellRefreshKey((k) => k + 1);
       if (!tested.ok) {
@@ -672,12 +682,13 @@ export default function ChannelsPage() {
       setShowAdd(false);
       setEditing(null);
     } catch (err) {
+      if (!detectMountedRef.current) return;
       // Keep the form open so the user can fix a bad name/type/config — the
       // daemon's detail carries the actionable tip (e.g. Slack needs a webhook).
       setAddError(err instanceof ApiError ? err.message : String(err));
     } finally {
       addBusyRef.current = false;
-      setAddBusy(false);
+      if (detectMountedRef.current) setAddBusy(false);
     }
   }
 

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import { get, post, patch, del, ApiError } from "@/lib/api";
+import { safeInternalHref } from "@/lib/safeExternalUrl";
 import { useApi } from "@/lib/useApi";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useModels } from "@/lib/useModels";
@@ -88,25 +89,31 @@ interface Starter {
 
 /** Unmet needs, each with a link to the exact page that fixes it. */
 function RequirementChips({ requirements }: { requirements?: Requirement[] }) {
-  const unmet = (requirements ?? []).filter((r) => !r.ok);
+  const list = Array.isArray(requirements) ? requirements : [];
+  const unmet = list.filter((r) => r && !r.ok);
   if (unmet.length === 0) return null;
   return (
     <div className="mt-2 space-y-1">
-      {unmet.map((r) => (
-        <div
-          key={r.key}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-2.5 py-1.5 text-[12px] text-amber-200/90"
-        >
-          <TriangleAlert size={12} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0">{r.detail}</span>
-          <Link
-            href={r.setup_path}
-            className="ml-auto shrink-0 font-medium text-accent-soft underline-offset-2 hover:underline"
+      {unmet.map((r) => {
+        const setupHref = safeInternalHref(r.setup_path);
+        return (
+          <div
+            key={r.key}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-2.5 py-1.5 text-[12px] text-amber-200/90"
           >
-            Set up in {r.setup_label} →
-          </Link>
-        </div>
-      ))}
+            <TriangleAlert size={12} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0">{r.detail}</span>
+            {setupHref && (
+              <Link
+                href={setupHref}
+                className="ml-auto shrink-0 font-medium text-accent-soft underline-offset-2 hover:underline"
+              >
+                Set up in {r.setup_label} →
+              </Link>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -133,23 +140,25 @@ export default function TemplatesPage() {
 
   const offline = error && error.status === 0;
 
-  const templates = [...(data?.templates ?? [])].sort(
+  const templates = [...(Array.isArray(data?.templates) ? data.templates : [])].sort(
     (a, b) =>
       new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   );
 
+  const builtinAgentsList = Array.isArray(agentsData?.builtin) ? agentsData.builtin : [];
+  const dynamicAgentsList = Array.isArray(agentsData?.dynamic) ? agentsData.dynamic : [];
   const agentTypes = (() => {
     const names = [
-      ...(agentsData?.builtin ?? []),
-      ...(agentsData?.dynamic ?? []).map((d) => d.name),
+      ...builtinAgentsList,
+      ...dynamicAgentsList.map((d) => d.name),
     ];
     return names.length ? names : FALLBACK_AGENTS;
   })();
   // Built-in comes from the roster (GET /agents' builtin list), never a list
   // kept here; before /agents answers, the fallback names ARE built-ins.
-  const builtinAgents = new Set(agentsData ? agentsData.builtin ?? [] : FALLBACK_AGENTS);
+  const builtinAgents = new Set(agentsData ? builtinAgentsList : FALLBACK_AGENTS);
   const nameOf = (a: string) => agentLabel(a, { builtin: builtinAgents.has(a) });
-  const models = modelsData?.models ?? [];
+  const models = Array.isArray(modelsData?.models) ? modelsData.models : [];
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -191,7 +200,7 @@ export default function TemplatesPage() {
   // v1.316.0 (templates-own-items-buried): a starter the user already added
   // sorts to the END (it still shows, still says "Added") — the ones they can
   // still add come first. Stable sort: the curated order holds within each.
-  const starters = [...(startersData?.starters ?? [])].sort(
+  const starters = [...(Array.isArray(startersData?.starters) ? startersData.starters : [])].sort(
     (a, b) => Number(!!a.already_added) - Number(!!b.already_added),
   );
   const daemonEpoch = useDaemonEpoch();
@@ -232,14 +241,16 @@ export default function TemplatesPage() {
         agent_type: s.agent_type,
         description: s.description,
       });
+      if (!mountedRef.current) return;
       setOk(`Template "${s.name}" added from the starter library.`);
       reload();
       reloadStarters();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       starterBusyRef.current = false;
-      setStarterBusy(null);
+      if (mountedRef.current) setStarterBusy(null);
     }
   }
 
@@ -253,7 +264,7 @@ export default function TemplatesPage() {
     let cancelled = false;
     get<{ suggestions: TemplateSuggestion[] }>("/templates/suggestions")
       .then((d) => {
-        if (!cancelled) setSuggestions(d.suggestions ?? []);
+        if (!cancelled) setSuggestions(Array.isArray(d?.suggestions) ? d.suggestions : []);
       })
       .catch(() => {
         /* best-effort — no suggestions card when unavailable */
@@ -275,14 +286,16 @@ export default function TemplatesPage() {
         task: s.task,
         description: `Suggested: you've run this ${s.count} times`,
       });
+      if (!mountedRef.current) return;
       setSuggestions((prev) => prev.filter((x) => x.name !== s.name));
       setSugOk(`Template "${s.name}" saved.`);
       reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       setSugError(err instanceof ApiError ? err.message : String(err));
     } finally {
       sugBusyRef.current = false;
-      setSugBusy(null);
+      if (mountedRef.current) setSugBusy(null);
     }
   }
 
@@ -311,19 +324,22 @@ export default function TemplatesPage() {
         // is selected — omitting the fields would leave the old pin in place.
         if (!provider) body.clear_model = true;
         await patch(`/templates/${encodeURIComponent(editingId)}`, body);
+        if (!mountedRef.current) return;
         setOk(`Template "${name.trim()}" updated.`);
       } else {
         await post("/templates", body);
+        if (!mountedRef.current) return;
         setOk(`Template "${name.trim()}" saved.`);
       }
       resetForm();
       reload();
       reloadStarters();
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
       submitBusyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 

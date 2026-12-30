@@ -24,6 +24,7 @@
  */
 
 import { get, post } from "@/lib/api";
+import { safeInternalHref } from "./safeExternalUrl";
 
 /** The Activity page's tabs (`?view=day`). Not a page of its own (G2). */
 export const DAY_VIEW = "day";
@@ -201,8 +202,7 @@ const STATES: readonly ChangeState[] = ["can", "undone", "cannot"];
 
 /** A source's address: only a page of this app (a leading "/", never "//"). */
 function safeHref(v: unknown): string {
-  const h = str(v, 300);
-  return h.startsWith("/") && !h.startsWith("//") ? h : "";
+  return safeInternalHref(v).slice(0, 300);
 }
 
 export function decodeSource(raw: unknown): DaySource | null {

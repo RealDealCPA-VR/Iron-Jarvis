@@ -16,6 +16,7 @@
 
 import { isMissionRow } from "./missionLinks";
 import { CODING_SESSION_LABEL } from "./buildWords";
+import { safeInternalHref } from "./safeExternalUrl";
 
 /** Mirrors components/agents/identity.tsx — kept as a string union here so
  *  this module stays import-free. */
@@ -251,15 +252,15 @@ export function teamWireNames(team: WorldMember[]): string[] {
  *  falls back to the project's own page (never a dead link). Only same-app
  *  paths are followed — a link must start with one "/". */
 export function waitingHref(item: WaitingItem, projectId: string): string {
-  const link = typeof item.link === "string" ? item.link.trim() : "";
-  if (link.startsWith("/") && !link.startsWith("//")) return link;
+  const link = safeInternalHref(item.link);
+  if (link) return link;
   return `/projects/${encodeURIComponent(projectId)}`;
 }
 
 /** Same rule for a completed item. */
 export function completedHref(item: CompletedItem, projectId: string): string {
-  const link = typeof item.link === "string" ? item.link.trim() : "";
-  if (link.startsWith("/") && !link.startsWith("//")) return link;
+  const link = safeInternalHref(item.link);
+  if (link) return link;
   return `/projects/${encodeURIComponent(projectId)}`;
 }
 

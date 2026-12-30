@@ -10,7 +10,7 @@
 // settings). "Distill now" surfaces the daemon's answer honestly — a 400
 // (no real model available) shows its detail message, never fake success.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Lightbulb, Pencil, Wand2, X } from "lucide-react";
 import { ApiError, patch, post } from "@/lib/api";
 import type { SkillLearningOverview, SkillProposal } from "@/lib/types";
@@ -46,6 +46,17 @@ export function SuggestedSkills({
   const settingsBusyRef = useRef(false);
   const distillingRef = useRef(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      settingsBusyRef.current = false;
+      distillingRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
 
   // Per-proposal state, keyed by proposal id.
   const [busy, setBusy] = useState<{ id: string; action: "approve" | "reject" } | null>(null);
@@ -57,8 +68,10 @@ export function SuggestedSkills({
   // Defensive: never crash the page if the endpoint answered with an
   // unexpected shape (e.g. an older daemon where /skills/{name} shadows
   // /skills/learning and returns a skill named "learning").
-  const pending = (overview.proposals ?? []).filter((p) => p.status === "pending");
-  const queued = overview.pending_candidates ?? 0;
+  const pending = (Array.isArray(overview?.proposals) ? overview.proposals : []).filter(
+    (p) => p && p.status === "pending",
+  );
+  const queued = overview?.pending_candidates ?? 0;
 
   /** PATCH /skills/learning/settings — saves the moment it's clicked; the
    *  checkbox re-reads the server's effective state via onRefresh. */
@@ -70,12 +83,14 @@ export function SuggestedSkills({
     setNote(null);
     try {
       await patch("/skills/learning/settings", payload);
+      if (!mountedRef.current) return;
       onRefresh();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       settingsBusyRef.current = false;
-      setSettingsBusy(false);
+      if (mountedRef.current) setSettingsBusy(false);
     }
   }
 
@@ -88,6 +103,7 @@ export function SuggestedSkills({
     setNote(null);
     try {
       const res = await post<{ distilled: number }>("/skills/learning/distill");
+      if (!mountedRef.current) return;
       const n = res?.distilled ?? 0;
       setNote(
         n > 0
@@ -97,10 +113,11 @@ export function SuggestedSkills({
       onRefresh();
       onSkillsChanged();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       distillingRef.current = false;
-      setDistilling(false);
+      if (mountedRef.current) setDistilling(false);
     }
   }
 
@@ -124,6 +141,7 @@ export function SuggestedSkills({
       } else {
         await post<SkillProposal>(`/skills/proposals/${encodeURIComponent(p.id)}/reject`);
       }
+      if (!mountedRef.current) return;
       setEdits((e) => {
         const next = { ...e };
         delete next[p.id];
@@ -139,13 +157,14 @@ export function SuggestedSkills({
       onRefresh();
       onSkillsChanged();
     } catch (err) {
+      if (!mountedRef.current) return;
       setRowErrors((e) => ({
         ...e,
         [p.id]: err instanceof ApiError ? err.message : String(err),
       }));
     } finally {
       busyRef.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   }
 

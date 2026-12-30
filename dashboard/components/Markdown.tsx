@@ -170,7 +170,13 @@ export function isTrustedMediaUrl(src: string): boolean {
   if (!src || CONTROL_CHARS_RE.test(src)) return false;
   const raw = src.trim();
   if (!raw) return false;
-  if (/^data:image\/(png|jpe?g|gif|webp|avif|bmp);/i.test(raw)) return true;
+  if (
+    /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/= ]+$/i.test(
+      raw,
+    )
+  ) {
+    return true;
+  }
   if (isLocalMediaRef(raw)) return true;
   const safe = safeExternalUrl(raw);
   if (!safe) return false;
@@ -276,14 +282,30 @@ function MarkdownLink({ children, href }: { children?: ReactNode; href?: string 
   );
 }
 
+function BlockedMediaGate() {
+  return (
+    <button
+      type="button"
+      disabled
+      data-testid="remote-media-gate"
+      data-blocked="true"
+      className="my-2 inline-flex max-w-full cursor-not-allowed items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-left text-[12px] text-zinc-500 opacity-70"
+    >
+      <span className="truncate">Blocked unsafe image</span>
+    </button>
+  );
+}
+
 /** The gated picture, also used by the canvas (34-a) for a markdown file. */
 export function MarkdownMedia({ src, alt }: { src?: string | Blob; alt?: string }) {
-  const raw = typeof src === "string" ? src : "";
+  const raw = typeof src === "string" ? src.trim() : "";
   if (!raw) return null;
   if (!isTrustedMediaUrl(raw)) {
+    const safe = safeExternalUrl(raw);
+    if (!safe) return <BlockedMediaGate />;
     return (
-      <RemoteMediaGate src={raw}>
-        <MarkdownMediaInner raw={raw} alt={alt} />
+      <RemoteMediaGate src={safe}>
+        <MarkdownMediaInner raw={safe} alt={alt} />
       </RemoteMediaGate>
     );
   }
@@ -325,6 +347,7 @@ function MarkdownMediaInner({ raw, alt }: { raw: string; alt?: string }) {
         src={resolved}
         alt={alt || "generated media"}
         loading="lazy"
+        referrerPolicy="no-referrer"
         className="my-2 max-h-96 w-auto max-w-full rounded-xl border border-white/10"
       />
     );

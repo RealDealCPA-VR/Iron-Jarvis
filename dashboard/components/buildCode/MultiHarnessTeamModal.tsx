@@ -338,6 +338,10 @@ export function MultiHarnessTeamModal({
   const loadSeqRef = useRef(0);
   const pollSeqRef = useRef(0);
   const actingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const actGenRef = useRef(0);
+  const openContext = `${open ? "1" : "0"}\0${sessionId}\0${folder}`;
+  const prevOpenContextRef = useRef(openContext);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const epoch = useDaemonEpoch();
@@ -346,6 +350,19 @@ export function MultiHarnessTeamModal({
   openRef.current = open;
   const onRunChangeRef = useRef(onRunChange);
   onRunChangeRef.current = onRunChange;
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      pollSeqRef.current += 1;
+      actGenRef.current += 1;
+      actingRef.current = false;
+    };
+  }, []);
 
   // Sync controlled run prop when provided by SessionPane.
   useEffect(() => {
@@ -390,7 +407,7 @@ export function MultiHarnessTeamModal({
         get<unknown>(teamPresetsPath(folder)),
         get<unknown>(teamStatusPath(sessionId)),
       ]);
-      if (seq !== loadSeqRef.current || !openRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current || !openRef.current) return;
 
       const presetsFailed = presetsRes.status === "rejected";
       const statusFailed = statusRes.status === "rejected";
@@ -429,12 +446,21 @@ export function MultiHarnessTeamModal({
         );
       }
     } finally {
-      if (seq === loadSeqRef.current && openRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current && openRef.current) setLoading(false);
     }
   }, [folder, sessionId, applyPreset]);
 
   useEffect(() => {
     pollSeqRef.current += 1;
+    if (prevOpenContextRef.current !== openContext) {
+      prevOpenContextRef.current = openContext;
+      actGenRef.current += 1;
+      actingRef.current = false;
+      setSavingPreset(false);
+      setDeletingId(null);
+      setStarting(false);
+      setStopping(false);
+    }
     if (!open) {
       loadSeqRef.current += 1;
       setLoading(false);
@@ -447,7 +473,7 @@ export function MultiHarnessTeamModal({
     setSaveName("");
     setSaveForFolder(false);
     void loadInitial();
-  }, [open, loadInitial]);
+  }, [open, openContext, loadInitial]);
 
   useEffect(() => {
     if (epoch === prevEpochRef.current) return;
@@ -466,7 +492,7 @@ export function MultiHarnessTeamModal({
     const seq = ++pollSeqRef.current;
     get<unknown>(teamStatusPath(reqSessionId))
       .then((raw) => {
-        if (!openRef.current || seq !== pollSeqRef.current || sessionIdRef.current !== reqSessionId) return;
+        if (!mountedRef.current || !openRef.current || seq !== pollSeqRef.current || sessionIdRef.current !== reqSessionId) return;
         const st = decodeTeamStatus(raw);
         setLocalRun(st.run);
         onRunChangeRef.current?.(st.run);
@@ -543,17 +569,20 @@ export function MultiHarnessTeamModal({
       setError(validation);
       return;
     }
+    const trimmedName = saveName.trim();
     const presetId = slugifyPresetId(saveName, presets);
     const roster = serializeTeamRoster({ lead, workers, reviewer });
     actingRef.current = true;
+    const mine = actGenRef.current;
     setSavingPreset(true);
     try {
       const raw = await put<unknown>(teamPresetItemPath(presetId, folder), {
-        name: saveName.trim(),
+        name: trimmedName,
         ...(saveForFolder && folder ? { folder } : {}),
         ...roster,
         maxRounds,
       });
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine) return;
       const updated = decodeTeamPresets(raw);
       const saved =
         raw && typeof raw === "object" && "preset" in raw
@@ -567,12 +596,15 @@ export function MultiHarnessTeamModal({
       setSelectedPresetId(saved?.id || presetId);
       setSaveOpen(false);
       setSaveName("");
-      setStatus(`Saved preset "${saveName.trim()}".`);
+      setStatus(`Saved preset "${trimmedName}".`);
     } catch (e) {
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine) return;
       setError(errorWords(e, "Preset could not be saved."));
     } finally {
-      actingRef.current = false;
-      setSavingPreset(false);
+      if (actGenRef.current === mine) {
+        actingRef.current = false;
+        if (mountedRef.current) setSavingPreset(false);
+      }
     }
   }
 
@@ -581,9 +613,11 @@ export function MultiHarnessTeamModal({
     setError(null);
     setStatus(null);
     actingRef.current = true;
+    const mine = actGenRef.current;
     setDeletingId(preset.id);
     try {
       const raw = await del<unknown>(teamPresetItemPath(preset.id, folder));
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine) return;
       const updated = decodeTeamPresets(raw);
       const nextList = updated.length > 0 ? updated : presets.filter((p) => p.id !== preset.id);
       setPresets(nextList);
@@ -592,10 +626,13 @@ export function MultiHarnessTeamModal({
       }
       setStatus(`Deleted preset "${preset.name}".`);
     } catch (e) {
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine) return;
       setError(errorWords(e, "Preset could not be deleted."));
     } finally {
-      actingRef.current = false;
-      setDeletingId(null);
+      if (actGenRef.current === mine) {
+        actingRef.current = false;
+        if (mountedRef.current) setDeletingId(null);
+      }
     }
   }
 
@@ -615,6 +652,7 @@ export function MultiHarnessTeamModal({
     const reqSessionId = sessionId;
     const roster = serializeTeamRoster({ lead, workers, reviewer });
     actingRef.current = true;
+    const mine = actGenRef.current;
     pollSeqRef.current += 1;
     setStarting(true);
     try {
@@ -624,22 +662,26 @@ export function MultiHarnessTeamModal({
         maxRounds,
         ...(selectedPresetId ? { presetId: selectedPresetId } : {}),
       });
-      if (sessionIdRef.current !== reqSessionId) return;
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine || sessionIdRef.current !== reqSessionId) {
+        return;
+      }
       const started = decodeTeamRun(raw);
       if (!started) {
         setError("Team started with an unreadable status.");
         return;
       }
       setLocalRun(started);
-      onRunChange?.(started);
-      onStarted?.(started);
+      onRunChangeRef.current?.(started);
+      onStartedRef.current?.(started);
     } catch (e) {
-      if (sessionIdRef.current === reqSessionId) {
+      if (mountedRef.current && openRef.current && actGenRef.current === mine && sessionIdRef.current === reqSessionId) {
         setError(errorWords(e, "Team could not be started."));
       }
     } finally {
-      actingRef.current = false;
-      setStarting(false);
+      if (actGenRef.current === mine) {
+        actingRef.current = false;
+        if (mountedRef.current) setStarting(false);
+      }
     }
   }
 
@@ -649,22 +691,27 @@ export function MultiHarnessTeamModal({
     setError(null);
     setStatus(null);
     actingRef.current = true;
+    const mine = actGenRef.current;
     pollSeqRef.current += 1;
     setStopping(true);
     try {
       const raw = await post<unknown>(teamStopPath(reqSessionId), {});
-      if (sessionIdRef.current !== reqSessionId) return;
+      if (!mountedRef.current || !openRef.current || actGenRef.current !== mine || sessionIdRef.current !== reqSessionId) {
+        return;
+      }
       const stopped = decodeTeamRun(raw);
       setLocalRun(stopped);
-      onRunChange?.(stopped);
+      onRunChangeRef.current?.(stopped);
       setStatus("Team stopped.");
     } catch (e) {
-      if (sessionIdRef.current === reqSessionId) {
+      if (mountedRef.current && openRef.current && actGenRef.current === mine && sessionIdRef.current === reqSessionId) {
         setError(errorWords(e, "Stop did not reach the team."));
       }
     } finally {
-      actingRef.current = false;
-      setStopping(false);
+      if (actGenRef.current === mine) {
+        actingRef.current = false;
+        if (mountedRef.current) setStopping(false);
+      }
     }
   }
 

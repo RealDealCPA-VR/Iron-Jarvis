@@ -151,6 +151,81 @@ function bridge(): Bridge | undefined {
   return (window as unknown as { ironjarvis?: Bridge }).ironjarvis;
 }
 
+/** Active/chrome tags stripped before copying or emailing rendered HTML. */
+const DROPPED_TAGS = new Set(["SCRIPT", "IFRAME", "OBJECT", "EMBED", "SVG", "BUTTON"]);
+const MEDIA_TAGS = new Set(["IMG", "VIDEO", "AUDIO", "SOURCE"]);
+const DAEMON_MEDIA_PREFIXES = ["/creative/", "/documents/file", "/artifacts/", "/agents/"];
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+
+function matchesDaemonMediaPath(pathname: string): boolean {
+  const clean = pathname.startsWith("/api/") ? pathname.slice(4) : pathname;
+  return DAEMON_MEDIA_PREFIXES.some((prefix) =>
+    prefix.endsWith("/")
+      ? clean.startsWith(prefix)
+      : clean === prefix || clean.startsWith(`${prefix}/`),
+  );
+}
+
+function hasTokenParam(raw: string): boolean {
+  if (/[?&]token(?:=|&|#|$)/i.test(raw)) return true;
+  try {
+    const u = new URL(raw, "http://local");
+    for (const k of u.searchParams.keys()) {
+      if (k.toLowerCase() === "token") return true;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+function isSensitiveMediaSrc(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (hasTokenParam(trimmed)) return true;
+  if (/^(?:file:|javascript:|vbscript:)/i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    try {
+      const u = new URL(trimmed, "http://local");
+      return matchesDaemonMediaPath(u.pathname);
+    } catch {
+      return matchesDaemonMediaPath(trimmed);
+    }
+  }
+  if (/^(?:https?:)?\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed.startsWith("//") ? `http:${trimmed}` : trimmed);
+      if (LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return true;
+      if (matchesDaemonMediaPath(u.pathname)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripTokenQueryParam(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !hasTokenParam(trimmed)) return raw;
+  const isRel = trimmed.startsWith("/") && !trimmed.startsWith("//");
+  try {
+    const u = isRel
+      ? new URL(trimmed, "http://local")
+      : new URL(trimmed.startsWith("//") ? `https:${trimmed}` : trimmed);
+    const keys = Array.from(u.searchParams.keys()).filter((k) => k.toLowerCase() === "token");
+    for (const k of keys) u.searchParams.delete(k);
+    if (isRel) return `${u.pathname}${u.search}${u.hash}`;
+    if (trimmed.startsWith("//")) return `//${u.host}${u.pathname}${u.search}${u.hash}`;
+    return u.toString();
+  } catch {
+    return trimmed
+      .replace(/([?&])token=[^&#]*&/gi, "$1")
+      .replace(/[?&]token=[^&#]*(?=#|$)/gi, "");
+  }
+}
+
 /**
  * Semantic HTML for `node`, with presentation stripped.
  *
@@ -160,16 +235,36 @@ function bridge(): Bridge | undefined {
 export function cleanHtml(node: HTMLElement): string {
   const clone = node.cloneNode(true) as HTMLElement;
   for (const el of [clone, ...Array.from(clone.querySelectorAll("*"))]) {
-    for (const attr of STRIPPED_ATTRS) el.removeAttribute(attr);
-    // Buttons and other affordances can be rendered inside the body by future
-    // markdown overrides; they are chrome, never content.
-    if (el !== clone && el.tagName === "BUTTON") {
+    if (el !== clone && !clone.contains(el)) continue;
+    const tag = el.tagName.toUpperCase();
+    // Buttons, SVGs, scripts, and embedded frames are chrome or active
+    // content, never safe email content.
+    if (el !== clone && DROPPED_TAGS.has(tag)) {
       el.remove();
       continue;
     }
+    if (el !== clone && MEDIA_TAGS.has(tag)) {
+      const src = el.getAttribute("src") ?? "";
+      const poster = el.getAttribute("poster") ?? "";
+      if ((src && isSensitiveMediaSrc(src)) || (poster && isSensitiveMediaSrc(poster))) {
+        el.remove();
+        continue;
+      }
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (STRIPPED_ATTRS.includes(name) || name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "src" || name === "href" || name === "poster") {
+        const cleaned = stripTokenQueryParam(attr.value);
+        if (cleaned !== attr.value) el.setAttribute(attr.name, cleaned);
+      }
+    }
     // Re-apply the ONE kind of presentation the destination honours. Without
     // this a paste into Outlook loses every paragraph break — see EMAIL_STYLES.
-    const style = el === clone ? undefined : EMAIL_STYLES[el.tagName];
+    const style = el === clone ? undefined : EMAIL_STYLES[tag];
     if (style) el.setAttribute("style", style);
   }
   return clone.innerHTML.trim();

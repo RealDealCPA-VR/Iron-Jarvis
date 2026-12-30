@@ -48,41 +48,71 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [failed, setFailed] = useState(false);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const switchKey = `${folder}\0${String(start.on)}`;
+  const prevKeyRef = useRef(switchKey);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === switchKey) return;
+    prevKeyRef.current = switchKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     setOn(start.on);
     setUndoId("");
     setFailed(false);
-  }, [folder, start.on]);
+  }, [switchKey, start.on]);
+
   const press = async (want: boolean) => {
     if (busyRef.current || busy) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setFailed(false);
     try {
       const got = await setNightlyTest(folder, want);
+      if (!mountedRef.current || genRef.current !== mine) return;
       setOn(got.on);
       setUndoId(got.actionId);
     } catch {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setFailed(true);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const undo = async () => {
     if (busyRef.current || busy || !undoId) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setFailed(false);
     try {
       await undoNightlyTest(undoId);
+      if (!mountedRef.current || genRef.current !== mine) return;
       setOn((v) => !v);
       setUndoId("");
     } catch {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setFailed(true);
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   return (
@@ -121,7 +151,7 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
         </button>
       ) : null}
       {failed ? (
-        <p data-testid="record-panel-nightly-failed" className="mt-1 text-[12px] text-zinc-500">
+        <p role="alert" data-testid="record-panel-nightly-failed" className="mt-1 text-[12px] text-zinc-500">
           {NIGHTLY_FAILED}
         </p>
       ) : null}

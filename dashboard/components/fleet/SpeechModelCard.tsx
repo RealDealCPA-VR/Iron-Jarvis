@@ -60,23 +60,28 @@ export function SpeechModelCard() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqSeqRef.current += 1;
+      busyRef.current = false;
     };
   }, []);
 
-  const load = useCallback(async (opts?: { preserveError?: boolean }) => {
+  const load = useCallback(async (opts?: { preserveError?: boolean; allowWhileBusy?: boolean }) => {
+    if (busyRef.current && !opts?.allowWhileBusy) return;
+    const seq = ++reqSeqRef.current;
     try {
       const next = await get<SpeechModelView>(SPEECH_MODEL_PATH);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setV(next);
       setLoadError(null);
       if (!opts?.preserveError) setError("");
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       if (e instanceof ApiError && e.status === 404) {
         setLoadError(null);
         return;
@@ -93,25 +98,24 @@ export function SpeechModelCard() {
   }, [load, epoch]);
 
   const running = v?.state === "downloading" || v?.state === "unpacking";
-  useVisibleInterval(() => void load(), SPEECH_POLL_MS, running);
+  useVisibleInterval(() => void load(), SPEECH_POLL_MS, running && !busy);
 
   const press = useCallback(
     async (fn: () => Promise<SpeechModelView>) => {
       if (busyRef.current) return;
       busyRef.current = true;
+      const seq = ++reqSeqRef.current;
       setBusy(true);
       setError("");
       try {
         const next = await fn();
-        if (mountedRef.current) {
-          setV(next);
-          setLoadError(null);
-        }
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        setV(next);
+        setLoadError(null);
       } catch (e) {
-        if (mountedRef.current) {
-          setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
-        }
-        await load({ preserveError: true });
+        if (!mountedRef.current) return;
+        setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+        await load({ preserveError: true, allowWhileBusy: true });
       } finally {
         busyRef.current = false;
         if (mountedRef.current) setBusy(false);

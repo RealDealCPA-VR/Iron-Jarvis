@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Plug,
@@ -50,22 +50,54 @@ function IntegrationCard({
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [test, setTest] = useState<IntegrationTestResult | null>(null);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const prevIdRef = useRef(integ.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === integ.id) return;
+    prevIdRef.current = integ.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setShowConfig(false);
+    setConfig(savedConfigText(integ.config));
+    setError(null);
+    setNote(null);
+    setTest(null);
+  }, [integ.id, integ.config]);
+
+  const requiredSecrets = Array.isArray(integ.required_secrets) ? integ.required_secrets : [];
 
   async function toggleEnable() {
     if (busyRef.current || busy !== null) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy("enable");
     setError(null);
     try {
       await post(`/integrations/${encodeURIComponent(integ.id)}/enable`, {
         enabled: !integ.enabled,
       });
+      if (!mountedRef.current || genRef.current !== mine) return;
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -80,24 +112,34 @@ function IntegrationCard({
       setError("Config must be valid JSON.");
       return;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setError("Config must be a JSON object.");
+      return;
+    }
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy("configure");
     try {
       await post(`/integrations/${encodeURIComponent(integ.id)}/configure`, { config: parsed });
+      if (!mountedRef.current || genRef.current !== mine) return;
       setNote("Configuration saved.");
       setShowConfig(false);
       onChanged();
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
   async function runTest() {
     if (busyRef.current || busy !== null) return;
     busyRef.current = true;
+    const mine = genRef.current;
     setBusy("test");
     setError(null);
     setTest(null);
@@ -105,12 +147,16 @@ function IntegrationCard({
       const res = await post<IntegrationTestResult>(
         `/integrations/${encodeURIComponent(integ.id)}/test`,
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       setTest(res);
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -145,13 +191,13 @@ function IntegrationCard({
         <p className="mt-2 text-[11px] text-zinc-500">Press Configure to set it up.</p>
       )}
 
-      {integ.required_secrets.length > 0 && (
+      {requiredSecrets.length > 0 && (
         <div className="mt-3">
           <div className="text-[12px] font-medium text-zinc-400">
             Required secrets
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {integ.required_secrets.map((s) => (
+            {requiredSecrets.map((s) => (
               <span
                 key={s}
                 className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-300"
@@ -164,7 +210,7 @@ function IntegrationCard({
       )}
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <button onClick={toggleEnable} disabled={busy !== null} className={CALM_ACTION}>
+        <button type="button" onClick={toggleEnable} disabled={busy !== null} className={CALM_ACTION}>
           {busy === "enable" ? (
             <LoaderInline />
           ) : (
@@ -174,6 +220,7 @@ function IntegrationCard({
           )}
         </button>
         <button
+          type="button"
           onClick={() => {
             if (!showConfig) setConfig(savedConfigText(integ.config));
             setShowConfig((v) => !v);
@@ -183,7 +230,7 @@ function IntegrationCard({
         >
           <Settings2 size={13} /> Configure
         </button>
-        <button onClick={runTest} disabled={busy !== null} className={CALM_ACTION}>
+        <button type="button" onClick={runTest} disabled={busy !== null} className={CALM_ACTION}>
           {busy === "test" ? (
             <LoaderInline />
           ) : (
@@ -210,7 +257,7 @@ function IntegrationCard({
           <p data-testid={`integ-config-kept-${integ.id}`} className="text-[11px] leading-relaxed text-zinc-500">
             {CONFIG_KEPT_WORDS}
           </p>
-          <button onClick={saveConfig} disabled={busy === "configure"} className="btn-accent px-3 py-1.5 text-xs">
+          <button type="button" onClick={saveConfig} disabled={busy === "configure"} className="btn-accent px-3 py-1.5 text-xs">
             {busy === "configure" ? <LoaderInline label="Saving…" /> : "Save config"}
           </button>
         </div>
@@ -249,7 +296,9 @@ export const CONFIG_KEPT_WORDS =
 
 /** The saved config as the box's starting text (empty braces when nothing is saved). */
 export function savedConfigText(config: Record<string, unknown> | undefined): string {
-  if (!config || typeof config !== "object" || Object.keys(config).length === 0) return "{\n  \n}";
+  if (!config || typeof config !== "object" || Array.isArray(config) || Object.keys(config).length === 0) {
+    return "{\n  \n}";
+  }
   try {
     return JSON.stringify(config, null, 2);
   } catch {
@@ -289,7 +338,16 @@ function AddIntegrationForm({
   const [user, setUser] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
 
   const canSubmit = name.trim() !== "" && baseUrl.trim() !== "" && !busy;
   // v1.450.0 (Wave D, item 38): a greyed Add names the boxes it waits for.
@@ -331,14 +389,16 @@ function AddIntegrationForm({
         }
       }
       await post("/integrations", body);
+      if (!mountedRef.current) return;
       // Success: hand the name up so the page can note it, reload and close.
       onAdded(name.trim());
     } catch (err) {
+      if (!mountedRef.current) return;
       // Keep the form (and its values) open so the user can fix and retry.
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -536,8 +596,8 @@ export function RestHookups() {
     "/integrations",
   );
   const offline = error && error.status === 0;
-  const integrations = (data?.integrations ?? []).filter(
-    (integ) => integ.id.toLowerCase() !== "mock" && integ.kind.toLowerCase() !== "mock",
+  const integrations = (Array.isArray(data?.integrations) ? data.integrations : []).filter(
+    (integ) => integ && integ.id.toLowerCase() !== "mock" && integ.kind.toLowerCase() !== "mock",
   );
   const [showAdd, setShowAdd] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
@@ -550,6 +610,7 @@ export function RestHookups() {
       icon={<Plug size={15} />}
       right={
         <button
+          type="button"
           onClick={() => {
             setShowAdd((v) => !v);
             setAdded(null);

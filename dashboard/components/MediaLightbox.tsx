@@ -185,7 +185,14 @@ function ZoomButton({
       className={`inline-block max-w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 ${buttonClassName}`}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={src} alt={alt || shownName} loading={loading} onError={onError} className={imgClassName} />
+      <img
+        src={src}
+        alt={alt || shownName}
+        loading={loading}
+        referrerPolicy="no-referrer"
+        onError={onError}
+        className={imgClassName}
+      />
     </button>
   );
 }
@@ -390,6 +397,7 @@ export function MediaLightbox({
           data-testid="media-lightbox-picture"
           src={pic.src}
           alt={pic.alt || pic.name}
+          referrerPolicy="no-referrer"
           className="max-h-[calc(88vh-5rem)] w-auto max-w-full object-contain"
         />
       </div>

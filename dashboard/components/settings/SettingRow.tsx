@@ -246,14 +246,26 @@ export function SettingRow({
   const [draft, setDraft] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
   const lastEmitted = useRef<{ set: boolean; val: unknown }>({ set: false, val: undefined });
+  const serializeValue = (v: unknown): string => {
+    try {
+      return JSON.stringify(v ?? null) ?? "null";
+    } catch {
+      return String(v);
+    }
+  };
+  const valueSig = serializeValue(value);
+  const prevValueRef = useRef(valueSig);
   useEffect(() => {
-    if (lastEmitted.current.set && JSON.stringify(lastEmitted.current.val ?? null) === JSON.stringify(value ?? null)) {
+    if (prevValueRef.current === valueSig) return;
+    prevValueRef.current = valueSig;
+    if (lastEmitted.current.set && serializeValue(lastEmitted.current.val) === valueSig) {
       lastEmitted.current = { set: false, val: undefined };
       return;
     }
+    lastEmitted.current = { set: false, val: undefined };
     setDraft(null);
     setBad(false);
-  }, [value]);
+  }, [valueSig]);
   const emit = (next: unknown) => {
     lastEmitted.current = { set: true, val: next };
     onChange(next);

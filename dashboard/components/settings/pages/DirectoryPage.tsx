@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { get, post, del, patch, ApiError } from "@/lib/api";
-import { safeExternalUrl } from "@/lib/safeExternalUrl";
+import { safeExternalUrl, safeInternalHref } from "@/lib/safeExternalUrl";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import {
   Badge,
@@ -1094,7 +1094,7 @@ function ConnectorCard({
         // v1.353.0 (G43): a card that is set up on its own page (the browser
         // add-on, where Puppeteer used to be offered as an app).
         <Link
-          href={c.href || "/settings"}
+          href={safeInternalHref(c.href) || "/settings"}
           data-testid={`connector-link-${c.id}`}
           className="btn-ghost w-full py-1.5 text-center text-xs"
         >

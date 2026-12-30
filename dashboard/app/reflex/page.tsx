@@ -27,6 +27,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { get, post, patch, del, ApiError } from "@/lib/api";
+import { safeInternalHref } from "@/lib/safeExternalUrl";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { usePolledApi, useApi } from "@/lib/useApi";
 import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
@@ -182,7 +183,7 @@ function limitsStopWords(words: string): string {
 
 /** An address the Rules page may link to: one of the app's own pages only. */
 function ownPage(href: unknown): string {
-  return typeof href === "string" && href.startsWith("/") && !href.startsWith("//") ? href : "";
+  return safeInternalHref(href);
 }
 
 const ACTION_LABEL: Record<ReflexAction, string> = {
