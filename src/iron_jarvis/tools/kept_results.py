@@ -350,6 +350,16 @@ _DROPPED_MOST = 512
 #: files when it finishes.
 _ABANDONED: dict[str, None] = {}
 _ABANDONED_MOST = 512
+#: Monotonic write sequence so the asynchronous boot tidy only sweeps
+#: ``reply-*`` handles written before ``lifespan`` armed that boot tidy.
+_WRITE_SEQ = 0
+_BORN_SEQ: dict[str, int] = {}
+_BORN_SEQ_MOST = 4096
+
+
+def write_seq() -> int:
+    """Current kept-results write sequence (fast, non-blocking integer read)."""
+    return _WRITE_SEQ
 
 
 class NoRoom(Exception):
@@ -501,6 +511,7 @@ def _metas(folder: Path) -> list[tuple[float, str, dict[str, Any]]]:
 def _remove(folder: Path, handle: str) -> None:
     """Remove one result: its text, its record and anything half-written
     (under the lock). The store's running total follows."""
+    _BORN_SEQ.pop(handle, None)
     if _is_link_or_junction(folder):
         return
     for suffix in (".json", ".txt", ".json.tmp", ".txt.tmp"):
@@ -646,6 +657,11 @@ def put(root: Path, owner: str, text: str, *, own_source: bool, local_only: bool
                 "wall_owner": w_owner, "wall_folder": w_folder,
                 "wall_outside": w_outside, "wall_ok": w_ok, "wall_spans": w_spans,
             }))
+            global _WRITE_SEQ
+            _WRITE_SEQ += 1
+            while len(_BORN_SEQ) >= _BORN_SEQ_MOST:
+                _BORN_SEQ.pop(next(iter(_BORN_SEQ)), None)
+            _BORN_SEQ[handle] = _WRITE_SEQ
             if str(root) in _TOTALS:
                 _TOTALS[str(root)] += (folder / (handle + ".txt")).stat().st_size
             _make_room(root)
@@ -827,12 +843,13 @@ def follow_resume(engine: Any, run_id: str, new_owner: str) -> int:
         return 0
 
 
-def sweep(home: Any, *, boot: bool = False) -> int:
+def sweep(home: Any, *, boot: bool = False, boot_seq: int | None = None) -> int:
     """The tidy-up: remove every kept result older than :data:`KEEP_DAYS`
     days, every half-written file, the oldest results while the whole store
     is over :data:`MAX_STORE_BYTES`, every folder left empty and, at start-up
-    (``boot``), every plain chat's folder (a reply that ended removed its
-    own: what is left is from one that never ended). Returns how many results
+    (``boot``), every plain chat's folder left from before ``boot_seq`` (a
+    reply that ended removed its own: what is left is from one that never
+    ended, while post-boot replies survive). Returns how many results
     were removed. Never raises."""
     removed = 0
     try:
@@ -845,8 +862,32 @@ def sweep(home: Any, *, boot: bool = False) -> int:
                 if _is_link_or_junction(folder) or not folder.is_dir():
                     continue
                 if boot and folder.name.startswith("reply-"):
-                    removed += len(_metas(folder))
-                    shutil.rmtree(folder, ignore_errors=True)
+                    if boot_seq is None:
+                        metas = _metas(folder)
+                        removed += len(metas)
+                        for _at, h, _m in metas:
+                            _BORN_SEQ.pop(h, None)
+                        shutil.rmtree(folder, ignore_errors=True)
+                        continue
+                    live_boot = set()
+                    for kept_at, handle, _meta in _metas(folder):
+                        if _BORN_SEQ.get(handle, 0) <= boot_seq or kept_at < limit:
+                            _remove(folder, handle)
+                            removed += 1
+                        else:
+                            live_boot.add(handle)
+                    if not live_boot:
+                        shutil.rmtree(folder, ignore_errors=True)
+                        continue
+                    for name in os.listdir(folder):
+                        fp = folder / name
+                        if _is_link_or_junction(fp):
+                            continue
+                        if name.split(".", 1)[0] not in live_boot or name.endswith(".tmp"):
+                            try:
+                                fp.unlink()
+                            except OSError:
+                                pass
                     continue
                 live = set()
                 for kept_at, handle, _meta in _metas(folder):

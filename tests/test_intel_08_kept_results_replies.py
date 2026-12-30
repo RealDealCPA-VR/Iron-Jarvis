@@ -807,6 +807,38 @@ def test_the_start_up_tidy_runs_beside_start_up_never_in_it(tmp_path, monkeypatc
         go.set()
 
 
+def test_the_start_up_tidy_never_removes_a_chat_result_saved_after_boot_began(tmp_path, monkeypatch):
+    home = build_platform(str(tmp_path)).config.home
+    root = Path(home) / "kept-results"
+    crashed = K().put(root, "chat:left_over_before_boot", MIDDLE, own_source=False, local_only=False)
+    real, started, go, finished = K().sweep, threading.Event(), threading.Event(), threading.Event()
+
+    def delayed(*a, **kw):
+        started.set()
+        go.wait(20)
+        try:
+            return real(*a, **kw)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(K(), "sweep", delayed)
+    try:
+        with TestClient(create_app(str(tmp_path))) as client:
+            assert started.wait(20)
+            # Saved AFTER start-up armed its tidy, while that tidy is still running.
+            live = K().put(root, "chat:turn_first", MIDDLE, own_source=False, local_only=False)
+            tid = client.put("/chat/threads/new", json={"messages": [
+                {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"},
+            ]}).json()["id"]
+            assert client.post("/chat/turns/turn_first/thread", json={"thread_id": tid}).status_code == 200
+            go.set()
+            assert finished.wait(20)
+            assert K().get(root, "chat:left_over_before_boot", crashed) is None
+            assert K().get(root, f"chat:{tid}", live) is not None
+    finally:
+        go.set()
+
+
 async def test_an_agent_run_whose_save_fails_is_cut_as_before_and_gains_no_reader(tmp_path, monkeypatch):
     from iron_jarvis.agents import runtime as runtime_mod
 
