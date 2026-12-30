@@ -4,9 +4,11 @@ Driven through the real door (``phone/door.PhoneDoor``) in front of a real
 ``create_app``; the network is an httpx ASGI transport from a Tailscale
 address, as in ``test_leap11a_phone_door_auth.py``.
 
-  R1 THE ROUTE CENSUS: every route of the app is classed, allowed
-     (``phone/census.ALLOWED``) or refused (``phone/allowed.REFUSED``), and
-     no census line names a route that is gone. A failure prints the lines.
+  R1 TRUE DEFAULT-DENY ALLOWLIST: ``phone/census.ALLOWED`` is a strict subset
+     of the app's routes (no stale lines), disjoint from
+     ``phone/allowed.REFUSED``, preserves all 10 Leap 11-b ``FRESH_ROUTES``,
+     and any route in neither list automatically returns 403 ``NOT_YET`` from
+     a paired phone through the live FastAPI phone door.
   R2 every class of refused route answers 403 in words, with the PC page.
   R3 a route in neither list is refused ("not on your phone yet").
   R4 the refusals that depend on what is sent, each where the body is read:
@@ -80,25 +82,52 @@ def _routes(app) -> set[tuple[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-# R1 the census
+# R1 true default-deny allowlist
 # --------------------------------------------------------------------------- #
 
 
 def test_every_route_is_classed_and_no_census_line_is_stale(setup):
+    from iron_jarvis.phone.presses import FRESH_ROUTES
+
     app, _door = setup
     routes = _routes(app)
     assert len(routes) > 500  # the real app, not a stub
-    unclassed = sorted(
-        (rt for rt in routes if rt not in census.ALLOWED and A.refusal_for(*rt) is None), key=lambda x: (x[1], x[0])
-    )
-    assert not unclassed, (
-        "routes a paired phone has not been classed for: add each to phone/census.ALLOWED, or to "
-        "phone/allowed.REFUSED with its words:\n" + "\n".join(f"    ({m!r}, {p!r})," for m, p in unclassed)
-    )
     stale = sorted(census.ALLOWED - routes)
     assert not stale, "census lines for routes that are gone:\n" + "\n".join(map(repr, stale))
-    both = sorted(rt for rt in census.ALLOWED if A.refusal_for(*rt) is not None)
+    refused = {rt for rt in routes if A.refusal_for(*rt) is not None}
+    both = sorted(census.ALLOWED & refused)
     assert not both, "routes both allowed and refused: " + repr(both)
+    missing_fresh = sorted(set(FRESH_ROUTES) - census.ALLOWED)
+    assert not missing_fresh, "Leap 11-b FRESH_ROUTES missing from ALLOWED: " + repr(missing_fresh)
+    default_denied = routes - census.ALLOWED - refused
+    assert len(default_denied) >= 200, (
+        f"expected pruned PC-only routes to fail closed via default-deny, found only {len(default_denied)}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/profile"),
+        ("PUT", "/api/profile"),
+        ("GET", "/api/fleet/snapshot"),
+        ("GET", "/api/memory/graph"),
+        ("POST", "/api/routing/enable"),
+        ("GET", "/api/skills/curator"),
+    ],
+)
+async def test_unclassed_routes_default_deny_with_403_not_yet(setup, method, path):
+    app, door = setup
+    tmpl = _template_of(app, method, path)
+    assert tmpl not in census.ALLOWED and A.refusal_for(*tmpl) is None, tmpl
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.request(method, path, headers=SAME, json={} if method != "GET" else None)
+    assert r.status_code == 403, (method, path, r.status_code, r.text)
+    got = r.json()
+    assert got["code"] == A.CODE
+    assert got["detail"] == A.NOT_YET
+    assert got["place"] == A.ON_YOUR_PC
 
 
 # --------------------------------------------------------------------------- #
