@@ -163,7 +163,7 @@ def _get_json(url: str, headers: dict[str, str]) -> Any:
                             overflow_message="model discovery response exceeded size limit",
                             allow_non_streaming=True,
                         )
-                    except httpx.ReadError as exc:
+                    except (httpx.ReadError, httpx.DecodingError) as exc:
                         raise ValueError(str(exc)) from exc
                     return json.loads(body or b"{}")
             resp = client.get(url, headers=headers)

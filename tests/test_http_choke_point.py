@@ -562,6 +562,30 @@ def test_validate_outbound_url_policies_control_ports_and_dns(monkeypatch):
         core_http.validate_outbound_url("https://nx.example/x", policy="public")
     assert core_http.validate_outbound_url("http://lan-box/x", policy="allow_private") == []
 
+    # Non-gaierror OSError from OS/custom DNS stub maps to ValueError (public) or []
+    # (allow_private), while pytest's no_network guard (NetworkRefused) still propagates.
+    def _transient_oserr(*a, **kw):
+        raise OSError("transient dns failure")
+
+    _transient_oserr.__module__ = "tests.custom_dns_stub"
+    monkeypatch.setattr(socket, "getaddrinfo", _transient_oserr)
+    with pytest.raises(ValueError, match="could not be resolved"):
+        core_http.validate_outbound_url("https://flaky.example/x", policy="public")
+    assert core_http.validate_outbound_url("http://lan-box/x", policy="allow_private") == []
+
+    class _FakeNetworkRefused(OSError):
+        pass
+
+    def _no_net_refuse(*a, **kw):
+        raise _FakeNetworkRefused("blocked by test guard")
+
+    _no_net_refuse.__module__ = "tests._fakes.no_network"
+    monkeypatch.setattr(socket, "getaddrinfo", _no_net_refuse)
+    with pytest.raises(_FakeNetworkRefused):
+        core_http.validate_outbound_url(
+            "https://example.com/x", policy="public", respect_dns_guard=False
+        )
+
 
 # --------------------------------------------------------------------------- #
 # Unit tests: read_bounded_response & aread_bounded_response
@@ -673,11 +697,91 @@ def test_read_bounded_response_sync_gzip_deflate_bomb_stacked_mock_and_deadline(
             expired, 100, deadline=time.monotonic() - 1.0, timeout_message="too slow"
         )
 
-    # Truncate mode caps without raising
+    # Truncate mode caps without raising, including exact-boundary 2-chunk detection
     trunc_resp = _SyncStreamResp([b"abcdef", b"ghijkl"])
     trunc_out = core_http.read_bounded_response(trunc_resp, 8, truncate=True)
     assert trunc_out.content == b"abcdefgh"
     assert trunc_out._ij_truncated is True
+
+    exact_eof = _SyncStreamResp([b"0123456789"])
+    body, dec, trunc = core_http.read_bounded_bytes(exact_eof, 10, truncate=True)
+    assert (body, dec, trunc) == (b"0123456789", False, False)
+
+    exact_plus_more = _SyncStreamResp([b"0123456789", b"more"])
+    body, dec, trunc = core_http.read_bounded_bytes(exact_plus_more, 10, truncate=True)
+    assert (body, dec, trunc) == (b"0123456789", False, True)
+
+    # stop_at_limit=True stops right at max_bytes without pulling another chunk
+    pulled = 0
+
+    class _CountingStream(_SyncStreamResp):
+        def iter_raw(self, chunk_size: int = 65_536):
+            nonlocal pulled
+            for c in self._chunks:
+                pulled += len(c)
+                yield c
+
+    body, dec, _ = core_http.read_bounded_bytes(
+        _CountingStream([b"0123456789", b"never-pulled"]), 10, truncate=True, stop_at_limit=True
+    )
+    assert body == b"0123456789" and dec is False and pulled == 10
+
+    # Compressed truncate=True: small gzip, OpenAI error payload, incompressible 100B,
+    # exact-boundary single vs multi-member gzip, and endless zero-output wire cap.
+    small_gz = gzip.compress(b"hello")
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp([small_gz[:10], small_gz[10:]], headers={"Content-Encoding": "gzip"}),
+        10,
+        truncate=True,
+    )
+    assert (body, dec, trunc) == (b"hello", True, False)
+
+    err_json = b'{"error":"boom"}'
+    err_gz = gzip.compress(err_json)
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp([err_gz[:16], err_gz[16:]], headers={"Content-Encoding": "gzip"}),
+        16,
+        truncate=True,
+    )
+    assert (body, dec, trunc) == (err_json, True, False)
+
+    incomp = bytes((i * 73 + 19) % 256 for i in range(100))
+    incomp_gz = gzip.compress(incomp)
+    assert len(incomp_gz) > 100
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp([incomp_gz[:100], incomp_gz[100:]], headers={"Content-Encoding": "gzip"}),
+        100,
+        truncate=True,
+    )
+    assert (body, dec, trunc) == (incomp, True, False)
+
+    exact_gz = gzip.compress(b"0123456789")
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp([exact_gz[:16], exact_gz[16:]], headers={"Content-Encoding": "gzip"}),
+        10,
+        truncate=True,
+    )
+    assert (body, dec, trunc) == (b"0123456789", True, False)
+
+    two_member_gz = gzip.compress(b"0123456789") + gzip.compress(b"more")
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp(
+            [two_member_gz[: len(exact_gz)], two_member_gz[len(exact_gz) :]],
+            headers={"Content-Encoding": "gzip"},
+        ),
+        10,
+        truncate=True,
+    )
+    assert (body, dec, trunc) == (b"0123456789", True, True)
+
+    # Zero-output gzip FCOMMENT padding past wire_cap stops and reports truncated=True.
+    padded_hdr = b"\x1f\x8b\x08\x10\x00\x00\x00\x00\x00\xff" + (b"x" * 600)
+    body, dec, trunc = core_http.read_bounded_bytes(
+        _SyncStreamResp([padded_hdr[:300], padded_hdr[300:]], headers={"Content-Encoding": "gzip"}),
+        16,
+        truncate=True,
+    )
+    assert body == b"" and dec is True and trunc is True
 
 
 async def test_aread_bounded_response_async_gzip_bomb_and_stacked():
@@ -748,3 +852,19 @@ def test_dynamic_httpx_factories_and_double_fallback(monkeypatch):
         ("post", {"url": "https://example.com/a", "json": {"x": 1}, "timeout": 3.0}),
         ("request", {"method": "GET", "url": "https://example.com/b", "timeout": 2.0}),
     ]
+
+    # A **kw test double raising TypeError internally must be called ONCE and never
+    # retried with verify/trust_env stripped.
+    var_kw_calls: list[dict[str, Any]] = []
+
+    class _VarKwBugClient:
+        def __init__(self, **kw: Any) -> None:
+            var_kw_calls.append(dict(kw))
+            raise TypeError("internal bug")
+
+    monkeypatch.setattr(httpx, "Client", _VarKwBugClient)
+    with pytest.raises(TypeError, match="internal bug"):
+        core_http.client(timeout=5.0, trust_env=False)
+    assert len(var_kw_calls) == 1
+    assert var_kw_calls[0]["trust_env"] is False
+    assert "verify" in var_kw_calls[0]

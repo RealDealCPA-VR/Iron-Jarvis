@@ -112,15 +112,17 @@ def _call_httpx(target: Any, args: tuple[Any, ...], kw: dict[str, Any], *, trust
             raise
         try:
             params = inspect.signature(target).parameters
-            if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-                raise
-            filtered = {k: v for k, v in call_kw.items() if k not in _OPTIONAL_DOUBLE_KWARGS or k in params}
-            if filtered == call_kw:
-                raise
-            return target(*args, **filtered)
         except (TypeError, ValueError):
+            params = None
+        if params is None:
             fallback = {k: v for k, v in call_kw.items() if k not in _OPTIONAL_DOUBLE_KWARGS}
             return target(*args, **fallback)
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            raise
+        filtered = {k: v for k, v in call_kw.items() if k not in _OPTIONAL_DOUBLE_KWARGS or k in params}
+        if filtered == call_kw:
+            raise
+        return target(*args, **filtered)
 
 
 def client(*, trust_env: bool | None = False, **kw: Any) -> Any:
@@ -234,17 +236,17 @@ INTERNAL_HOST_SUFFIXES: tuple[str, ...] = (
     ".home",
 )
 
-_IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
-_ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
-_ECS_IMDS_V4 = ipaddress.IPv4Address("169.254.170.2")
+IMDS_V6 = ipaddress.IPv6Address("fd00:ec2::254")
+ALIBABA_IMDS_V4 = ipaddress.IPv4Address("100.100.100.200")
+ECS_IMDS_V4 = ipaddress.IPv4Address("169.254.170.2")
 _UNSPEC_V6 = ipaddress.IPv6Address("::")
 _LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 _IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
 _SIIT_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
 _NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
-_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
-_THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
-_CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+THIS_NET_V4 = ipaddress.IPv4Network("0.0.0.0/8")
+CGNAT_NET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
 
 _HEX_PART_RX = re.compile(r"0[xX][0-9a-fA-F]+")
 _IPV4_PART_RX = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
@@ -317,7 +319,7 @@ def ip_candidates(
             (ip in _IPV4_COMPAT_NET and ip not in (_UNSPEC_V6, _LOOPBACK_V6))
             or ip in _SIIT_NET
             or ip in _NAT64_WK_NET
-            or ip in _NAT64_LOCAL_NET
+            or ip in NAT64_LOCAL_NET
         ):
             candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return candidates
@@ -351,9 +353,9 @@ def is_always_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
             or cand.is_multicast
             or cand.is_unspecified
             or (cand.is_reserved and not cand.is_loopback)
-            or (isinstance(cand, ipaddress.IPv6Address) and cand in _NAT64_LOCAL_NET)
-            or cand in (_IMDS_V6, _ALIBABA_IMDS_V4, _ECS_IMDS_V4)
-            or (isinstance(cand, ipaddress.IPv4Address) and cand in _THIS_NET_V4)
+            or (isinstance(cand, ipaddress.IPv6Address) and cand in NAT64_LOCAL_NET)
+            or cand in (IMDS_V6, ALIBABA_IMDS_V4, ECS_IMDS_V4)
+            or (isinstance(cand, ipaddress.IPv4Address) and cand in THIS_NET_V4)
         ):
             return True
     return False
@@ -382,7 +384,7 @@ def is_private_or_reserved_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address)
         or c.is_reserved
         or c.is_multicast
         or c.is_unspecified
-        or (isinstance(c, ipaddress.IPv4Address) and c in _CGNAT_NET_V4)
+        or (isinstance(c, ipaddress.IPv4Address) and c in CGNAT_NET_V4)
         for c in ip_candidates(ip)
     )
 
@@ -524,16 +526,12 @@ def validate_outbound_url(
             raw_addrs = list(resolver(h_norm))
         else:
             raw_addrs = [str(info[4][0]) for info in socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)]
-    except socket.gaierror as exc:
+    except OSError as exc:
+        if resolver is None and dns_guard_active() and not isinstance(exc, socket.gaierror):
+            raise
         if eff_fail_closed:
             raise ValueError("outbound url host could not be resolved") from exc
         return []
-    except OSError as exc:
-        if resolver is not None:
-            if eff_fail_closed:
-                raise ValueError("outbound url host could not be resolved") from exc
-            return []
-        raise
     except ValueError as exc:
         raise ValueError(f"invalid outbound url: {exc}") from exc
 
@@ -600,8 +598,9 @@ class _BoundedZlibDecoder:
     """Incremental gzip/deflate decoder capping both wire and expanded bytes."""
 
     __slots__ = (
-        "max_bytes", "truncate", "is_gzip", "decomp", "raw_fallback_tried",
-        "raw_total", "body", "truncated", "stopped", "_too_large", "_decode_err",
+        "max_bytes", "wire_cap", "truncate", "stop_at_limit", "is_gzip", "decomp",
+        "raw_fallback_tried", "raw_total", "body", "truncated", "stopped",
+        "_too_large", "_decode_err",
     )
 
     def __init__(
@@ -610,11 +609,14 @@ class _BoundedZlibDecoder:
         max_bytes: int,
         *,
         truncate: bool,
+        stop_at_limit: bool = False,
         too_large: Callable[[], BaseException],
         decode_err: Callable[[Exception], BaseException],
     ) -> None:
         self.max_bytes = max_bytes
+        self.wire_cap = (max_bytes + max(256, max_bytes // 8)) if truncate else max_bytes
         self.truncate = truncate
+        self.stop_at_limit = stop_at_limit
         self.is_gzip = encoding in ("gzip", "x-gzip")
         self.decomp = zlib.decompressobj((16 + zlib.MAX_WBITS) if self.is_gzip else zlib.MAX_WBITS)
         self.raw_fallback_tried = False
@@ -653,21 +655,40 @@ class _BoundedZlibDecoder:
         while pending:
             remaining = self.max_bytes - len(self.body)
             if remaining <= 0:
-                if self.truncate:
+                if not self.truncate:
+                    raise self._too_large()
+                # Probe with max_len=1 so a gzip trailer (0 output bytes) ends cleanly
+                # with truncated=False while any extra decompressed byte sets truncated=True.
+                probe = self._decompress_chunk(pending, 1)
+                if probe is None:
+                    return False
+                if probe or self.decomp.unconsumed_tail:
                     self.truncated = self.stopped = True
                     return False
-                raise self._too_large()
-            out = self._decompress_chunk(pending, remaining if self.truncate else remaining + 1)
+                if self.is_gzip and self.decomp.eof and self.decomp.unused_data:
+                    pending = self.decomp.unused_data
+                    self.decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                else:
+                    pending = b""
+                continue
+            out = self._decompress_chunk(pending, remaining + 1)
             if out is None:
                 return False
             if self.truncate:
-                if out:
+                if len(out) > remaining:
                     self.body.extend(out[:remaining])
-                if len(self.body) >= self.max_bytes or self.decomp.unconsumed_tail:
+                    self.truncated = self.stopped = True
+                    return False
+                if out:
+                    self.body.extend(out)
+                if self.stop_at_limit and len(self.body) >= self.max_bytes:
                     if self.decomp.unconsumed_tail:
                         self.truncated = True
                     self.stopped = True
                     return False
+                if self.decomp.unconsumed_tail:
+                    pending = self.decomp.unconsumed_tail
+                    continue
             else:
                 if len(self.body) + len(out) > self.max_bytes or self.decomp.unconsumed_tail:
                     raise self._too_large()
@@ -677,7 +698,9 @@ class _BoundedZlibDecoder:
                 self.decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
             else:
                 pending = b""
-        if self.truncate and (len(self.body) >= self.max_bytes or self.raw_total >= self.max_bytes):
+        if self.truncate and self.raw_total > self.wire_cap:
+            if not self.decomp.eof:
+                self.truncated = True
             self.stopped = True
             return False
         return True
@@ -686,11 +709,16 @@ class _BoundedZlibDecoder:
         if not self.stopped:
             remaining = self.max_bytes - len(self.body)
             if self.truncate:
-                if remaining > 0:
-                    try:
-                        self.body.extend(self.decomp.flush(remaining)[:remaining])
-                    except zlib.error:
-                        pass
+                try:
+                    tail = self.decomp.flush(max(1, remaining + 1))
+                except zlib.error:
+                    tail = b""
+                if len(tail) > remaining:
+                    if remaining > 0:
+                        self.body.extend(tail[:remaining])
+                    self.truncated = True
+                elif tail:
+                    self.body.extend(tail)
             else:
                 try:
                     tail = self.decomp.flush(max(1, remaining + 1))
@@ -790,7 +818,13 @@ def _open_chunk_iter(fn: Any, chunk_size: int) -> Any:
 
 
 def _append_plain_chunk(
-    body: bytearray, chunk: bytes, max_bytes: int, *, truncate: bool, too_large: Callable[[], BaseException]
+    body: bytearray,
+    chunk: bytes,
+    max_bytes: int,
+    *,
+    truncate: bool,
+    stop_at_limit: bool = False,
+    too_large: Callable[[], BaseException],
 ) -> tuple[bool, bool]:
     """Append *chunk* into *body*. Returns ``(should_continue, truncated)``."""
     if chunk:
@@ -802,7 +836,7 @@ def _append_plain_chunk(
                 return False, True
             raise too_large()
         body.extend(chunk)
-    return not (truncate and len(body) >= max_bytes), False
+    return not (truncate and stop_at_limit and len(body) >= max_bytes), False
 
 
 def read_bounded_bytes(
@@ -813,6 +847,7 @@ def read_bounded_bytes(
     timeout_message: str | None = None,
     overflow_message: str | None = None,
     truncate: bool = False,
+    stop_at_limit: bool = False,
     chunk_size: int = 65_536,
     allow_non_streaming: bool = False,
 ) -> tuple[bytes, bool, bool]:
@@ -836,7 +871,9 @@ def read_bounded_bytes(
         body = bytearray()
         truncated = False
         for chunk in _open_chunk_iter(src_fn, chunk_size):
-            cont, trunc = _append_plain_chunk(body, chunk, max_bytes, truncate=truncate, too_large=too_large)
+            cont, trunc = _append_plain_chunk(
+                body, chunk, max_bytes, truncate=truncate, stop_at_limit=stop_at_limit, too_large=too_large
+            )
             if trunc:
                 truncated = True
                 break
@@ -851,7 +888,7 @@ def read_bounded_bytes(
         raise httpx.ReadError("cannot safely bound compressed response without iter_raw", request=req)
 
     decoder = _BoundedZlibDecoder(
-        encodings[0], max_bytes, truncate=truncate, too_large=too_large,
+        encodings[0], max_bytes, truncate=truncate, stop_at_limit=stop_at_limit, too_large=too_large,
         decode_err=lambda exc: httpx.DecodingError(str(exc), request=req),
     )
     for chunk in _open_chunk_iter(iter_raw, chunk_size):
@@ -870,6 +907,7 @@ async def aread_bounded_bytes(
     timeout_message: str | None = None,
     overflow_message: str | None = None,
     truncate: bool = False,
+    stop_at_limit: bool = False,
     chunk_size: int = 65_536,
     allow_non_streaming: bool = False,
 ) -> tuple[bytes, bool, bool]:
@@ -895,7 +933,9 @@ async def aread_bounded_bytes(
         body = bytearray()
         truncated = False
         async for chunk in _open_chunk_iter(src_fn, chunk_size):
-            cont, trunc = _append_plain_chunk(body, chunk, max_bytes, truncate=truncate, too_large=too_large)
+            cont, trunc = _append_plain_chunk(
+                body, chunk, max_bytes, truncate=truncate, stop_at_limit=stop_at_limit, too_large=too_large
+            )
             if trunc:
                 truncated = True
                 break
@@ -910,7 +950,7 @@ async def aread_bounded_bytes(
         raise httpx.ReadError("cannot safely bound compressed response without aiter_raw", request=req)
 
     decoder = _BoundedZlibDecoder(
-        encodings[0], max_bytes, truncate=truncate, too_large=too_large,
+        encodings[0], max_bytes, truncate=truncate, stop_at_limit=stop_at_limit, too_large=too_large,
         decode_err=lambda exc: httpx.DecodingError(str(exc), request=req),
     )
     async for chunk in _open_chunk_iter(aiter_raw, chunk_size):
@@ -929,13 +969,14 @@ def read_bounded_response(
     timeout_message: str | None = None,
     overflow_message: str | None = None,
     truncate: bool = False,
+    stop_at_limit: bool = False,
     chunk_size: int = 65_536,
     allow_non_streaming: bool = False,
 ) -> Any:
     """Materialise a bounded sync streaming ``httpx.Response`` up to *max_bytes*."""
     body, decoded_here, truncated = read_bounded_bytes(
         resp, max_bytes, deadline=deadline, timeout_message=timeout_message,
-        overflow_message=overflow_message, truncate=truncate,
+        overflow_message=overflow_message, truncate=truncate, stop_at_limit=stop_at_limit,
         chunk_size=chunk_size, allow_non_streaming=allow_non_streaming,
     )
     return _build_bounded_response(resp, body, decoded_here, truncated)
@@ -949,13 +990,14 @@ async def aread_bounded_response(
     timeout_message: str | None = None,
     overflow_message: str | None = None,
     truncate: bool = False,
+    stop_at_limit: bool = False,
     chunk_size: int = 65_536,
     allow_non_streaming: bool = False,
 ) -> Any:
     """Materialise a bounded async streaming ``httpx.Response`` up to *max_bytes*."""
     body, decoded_here, truncated = await aread_bounded_bytes(
         resp, max_bytes, deadline=deadline, timeout_message=timeout_message,
-        overflow_message=overflow_message, truncate=truncate,
+        overflow_message=overflow_message, truncate=truncate, stop_at_limit=stop_at_limit,
         chunk_size=chunk_size, allow_non_streaming=allow_non_streaming,
     )
     return _build_bounded_response(resp, body, decoded_here, truncated)

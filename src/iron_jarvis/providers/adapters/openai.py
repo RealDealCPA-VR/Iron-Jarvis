@@ -693,6 +693,7 @@ async def _read_bounded_error_body(resp: Any, limit: int = _MAX_STREAM_ERROR_BYT
         resp,
         limit,
         truncate=True,
+        stop_at_limit=True,
         chunk_size=16_384,
         allow_non_streaming=True,
     )

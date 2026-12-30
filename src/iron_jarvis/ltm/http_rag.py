@@ -48,7 +48,7 @@ log = logging.getLogger(__name__)
 #: C11-A7 (P1): Hard cap on HTTP RAG response payloads (4 MiB).
 MAX_RAG_RESPONSE_BYTES = 4 * 1024 * 1024
 _METADATA_HOSTS = _http.METADATA_HOSTNAMES
-_THIS_NET_V4 = _http._THIS_NET_V4
+_THIS_NET_V4 = _http.THIS_NET_V4
 #: Auth-bearing header names checked in extra_headers and resolved request headers.
 _AUTH_HEADER_NAMES: frozenset[str] = frozenset({
     "authorization",

@@ -900,20 +900,20 @@ def _check_mail_ip(
     from ..core import http as _http
 
     daemon_ports = _http.reserved_control_ports()
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _http._NAT64_LOCAL_NET:
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _http.NAT64_LOCAL_NET:
         return "cloud metadata or link-local address is not allowed"
     for cand in _http.ip_candidates(ip):
-        if cand == _http._IMDS_V6 or cand == _http._ALIBABA_IMDS_V4 or cand.is_link_local:
+        if cand == _http.IMDS_V6 or cand == _http.ALIBABA_IMDS_V4 or cand.is_link_local:
             return "cloud metadata or link-local address is not allowed"
         if cand.is_loopback:
             return "loopback address is not allowed for a mail server"
         if cand.is_unspecified or (
-            isinstance(cand, ipaddress.IPv4Address) and cand in _http._THIS_NET_V4
+            isinstance(cand, ipaddress.IPv4Address) and cand in _http.THIS_NET_V4
         ):
             return "unspecified address is not allowed for a mail server"
         if cand.is_multicast or cand.is_reserved:
             return "reserved or multicast address is not allowed for a mail server"
-        is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _http._CGNAT_NET_V4
+        is_cgnat = isinstance(cand, ipaddress.IPv4Address) and cand in _http.CGNAT_NET_V4
         if port in daemon_ports and (cand.is_private or is_cgnat or not cand.is_global):
             return "that local port cannot be used as a mail server"
         if not allow_private and (cand.is_private or is_cgnat or not cand.is_global):

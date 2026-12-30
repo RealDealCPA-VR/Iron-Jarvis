@@ -64,15 +64,15 @@ def _ssh_ip_candidates(
 
 def _check_ssh_ip(ip: Any) -> str | None:
     """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _http._NAT64_LOCAL_NET:
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _http.NAT64_LOCAL_NET:
         return "NAT64 address is blocked"
     for cand in _http.ip_candidates(ip):
         suffix = f" (via {ip})" if cand != ip else ""
-        if cand in (_http._IMDS_V6, _http._ALIBABA_IMDS_V4):
+        if cand in (_http.IMDS_V6, _http.ALIBABA_IMDS_V4):
             return f"cloud metadata address is blocked{suffix}"
         if cand.is_link_local:
             return f"link-local or cloud metadata address is blocked{suffix}"
-        if cand.is_unspecified or (isinstance(cand, ipaddress.IPv4Address) and cand in _http._THIS_NET_V4):
+        if cand.is_unspecified or (isinstance(cand, ipaddress.IPv4Address) and cand in _http.THIS_NET_V4):
             return f"unspecified or this-network address is blocked{suffix}"
         if cand.is_loopback:
             return f"loopback address is blocked{suffix}"
