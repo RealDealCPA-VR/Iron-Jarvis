@@ -67,7 +67,7 @@ _TOKEN_RX = re.compile(
     (?P<ws>\s+)
   | (?P<sheet>(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)
   | (?P<func>[A-Za-z_][A-Za-z0-9_.]*)(?=\()
-  | (?P<colrange>\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3})(?![A-Za-z0-9_(])
+  | (?P<colrange>\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3})(?![A-Za-z0-9_(!])
   | (?P<cell>\$?[A-Za-z]{1,3}\$?[0-9]{1,7})(?![A-Za-z0-9_])
   | (?P<number>[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?)
   | (?P<string>"(?:[^"]|"")*")
@@ -137,9 +137,11 @@ class Grid:
     none it works the formula out (memoised). ``computed`` counts the cells it
     had to work out, ``failed`` maps ``Sheet!A1`` to why one could not be."""
 
-    def __init__(self, path: "str | Path | None") -> None:
+    def __init__(self, path: "str | Path | None", *, _preloaded: Any = None) -> None:
         self._path = path
+        self._wb: Any = None
         self._fwb: Any = None
+        self._fast: Any = None
         self._memo: dict[tuple[str, int, int], Any] = {}
         self._stack: list[tuple[str, int, int]] = []
         self._reads = 0
@@ -164,21 +166,38 @@ class Grid:
         self.array_stale: "set[tuple[str, int, int]] | None" = None
         self._arrays: dict[str, dict[tuple[int, int], tuple[int, int, str]]] = {}
         self._array_fills: dict[str, dict[tuple[int, int], list[tuple[int, int]]]] = {}
-        if path is None:  # the calculator: no workbook behind the formula
-            self._wb = None
+        if path is None and _preloaded is None:  # the calculator: no workbook behind the formula
             self.sheetnames: list[str] = []
             self.active = ""
             return
-        from openpyxl import load_workbook
+        if _preloaded is not None:
+            self._fast = _preloaded
+        else:
+            from ._xlsx_xml import load_xlsx
+            from .readers import _check_ooxml_zip_bounds
 
-        from .readers import _check_ooxml_unpacked_size
-
-        _check_ooxml_unpacked_size(Path(path), "XLSX")
-        self._wb = load_workbook(str(path), data_only=True, read_only=False)
-        self.sheetnames = list(self._wb.sheetnames)
-        self.active = self._wb.active.title
+            p = Path(path)  # type: ignore[arg-type]
+            self._fast = load_xlsx(
+                p,
+                convert_dates=True,
+                need_merges=False,
+                check_zip=lambda zf: _check_ooxml_zip_bounds(zf, "XLSX"),
+            )
+        self.sheetnames = list(self._fast.sheetnames)
+        self.active = self._fast.active
 
     # -- raw access ---------------------------------------------------------
+    def _fast_sheet(self, sheet: str) -> Any:
+        if self._fast is None:
+            raise FormulaError("there is no workbook here, so a cell cannot be read")
+        sd = self._fast.by_title.get(sheet)
+        if sd is not None:
+            return sd
+        sd = self._fast.by_lower.get(sheet.lower())
+        if sd is not None:
+            return sd
+        raise FormulaError(f"no sheet named {sheet!r}")
+
     def _sheet(self, wb: Any, sheet: str) -> Any:
         if wb is None:
             raise FormulaError("there is no workbook here, so a cell cannot be read")
@@ -215,15 +234,18 @@ class Grid:
 
     def saved(self, sheet: str, col: int, row: int) -> Any:
         """The value Excel saved in the cell (None for a formula never saved)."""
-        return self._peek(self._sheet(self._wb, sheet), row, col)
+        return self._fast_sheet(sheet).values.get((row, col))
 
     def formula(self, sheet: str, col: int, row: int) -> "str | None":
         """The cell's formula text, or None when it holds a plain value."""
-        v = self._peek(self._sheet(self._formulas(), sheet), row, col)
-        return v if isinstance(v, str) and v.startswith("=") else None
+        return self._fast_sheet(sheet).formulas.get((row, col))
+
+    def is_date_cell(self, sheet: str, col: int, row: int) -> bool:
+        """True when *(row, col)* carries a date/time number format."""
+        return (row, col) in self._fast_sheet(sheet).date_cells
 
     def max_row(self, sheet: str) -> int:
-        last = int(self._sheet(self._wb, sheet).max_row or 1)
+        last = max(int(self._fast_sheet(sheet).max_row or 0), 1)
         if self.overrides:
             # A what-if may set a cell BELOW the data ("add an expense of 500"
             # in the first empty row). A whole-column range (B:B) is read as
@@ -233,7 +255,7 @@ class Grid:
         return last
 
     def max_col(self, sheet: str) -> int:
-        last = int(self._sheet(self._wb, sheet).max_column or 1)
+        last = max(int(self._fast_sheet(sheet).max_col or 0), 1)
         if self.overrides:
             name = self.canon(sheet).lower()
             last = max([last] + [c for (s, c, _r) in self.overrides if s == name])
@@ -241,28 +263,25 @@ class Grid:
 
     def defined(self, name: str) -> "tuple[str, str] | None":
         """``(sheet, "A1" or "A1:B9")`` a defined name points at, or None."""
-        wb = self._wb
-        if wb is None:
+        if self._fast is None:
             return None
-        try:
-            names = wb.defined_names
-            dn = names.get(name) if hasattr(names, "get") else None
-            if dn is None:
-                for key in list(names.keys() if hasattr(names, "keys") else []):
-                    if str(key).lower() == name.lower():
-                        dn = names[key]
-                        break
-            if dn is None:
-                return None
-            for title, coord in dn.destinations:
-                return str(title), str(coord).replace("$", "")
-        except Exception:  # noqa: BLE001 - an odd name is simply not resolved
+        dests = self._fast.defined_names.get(name.lower())
+        if not dests:
             return None
-        return None
+        return dests[0]
 
     def canon(self, sheet: str) -> str:
         """The sheet's own name, whatever case it was written in."""
-        return str(self._sheet(self._wb, sheet).title)
+        return str(self._fast_sheet(sheet).title)
+
+    def sheet_slice(self, start_sheet: str, end_sheet: str) -> "tuple[str, ...]":
+        """Ordered sheet titles from *start_sheet* through *end_sheet* (3D range)."""
+        s1 = self.canon(start_sheet)
+        s2 = self.canon(end_sheet)
+        i1 = self.sheetnames.index(s1)
+        i2 = self.sheetnames.index(s2)
+        lo, hi = (i1, i2) if i1 <= i2 else (i2, i1)
+        return tuple(self.sheetnames[lo : hi + 1])
 
     #: An array formula's range is noted this many cells far (a whole-column
     #: spill is not walked to its end).
@@ -271,36 +290,25 @@ class Grid:
     def _array_cells(self, sheet: str) -> "dict[tuple[int, int], tuple[int, int, str]]":
         """``(col, row) -> (anchor col, anchor row, formula text)`` for every
         cell of *sheet* that an ARRAY formula holds or fills (a data table
-        too). The library hands such a cell over as an object, never as
-        "=..." text, so :meth:`formula` answers None for it. Read once per
-        sheet; never raises."""
-        if self._wb is None:
+        too). Read once per sheet from single-pass XML metadata; never raises."""
+        if self._fast is None:
             return {}
-        title = self.canon(sheet)
+        sd = self._fast_sheet(sheet)
+        title = sd.title
         got = self._arrays.get(title)
         if got is not None:
             return got
         got = {}
         fills: dict[tuple[int, int], list[tuple[int, int]]] = {}
         try:
-            from openpyxl.utils.cell import range_boundaries
+            from ._xlsx_xml import parse_range_ref
 
-            held = getattr(self._sheet(self._formulas(), title), "_cells", None)
-            for (r, c), cell in list(held.items()) if isinstance(held, dict) else []:
-                v = cell.value
-                ref = getattr(v, "ref", None)
-                if isinstance(v, str) or ref is None:
-                    continue
-                text = getattr(v, "text", None)
-                text = text if isinstance(text, str) and text else "(a data table)"
-                if not text.startswith(("=", "(")):
-                    text = "=" + text
-                try:
-                    c1, r1, c2, r2 = range_boundaries(str(ref))
-                    if None in (c1, r1, c2, r2):
-                        raise ValueError(ref)
-                except Exception:  # noqa: BLE001 - an odd range: the cell itself
-                    c1, r1, c2, r2 = c, r, c, r
+            for (r, c), (ref, text) in sd.array_formulas.items():
+                parsed = parse_range_ref(ref)
+                if parsed is not None:
+                    r1, c1, r2, c2 = parsed
+                else:
+                    r1, c1, r2, c2 = r, c, r, c
                 noted = 0
                 others = fills.setdefault((c, r), [])
                 for rr in range(r1, r2 + 1):
@@ -312,7 +320,7 @@ class Grid:
                     if noted >= self._ARRAY_CELLS_NOTED:
                         break
                 got[(c, r)] = (c, r, text)
-        except Exception:  # noqa: BLE001 - no formula view: no array cells known
+        except Exception:  # noqa: BLE001
             got, fills = {}, {}
         self._arrays[title] = got
         self._array_fills[title] = fills
@@ -473,6 +481,35 @@ class _Range:
         ]
 
 
+class _Range3D:
+    """A 3D cross-sheet rectangle (e.g. ``Jan!B1:Mar!B1`` or ``Jan:Mar!B1``)."""
+
+    def __init__(
+        self,
+        grid: Grid,
+        sheets: tuple[str, ...],
+        c1: int,
+        r1: int,
+        c2: int,
+        r2: int,
+    ) -> None:
+        self.grid = grid
+        self.sheets = sheets
+        self.c1, self.c2 = min(c1, c2), max(c1, c2)
+        self.r1, self.r2 = min(r1, r2), max(r1, r2)
+        total = len(self.sheets) * (self.c2 - self.c1 + 1) * (self.r2 - self.r1 + 1)
+        if total > _MAX_RANGE_CELLS:
+            raise FormulaError("range too large to evaluate")
+
+    def values(self) -> list[Any]:
+        return [
+            self.grid.get(s, c, r)
+            for s in self.sheets
+            for r in range(self.r1, self.r2 + 1)
+            for c in range(self.c1, self.c2 + 1)
+        ]
+
+
 Thunk = Callable[[], Any]
 
 
@@ -586,10 +623,13 @@ class _Parser:
             self._expect(")")
             return inner
         if kind == "sheet":
-            name = val[:-1]
-            if name.startswith("'"):
-                name = name[1:-1].replace("''", "'")
+            name = _unquote_sheet_token(val)
             ck, cv = self._take()
+            if ":" in name and not self._has_sheet(name):
+                s1, s2 = name.split(":", 1)
+                if ck != "cell":
+                    raise FormulaError(f"expected a cell after {name!r}!")
+                return self._ref_3d(s1, s2, cv)
             if ck == "colrange":
                 return self._colrange(name, cv)
             if ck != "cell":
@@ -598,6 +638,19 @@ class _Parser:
         if kind == "colrange":
             return self._colrange(self.sheet, val)
         if kind == "cell":
+            # Excel native 3D range with cell-like sheet names (e.g. Q1:Q4!B2, FY1:FY4!A1:C1)
+            if (
+                self._peek() == ("op", ":")
+                and self.pos + 1 < len(self.tokens)
+                and self.tokens[self.pos + 1][0] == "sheet"
+            ):
+                self._take()  # :
+                _, sheet2_tok = self._take()
+                s2 = _unquote_sheet_token(sheet2_tok)
+                ck, cv = self._take()
+                if ck != "cell":
+                    raise FormulaError(f"expected a cell after {val}:{s2}!")
+                return self._ref_3d(val, s2, cv)
             return self._ref(self.sheet, val)
         if kind == "func":
             self._take()  # (
@@ -613,6 +666,19 @@ class _Parser:
                 name = name[6:]
             return lambda: _call(name, args, self.grid)
         if kind == "ident":
+            # Excel native 3D range syntax: Jan:Mar!B1 or Jan:Mar!B1:C5
+            if (
+                self._peek() == ("op", ":")
+                and self.pos + 1 < len(self.tokens)
+                and self.tokens[self.pos + 1][0] == "sheet"
+            ):
+                self._take()  # :
+                _, sheet2_tok = self._take()
+                s2 = _unquote_sheet_token(sheet2_tok)
+                ck, cv = self._take()
+                if ck != "cell":
+                    raise FormulaError(f"expected a cell after {val}:{s2}!")
+                return self._ref_3d(val, s2, cv)
             upper = val.upper()
             if upper == "TRUE":
                 return lambda: True
@@ -629,6 +695,10 @@ class _Parser:
             sheet, coord = target
             return self._named(sheet, coord)
         raise FormulaError(f"unexpected {val or 'end of formula'!r}")
+
+    def _has_sheet(self, name: str) -> bool:
+        low = name.lower()
+        return any(s.lower() == low for s in self.grid.sheetnames)
 
     def _argument(self) -> Thunk:
         # An omitted argument ("IF(A1,,0)") is a blank.
@@ -660,8 +730,29 @@ class _Parser:
 
         return build
 
+    def _ref_3d(self, sheet1: str, sheet2: str, first: str) -> Thunk:
+        ma = _CELL_RX.match(first)
+        assert ma is not None
+        c1, r1 = _col_num(ma.group(1)), int(ma.group(2))
+        c2, r2 = c1, r1
+        if self._peek()[1] == ":":
+            self._take()
+            nk, nv = self._take()
+            if nk != "cell":
+                raise FormulaError("expected a cell after ':' in a 3D range")
+            mb = _CELL_RX.match(nv)
+            assert mb is not None
+            c2, r2 = _col_num(mb.group(1)), int(mb.group(2))
+        grid = self.grid
+
+        def build() -> _Range3D:
+            sheets = grid.sheet_slice(sheet1, sheet2)
+            return _Range3D(grid, sheets, c1, r1, c2, r2)
+
+        return build
+
     def _ref(self, sheet: str, first: str) -> Thunk:
-        """A cell's value, or a range when a ':' follows."""
+        """A cell's value, or a range (2D or 3D cross-sheet) when a ':' follows."""
         ma = _CELL_RX.match(first)
         assert ma is not None  # the tokenizer only produces valid cells
         c1, r1 = _col_num(ma.group(1)), int(ma.group(2))
@@ -669,15 +760,31 @@ class _Parser:
         if self._peek()[1] == ":":
             self._take()
             nk, nv = self._take()
-            if nk == "sheet":  # tolerate Sheet1!A1:Sheet1!B2 (same sheet only)
+            sheet2: str | None = None
+            if nk == "sheet":
+                sheet2 = _unquote_sheet_token(nv)
                 nk, nv = self._take()
             if nk != "cell":
                 raise FormulaError("expected a cell after ':' in a range")
             mb = _CELL_RX.match(nv)
             assert mb is not None
-            rng = _Range(grid, sheet, c1, r1, _col_num(mb.group(1)), int(mb.group(2)))
+            c2, r2 = _col_num(mb.group(1)), int(mb.group(2))
+            if sheet2 is not None and sheet2.lower() != sheet.lower():
+                def build_3d() -> _Range3D:
+                    sheets = grid.sheet_slice(sheet, sheet2)
+                    return _Range3D(grid, sheets, c1, r1, c2, r2)
+
+                return build_3d
+            rng = _Range(grid, sheet, c1, r1, c2, r2)
             return lambda: rng
         return lambda: grid.get(sheet, c1, r1)
+
+
+def _unquote_sheet_token(token_val: str) -> str:
+    name = token_val[:-1]
+    if name.startswith("'") and name.endswith("'"):
+        return name[1:-1].replace("''", "'")
+    return name
 
 
 def _raise(exc: Exception) -> Any:
@@ -688,9 +795,144 @@ def _raise(exc: Exception) -> Any:
 
 
 _NUMBER_TEXT_RX = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_UNSIGNED_NUMBER_RX = re.compile(r"^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_UNSIGNED_COMMA_NUMBER_RX = re.compile(r"^(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?)$")
+_ISO_DATE_RX = re.compile(
+    r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$"
+)
+_US_DATE_RX = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$")
+_MONTH_NAME_FMTS = ("%b %d, %Y", "%B %d, %Y", "%d-%b-%Y", "%d-%B-%Y", "%b %d %Y", "%B %d %Y")
+_CURRENCY_SYMS = ("$", "€", "£", "¥")
+
+
+def _parse_numeric_text(s: str) -> "float | None":
+    """Parse plain, comma-grouped, currency (``$8,000``), accounting negative
+    (``($1,234.50)``, ``(500.00)``), or percent (``7.25%``) text into a finite
+    float, or return ``None`` when *s* is not a valid spreadsheet number."""
+    text = s.strip()
+    if not text:
+        return None
+    neg_paren = False
+    has_currency = False
+    if text.startswith("(") and text.endswith(")"):
+        inner = text[1:-1].strip()
+        if not inner or inner[0] in ("+", "-"):
+            return None
+        neg_paren = True
+        text = inner
+    elif text[0] in _CURRENCY_SYMS and len(text) > 3 and text[1:].strip().startswith("(") and text.endswith(")"):
+        # e.g. "$(1,234.50)"
+        inner = text[1:].strip()[1:-1].strip()
+        if not inner or inner[0] in ("+", "-"):
+            return None
+        neg_paren = True
+        has_currency = True
+        text = inner
+
+    percent = text.endswith("%")
+    if percent:
+        if has_currency:
+            return None
+        text = text[:-1].strip()
+        if not text:
+            return None
+
+    sign = -1.0 if neg_paren else 1.0
+    has_sign = neg_paren
+    if not has_sign and text[0] in ("+", "-"):
+        if text[0] == "-":
+            sign = -1.0
+        has_sign = True
+        text = text[1:].strip()
+        if not text:
+            return None
+
+    if text[0] in _CURRENCY_SYMS:
+        if has_currency or percent:
+            return None
+        has_currency = True
+        text = text[1:].strip()
+        if not text:
+            return None
+        if not has_sign and text[0] in ("+", "-"):
+            if text[0] == "-":
+                sign = -1.0
+            has_sign = True
+            text = text[1:].strip()
+            if not text:
+                return None
+
+    if "," in text:
+        if _UNSIGNED_COMMA_NUMBER_RX.match(text) is None:
+            return None
+        digits = text.replace(",", "")
+    else:
+        if _UNSIGNED_NUMBER_RX.match(text) is None:
+            return None
+        digits = text
+    try:
+        val = float(digits)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    val = sign * val
+    if percent:
+        val /= 100.0
+    if not math.isfinite(val):
+        return None
+    return 0.0 if val == 0 else val
+
+
+def _parse_date_text(s: str) -> "float | None":
+    """Parse ISO (``2026-01-01``), US (``1/1/2026``), or month-name date text
+    into an Excel 1900 date serial float, or return ``None``."""
+    text = s.strip()
+    if not text or len(text) > 40:
+        return None
+    m = _ISO_DATE_RX.match(text)
+    if m is not None:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (1900 <= y <= 9999):
+            return None
+        try:
+            if m.group(4) is not None:
+                dt = _dt.datetime(y, mo, d, int(m.group(4)), int(m.group(5)), int(m.group(6) or 0))
+                return to_serial(dt)
+            return to_serial(_dt.date(y, mo, d))
+        except ValueError:
+            return None
+    m_us = _US_DATE_RX.match(text)
+    if m_us is not None:
+        mo, d, y = int(m_us.group(1)), int(m_us.group(3)), int(m_us.group(4))
+        if not (1900 <= y <= 9999):
+            return None
+        try:
+            return to_serial(_dt.date(y, mo, d))
+        except ValueError:
+            return None
+    if any(ch.isalpha() for ch in text):
+        for fmt in _MONTH_NAME_FMTS:
+            try:
+                dt = _dt.datetime.strptime(text, fmt)
+                if 1900 <= dt.year <= 9999:
+                    return to_serial(dt.date())
+            except ValueError:
+                continue
+    return None
+
+
+def _parse_numeric_or_date_text(s: str) -> "float | None":
+    """Parse numeric, currency, accounting, percent, or date text into a float."""
+    num = _parse_numeric_text(s)
+    if num is not None:
+        return num
+    return _parse_date_text(s)
 
 
 def _as_num(v: Any) -> float:
+    if isinstance(v, _Range3D):
+        raise FormulaError("a 3D cross-sheet range can only be used inside aggregate functions")
     if isinstance(v, _Range):
         if v.width == 1 and v.height == 1:
             return _as_num(v.cell(1, 1))
@@ -705,16 +947,25 @@ def _as_num(v: Any) -> float:
             raise FormulaError("a cell holds a number that is not a number, so this cannot be worked out")
         return float(v)
     text = str(v).strip()
-    percent = text.endswith("%")
-    digits = (text[:-1] if percent else text).replace(",", "").replace("$", "").strip()
-    # Text is a number only when it is spelled as one. Python's float() also
-    # reads "nan", "inf", "Infinity" and "1_000": Excel reads none of them.
-    if _NUMBER_TEXT_RX.match(digits) is None:
+    parsed = _parse_numeric_text(text)
+    if parsed is None:
         raise ExcelError("#VALUE!", f"cannot use text {text[:40]!r} as a number")
-    return float(digits) / 100.0 if percent else float(digits)
+    return parsed
+
+
+def _as_date_serial(v: Any) -> float:
+    """Convert a serial number, date object, or ISO/US date string to a serial."""
+    v = _scalar(v)
+    if isinstance(v, str):
+        ds = _parse_date_text(v)
+        if ds is not None:
+            return ds
+    return _as_num(v)
 
 
 def _as_text(v: Any) -> str:
+    if isinstance(v, _Range3D):
+        raise FormulaError("a 3D cross-sheet range cannot be used as text")
     if isinstance(v, _Range):
         if v.width == 1 and v.height == 1:
             return _as_text(v.cell(1, 1))
@@ -767,6 +1018,8 @@ def _as_bool(v: Any) -> bool:
 
 
 def _scalar(v: Any) -> Any:
+    if isinstance(v, _Range3D):
+        raise FormulaError("a 3D cross-sheet range was given where one value is needed")
     if isinstance(v, _Range):
         if v.width == 1 and v.height == 1:
             return v.cell(1, 1)
@@ -841,7 +1094,7 @@ def excel_round(value: float, digits: int = 0, mode: str = ROUND_HALF_UP) -> flo
 def _flat(args: list[Any]) -> list[Any]:
     out: list[Any] = []
     for a in args:
-        if isinstance(a, _Range):
+        if isinstance(a, (_Range, _Range3D)):
             out.extend(a.values())
         else:
             out.append(a)
@@ -854,7 +1107,20 @@ def _count(args: list[Any], *, numbers_only: bool) -> float:
     other function over that range still gives the error."""
     n = 0
     for a in args:
-        if isinstance(a, _Range):
+        if isinstance(a, _Range3D):
+            for s in a.sheets:
+                for r in range(a.r1, a.r2 + 1):
+                    for c in range(a.c1, a.c2 + 1):
+                        try:
+                            v = a.grid.get(s, c, r)
+                        except ExcelError:
+                            n += 0 if numbers_only else 1
+                            continue
+                        if numbers_only:
+                            n += isinstance(v, (int, float)) and not isinstance(v, bool)
+                        else:
+                            n += v is not None and v != ""
+        elif isinstance(a, _Range):
             for r in range(a.r1, a.r2 + 1):
                 for c in range(a.c1, a.c2 + 1):
                     try:
@@ -880,7 +1146,7 @@ def _numeric_items(args: list[Any]) -> list[float]:
     blanks and TRUE/FALSE are skipped; a literal argument must be a number."""
     out: list[float] = []
     for a in args:
-        if isinstance(a, _Range):
+        if isinstance(a, (_Range, _Range3D)):
             for v in a.values():
                 if isinstance(v, bool) or v is None or isinstance(v, str):
                     continue
@@ -892,7 +1158,7 @@ def _numeric_items(args: list[Any]) -> list[float]:
 
 
 def _criterion(crit: Any) -> Callable[[Any], bool]:
-    """A SUMIF/COUNTIF criterion as a test: ">=100", "<>x", "west*", 5."""
+    """A SUMIF/COUNTIF criterion as a test: ">=100", ">=2026-01-01", ">=$8,000", "west*", 5."""
     crit = _scalar(crit)
     op, want = "=", crit
     if isinstance(crit, str):
@@ -900,34 +1166,28 @@ def _criterion(crit: Any) -> Callable[[Any], bool]:
         if m:
             op, want = m.group(1), m.group(2)
         if str(want).strip() != "":
-            try:
-                parsed_want = float(str(want).replace(",", ""))
-            except ValueError:
-                pass
-            else:
-                if math.isfinite(parsed_want):
-                    want = parsed_want
+            parsed_want = _parse_numeric_or_date_text(str(want))
+            if parsed_want is not None and math.isfinite(parsed_want):
+                want = parsed_want
     if isinstance(want, bool):
         return lambda v: (v is want) if op == "=" else (v is not want)
     if isinstance(want, (int, float)) and math.isfinite(float(want)):
-        target = float(want)
+        target = float(f"{float(want):.15g}")
 
         def num_test(v: Any) -> bool:
             if isinstance(v, bool) or v is None or isinstance(v, str):
                 if isinstance(v, str):
-                    try:
-                        parsed_v = float(v.replace(",", ""))
-                    except ValueError:
-                        return op == "<>"
-                    if not math.isfinite(parsed_v):
+                    parsed_v = _parse_numeric_or_date_text(v)
+                    if parsed_v is None or not math.isfinite(parsed_v):
                         return op == "<>"
                     v = parsed_v
                 else:
                     return op == "<>"
             elif not math.isfinite(float(v)):
                 return op == "<>"
-            return {"=": v == target, "<>": v != target, "<": v < target,
-                    ">": v > target, "<=": v <= target, ">=": v >= target}[op]
+            val = float(f"{float(v):.15g}")
+            return {"=": val == target, "<>": val != target, "<": val < target,
+                    ">": val > target, "<=": val <= target, ">=": val >= target}[op]
 
         return num_test
     text = str(want if want is not None else "").lower()
@@ -1001,6 +1261,8 @@ def _match_excel_wildcard(tokens: list[tuple[str, str]], s: str) -> bool:
 
 
 def _need_range(v: Any, what: str) -> _Range:
+    if isinstance(v, _Range3D):
+        raise FormulaError(f"{what} does not support 3D cross-sheet ranges")
     if not isinstance(v, _Range):
         raise FormulaError(f"{what} needs a range of cells")
     return v
@@ -1024,7 +1286,7 @@ def _ifs_mask(pairs: list[Any]) -> list[bool]:
 
 
 def _date_of(v: Any) -> _dt.datetime:
-    n = _as_num(v)
+    n = _as_date_serial(v)
     if n < 0:
         raise ExcelError("#NUM!", "a date cannot be a negative number")     # Excel: =YEAR(-5) is #NUM!
     return from_serial(n)
@@ -1380,21 +1642,69 @@ def _call_inner(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C90
         rng = _need_range(args[0], name)
         r = int(_as_num(args[1])) if args[1] is not None else 0
         c = int(_as_num(args[2])) if n == 3 and args[2] is not None else 0
-        if rng.height == 1 and n == 2:
-            r, c = 1, r
-        return rng.cell(r or 1, c or 1)
+        if r < 0 or c < 0:
+            raise ExcelError("#VALUE!", "INDEX row and column must be 0 or more")
+        if n == 2:
+            if rng.height == 1:
+                r, c = (0, 0) if r == 0 else (1, r)
+            elif rng.width == 1:
+                c = 0 if r == 0 else 1
+        if r == 0 and c == 0:
+            return rng
+        if r == 0:
+            if not (1 <= c <= rng.width):
+                raise ExcelError("#REF!", "outside the range")
+            col_abs = rng.c1 + c - 1
+            return _Range(rng.grid, rng.sheet, col_abs, rng.r1, col_abs, rng.r2)
+        if c == 0:
+            if not (1 <= r <= rng.height):
+                raise ExcelError("#REF!", "outside the range")
+            row_abs = rng.r1 + r - 1
+            return _Range(rng.grid, rng.sheet, rng.c1, row_abs, rng.c2, row_abs)
+        return rng.cell(r, c)
     if name == "XLOOKUP":
-        need(3, 4)
-        keys = _need_range(args[1], name).values()
-        out = _need_range(args[2], name).values()
-        if len(keys) != len(out):
-            raise ExcelError("#VALUE!", "the lookup and return ranges are not the same size")
+        need(3, 6)
+        lookup_rng = _need_range(args[1], name)
+        return_rng = _need_range(args[2], name)
+        if lookup_rng.width > 1 and lookup_rng.height > 1:
+            raise ExcelError("#VALUE!", "XLOOKUP lookup_array must be one row or one column")
+        keys = lookup_rng.values()
+        has_not_found = n >= 4 and args[3] is not None
+        match_mode = 0 if (n < 5 or args[4] is None) else int(_as_num(args[4]))
+        search_mode = 1 if (n < 6 or args[5] is None) else int(_as_num(args[5]))
+        if match_mode not in (0, -1, 1, 2):
+            raise ExcelError("#VALUE!", f"XLOOKUP match_mode must be 0, -1, 1, or 2, not {match_mode}")
+        if search_mode not in (1, -1, 2, -2):
+            raise ExcelError("#VALUE!", f"XLOOKUP search_mode must be 1, -1, 2, or -2, not {search_mode}")
+        if match_mode == 2 and search_mode in (2, -2):
+            raise ExcelError("#VALUE!", "XLOOKUP wildcard match_mode=2 cannot be combined with binary search")
+        is_2d_return = return_rng.width > 1 and return_rng.height > 1
+        if is_2d_return:
+            if lookup_rng.width == 1 and return_rng.height == len(keys):
+                axis = "row"
+            elif lookup_rng.height == 1 and return_rng.width == len(keys):
+                axis = "col"
+            else:
+                raise ExcelError("#VALUE!", "the lookup and return ranges are not the same size")
+            out_vals: list[Any] = []
+        else:
+            axis = "scalar"
+            out_vals = return_rng.values()
+            if len(keys) != len(out_vals):
+                raise ExcelError("#VALUE!", "the lookup and return ranges are not the same size")
         try:
-            return out[_match(keys, _scalar(args[0]), 0)]
+            idx = _xlookup_match(keys, _scalar(args[0]), match_mode, search_mode)
         except ExcelError:
-            if n == 4:
+            if has_not_found:
                 return _scalar(args[3])
             raise
+        if axis == "row":
+            row_abs = return_rng.r1 + idx
+            return _Range(return_rng.grid, return_rng.sheet, return_rng.c1, row_abs, return_rng.c2, row_abs)
+        if axis == "col":
+            col_abs = return_rng.c1 + idx
+            return _Range(return_rng.grid, return_rng.sheet, col_abs, return_rng.r1, col_abs, return_rng.r2)
+        return out_vals[idx]
     if name in ("CONCAT", "CONCATENATE"):
         return "".join(_as_text(v) for v in _flat(args))
     if name in ("LEFT", "RIGHT"):
@@ -1457,7 +1767,7 @@ def _call_inner(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C90
         return float({"YEAR": d.year, "MONTH": d.month, "DAY": d.day}[name])
     if name == "DAYS":
         need(2)
-        return float(math.floor(_as_num(args[0])) - math.floor(_as_num(args[1])))
+        return float(math.floor(_as_date_serial(args[0])) - math.floor(_as_date_serial(args[1])))
     if name in ("EDATE", "EOMONTH"):
         need(2)
         start = _date_of(_scalar(args[0]))
@@ -1657,6 +1967,82 @@ def _match(keys: list[Any], want: Any, kind: int) -> int:
     return best
 
 
+def _xlookup_match(keys: list[Any], want: Any, match_mode: int, search_mode: int) -> int:
+    """0-based index for XLOOKUP honoring Excel's exact ``match_mode``
+    (0=literal exact with NO wildcards, -1=exact or next smaller, 1=exact or
+    next larger, 2=wildcard) and ``search_mode`` (1=first-to-last,
+    -1=last-to-first, 2=binary ascending, -2=binary descending)."""
+    n = len(keys)
+    if n == 0:
+        raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+
+    if match_mode == 2:
+        order = range(n) if search_mode == 1 else range(n - 1, -1, -1)
+        pattern = _as_text(want).lower()
+        tokens = _compile_excel_wildcard(pattern)
+        for i in order:
+            k = keys[i]
+            if isinstance(k, str) and _match_excel_wildcard(tokens, k.lower()):
+                return i
+            if not isinstance(want, str) and k is not None and _rank(k) == _rank(want):
+                return i
+        raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+
+    target = _rank(want)
+
+    if search_mode in (2, -2):
+        # Binary search over non-blank entries in the ordered array (2=asc, -2=desc).
+        ascending = search_mode == 2
+        non_blank = [(i, _rank(k)) for i, k in enumerate(keys) if k is not None]
+        if not non_blank:
+            raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+        lo, hi = 0, len(non_blank) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            orig_i, rk = non_blank[mid]
+            if rk == target:
+                return orig_i
+            go_right = (rk < target) if ascending else (rk > target)
+            if go_right:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if match_mode == 0:
+            raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+        # Fall back to exact-or-neighbor scan respecting match_mode (-1 / 1).
+
+    order = range(n) if search_mode >= 0 else range(n - 1, -1, -1)
+    if match_mode == 0:
+        for i in order:
+            k = keys[i]
+            if k is not None and _rank(k) == target:
+                return i
+        raise ExcelError("#N/A", f"{_as_text(want)!r} was not found")
+
+    best_idx = -1
+    best_rank: Any = None
+    for i in order:
+        k = keys[i]
+        if k is None:
+            continue
+        rk = _rank(k)
+        if rk == target:
+            return i
+        if rk[0] != target[0]:
+            continue
+        if match_mode == -1 and rk < target:
+            if best_rank is None or rk > best_rank:
+                best_rank = rk
+                best_idx = i
+        elif match_mode == 1 and rk > target:
+            if best_rank is None or rk < best_rank:
+                best_rank = rk
+                best_idx = i
+    if best_idx < 0:
+        raise ExcelError("#N/A", f"nothing fits {_as_text(want)!r}")
+    return best_idx
+
+
 def _evaluate(formula: str, grid: Grid, sheet: str) -> Any:
     src = (formula or "").strip()
     if src.startswith("="):
@@ -1681,6 +2067,8 @@ def evaluate_formula(formula: str, grid: Grid, sheet: str) -> Any:
     resolving bare cell references on *sheet*. Raises :class:`FormulaError`
     with an honest message for anything it cannot do."""
     result = _evaluate(formula, grid, sheet)
+    if isinstance(result, _Range3D):
+        raise FormulaError("a bare 3D range is not a value — wrap it in SUM(...)")
     if isinstance(result, _Range):
         if result.width == 1 and result.height == 1:
             return result.cell(1, 1)

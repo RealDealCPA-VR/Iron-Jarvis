@@ -57,11 +57,13 @@ _ZIP_CHUNK_BYTES = 64 * 1024
 
 
 def _is_worksheet_member(filename: str) -> bool:
-    return filename.startswith("xl/worksheets/") and filename.endswith(".xml")
+    low = filename.replace("\\", "/").lstrip("/").lower()
+    return low.startswith("xl/worksheets/") and low.endswith(".xml")
 
 
 def _member_limit(filename: str) -> int:
-    if filename in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"):
+    low = filename.replace("\\", "/").lstrip("/").lower()
+    if low in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels"):
         return MAX_XML_BYTES
     if _is_worksheet_member(filename):
         return min(MAX_SHEET_XML_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES)
@@ -75,59 +77,96 @@ def _exceeds_expansion_ratio(uncompressed: int, compressed: int) -> bool:
     return uncompressed > MAX_MEMBER_EXPANSION_RATIO * denom
 
 
+_DIM_TAG_BYTES_RX = re.compile(rb'<(?:\w+:)?dimension\b[^>]*\bref=["\']([^"\']+)["\']')
+
+
+def _scan_zip_info(z: zipfile.ZipFile) -> "tuple[bool, int, bool, int]":
+    """Single streaming pass over an already-open OOXML ``ZipFile`` that
+    simultaneously verifies C18-B13 / C21-B10 decompression bounds AND gathers
+    ``(exceeded_or_corrupt, actual_ws_xml_bytes, has_any_formula, stated_cells)``
+    in O(1) RAM without ever invoking ``openpyxl.load_workbook``."""
+    from ._xlsx_xml import parse_range_ref
+
+    total = 0
+    worksheet_bytes = 0
+    found_formula = False
+    stated_cells = 0
+    try:
+        for item in z.infolist():
+            if getattr(item, "flag_bits", 0) & 0x1:
+                return True, 0, False, 0
+            ctype = getattr(item, "compress_type", zipfile.ZIP_DEFLATED)
+            if ctype not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                return True, 0, False, 0
+            limit = _member_limit(item.filename)
+            hdr_size = int(item.file_size or 0)
+            compressed = int(item.compress_size or 0)
+            if hdr_size < 0 or hdr_size > limit:
+                return True, 0, False, 0
+            if _exceeds_expansion_ratio(hdr_size, compressed):
+                return True, 0, False, 0
+            if total + hdr_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                return True, 0, False, 0
+            if item.is_dir():
+                continue
+            is_ws = _is_worksheet_member(item.filename)
+            read_here = 0
+            tail = b""
+            first_chunk = True
+            with z.open(item, "r") as fh:
+                while True:
+                    chunk = fh.read(_ZIP_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    n = len(chunk)
+                    read_here += n
+                    total += n
+                    if read_here > limit or total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        return True, 0, False, 0
+                    if _exceeds_expansion_ratio(read_here, compressed):
+                        return True, 0, False, 0
+                    if is_ws:
+                        if first_chunk:
+                            first_chunk = False
+                            dm = _DIM_TAG_BYTES_RX.search(chunk[:4096])
+                            if dm is not None:
+                                parsed = parse_range_ref(dm.group(1).decode("ascii", "ignore"))
+                                if parsed is not None:
+                                    stated_cells += parsed[2] * parsed[3]
+                        if not found_formula:
+                            block = tail + chunk
+                            if b"<f>" in block or b"<f " in block or b"<f/>" in block:
+                                found_formula = True
+                            else:
+                                tail = block[-3:]
+                decomp = getattr(fh, "_decompressor", None)
+                if decomp is not None and (
+                    not getattr(decomp, "eof", True)
+                    or bool(getattr(decomp, "unconsumed_tail", b""))
+                ):
+                    return True, 0, False, 0
+            if is_ws:
+                worksheet_bytes += read_here
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
+        return True, 0, False, 0
+    except Exception:  # noqa: BLE001
+        return False, 0, True, 0
+    return False, worksheet_bytes, found_formula, stated_cells
+
+
 def _scan_archive_bounds(path: "str | Path") -> "tuple[bool, int]":
     """Stream-verify ACTUAL decompressed bytes of every ZIP member in O(1) RAM
-    before ``openpyxl.load_workbook`` ever opens *path* (C18-B13).
+    before any XML parser ever opens *path* (C18-B13).
 
     Returns ``(exceeded_or_corrupt, actual_worksheet_xml_bytes)``.
-    A non-ZIP file returns ``(False, 0)`` so callers fall through to their normal
-    non-ZIP handling; an opened ZIP whose headers are forged or whose actual
-    decompressed bytes exceed per-member, expansion-ratio, or cumulative limits
-    returns ``(True, 0)``.
     """
     try:
         z = zipfile.ZipFile(path)
     except Exception:  # noqa: BLE001 — not a readable ZIP archive
         return False, 0
-    total = 0
-    worksheet_bytes = 0
-    try:
-        with z:
-            for item in z.infolist():
-                limit = _member_limit(item.filename)
-                hdr_size = int(item.file_size or 0)
-                compressed = int(item.compress_size or 0)
-                if hdr_size < 0 or hdr_size > limit:
-                    return True, 0
-                if _exceeds_expansion_ratio(hdr_size, compressed):
-                    return True, 0
-                if total + hdr_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                    return True, 0
-                if item.is_dir():
-                    continue
-                is_ws = _is_worksheet_member(item.filename)
-                read_here = 0
-                with z.open(item, "r") as fh:
-                    while True:
-                        chunk = fh.read(_ZIP_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        n = len(chunk)
-                        read_here += n
-                        total += n
-                        if read_here > limit or total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                            return True, 0
-                        if _exceeds_expansion_ratio(read_here, compressed):
-                            return True, 0
-                if is_ws:
-                    worksheet_bytes += read_here
-    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
-        # Corrupted or forged-header member inside an opened ZIP (e.g. spoofed
-        # file_size / CRC mismatch): refuse before openpyxl decompresses it.
-        return True, 0
-    except Exception:  # noqa: BLE001
-        return False, 0
-    return False, worksheet_bytes
+    with z:
+        exceeded, ws_bytes, _has_f, _stated = _scan_zip_info(z)
+    return exceeded, ws_bytes
 
 
 def _archive_exceeds_bounds(path: "str | Path") -> bool:
@@ -250,12 +289,9 @@ def tidy(v: Any) -> Any:
 
 
 def _is_date_format(fmt: Any) -> bool:
-    try:
-        from openpyxl.styles.numbers import is_date_format
+    from ._xlsx_xml import is_date_format_code
 
-        return bool(is_date_format(str(fmt or "")))
-    except Exception:  # noqa: BLE001
-        return False
+    return is_date_format_code(str(fmt or ""))
 
 
 def has_formulas(path: "str | Path") -> bool:
@@ -267,7 +303,7 @@ def has_formulas(path: "str | Path") -> bool:
         total_read = 0
         with zipfile.ZipFile(path) as z:
             for item in z.infolist():
-                if not item.filename.startswith("xl/worksheets/") or not item.filename.endswith(".xml"):
+                if not _is_worksheet_member(item.filename):
                     continue
                 if int(item.file_size or 0) > _member_limit(item.filename):
                     return True
@@ -297,27 +333,18 @@ def has_formulas(path: "str | Path") -> bool:
 
 def cell_estimate(path: "str | Path") -> int:
     """About how many cells the workbook holds; no cell is read. The larger of
-    two cheap readings: each sheet's own stated size, and the size of the
-    sheets' XML (a workbook written as a stream states no size at all, and one
-    such 800,000-cell file went straight past the first reading; measured,
-    a cell takes about 45 bytes). 0 when it cannot tell."""
-    stated = by_size = 0
-    exceeded, ws_bytes = _scan_archive_bounds(path)
+    two cheap readings from ONE streaming pass over the ZIP archive: each
+    sheet's stated ``<dimension>`` size, and the actual decompressed worksheet
+    XML bytes / 40. 0 when it cannot tell."""
+    try:
+        z = zipfile.ZipFile(path)
+    except Exception:  # noqa: BLE001
+        return 0
+    with z:
+        exceeded, ws_bytes, _has_f, stated = _scan_zip_info(z)
     if exceeded:
         return MAX_CELLS + 1
     by_size = ws_bytes // 40
-    if by_size > MAX_CELLS:
-        return by_size  # already too large: the second reading is not paid for
-    try:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(str(path), read_only=True)
-        try:
-            stated = sum(int(ws.max_row or 0) * int(ws.max_column or 0) for ws in wb.worksheets)
-        finally:
-            wb.close()
-    except Exception:  # noqa: BLE001
-        stated = 0
     return max(stated, by_size)
 
 
@@ -333,6 +360,86 @@ def too_large(path: "str | Path") -> str:
     return ""
 
 
+def compute_missing_from_data(
+    wb_data: Any,
+    sheets: "list[str] | None" = None,
+    *,
+    max_formulas: int = MAX_FORMULAS,
+    deadline_s: float = DEADLINE_S,
+    recompute_cached: bool = False,
+) -> Recalc:
+    """Evaluate missing (or all, when ``recompute_cached=True``) formula cells
+    directly against an already-parsed :class:`_xlsx_xml.XlsxWorkbookData`
+    without re-opening the file or invoking ``openpyxl.load_workbook``."""
+    out = Recalc()
+    grid: "Grid | None" = None
+    try:
+        grid = Grid(None, _preloaded=wb_data)
+        if recompute_cached:
+            grid.fresh = True
+        wanted = {s.lower() for s in sheets} if sheets else None
+        started = time.monotonic()
+        for sd in wb_data.sheets:
+            if wanted is not None and sd.title.lower() not in wanted:
+                continue
+            # Merge regular formulas and array formulas in deterministic row-major order.
+            if sd.array_formulas:
+                coords = sorted(set(sd.formulas.keys()) | set(sd.array_formulas.keys()))
+            else:
+                coords = list(sd.formulas.keys())
+            title = sd.title
+            values_map = sd.values
+            formulas_map = sd.formulas
+            date_cells = sd.date_cells
+            for r, c in coords:
+                if not recompute_cached and (r, c) in values_map:
+                    continue
+                out.found += 1
+                where = f"{title}!{_col_letters(c)}{r}"
+                if (r, c) not in formulas_map:
+                    out.failed[where] = "an array formula, which only Excel works out"
+                    out.failed_coords.add((title, r, c))
+                    continue
+                if out.computed + len(out.failed) >= max_formulas or (
+                    time.monotonic() - started > deadline_s
+                ):
+                    out.skipped += 1
+                    continue
+                grid._reads = 0  # the read budget is per formula
+                try:
+                    value = grid.get(title, c, r)
+                except ExcelError as exc:
+                    out.failed[where] = f"its result is the error {exc.code}"
+                    out.failed_coords.add((title, r, c))
+                    continue
+                except FormulaError as exc:
+                    out.failed[where] = str(exc).split(" — ")[0][:160]
+                    out.failed_coords.add((title, r, c))
+                    continue
+                except Exception as exc:  # noqa: BLE001 - one odd cell never fails the pass
+                    out.failed[where] = type(exc).__name__
+                    out.failed_coords.add((title, r, c))
+                    continue
+                if value is None:
+                    value = 0.0  # a formula that points at a blank shows 0
+                key = (title, r, c)
+                out.raw[key] = value
+                shown = tidy(value)
+                if isinstance(value, float) and (r, c) in date_cells:
+                    try:
+                        d = from_serial(value)
+                        shown = d.date().isoformat() if value == int(value) else d.isoformat(sep=" ")
+                    except FormulaError:
+                        pass
+                out.values[key] = shown
+    except Exception as exc:  # noqa: BLE001
+        out.why_not = f"the workbook could not be recalculated ({type(exc).__name__})"
+    finally:
+        if grid is not None:
+            grid.close()
+    return out
+
+
 def compute_missing(
     path: "str | Path",
     sheets: "list[str] | None" = None,
@@ -343,81 +450,40 @@ def compute_missing(
 ) -> Recalc:
     """Work out every formula cell of *path* that has no saved result (or every
     formula cell including existing cached ``<v>`` values when
-    ``recompute_cached=True``)."""
+    ``recompute_cached=True``) using a single streaming ZIP open."""
     out = Recalc()
     p = Path(path)
-    if not has_formulas(p):
-        return out  # nothing to work out, and the workbook was never loaded
-    out.why_not = too_large(p)
-    if out.why_not:
-        return out
-    grid: "Grid | None" = None
     try:
-        grid = Grid(p)
-        if recompute_cached:
-            grid.fresh = True
-        fwb = grid._formulas()
-        wanted = {s.lower() for s in sheets} if sheets else None
-        started = time.monotonic()
-        for ws in fwb.worksheets:
-            if wanted is not None and ws.title.lower() not in wanted:
-                continue
-            for row in ws.iter_rows():
-                for cell in row:
-                    v = cell.value
-                    if v is None or cell.data_type != "f":
-                        continue
-                    r, c = cell.row, cell.column
-                    if not recompute_cached:
-                        try:
-                            if grid.saved(ws.title, c, r) is not None:
-                                continue
-                        except Exception:  # noqa: BLE001
-                            continue
-                    out.found += 1
-                    where = f"{ws.title}!{_col_letters(c)}{r}"
-                    if not isinstance(v, str):
-                        out.failed[where] = "an array formula, which only Excel works out"
-                        out.failed_coords.add((ws.title, r, c))
-                        continue
-                    if out.computed + len(out.failed) >= max_formulas or (
-                        time.monotonic() - started > deadline_s
-                    ):
-                        out.skipped += 1
-                        continue
-                    grid._reads = 0  # the read budget is per formula
-                    try:
-                        value = grid.get(ws.title, c, r)
-                    except ExcelError as exc:
-                        out.failed[where] = f"its result is the error {exc.code}"
-                        out.failed_coords.add((ws.title, r, c))
-                        continue
-                    except FormulaError as exc:
-                        out.failed[where] = str(exc).split(" — ")[0][:160]
-                        out.failed_coords.add((ws.title, r, c))
-                        continue
-                    except Exception as exc:  # noqa: BLE001 - one odd cell never fails the pass
-                        out.failed[where] = type(exc).__name__
-                        out.failed_coords.add((ws.title, r, c))
-                        continue
-                    if value is None:
-                        value = 0.0  # a formula that points at a blank shows 0
-                    key = (ws.title, r, c)
-                    out.raw[key] = value
-                    shown = tidy(value)
-                    if isinstance(value, float) and _is_date_format(cell.number_format):
-                        try:
-                            d = from_serial(value)
-                            shown = d.date().isoformat() if value == int(value) else d.isoformat(sep=" ")
-                        except FormulaError:
-                            pass
-                    out.values[key] = shown
+        if p.stat().st_size > MAX_FILE_BYTES:
+            out.why_not = "the workbook is too large to recalculate here"
+            return out
+    except OSError as exc:
+        out.why_not = f"the workbook could not be read ({type(exc).__name__})"
+        return out
+    try:
+        from ._xlsx_xml import load_xlsx_from_zip
+
+        with zipfile.ZipFile(p, "r") as zf:
+            exceeded, ws_bytes, found_formula, stated = _scan_zip_info(zf)
+            if exceeded:
+                out.why_not = "the workbook is too large to recalculate here"
+                return out
+            if not found_formula:
+                return out  # nothing to work out, and the workbook was never parsed
+            if max(stated, ws_bytes // 40) > MAX_CELLS:
+                out.why_not = "the workbook is too large to recalculate here"
+                return out
+            wb_data = load_xlsx_from_zip(zf, convert_dates=True, need_merges=False)
     except Exception as exc:  # noqa: BLE001
         out.why_not = f"the workbook could not be recalculated ({type(exc).__name__})"
-    finally:
-        if grid is not None:
-            grid.close()
-    return out
+        return out
+    return compute_missing_from_data(
+        wb_data,
+        sheets,
+        max_formulas=max_formulas,
+        deadline_s=deadline_s,
+        recompute_cached=recompute_cached,
+    )
 
 
 def fill_rows(
@@ -524,8 +590,8 @@ def _value_xml(value: Any) -> "tuple[str, str] | None":
 
 
 def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
-    """Sheet title → the archive member that holds it."""
-    from xml.etree import ElementTree as ET
+    """Sheet title → the archive member that holds it (defusedxml + C20-B15)."""
+    import defusedxml.ElementTree as DET
 
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -539,7 +605,7 @@ def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
 
     targets: dict[str, str] = {}
     rels_bytes = _read_zip_bounded(z, "xl/_rels/workbook.xml.rels", MAX_XML_BYTES)
-    for node in ET.fromstring(rels_bytes).iter(f"{pkg}Relationship"):
+    for node in DET.fromstring(rels_bytes).iter(f"{pkg}Relationship"):
         if (node.get("TargetMode") or "").strip().lower() == "external":
             continue
         rid = node.get("Id", "")
@@ -557,7 +623,7 @@ def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
             targets[rid] = matched if matched is not None else normed
     out = {}
     wb_bytes = _read_zip_bounded(z, "xl/workbook.xml", MAX_XML_BYTES)
-    for node in ET.fromstring(wb_bytes).iter(f"{main}sheet"):
+    for node in DET.fromstring(wb_bytes).iter(f"{main}sheet"):
         part = targets.get(node.get(f"{rel}id", ""))
         if part:
             out[node.get("name", "")] = part
@@ -576,16 +642,37 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
     ``fullCalcOnLoad="1"`` onto ``<calcPr>`` so Excel recalculates on open and
     every downstream reader sees accurate computed cached values immediately."""
     p = Path(path)
-    res = compute_missing(p, recompute_cached=force_recalc)
-    if not res.raw and not (force_recalc and res.failed_coords):
+    res = Recalc()
+    try:
+        if p.stat().st_size > MAX_FILE_BYTES:
+            res.why_not = "the workbook is too large to recalculate here"
+            return res
+    except OSError as exc:
+        res.why_not = f"the workbook could not be read ({type(exc).__name__})"
         return res
-    # The copy keeps the workbook's own extension: the library opens a file
-    # by its name, and a ".tmp" is refused before it is read.
+    # The copy keeps the workbook's own extension: a ".tmp" is refused by some readers.
     tmp = p.with_name(f".recalc-{os.getpid()}-{p.name}")
     try:
+        from ._xlsx_xml import load_xlsx_from_zip
+
         by_part: dict[str, dict[str, Any]] = {}
         failed_by_part: dict[str, set[str]] = {}
-        with zipfile.ZipFile(p) as zin:
+        stored = 0
+        cleared = 0
+        with zipfile.ZipFile(p, "r") as zin:
+            exceeded, ws_bytes, found_formula, stated = _scan_zip_info(zin)
+            if exceeded:
+                res.why_not = "the workbook is too large to recalculate here"
+                return res
+            if not found_formula:
+                return res  # nothing to work out, and the workbook was never parsed
+            if max(stated, ws_bytes // 40) > MAX_CELLS:
+                res.why_not = "the workbook is too large to recalculate here"
+                return res
+            wb_data = load_xlsx_from_zip(zin, convert_dates=True, need_merges=False)
+            res = compute_missing_from_data(wb_data, recompute_cached=force_recalc)
+            if not res.raw and not (force_recalc and res.failed_coords):
+                return res
             workbook_xml = _read_zip_bounded(zin, "xl/workbook.xml", MAX_XML_BYTES).decode(
                 "utf-8", "replace"
             )
@@ -599,7 +686,7 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
                 if _FULL_CALC_RX.search(patched_xml) is None:
                     return res
                 updated_wb_xml = patched_xml.encode("utf-8")
-            parts = _sheet_parts(zin)
+            parts = {sd.title: sd.part for sd in wb_data.sheets}
             for (title, r, c), value in res.raw.items():
                 part = parts.get(title)
                 if part:
@@ -609,8 +696,6 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
                     part = parts.get(title)
                     if part:
                         failed_by_part.setdefault(part, set()).add(f"{_col_letters(c)}{r}")
-            stored = 0
-            cleared = 0
             cell_rx = _CELL_XML_ANY_V if force_recalc else _CELL_XML
             budget = [MAX_ARCHIVE_UNCOMPRESSED_BYTES]
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -689,38 +774,51 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
 
 
 def _stored_reads_back(tmp: Path, res: Recalc, sample: int = 5_000) -> bool:
-    """True when the rewritten copy opens and holds the values put into it."""
-    from openpyxl import load_workbook
+    """True when the rewritten copy opens and holds the values put into it.
 
-    values = load_workbook(str(tmp), data_only=True)
-    formulas = load_workbook(str(tmp), data_only=False)
-    try:
-        for i, ((title, r, c), want) in enumerate(res.raw.items()):
-            if i >= sample:
-                break
-            if formulas[title].cell(row=r, column=c).data_type != "f":
-                return False
-            got = values[title].cell(row=r, column=c).value
-            if got is None:
-                continue  # a result that could not be stored stays blank
-            if isinstance(want, bool) or isinstance(want, str):
-                if got != want:
-                    return False
-                continue
-            if not isinstance(got, (int, float)):
-                # A cell formatted as a date reads back as a date.
-                try:
-                    got = to_serial(got)
-                except FormulaError:
-                    return False
-            if not math.isclose(
-                float(got), float(want), rel_tol=1e-12, abs_tol=1e-12
-            ):
-                return False
+    Single-pass ``defusedxml.ET.iterparse`` read (1 ``ZipFile`` open, 0
+    ``openpyxl.load_workbook`` calls) verifying both formula presence and
+    stored cached values."""
+    from ._xlsx_xml import load_xlsx
+
+    sampled = list(res.raw.items())[:sample]
+    if not sampled:
         return True
-    finally:
-        values.close()
-        formulas.close()
+    touched_sheets = {title for (title, _r, _c), _want in sampled}
+    try:
+        wb_data = load_xlsx(
+            tmp,
+            only_sheets=touched_sheets,
+            convert_dates=True,
+            need_merges=False,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+    for (title, r, c), want in sampled:
+        sd = wb_data.by_title.get(title) or wb_data.by_lower.get(title.lower())
+        if sd is None:
+            return False
+        if (r, c) not in sd.formulas and (r, c) not in sd.array_formulas:
+            return False
+        got = sd.values.get((r, c))
+        if got is None:
+            continue  # a result that could not be stored stays blank
+        if isinstance(want, bool) or isinstance(want, str):
+            if got != want:
+                return False
+            continue
+        if not isinstance(got, (int, float)):
+            # A cell formatted as a date reads back as a date.
+            try:
+                got = to_serial(got)
+            except FormulaError:
+                return False
+        if not math.isclose(
+            float(got), float(want), rel_tol=1e-12, abs_tol=1e-12
+        ):
+            return False
+    return True
 
 
 def summary_note(res: Recalc, *, stored: bool) -> str:

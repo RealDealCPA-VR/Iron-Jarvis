@@ -833,11 +833,37 @@ def _write_xlsx(
         if isinstance(content, (list, tuple)):
             from .excel_formula import for_file
 
-            for row in content:
-                if isinstance(row, (list, tuple)):
-                    ws.append([("" if c is None else for_file(c)) for c in row])
-                else:
-                    ws.append([for_file(row)])
+            row0 = content[0] if content else None
+            has_header = (
+                len(content) >= 2
+                and isinstance(row0, (list, tuple))
+                and bool(row0)
+                and all(
+                    isinstance(c, str)
+                    and not c.startswith("=")
+                    and not _xlsx_is_formatted_number(c)
+                    for c in row0
+                )
+            )
+            for ri, row in enumerate(content, start=1):
+                cells = row if isinstance(row, (list, tuple)) else [row]
+                for ci, val in enumerate(cells, start=1):
+                    raw_val = "" if val is None else val
+                    cell = ws.cell(row=ri, column=ci)
+                    if has_header and ri == 1:
+                        if isinstance(raw_val, str) and raw_val.lstrip()[:1] in ("=", "+", "-", "@"):
+                            raw_val = for_file(raw_val)
+                        cell.value = raw_val
+                        continue
+                    coerced, fmt = _xlsx_coerce(raw_val)
+                    if isinstance(coerced, str) and coerced.lstrip()[:1] in ("=", "+", "-", "@"):
+                        coerced = for_file(coerced)
+                    cell.value = coerced
+                    if fmt:
+                        cell.number_format = fmt
+                    if isinstance(coerced, str) and coerced.startswith("="):
+                        if not _XLSX_FORMULA_RX.match(coerced):
+                            cell.data_type = "s"
         elif isinstance(content, dict):
             # An object that is not rows, sheets or a table (v1.473.0).
             raise _not_a_table(content, "a workbook")
@@ -898,33 +924,68 @@ def _xlsx_store_results(p: Path, warnings: "list[str] | None") -> None:
 _XLSX_FORMULA_RX = re.compile(r"=\s*[A-Za-z0-9_$(+\-\"'.@{\[]")
 _XLSX_INT_RX = re.compile(r"-?\d+")
 _XLSX_FLOAT_RX = re.compile(r"-?\d+\.\d+")
+_XLSX_COMMA_NUM_RX = re.compile(r"^([+-])?(\d{1,3}(?:,\d{3})+)(?:\.(\d+))?$")
+_XLSX_CURRENCY_RX = re.compile(
+    r"^(?P<sign>[+-])?\s*(?P<sym>[$€£¥])\s*(?P<sign2>[+-])?\s*"
+    r"(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?$"
+)
+_XLSX_ACCOUNTING_RX = re.compile(
+    r"^(?:(?P<sym_out>[$€£¥])\s*)?\(\s*(?P<sym_in>[$€£¥])?\s*"
+    r"(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?\s*\)$"
+)
+_XLSX_PERCENT_RX = re.compile(
+    r"^(?P<paren>\(\s*)?(?P<sign>[+-])?(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?%(?P<close>\s*\))?$"
+)
 _XLSX_DATE_RX = re.compile(r"\d{4}-\d{2}-\d{2}")
 _XLSX_DATETIME_RX = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?")
+
+
+def _xlsx_is_formatted_number(s: str) -> bool:
+    """True when *s* is a formatted currency, accounting negative, or percent string."""
+    t = s.strip()
+    if not t or t.startswith("="):
+        return False
+    return bool(
+        _XLSX_CURRENCY_RX.fullmatch(t)
+        or _XLSX_ACCOUNTING_RX.fullmatch(t)
+        or _XLSX_PERCENT_RX.fullmatch(t)
+    )
+
+
+def _xlsx_has_leading_zero_id(int_part: str) -> bool:
+    raw = int_part.replace(",", "")
+    return len(raw) > 1 and raw[0] == "0"
 
 
 def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
     """Coerce a data cell to number/date; return (value, number_format|None).
 
-    Only clean, unambiguous strings convert: pure ints/floats and ISO dates.
-    Formulas (``=``), mixed text, and leading-zero strings (ids, zips, phone
-    numbers) stay text so we never silently mangle "007" into 7.
+    Converts unambiguous ints, floats, comma-grouped numbers, currency
+    (``$1,250.00``), accounting negatives (``($250.00)``, ``(500.00)``),
+    percentages (``7.25%``), and ISO dates/datetimes with matching Excel
+    ``number_format`` codes so downstream ``=SUM(...)`` / arithmetic formulas
+    compute accurately instead of treating formatted figures as text.
+    Formulas (``=``), mixed text, >15-digit identifiers, and leading-zero
+    strings (ids, zips, phone numbers) stay verbatim text.
     """
     if not isinstance(v, str):
         return v, None
     s = v.strip()
     if not s or s.startswith("="):
         return v, None
-    # A leading zero on a multi-digit integer means "identifier", keep as text.
-    if len(s) > 1 and s[0] == "0" and s[1] != ".":
+    # A leading zero on a multi-digit integer means "identifier", keep as text
+    # ("007", "012", "-0042" stay text; "0%", "-0%", "0.10" still coerce).
+    if len(s) > 1 and s[0] == "0" and s[1].isdigit():
         return v, None
     # v1.464.0: the same after a minus sign ("-0042" is a code, not -42).
-    if len(s) > 2 and s[0] == "-" and s[1] == "0" and s[2] != ".":
+    if len(s) > 2 and s[0] == "-" and s[1] == "0" and s[2].isdigit():
         return v, None
     # v1.464.0: a spreadsheet number holds 15 digits. A longer one (a card or
     # account number, an 18-digit id) written as a number comes back ROUNDED:
     # "123456789012345678" became 1.234567890123457e+17, and the check said
     # "clean". More than 15 digits stays the text that was sent.
-    if sum(ch.isdigit() for ch in s) > 15 and (_XLSX_INT_RX.fullmatch(s) or _XLSX_FLOAT_RX.fullmatch(s)):
+    digit_count = sum(ch.isdigit() for ch in s)
+    if digit_count > 15 and (_XLSX_INT_RX.fullmatch(s) or _XLSX_FLOAT_RX.fullmatch(s)):
         return v, None
     if _XLSX_INT_RX.fullmatch(s):
         try:
@@ -933,9 +994,78 @@ def _xlsx_coerce(v: Any) -> tuple[Any, str | None]:
             return v, None
     if _XLSX_FLOAT_RX.fullmatch(s):
         try:
-            return float(s), None
+            val = float(s)
+            return (0.0 if val == 0 else val), None
         except ValueError:
             return v, None
+    if digit_count <= 15:
+        m_comma = _XLSX_COMMA_NUM_RX.fullmatch(s)
+        if m_comma:
+            sign_s, int_p, dec_p = m_comma.group(1) or "", m_comma.group(2), m_comma.group(3)
+            if not _xlsx_has_leading_zero_id(int_p):
+                raw_num = f"{sign_s}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
+                try:
+                    if dec_p:
+                        val = float(raw_num)
+                        return (0.0 if val == 0 else val), f"#,##0.{'0' * len(dec_p)}"
+                    return int(raw_num), "#,##0"
+                except ValueError:
+                    pass
+        m_cur = _XLSX_CURRENCY_RX.fullmatch(s)
+        if m_cur:
+            sign1, sign2 = m_cur.group("sign"), m_cur.group("sign2")
+            sym = m_cur.group("sym")
+            int_p, dec_p = m_cur.group("int"), m_cur.group("dec")
+            if not (sign1 and sign2) and not _xlsx_has_leading_zero_id(int_p):
+                sign_s = sign1 or sign2 or ""
+                raw_num = f"{sign_s}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
+                try:
+                    val = float(raw_num)
+                    val = 0.0 if val == 0 else val
+                    if dec_p:
+                        fmt = f"{sym}#,##0.{'0' * max(2, len(dec_p))}"
+                    else:
+                        fmt = f"{sym}#,##0"
+                    return val, fmt
+                except ValueError:
+                    pass
+        m_acc = _XLSX_ACCOUNTING_RX.fullmatch(s)
+        if m_acc:
+            sym_out, sym_in = m_acc.group("sym_out"), m_acc.group("sym_in")
+            int_p, dec_p = m_acc.group("int"), m_acc.group("dec")
+            if not (sym_out and sym_in) and not _xlsx_has_leading_zero_id(int_p):
+                sym = sym_out or sym_in or ""
+                raw_num = f"-{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
+                try:
+                    val = float(raw_num)
+                    val = 0.0 if val == 0 else val
+                    dec_fmt = f".{'0' * max(2, len(dec_p))}" if dec_p else ""
+                    pos_part = f"{sym}#,##0{dec_fmt}"
+                    fmt = f'{pos_part};({pos_part});"-"'
+                    return val, fmt
+                except ValueError:
+                    pass
+        m_pct = _XLSX_PERCENT_RX.fullmatch(s)
+        if m_pct:
+            has_open = bool(m_pct.group("paren"))
+            has_close = bool(m_pct.group("close"))
+            sign_s = m_pct.group("sign") or ""
+            int_p, dec_p = m_pct.group("int"), m_pct.group("dec")
+            if (
+                has_open == has_close
+                and not (has_open and sign_s)
+                and not _xlsx_has_leading_zero_id(int_p)
+            ):
+                eff_sign = "-" if has_open else sign_s
+                raw_num = f"{eff_sign}{int_p.replace(',', '')}" + (f".{dec_p}" if dec_p else "")
+                try:
+                    val = float(raw_num) / 100.0
+                    val = 0.0 if val == 0 else val
+                    base_fmt = f"0.{'0' * len(dec_p)}%" if dec_p else "0%"
+                    fmt = f"{base_fmt};({base_fmt})" if has_open else base_fmt
+                    return val, fmt
+                except ValueError:
+                    pass
     if _XLSX_DATETIME_RX.fullmatch(s):
         try:
             return datetime.fromisoformat(s.replace(" ", "T")), "yyyy-mm-dd hh:mm:ss"
@@ -964,7 +1094,12 @@ def _xlsx_fill(ws: Any, rows: Any) -> None:
     header = (
         len(norm) >= 2
         and bool(norm[0])
-        and all(isinstance(c, str) and not c.startswith("=") for c in norm[0])
+        and all(
+            isinstance(c, str)
+            and not c.startswith("=")
+            and not _xlsx_is_formatted_number(c)
+            for c in norm[0]
+        )
     )
 
     from .excel_formula import for_file

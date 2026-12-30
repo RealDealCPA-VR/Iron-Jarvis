@@ -102,21 +102,21 @@ def test_blank_row_and_empty_column_a_read_without_crashing(tmp_path):
 
 
 def test_uncached_formula_still_shows_formula_text_after_blanks(tmp_path):
-    """The rule 'show the formula text where the cached value is missing' must
-    survive the lockstep rewrite, including on rows AFTER blank rows (the
-    formula pass has to stay aligned with the value pass)."""
+    """Computable uncached formulas render their recalculated values (H3),
+    while uncomputable/unsupported formulas fall back to raw formula text —
+    both staying aligned on rows AFTER blank separator rows."""
     path = tmp_path / "calc.xlsx"
     wb = Workbook()
     ws = wb.active
     ws.title = "Calc"
     ws.append(["a", "b", "sum"])
     ws.append([1, 2, "=A2+B2"])
-    ws.append([])  # blank row shifts the formula pass if it is not in lockstep
-    ws.append([None, 4, "=SUM(A4:B4)"])  # column A empty AND a formula
+    ws.append([])  # blank row must stay aligned
+    ws.append([None, 4, "=SUM(A4:B4)"])  # column A empty AND a computable formula
     ws.append([5, 6, None])
     ws.append([7, 8, "=A6*B6"])
-    # Second sheet with no blanks at all: must never open the formula pass,
-    # and must render identically.
+    ws.append([9, 10, "=UNKNOWN_CUSTOM_FN(A7)"])  # uncomputable -> raw formula fallback
+    # Second sheet with no blanks at all: renders cleanly.
     ws2 = wb.create_sheet("Plain")
     ws2.append(["x", "y"])
     ws2.append([1, 2])
@@ -126,12 +126,13 @@ def test_uncached_formula_still_shows_formula_text_after_blanks(tmp_path):
 
     lines = text.split("\n")
     assert lines[0] == "## Calc"
-    assert lines[2] == "1\t2\t=A2+B2"
+    assert lines[2] == "1\t2\t3"
     assert lines[3] == "\t\t"
-    assert lines[4] == "\t4\t=SUM(A4:B4)"
+    assert lines[4] == "\t4\t4"
     assert lines[5] == "5\t6\t"
-    assert lines[6] == "7\t8\t=A6*B6"
-    assert lines[7] == "## Plain"
-    assert lines[8] == "x\ty"
-    assert lines[9] == "1\t2"
-    assert len(lines) == 10
+    assert lines[6] == "7\t8\t56"
+    assert lines[7] == "9\t10\t=UNKNOWN_CUSTOM_FN(A7)"
+    assert lines[8] == "## Plain"
+    assert lines[9] == "x\ty"
+    assert lines[10] == "1\t2"
+    assert len(lines) == 11

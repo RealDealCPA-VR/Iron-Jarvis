@@ -188,6 +188,7 @@ def extract_text(
     sheet: str | int | None = None,
     use_ocr_cache: bool = True,
     layout: "dict | None" = None,
+    _ooxml_checked: bool = False,
 ) -> str:
     """Return the text content of ``path``, dispatched by file suffix.
 
@@ -254,11 +255,11 @@ def extract_text(
             layout["pages"] = [[n, off + len(mislabel)] for n, off in layout["pages"]]
         return mislabel + text
     if suffix == ".docx":
-        return _read_docx(p, layout=layout)
+        return _read_docx(p, layout=layout, _ooxml_checked=_ooxml_checked)
     if suffix == ".xlsx":
-        return _read_xlsx(p, sheet=sheet, layout=layout)
+        return _read_xlsx(p, sheet=sheet, layout=layout, _ooxml_checked=_ooxml_checked)
     if suffix == ".pptx":
-        return _read_pptx(p, page_range=page_range)
+        return _read_pptx(p, page_range=page_range, _ooxml_checked=_ooxml_checked)
     if suffix == ".csv":
         return _read_csv(p, layout=layout)
     if suffix == ".rtf":
@@ -752,10 +753,17 @@ def _docx_hf_parts(container) -> list[str]:
     return out
 
 
-def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
-    _guard_office_encrypted(p)
+def _read_docx(
+    p: Path,
+    *,
+    layout: "dict | None" = None,
+    _ooxml_checked: bool = False,
+) -> str:
+    if not _ooxml_checked:
+        _guard_office_encrypted(p)
     _check_size(p, "docx")
-    _check_ooxml_unpacked_size(p, "docx")
+    if not _ooxml_checked:
+        _check_ooxml_unpacked_size(p, "docx")
     import docx
     from docx.table import Table
     from docx.text.paragraph import Paragraph
@@ -857,91 +865,173 @@ def _fmt_cell(value, number_format: str | None) -> str:
     return str(value)
 
 
-def _read_xlsx(p: Path, *, sheet: str | int | None = None, layout: "dict | None" = None) -> str:
-    _guard_office_encrypted(p)
+def _read_xlsx(
+    p: Path,
+    *,
+    sheet: str | int | None = None,
+    layout: "dict | None" = None,
+    _ooxml_checked: bool = False,
+) -> str:
+    if not _ooxml_checked:
+        _guard_office_encrypted(p)
     _check_size(p, "xlsx")
-    _check_ooxml_unpacked_size(p, "xlsx")
-    from openpyxl import load_workbook
 
-    # v1.549.0 (30-a): which part is which sheet row. Rows are read from row 1
-    # and column A (openpyxl pads what the file leaves out), so part k after
-    # a sheet's "## title" is row k; a cell holding a line break stays inside
-    # its own row's part.
+    from ._xlsx_xml import MAX_MERGE_CELLS, load_xlsx
+
+    def _zip_guard(zf):
+        if not _ooxml_checked:
+            _check_ooxml_zip_bounds(zf, "xlsx")
+
+    # Single-pass streaming XML load (1 ZipFile open, 0 openpyxl.load_workbook
+    # calls; C21-B10 ZIP-bomb checks run on the same open ZipFile).
+    # Load all sheets when uncached cross-sheet formulas may need evaluation, or
+    # just the selected sheet if no formulas need cross-sheet lookup.
+    wb_data = load_xlsx(
+        p,
+        sheet_selector=sheet if sheet is not None else None,
+        convert_dates=True,
+        need_merges=True,
+        check_zip=_zip_guard,
+    )
+
+    targets = wb_data.sheets
+    # Check whether any target sheet contains uncached formulas (no <v>).
+    uncached_sheets: list[str] = []
+    for sd in targets:
+        if any(coord not in sd.values for coord in sd.formulas):
+            uncached_sheets.append(sd.title)
+
+    computed_vals: dict[tuple[str, int, int], Any] = {}
+    if uncached_sheets:
+        from .excel_recalc import (
+            MAX_CELLS,
+            MAX_FILE_BYTES,
+            compute_missing_from_data,
+        )
+
+        # Guard recalculation size identically to excel_recalc.too_large.
+        file_ok = p.stat().st_size <= MAX_FILE_BYTES
+        est_cells = sum(
+            max(sd.stated_rows * sd.stated_cols, sd.max_row * sd.max_col)
+            for sd in targets
+        )
+        if file_ok and est_cells <= MAX_CELLS:
+            # If the caller selected one sheet of a multi-sheet workbook and
+            # that sheet's formulas may reference other sheets, load full
+            # workbook data once for accurate cross-sheet evaluation.
+            calc_data = wb_data
+            if sheet is not None and len(wb_data.sheetnames) > 1:
+                calc_data = load_xlsx(
+                    p,
+                    convert_dates=True,
+                    need_merges=False,
+                    check_zip=None,
+                )
+            recalc = compute_missing_from_data(calc_data, sheets=uncached_sheets)
+            computed_vals = recalc.values
+
     places: list[tuple[int, str, int]] = []
+    parts: list[str] = []
+    for sd in targets:
+        title = sd.title
+        parts.append(f"## {title}")
+        if sd.max_row <= 0 or sd.max_col <= 0:
+            continue
 
-    wb = load_workbook(filename=str(p), read_only=True, data_only=True)
-    # Second (lazy) pass with cached values OFF: when data_only yields None for a
-    # formula cell (the workbook was never opened in Excel, so no cached value),
-    # fall back to the formula TEXT so computed columns aren't silently blank.
-    # Gate on has_formulas(p) so formula-free spreadsheets with blank cells never
-    # pay a full second XML parse.
-    from .excel_recalc import has_formulas
+        # Resolve effective cell value (cached -> computed -> None) plus merged
+        # cell propagation (H3) bounded by MAX_MERGE_CELLS per merge.
+        merged_fill: dict[tuple[int, int], str] = {}
+        if sd.merges:
+            for r1, c1, r2, c2 in sd.merges:
+                if (r2 - r1 + 1) * (c2 - c1 + 1) > MAX_MERGE_CELLS:
+                    continue
+                anchor_key = (r1, c1)
+                anchor_val = sd.values.get(anchor_key)
+                if anchor_val is None and (title, r1, c1) in computed_vals:
+                    anchor_val = computed_vals[(title, r1, c1)]
+                if anchor_val is None:
+                    anchor_f = sd.formulas.get(anchor_key)
+                    if anchor_f is not None:
+                        anchor_text = anchor_f
+                    else:
+                        continue
+                else:
+                    anchor_text = _fmt_cell(anchor_val, sd.number_formats.get(anchor_key))
+                if not anchor_text:
+                    continue
+                for mr in range(r1, min(r2, sd.max_row) + 1):
+                    for mc in range(c1, min(c2, sd.max_col) + 1):
+                        if (mr, mc) != anchor_key:
+                            merged_fill[(mr, mc)] = anchor_text
 
-    formula_wb = None
-    workbook_has_formulas: bool | None = None
-    try:
-        targets = _select_sheets(wb, sheet)
-        parts: list[str] = []
-        for ws in targets:
-            parts.append(f"## {ws.title}")
-            # Formula-pass rows, walked in LOCKSTEP with the value pass once the
-            # sheet shows its first None cell. Both passes parse the same sheet
-            # XML (same dimensions, same EmptyCell padding for missing rows and
-            # cells), so position i in one is position i in the other. A
-            # per-row `iter_rows(min_row=r, max_row=r)` on a read_only sheet
-            # re-parses the XML from row 1 every call: an ordinary blank cell
-            # is None too, so a ledger with one empty column went O(rows^2).
-            # Positional indexing also sidesteps EmptyCell, which has no
-            # ``.row``/``.coordinate``.
-            frows = None
-            for idx, row in enumerate(ws.iter_rows()):
-                need_formula = False
-                rendered: list[str] = []
-                for cell in row:
-                    val = _fmt_cell(
-                        cell.value, getattr(cell, "number_format", None)
-                    )
-                    rendered.append(val)
-                    if cell.value is None:
-                        need_formula = True
-                if need_formula and frows is None:
-                    if workbook_has_formulas is None:
-                        workbook_has_formulas = has_formulas(p)
-                    if workbook_has_formulas:
-                        if formula_wb is None:
-                            _check_size(p, "xlsx")
-                            formula_wb = load_workbook(
-                                filename=str(p), read_only=True, data_only=False
-                            )
-                        # Open once per sheet, only when needed, and catch up to
-                        # this row so a sheet with no blanks never pays a 2nd parse.
-                        frows = formula_wb[ws.title].iter_rows()
-                        for _ in range(idx):
-                            next(frows, None)
-                if frows is not None:
-                    frow = next(frows, None)
-                    # Show any "=..." text where the value pass had nothing.
-                    if need_formula and frow is not None:
-                        for i, fcell in enumerate(frow):
-                            if i < len(rendered) and rendered[i] == "":
-                                fval = fcell.value
-                                if isinstance(fval, str) and fval.startswith("="):
-                                    rendered[i] = fval
+        values_map = sd.values
+        formulas_map = sd.formulas
+        fmts_map = sd.number_formats
+        max_col = sd.max_col
+
+        def _render_cell(r_idx: int, c_idx: int) -> str:
+            key = (r_idx, c_idx)
+            v = values_map.get(key)
+            if v is not None:
+                tv = type(v)
+                if tv is str:
+                    return v
+                if tv is int or tv is float or tv is bool:
+                    return str(v)
+                return _fmt_cell(v, fmts_map.get(key))
+            if (title, r_idx, c_idx) in computed_vals:
+                cv = computed_vals[(title, r_idx, c_idx)]
+                tcv = type(cv)
+                if tcv is str:
+                    return cv
+                if tcv is int or tcv is float or tcv is bool:
+                    return str(cv)
+                return _fmt_cell(cv, fmts_map.get(key))
+            if key in formulas_map:
+                # Uncomputable / unsupported / error formula: fall back to raw formula text.
+                return formulas_map[key]
+            if key in merged_fill:
+                return merged_fill[key]
+            return ""
+
+        # Dense row/col padding only for normal-sized sheets (<= 400k grid
+        # cells); sparse / huge-coordinate sheets (e.g. A1 + XFD1048576) walk
+        # strictly populated rows/cols so a tiny 1 KB sparse XLSX can never DoS.
+        if sd.max_row * max_col <= 400_000:
+            for r in range(1, sd.max_row + 1):
+                rendered = [_render_cell(r, c) for c in range(1, max_col + 1)]
                 if layout is not None:
-                    places.append((len(parts), ws.title, idx + 1))
+                    places.append((len(parts), title, r))
                 parts.append("\t".join(rendered))
-        if layout is not None:
-            layout["kind"] = "sheet"
-            starts = _layout_starts(parts)
-            layout["rows"] = [
-                [starts[i], starts[i] + len(parts[i]), title, row]
-                for i, title, row in places if i < len(starts)
-            ]
-        return "\n".join(parts)
-    finally:
-        wb.close()
-        if formula_wb is not None:
-            formula_wb.close()
+        else:
+            by_row: dict[int, set[int]] = {}
+            for r, c in values_map:
+                by_row.setdefault(r, set()).add(c)
+            for r, c in formulas_map:
+                by_row.setdefault(r, set()).add(c)
+            for r, c in merged_fill:
+                by_row.setdefault(r, set()).add(c)
+            for (st, r, c) in computed_vals:
+                if st == title:
+                    by_row.setdefault(r, set()).add(c)
+            for r in sorted(by_row):
+                cols = sorted(by_row[r])
+                if cols[-1] <= 256:
+                    rendered = [_render_cell(r, c) for c in range(1, cols[-1] + 1)]
+                else:
+                    rendered = [_render_cell(r, c) for c in cols]
+                if layout is not None:
+                    places.append((len(parts), title, r))
+                parts.append("\t".join(rendered))
+
+    if layout is not None:
+        layout["kind"] = "sheet"
+        starts = _layout_starts(parts)
+        layout["rows"] = [
+            [starts[i], starts[i] + len(parts[i]), title, row]
+            for i, title, row in places if i < len(starts)
+        ]
+    return "\n".join(parts)
 
 
 def _select_sheets(wb, sheet: str | int | None):
@@ -976,10 +1066,17 @@ def _collect_pptx_shapes(shapes, out: list[str]) -> None:
             out.append(shape.text)
 
 
-def _read_pptx(p: Path, *, page_range: str | None = None) -> str:
-    _guard_office_encrypted(p)
+def _read_pptx(
+    p: Path,
+    *,
+    page_range: str | None = None,
+    _ooxml_checked: bool = False,
+) -> str:
+    if not _ooxml_checked:
+        _guard_office_encrypted(p)
     _check_size(p, "pptx")
-    _check_ooxml_unpacked_size(p, "pptx")
+    if not _ooxml_checked:
+        _check_ooxml_unpacked_size(p, "pptx")
     import pptx
 
     prs = pptx.Presentation(str(p))
