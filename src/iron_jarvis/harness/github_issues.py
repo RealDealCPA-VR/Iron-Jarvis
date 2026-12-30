@@ -286,12 +286,16 @@ def folder_repo(folder: str) -> "Repo | None":
 
 def _run(args: list[str], cwd: Path) -> str:
     """One bounded ``gh`` call; :class:`IssueRefused` in words when it fails."""
+    try:
+        B._check_local_only_gh(args)  # noqa: SLF001 — C22-A4 Local-only guard
+    except B.GitRefused as exc:
+        raise IssueRefused(str(exc), getattr(exc, "status", 409)) from None
     if not B.gh_path():
         raise IssueRefused(NO_GH)
     try:
         got = B._gh(args, cwd)  # noqa: SLF001 — the one GitHub door (core/procs, bounded)
     except B.GitRefused as exc:
-        raise IssueRefused(str(exc)) from None
+        raise IssueRefused(str(exc), getattr(exc, "status", 409)) from None
     if got.timed_out:
         raise IssueRefused(TIMED_OUT, 504)
     if not got.ok:

@@ -192,6 +192,11 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=409, detail=no_branch_words(row))
         return row, facts
 
+    def _local_only_for(row: Any) -> bool:
+        return bool(getattr(getattr(d, "platform", None), "config", None) and getattr(d.platform.config, "local_only", False)) or (
+            _setup_of(row).get("local_only") is True
+        )
+
     def _adapter(thread_id: str, facts: dict[str, str] | None = None) -> CS.CodeSessionAdapter:
         return CS.CodeSessionAdapter(
             session_id=thread_id,
@@ -336,17 +341,22 @@ def register(app: FastAPI, d: Any) -> None:
     @app.get("/build/sessions/{thread_id}/git")
     async def git_status(thread_id: str) -> Any:
         """The session's branch as the Branch view shows it."""
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
         # 26-c (D-26.4): a night task made from a GitHub issue opens its pull
         # request with "Closes #12" filled in (the Branch view and the morning
         # row's Open a pull request both read this prefill).
         from ...harness.github_issues import closes_ref
+        from ...providers import egress as _egress
 
         closes = await asyncio.to_thread(closes_ref, engine_of(), thread_id)
+
+        def _read_status() -> Any:
+            with _egress.local_only_scope(is_lo):
+                return B.status(facts, closes=closes) if closes else B.status(facts)
+
         try:
-            return await asyncio.to_thread(
-                _locked, thread_id, lambda: B.status(facts, closes=closes) if closes else B.status(facts),
-            )
+            return await asyncio.to_thread(_locked, thread_id, _read_status)
         except B.GitRefused as exc:
             return _refused(exc)
 
@@ -395,10 +405,13 @@ def register(app: FastAPI, d: Any) -> None:
         """``git push -u <remote> ij/<name>`` — never a force."""
         if (no := P.refusal("push")) is not None:
             return no  # 11-b review: a phone signed in over a day ago
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
 
         def run() -> dict[str, Any]:
-            return CS.run_branch_push(_adapter(thread_id, facts), facts, include_status=True)
+            with _egress.local_only_scope(is_lo):
+                return CS.run_branch_push(_adapter(thread_id, facts), facts, include_status=True)
 
         return await _pressed("push", thread_id, facts, await _held(thread_id, run))
 
@@ -410,10 +423,13 @@ def register(app: FastAPI, d: Any) -> None:
         screen then offers the compare link."""
         if (no := P.refusal("pull_request")) is not None:
             return no  # 11-b review: a phone signed in over a day ago
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
 
         def run() -> dict[str, Any]:
-            return CS.run_branch_pr(_adapter(thread_id, facts), facts, body.title, body.body)
+            with _egress.local_only_scope(is_lo):
+                return CS.run_branch_pr(_adapter(thread_id, facts), facts, body.title, body.body)
 
         return await _pressed("pull_request", thread_id, facts, await _held(thread_id, run))
 
@@ -421,9 +437,16 @@ def register(app: FastAPI, d: Any) -> None:
     async def git_pr_status(thread_id: str) -> Any:
         """The branch's pull request and its checks — read when asked (the
         screen's slow poll at most), never in a loop here."""
-        _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        is_lo = _local_only_for(row)
+        from ...providers import egress as _egress
+
+        def _read_pr() -> Any:
+            with _egress.local_only_scope(is_lo):
+                return B.pr_status(facts)
+
         try:
-            return await asyncio.to_thread(_locked, thread_id, lambda: B.pr_status(facts))
+            return await asyncio.to_thread(_locked, thread_id, _read_pr)
         except B.GitRefused as exc:
             return _refused(exc)
 

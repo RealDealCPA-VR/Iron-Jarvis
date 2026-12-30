@@ -42,6 +42,7 @@
 import { PICK_CANCELLED_KIND, PICKED_KIND } from "./channel";
 import { INTERACTIVE_SELECTOR, isInteractive } from "./elements";
 import { countRoleName } from "./actions";
+import { maskText } from "./mask";
 import { fieldType, isEditableField } from "./scrub";
 import { accessibleName, roleFor, textOutsideFields } from "./snapshot";
 
@@ -177,7 +178,10 @@ export function uniqueSelector(el: Element): string {
 export function pageAddress(href: string): string {
   try {
     const url = new URL(href);
-    return url.origin + url.pathname;
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return "";
+    }
+    return `${url.protocol}//${url.host}${url.pathname}`;
   } catch {
     return "";
   }
@@ -188,17 +192,18 @@ export function describePicked(el: Element): PickedElement {
   const role = roleFor(el);
   const [name] = accessibleName(el, PICK_NAME_CHARS);
   const isField = isEditableField(el);
+  const safeCss = maskText(uniqueSelector(el));
   return {
-    url: flat(pageAddress(location.href), 300),
-    title: flat(document.title, PICK_NAME_CHARS),
+    url: flat(maskText(pageAddress(location.href)), 300),
+    title: flat(maskText(document.title), PICK_NAME_CHARS),
     role,
-    name: flat(name, PICK_NAME_CHARS),
+    name: flat(maskText(name), PICK_NAME_CHARS),
     tag: el.tagName.toLowerCase(),
     input_type: isField ? fieldType(el) : "",
     // A field's text IS its value; only what is written around and outside
     // fields is read, through the snapshot's own field-skipping reader.
-    text: isField ? "" : flat(textOutsideFields(el), PICK_TEXT_CHARS),
-    css: uniqueSelector(el),
+    text: isField ? "" : flat(maskText(textOutsideFields(el)), PICK_TEXT_CHARS),
+    css: safeCss.length <= PICK_CSS_CHARS ? safeCss : "",
     unique_name: Boolean(role && name) && countRoleName(role, name) === 1,
   };
 }

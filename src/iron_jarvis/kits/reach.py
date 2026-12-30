@@ -96,7 +96,7 @@ _MAYBE_PATH_KEY_RX = re.compile(
 )
 _WIN_DRIVE_RX = re.compile(r"^[A-Za-z]:\S")
 _POSIX_ABS_RX = re.compile(r"^/[^\s/]")
-_REL_PATH_RX = re.compile(r"^(?:\.\.?[\\/]|~[\\/])")
+_REL_PATH_RX = re.compile(r"^(?:\.\.?[\\/]|~(?:[^/\\\s]*[\\/]|$))")
 _DOT_EXT_FILE_RX = re.compile(r"^[^/\s\\:<>|*?\"']+\.[A-Za-z0-9]{1,8}$")
 _SPACED_DOT_EXT_FILE_RX = re.compile(r"^[^/\\:<>|*?\"'\n\r]{1,240}\.[A-Za-z][A-Za-z0-9]{0,7}$")
 _SLASH_FILE_TAIL_RX = re.compile(r"/[^/\\:*?\"<>|\n\r]+\.[A-Za-z0-9]{1,8}$")
@@ -701,12 +701,13 @@ def check_screen_reach(
     if level in ("sealed", "may_reach"):
         if bound_folder is not None:
             for raw_p in arg_paths:
-                if is_unsafe_path_spelling(raw_p):
+                norm_p = _decode_file_uri(raw_p)
+                if norm_p is None or is_unsafe_path_spelling(norm_p):
                     return (
                         f"'{kit_id}' is limited to its allowed folder; unsafe path was stopped.",
                         bound_folder,
                     )
-                cand = Path(raw_p)
+                cand = Path(norm_p)
                 if not cand.is_absolute():
                     cand = bound_folder / cand
                 if is_link_or_junction(cand) or has_link_or_junction_ancestor(

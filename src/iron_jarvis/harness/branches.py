@@ -1672,6 +1672,86 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
 # --------------------------------------------------------------------------- #
 
 
+def _is_local_git_remote(url: str) -> bool:
+    """True only when *url* targets a local filesystem repo or a private-network
+    remote host (LAN/tailnet). Fails closed (False) on empty/unreadable URLs
+    and public internet hosts (C22-A4)."""
+    from urllib.parse import urlsplit
+
+    from ..providers import egress as _egress
+
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    if raw.startswith(("\\\\", "//")):
+        return False
+    if "://" in raw:
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return False
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").strip()
+        if scheme == "file":
+            return (not host) or bool(_egress.private_host(host))
+        return bool(host) and bool(_egress.private_host(host))
+    if (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":") or raw.startswith(
+        ("/", "./", "../", ".\\", "..\\")
+    ):
+        return True
+    if ":" in raw:
+        host = raw.split(":", 1)[0].rsplit("@", 1)[-1].strip()
+        return bool(host) and bool(_egress.private_host(host))
+    return True
+
+
+def _check_local_only_remote(remote_url: str, what: str = "contact that remote service") -> None:
+    """Refuse outbound git network calls to non-private hosts when Local only is on."""
+    from ..providers import egress as _egress
+
+    if not _egress.local_only_now():
+        return
+    if _is_local_git_remote(remote_url):
+        return
+    raise GitRefused(f"Local only is on, so Iron Jarvis will not {what}.", 409)
+
+
+def _gh_target_host(args: list[str]) -> str:
+    """Infer the target GitHub host from ``gh`` CLI arguments (default ``github.com``)."""
+    for idx, tok in enumerate(args):
+        s = str(tok or "")
+        if s == "--hostname" and idx + 1 < len(args):
+            return str(args[idx + 1] or "").strip() or "github.com"
+        if s.startswith("--hostname="):
+            return s.split("=", 1)[1].strip() or "github.com"
+        if s in ("-R", "--repo") and idx + 1 < len(args):
+            val = str(args[idx + 1] or "").strip()
+            parts = [p for p in val.split("/") if p]
+            if len(parts) >= 3 and "." in parts[0]:
+                return parts[0]
+        if s.startswith("--repo="):
+            val = s.split("=", 1)[1].strip()
+            parts = [p for p in val.split("/") if p]
+            if len(parts) >= 3 and "." in parts[0]:
+                return parts[0]
+    return os.environ.get("GH_HOST", "").strip() or "github.com"
+
+
+def _check_local_only_gh(args: list[str]) -> None:
+    """Refuse outbound ``gh`` invocations to non-private hosts when Local only is on."""
+    from ..providers import egress as _egress
+
+    if not _egress.local_only_now():
+        return
+    host = _gh_target_host(args)
+    if _egress.private_host(host):
+        return
+    raise GitRefused(
+        "Local only is on, so Iron Jarvis will not contact that remote service.",
+        409,
+    )
+
+
 def push(facts: dict[str, str], *, on_spawn: Any = None) -> dict[str, Any]:
     """``git push -u <remote> ij/<name>:ij/<name>`` — NEVER ``--force`` in any
     form (the arguments are fixed here; nothing the user or a model typed is
@@ -1688,6 +1768,7 @@ def push(facts: dict[str, str], *, on_spawn: Any = None) -> dict[str, Any]:
     remote = pick_remote(wt, branch)
     if not remote:
         raise GitRefused(NO_REMOTE, 409)
+    _check_local_only_remote(_remote_url(wt, remote), f'push to "{remote}"')
     args = ["push", "-u", remote, f"{branch}:{branch}"]
     if on_spawn is None:
         got = _g(args, wt, timeout=PUSH_S)
@@ -1751,6 +1832,7 @@ def _gh(args: list[str], cwd: Path, *, timeout: float = GH_S, input: "bytes | No
     ``input`` (26-b): bytes handed to it on stdin — a reply's words go there
     (``-F body=@-``), never in an argument, so nothing a person typed is ever
     read by cmd.exe as syntax."""
+    _check_local_only_gh(args)
     from ..core import procs
     from ..git.integration import GitRun
 
@@ -1785,6 +1867,14 @@ def gh_state(host: str = "github.com", *, cwd: "Path | None" = None) -> dict[str
     if not exe:
         return {"installed": False, "signed_in": False,
                 "note": "The GitHub CLI (gh) is not installed, so Create PR opens GitHub's own page instead."}
+    from ..providers import egress as _egress
+
+    if _egress.local_only_now() and not _egress.private_host(host):
+        return {
+            "installed": True,
+            "signed_in": None,
+            "note": "Local only is on, so GitHub CLI sign-in was not checked.",
+        }
     key = (exe, host)
     now = time.monotonic()
     hit = _GH_AUTH.get(key)

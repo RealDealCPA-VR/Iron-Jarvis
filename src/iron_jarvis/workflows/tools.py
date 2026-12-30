@@ -393,6 +393,24 @@ class WorkflowCreateTool(Tool):
             wf_wall = _WorkflowWall(self.platform.engine)
             if not wf_wall.ok:
                 return None, None, None, "Iron Jarvis could not check client access for this turn."
+            desc = str(args.get("description", "") or "")
+            save_folder: str | None = None
+            if not wf_wall.unrestricted:
+                if getattr(wf_wall.turn, "outside", False):
+                    return None, None, None, "cannot save a workflow from an outside turn"
+                if getattr(wf_wall.turn, "spans", False):
+                    return None, None, None, "cannot save a workflow from a turn that spans multiple clients"
+                if name and not wf_wall.wall.may_tell(wf_wall.turn, wf_wall.cmap, folder="", title=name):
+                    return None, None, None, f"cannot save workflow '{name}' from this turn"
+                if desc and not wf_wall.text_ok(desc):
+                    return None, None, None, "cannot save workflow whose description references another client"
+                for s in _iter_strings(steps):
+                    if not wf_wall.text_ok(s):
+                        return None, None, None, "cannot save workflow whose steps reference another client"
+                    if ("/" in s or "\\" in s) and not wf_wall.wall.may_tell(
+                        wf_wall.turn, wf_wall.cmap, folder=s
+                    ):
+                        return None, None, None, "cannot save workflow whose steps reference a disallowed folder"
             if requested:
                 pid, err = self._resolve_project(requested, wf_wall=wf_wall)
                 if err:
@@ -403,6 +421,51 @@ class WorkflowCreateTool(Tool):
                     proj_map = _load_projects_map(self.platform.engine, {pid})
                     if pid in proj_map and not wf_wall.project_ok(proj_map[pid]):
                         return None, None, None, f"no project matching '{pid}'"
+            if not wf_wall.unrestricted:
+                turn_owner = getattr(wf_wall.turn, "owner", None)
+                if turn_owner:
+                    ws = str(getattr(ctx, "workspace", "") or "").strip()
+                    if ws:
+                        ws_owners = wf_wall.wall.owners_of(wf_wall.cmap, folder=ws)
+                        if (
+                            ws_owners == frozenset({turn_owner})
+                            and wf_wall.wall.may_tell(wf_wall.turn, wf_wall.cmap, folder=ws)
+                        ):
+                            save_folder = ws
+                    if not save_folder:
+                        client_root = getattr(wf_wall.turn, "client", None)
+                        if client_root is not None and getattr(client_root, "folder", ""):
+                            save_folder = str(client_root.folder)
+                        elif str(turn_owner).startswith("client:"):
+                            cid = str(turn_owner).split(":", 1)[1]
+                            roots = wf_wall.cmap.roots_of(cid) if hasattr(wf_wall.cmap, "roots_of") else ()
+                            if roots and getattr(roots[0], "folder", ""):
+                                save_folder = str(roots[0].folder)
+                        elif str(turn_owner).startswith("waiting:"):
+                            wid = str(turn_owner).split(":", 1)[1]
+                            for w in getattr(wf_wall.cmap, "waiting", ()) or ():
+                                if str(getattr(w, "client_id", "")) == wid and getattr(w, "homes", ()):
+                                    save_folder = str(w.homes[0])
+                                    break
+                        elif str(turn_owner).startswith("folder:"):
+                            fkey = str(turn_owner).split(":", 1)[1]
+                            if fkey:
+                                save_folder = fkey
+                    if not save_folder:
+                        proj_bound = False
+                        if pid:
+                            pmap = _load_projects_map(self.platform.engine, {pid})
+                            p_obj = pmap.get(pid)
+                            p_root = str(getattr(p_obj, "root", "") or "").strip() if p_obj is not None else ""
+                            if p_root and wf_wall.wall.owners_of(wf_wall.cmap, folder=p_root) == frozenset({turn_owner}):
+                                proj_bound = True
+                        if not proj_bound:
+                            return (
+                                None,
+                                None,
+                                None,
+                                "cannot save workflow without a verified client folder for this turn",
+                            )
             # pid=None flows through as KEEP (v1.200.0 store semantics): a fresh
             # def simply stays unpinned, and a re-save of an already-pinned def by
             # a project-less caller no longer silently unpins it.
@@ -415,10 +478,15 @@ class WorkflowCreateTool(Tool):
                 ex_projs = _load_projects_map(self.platform.engine, {ex_pid} if ex_pid else set())
                 if not wf_wall.workflow_ok(existing, ex_projs.get(ex_pid) if ex_pid else None, has_pin=bool(ex_pid)):
                     return None, None, None, f"cannot update workflow '{name}' from this turn"
+                if not wf_wall.unrestricted and save_folder:
+                    ex_folder = str(getattr(existing, "folder", "") or "").strip()
+                    if ex_folder and not wf_wall.wall.may_tell(wf_wall.turn, wf_wall.cmap, folder=ex_folder):
+                        return None, None, None, f"cannot update workflow '{name}' from this turn"
             # H-1: saved inside Local only work, every run of it is Local only,
             # whoever starts it later (a schedule, a rule, the Run button).
             rec = _store.save(
-                name, steps, args.get("description", ""), project_id=pid,
+                name, steps, desc, project_id=pid,
+                folder=save_folder,
                 local_only=is_local,
             )
             return rec, pid, existed, None

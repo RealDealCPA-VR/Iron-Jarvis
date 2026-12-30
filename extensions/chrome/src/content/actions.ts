@@ -62,7 +62,8 @@ import {
 } from "../protocol";
 import { BridgeError } from "../bridge/errors";
 import { INTERACTIVE_SELECTOR, isInteractive, registry } from "./elements";
-import { isEditableField, isEditableHost } from "./scrub";
+import { maskText } from "./mask";
+import { isEditableField, isEditableHost, isSensitiveField } from "./scrub";
 import { accessibleName, roleFor } from "./snapshot";
 
 /**
@@ -705,9 +706,22 @@ function chooseOption(node: HTMLSelectElement, text: string): void {
       return;
     }
   }
-  const shown = labels.filter((l) => l).slice(0, 20).map((l) => JSON.stringify(l)).join(", ");
+  if (isSensitiveField(node)) {
+    throw new BridgeError("EXTENSION_ERROR", {
+      detail: "this sensitive list has no matching option",
+    });
+  }
+  const shown = labels
+    .filter((l) => l)
+    .slice(0, 20)
+    .map((l) => {
+      const masked = maskText(l);
+      const clipped = masked.length > 80 ? `${masked.slice(0, 79)}…` : masked;
+      return JSON.stringify(clipped);
+    })
+    .join(", ");
   throw new BridgeError("EXTENSION_ERROR", {
-    detail: `this list has no option labelled ${JSON.stringify(text)}${
+    detail: `this list has no enabled option matching the requested label${
       shown ? `; its options are ${shown}` : ""
     }`,
   });

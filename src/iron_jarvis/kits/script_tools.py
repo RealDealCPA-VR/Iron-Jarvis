@@ -375,6 +375,12 @@ def is_unsafe_path_spelling(raw: str) -> str:
         return "Leading-backslash root-relative paths are refused."
     if os.name == "nt" and trimmed.startswith("/"):
         return "Root-relative paths without a drive letter are refused on Windows."
+    if (
+        trimmed == "~"
+        or trimmed.startswith(("~/", "~\\"))
+        or bool(re.match(r"^~[^/\\]+(?:[/\\]|$)", trimmed))
+    ):
+        return "Tilde home-directory paths ('~') are refused."
     if len(trimmed) >= 2 and trimmed[0].isalpha() and trimmed[1] == ":":
         if os.name != "nt":
             return "Windows drive-letter paths are not valid on POSIX."

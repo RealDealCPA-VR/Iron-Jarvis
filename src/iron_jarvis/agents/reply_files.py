@@ -467,13 +467,61 @@ def _is_remote_run(engine: Any, session_id: str) -> bool:
         return True
 
 
-def files_made(engine: Any, session_id: str, caps: Caps, *, outside: bool | None = None) -> Picked:
+def _session_is_local_only(engine: Any, session_id: str) -> bool:
+    """True when ``session_id`` or any delegated member in its mission tree has
+    ``options_json["local_only"] is True``. Fails closed (True) on unreadable
+    options or DB errors (C22-A3)."""
+    if engine is None or not session_id:
+        return True
+    try:
+        import json as _json
+
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from .mission import _walk
+
+        with session_scope(engine) as db:
+            root = db.get(Session, session_id)
+            members, _runs = _walk(db, session_id)
+            rows = ([root] if root is not None else []) + list(members)
+            for row in rows:
+                raw = getattr(row, "options_json", None)
+                if not raw:
+                    continue
+                opts = _json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(opts, dict):
+                    return True
+                if opts.get("local_only") is True:
+                    return True
+        return False
+    except Exception:  # noqa: BLE001 — fail closed on unreadable options/DB
+        log.warning("reply files: local_only state for %s could not be verified", session_id, exc_info=True)
+        return True
+
+
+def files_made(
+    engine: Any,
+    session_id: str,
+    caps: Caps,
+    *,
+    outside: bool | None = None,
+    allow_local_only: bool = False,
+) -> Picked:
     """What the run ``session_id`` (and its workers) made, read off its own
     ledger, inside the folders it worked in, within ``caps``. BLOCKING.
     Never raises (a run that cannot be read picks nothing)."""
     docs = run_documents(engine, session_id)
     if not docs:
         return Picked()
+    use_outside = _is_remote_run(engine, session_id) if outside is None else bool(outside)
+    if use_outside and not allow_local_only:
+        try:
+            from ..providers import egress as _egress
+
+            if _egress.local_only_now() or _session_is_local_only(engine, session_id):
+                return Picked()
+        except Exception:  # noqa: BLE001 — fail closed
+            return Picked()
     folders = run_folders(engine, session_id)
     wall_turn = None
     wall_map = None
@@ -483,7 +531,6 @@ def files_made(engine: Any, session_id: str, caps: Caps, *, outside: bool | None
         if engine is None:
             wall_turn, wall_map = TurnWall(ok=False), client_store.EMPTY_MAP
         else:
-            use_outside = _is_remote_run(engine, session_id) if outside is None else bool(outside)
             if use_outside:
                 wall_turn, wall_map = wall.outside_and_map(engine)
             else:

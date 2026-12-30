@@ -50,6 +50,17 @@ MAX_WALK_DEPTH = 3
 MAX_WALK_FILES = 300
 MAX_READ_BYTES = 512 * 1024
 
+
+def _read_bytes_capped(path: Path, limit: int) -> bytes:
+    """Read at most *limit* bytes from *path* without loading the full file into RAM."""
+    with path.open("rb") as fh:
+        return fh.read(limit)
+
+
+def _read_text_capped(path: Path, limit: int) -> str:
+    """Read and UTF-8 decode at most *limit* bytes from *path*."""
+    return _read_bytes_capped(path, limit).decode("utf-8", errors="replace")
+
 _PRUNE_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -155,7 +166,7 @@ def _bounded_walk(root: Path) -> list[Path]:
 
 def _read_openapi(path: Path) -> dict[str, Any] | None:
     try:
-        raw = path.read_bytes()[:MAX_READ_BYTES]
+        raw = _read_bytes_capped(path, MAX_READ_BYTES)
     except OSError:
         return None
     text = raw.decode("utf-8", errors="replace")
@@ -222,7 +233,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
         cfg_path = root / cfg_name
         if not is_link_or_junction(cfg_path) and cfg_path.is_file():
             try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
+                data = json.loads(_read_text_capped(cfg_path, MAX_READ_BYTES))
             except (OSError, ValueError):
                 data = None
             if isinstance(data, dict):
@@ -251,7 +262,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
     pkg_path = root / "package.json"
     if not is_link_or_junction(pkg_path) and pkg_path.is_file():
         try:
-            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
+            pkg = json.loads(_read_text_capped(pkg_path, MAX_READ_BYTES))
         except (OSError, ValueError):
             pkg = None
         if isinstance(pkg, dict):
@@ -285,7 +296,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
     pyproject = root / "pyproject.toml"
     if not is_link_or_junction(pyproject) and pyproject.is_file():
         try:
-            raw_py = pyproject.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES]
+            raw_py = _read_text_capped(pyproject, MAX_READ_BYTES)
         except OSError:
             raw_py = ""
         low = raw_py.lower()
@@ -311,7 +322,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
             low_name = f.name.lower()
             if "mcp" in low_name and f.suffix.lower() in (".py", ".js", ".mjs"):
                 try:
-                    snippet = f.read_text(encoding="utf-8", errors="replace")[:4096]
+                    snippet = _read_text_capped(f, 4096)
                 except OSError:
                     continue
                 if "FastMCP" in snippet or "Server(" in snippet or "McpServer" in snippet:
@@ -348,7 +359,7 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
     pkg_path = root / "package.json"
     if not is_link_or_junction(pkg_path) and pkg_path.is_file():
         try:
-            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
+            pkg = json.loads(_read_text_capped(pkg_path, MAX_READ_BYTES))
             if isinstance(pkg, dict):
                 if not name and pkg.get("name"):
                     pkg_clean = _clean_text(str(pkg["name"]), 80)
@@ -400,7 +411,7 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
 
         if suffix in _HTML_SUFFIXES:
             try:
-                snippet = f.read_text(encoding="utf-8", errors="replace")[:8192]
+                snippet = _read_text_capped(f, 8192)
             except OSError:
                 snippet = ""
             tm = re.search(r"<title[^>]*>(.*?)</title>", snippet, re.IGNORECASE | re.DOTALL)
