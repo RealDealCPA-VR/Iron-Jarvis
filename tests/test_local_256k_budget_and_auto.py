@@ -254,6 +254,39 @@ def test_h5_auto_cloud_role_never_falsely_marks_local_and_honors_local_only_scop
         platform.engine.dispose()
 
 
+def test_h5_partial_model_roles_falls_back_to_fast_when_vision_or_code_unmapped(tmp_path: Path):
+    platform = _trio_platform(tmp_path)
+    try:
+        # Remove "vision" key: has_images=True should fall back to "fast" cleanly
+        platform.config.model_roles = {
+            "fast": "fleet-spark:qwen4-35b-a3b",
+            "code": "fleet-spark:deepseek-v4.1-flash",
+        }
+        assert LT.resolve_effective_provider_model(
+            platform, "auto", "", has_images=True
+        ) == ("fleet-spark", "qwen4-35b-a3b")
+
+        # Remove "code" key too: coding=True falls back to "fast"
+        platform.config.model_roles = {"fast": "fleet-spark:qwen4-35b-a3b"}
+        assert LT.resolve_effective_provider_model(
+            platform, "auto", "", coding=True
+        ) == ("fleet-spark", "qwen4-35b-a3b")
+
+        # Distinct from mapped-but-unavailable under refuse policy: MUST NOT silently
+        # substitute cloud "fast" when local "vision" IS mapped and down!
+        platform.config.local_primary_policy = "refuse"
+        platform.config.model_roles = {
+            "vision": "fleet-spark:glm-5.3-flash",
+            "fast": "anthropic:claude-haiku-4-5",
+        }
+        platform.providers.available = lambda name: name == "anthropic"
+        assert LT.resolve_effective_provider_model(
+            platform, "auto", "", has_images=True
+        ) == ("fleet-spark", "glm-5.3-flash")
+    finally:
+        platform.engine.dispose()
+
+
 def test_h5_finalize_context_placement_enables_kv_prefix_and_256k_compactor_on_auto(tmp_path: Path):
     prefix_cache.clear_session_maps()
     platform = _trio_platform(tmp_path)

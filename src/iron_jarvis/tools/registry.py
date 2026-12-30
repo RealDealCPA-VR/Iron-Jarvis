@@ -1056,6 +1056,41 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
 #: (must never be flagged as unknown user arguments).
 _SHAPE_CONTROL_KEYS: frozenset[str] = frozenset({"_store_as", "_isolate", "_from_script"})
 
+#: Tools that deliberately omit credential/secret fields from ``input_schema``
+#: and enforce dedicated North Star no-card secure-card refusals (plus secret
+#: redaction) inside ``spend_check()`` / ``execute()``. Unknown credential keys
+#: on these tools defer to the tool so its specific refusal runs instead of a
+#: generic unknown-argument error, while ordinary typos (e.g. ``foo``/``dir``)
+#: are still caught here.
+_SECRET_REFUSING_TOOLS: frozenset[str] = frozenset({
+    "channel_connect",
+    "app_connect",
+    "secret_set",
+    "config_secret",
+    "web_service_add",
+    "mcp_server_add",
+    "model_server_add",
+    "account_add",
+    "memory_base_add",
+})
+_SECRET_DEFER_KEY_RX = re.compile(
+    r"(?i)(token|key|secret|passw|pwd|auth|bearer|credential|cookie|dsn|connection|(?:^|[_.-])pat(?:$|[_.-])|_url$)"
+)
+_SECRET_EXTRA_KEYS_BY_TOOL: dict[str, frozenset[str]] = {
+    "account_add": frozenset({"code"}),
+    "secret_set": frozenset({"value"}),
+    "config_secret": frozenset({"value"}),
+}
+
+
+def _defers_secret_arg_to_tool(tool_name: str, key: str) -> bool:
+    if tool_name not in _SECRET_REFUSING_TOOLS:
+        return False
+    low = str(key or "").strip().lower()
+    if low in _SECRET_EXTRA_KEYS_BY_TOOL.get(tool_name, ()):
+        return True
+    return bool(_SECRET_DEFER_KEY_RX.search(low))
+
 #: Common cross-model parameter aliases suggested ONLY when the target key
 #: exists in the tool's declared ``properties`` (M2 self-correction hints).
 _ARG_ALIAS_HINTS: dict[str, tuple[str, ...]] = {
@@ -2972,6 +3007,8 @@ class ToolRegistry:
                                     + ")"
                                 )
                 elif check_unknown and key not in known_keys:
+                    if _defers_secret_arg_to_tool(tool.name, str(key)):
+                        continue
                     suggestion = _suggest_arg_name(str(key), allowed_sorted)
                     if suggestion:
                         unknown.append(f"{key!r} (did you mean {suggestion!r}?)")

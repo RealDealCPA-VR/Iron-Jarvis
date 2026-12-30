@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Callable
 
@@ -221,9 +222,12 @@ def _is_missing_model_404(resp: Any, detail: str) -> bool:
     )
 
 
+_THINK_WORD_RX = re.compile(r"\bthink\b")
+
+
 def _rejects_think(detail: str) -> bool:
     d = str(detail or "").lower()
-    return "think" in d and (
+    return bool(_THINK_WORD_RX.search(d)) and (
         "unknown" in d
         or "unsupported" in d
         or "not supported" in d
@@ -987,12 +991,6 @@ class OllamaAdapter(OpenAIAdapter):
             if status != 400:
                 break
             detail_short = _error_detail(resp)
-            if not think_retried and "think" in body and _rejects_think(detail_short):
-                if self._should_memo_compat():
-                    _NO_THINK_MODELS.add((self._native_endpoint, self.model))
-                body = {k: v for k, v in body.items() if k != "think"}
-                think_retried = True
-                continue
             if (
                 not replay_retried
                 and any(isinstance(m, dict) and "thinking" in m for m in body.get("messages") or ())
@@ -1002,6 +1000,12 @@ class OllamaAdapter(OpenAIAdapter):
                     _NO_REPLAY_THINKING_MODELS.add((self._native_endpoint, self.model))
                 body = _strip_message_thinking(body)
                 replay_retried = True
+                continue
+            if not think_retried and "think" in body and _rejects_think(detail_short):
+                if self._should_memo_compat():
+                    _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != "think"}
+                think_retried = True
                 continue
             if fmt_retries < 2 and "format" in body and _rejects_format(detail_short):
                 fmt_retries += 1
@@ -1157,18 +1161,6 @@ class OllamaAdapter(OpenAIAdapter):
                     detail = _error_detail(resp)
                     if (
                         status == 400
-                        and "think" in attempt_body
-                        and not think_retried
-                        and _rejects_think(detail)
-                    ):
-                        if self._should_memo_compat():
-                            _NO_THINK_MODELS.add((self._native_endpoint, self.model))
-                        think_retried = True
-                        attempts.append({k: v for k, v in attempt_body.items() if k != "think"})
-                        idx += 1
-                        continue
-                    if (
-                        status == 400
                         and not replay_retried
                         and any(
                             isinstance(m, dict) and "thinking" in m
@@ -1180,6 +1172,18 @@ class OllamaAdapter(OpenAIAdapter):
                             _NO_REPLAY_THINKING_MODELS.add((self._native_endpoint, self.model))
                         replay_retried = True
                         attempts.append(_strip_message_thinking(attempt_body))
+                        idx += 1
+                        continue
+                    if (
+                        status == 400
+                        and "think" in attempt_body
+                        and not think_retried
+                        and _rejects_think(detail)
+                    ):
+                        if self._should_memo_compat():
+                            _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                        think_retried = True
+                        attempts.append({k: v for k, v in attempt_body.items() if k != "think"})
                         idx += 1
                         continue
                     if (

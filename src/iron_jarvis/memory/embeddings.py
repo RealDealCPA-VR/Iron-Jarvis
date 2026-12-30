@@ -110,12 +110,14 @@ def _validate_vector(vec: Any, label: str) -> list[float]:
 
 
 class MockEmbedder:
-    """Deterministic signed feature-hashing embedder; offline, no network (§22).
+    """Deterministic feature-hashing embedder; offline, no network (§22).
 
     H8 / PERF-7: strips English stopwords, preserves hyphenated tax/form/id
-    codes (``K-1``, ``W-2``, ``82-4193021``), uses signed hashing (``+1/-1`` so
-    disjoint texts center around ``0.0`` instead of positive collision noise),
-    and avoids importing ``numpy`` on daemon boot (pure stdlib math)."""
+    codes (``K-1``, ``W-2``, ``82-4193021``) with boosted weight, keeps
+    unsigned buckets (100% cosine-compatible with persisted ``v1.830.0``
+    64-dim ``model="mock"`` vectors across ``ProjectKnowledge`` and
+    ``MemoryRecord`` on upgrade), and avoids importing ``numpy`` on daemon
+    boot (pure stdlib math)."""
 
     #: Embedder identity used as a cache key (vectors of different models differ
     #: in meaning AND dimensionality, so they must never be mixed in the cache).
@@ -128,15 +130,14 @@ class MockEmbedder:
         return _mock_content_tokens(text)
 
     def embed(self, text: str) -> list[float]:
-        """Signed feature-hash tokens into buckets, then L2-normalize."""
+        """Hash informative tokens into unsigned buckets, then L2-normalize."""
         dim = self.dim
         vec = [0.0] * dim
         for token in self._tokens(text):
             digest = hashlib.sha1(token.encode("utf-8")).digest()
             bucket = int.from_bytes(digest[:8], "big") % dim
-            sign = 1.0 if (digest[8] & 1) else -1.0
             weight = 1.5 if ("-" in token or any(ch.isdigit() for ch in token)) else 1.0
-            vec[bucket] += sign * weight
+            vec[bucket] += weight
         norm = math.sqrt(sum(v * v for v in vec))
         if norm > 0.0:
             inv = 1.0 / norm

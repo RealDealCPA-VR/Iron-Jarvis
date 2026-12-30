@@ -252,3 +252,35 @@ def test_m2_zero_array_properties_missing_items_across_entire_registry_and_adapt
         assert GoogleAdapter._to_tools(bare_tool)[0]["function_declarations"][0]["parameters"]["properties"]["tags"]["items"] == {"type": "string"}
     finally:
         platform.engine.dispose()
+
+
+def test_m2_secret_refusing_tools_defer_credential_args_while_catching_plain_typos(tmp_path: Path):
+    platform = build_platform(str(tmp_path / "home"), defer_mcp=True)
+    try:
+        # Credential-shaped unknown args on secret-refusing tools defer to the
+        # tool's own North Star secure-card refusal rather than generic shape error.
+        for tool_name, bad_args in (
+            ("secret_set", {"name": "demo_key", "value": "not-passed-in-chat"}),
+            ("config_secret", {"name": "demo_key", "value": "not-passed-in-chat"}),
+            ("channel_connect", {"name": "slack", "type": "slack", "webhook_url": "https://example.invalid/hook"}),
+            ("channel_connect", {"name": "slack", "type": "slack", "password": "pw"}),
+            ("app_connect", {"app": "slack", "bot_token": "tok"}),
+            ("web_service_add", {"name": "svc", "address": "https://example.invalid", "token": "tok"}),
+            ("mcp_server_add", {"name": "srv", "address": "https://example.invalid/mcp", "token": "tok"}),
+            ("model_server_add", {"name": "box", "address": "http://127.0.0.1:8000", "api_key": "k"}),
+            ("account_add", {"vendor": "claude", "name": "work", "password": "pw"}),
+            ("account_add", {"vendor": "claude", "name": "work", "code": "123456"}),
+            ("memory_base_add", {"name": "notes", "kind": "notion", "notion_token": "tok"}),
+        ):
+            tool = platform.registry.get(tool_name)
+            assert platform.registry._argument_shape_error(tool, bad_args) == "", (
+                f"{tool_name} secret arg intercepted by shape error"
+            )
+
+        # Ordinary non-secret typos on those same tools are STILL caught!
+        err = platform.registry._argument_shape_error(
+            platform.registry.get("secret_set"), {"name": "demo_key", "bogus_flag": True}
+        )
+        assert "unknown argument" in err and "bogus_flag" in err
+    finally:
+        platform.engine.dispose()

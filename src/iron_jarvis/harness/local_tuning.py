@@ -140,15 +140,22 @@ def resolve_effective_provider_model(
     if prov.lower() == "auto" and cfg is not None:
         roles = getattr(cfg, "model_roles", None)
         if isinstance(roles, dict) and roles:
-            role = "vision" if has_images else ("code" if coding else "fast")
+            primary = "vision" if has_images else ("code" if coding else "fast")
             try:
                 from ..providers import egress as _egress
                 from ..providers import roles as _roles
 
+                # Only fall back to "fast" when the primary role is UNMAPPED
+                # in model_roles — never override a mapped-but-unavailable role
+                # under local_primary_policy="refuse" / model_roles_strict.
+                lookup_role = primary
+                if primary != "fast" and not _roles._lookup_role_value(roles, primary):
+                    if _roles._lookup_role_value(roles, "fast"):
+                        lookup_role = "fast"
                 res = _roles.resolve_role(
                     cfg,
                     providers,
-                    role,
+                    lookup_role,
                     fallback_provider=None,
                     fallback_model=None,
                 )

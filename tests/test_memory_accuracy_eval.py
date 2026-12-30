@@ -161,6 +161,106 @@ def test_h8_mock_embedder_7_query_precision_and_low_disjoint_noise(tmp_path: Pat
         eng.dispose()
 
 
+def test_h8_mock_embedder_v1830_to_v1831_upgrade_keeps_persisted_vectors_compatible(tmp_path: Path):
+    """Persisted v1.830.0 64-dim unsigned mock vectors in both ProjectKnowledge
+    and MemoryRecord MUST remain positively aligned and retrievable after
+    upgrading to v1.831.0 MockEmbedder (regression guard for #1552 #3)."""
+    import hashlib
+    import math
+    import re
+
+    from iron_jarvis.core.models import Project, ProjectKnowledge
+    from iron_jarvis.memory.retrieval import encode_embedding
+    from iron_jarvis.projects.knowledge import ground as project_ground
+
+    def _legacy_v1830_embed(text: str, dim: int = 64) -> list[float]:
+        vec = [0.0] * dim
+        for tok in re.findall(r"[a-z0-9]+", text.lower()):
+            digest = hashlib.sha1(tok.encode("utf-8")).digest()
+            vec[int.from_bytes(digest[:8], "big") % dim] += 1.0
+        norm = math.sqrt(sum(v * v for v in vec))
+        return [v / norm for v in vec] if norm > 0.0 else vec
+
+    emb = MockEmbedder()
+    sample = "All client invoices require partner approval before issuing net-30 terms."
+    v_old = _legacy_v1830_embed(sample)
+    v_new = emb.embed(sample)
+    cos = sum(a * b for a, b in zip(v_old, v_new))
+    assert cos > 0.70, f"v1.830 -> v1.831 cosine regressed: {cos:.4f}"
+
+    eng = make_engine(tmp_path / "h8_upgrade.db")
+    init_db(eng)
+    try:
+        with session_scope(eng) as db:
+            proj = Project(name="Advisory")
+            db.add(proj)
+            db.commit()
+            db.refresh(proj)
+            pid = proj.id
+            db.add(
+                ProjectKnowledge(
+                    project_id=pid,
+                    name="invoice-policy",
+                    text=sample,
+                    size=len(sample),
+                    kind="note",
+                    embedding_json=json.dumps(v_old),
+                )
+            )
+            for i in range(8):
+                filler = f"Filler meeting agenda number {i} covering office parking and snack inventory."
+                db.add(
+                    ProjectKnowledge(
+                        project_id=pid,
+                        name=f"filler-{i}",
+                        text=filler,
+                        size=len(filler),
+                        kind="note",
+                        embedding_json=json.dumps(_legacy_v1830_embed(filler)),
+                    )
+                )
+            db.commit()
+
+        plat = SimpleNamespace(engine=eng, embedder=emb)
+        # Tight char_budget forces cosine-ranked selection (small bases inject all)
+        block = project_ground(
+            plat, pid, "invoice partner approval net-30", char_budget=260
+        )
+        assert "invoice-policy" in block, f"legacy ProjectKnowledge missed after upgrade: {block!r}"
+
+        # Also verify legacy tagged v1.830.0 MemoryRecord rows stay retrievable
+        mem = MemoryLayers(eng, emb)
+        with session_scope(eng) as db:
+            db.add(
+                MemoryRecord(
+                    layer="user",
+                    key="legacy_ein",
+                    text="Acme Holdings LLC federal EIN is 82-4193021 (Delaware LLC).",
+                    embedding_json=encode_embedding(
+                        _legacy_v1830_embed("Acme Holdings LLC federal EIN is 82-4193021 (Delaware LLC)."),
+                        "mock",
+                    ),
+                )
+            )
+            db.add(
+                MemoryRecord(
+                    layer="user",
+                    key="legacy_noise",
+                    text="Weekly kitchen supply checklist for paper towels and coffee beans.",
+                    embedding_json=encode_embedding(
+                        _legacy_v1830_embed("Weekly kitchen supply checklist for paper towels and coffee beans."),
+                        "mock",
+                    ),
+                )
+            )
+            db.commit()
+        mem.retriever._invalidate_cache()
+        hits = mem.search("What is the EIN for Acme Holdings?", k=2)
+        assert hits and hits[0][0].key == "legacy_ein"
+    finally:
+        eng.dispose()
+
+
 def test_h8_recency_ranks_fresh_correction_above_stale_superseded_fact(tmp_path: Path):
     now = datetime.now(timezone.utc)
     eng = make_engine(tmp_path / "h8_recency.db")

@@ -17,7 +17,9 @@ import pytest
 from iron_jarvis.providers.adapters.base import LLMMessage, ProviderError, ToolCall
 from iron_jarvis.providers.adapters.ollama import (
     _NO_REPLAY_THINKING_MODELS,
+    _NO_THINK_MODELS,
     OllamaAdapter,
+    _rejects_think,
 )
 from iron_jarvis.providers.adapters.openai import (
     _NO_REPLAY_REASONING_MODELS,
@@ -222,31 +224,78 @@ def test_h6_ollama_stream_lockstep_preserves_and_replays_thinking():
     assert sent_asst["thinking"] == "Step 1: inspect tax_calc.py"
 
 
-def test_h6_ollama_400_rejecting_message_thinking_retries_cleanly_both_lanes():
+def test_h6_ollama_400_rejecting_message_thinking_retries_cleanly_both_lanes(monkeypatch):
     _NO_REPLAY_THINKING_MODELS.clear()
-    reject = _FakeResp(400, {"error": "invalid field thinking in messages"})
-    ok_complete = _FakeResp(
-        200,
-        {"message": {"role": "assistant", "content": "Recovered."}, "done": True, "done_reason": "stop"},
-    )
-    http = _ScriptedHttp([reject, ok_complete])
-    ad = OllamaAdapter(model="qwen4-35b-a3b", base_url="http://127.0.0.1:11435", http=http)
-    msgs = [
-        LLMMessage(role="user", content="go"),
-        LLMMessage(
-            role="assistant",
-            content="",
-            tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.py"})],
-            raw_blocks=[{"type": "ollama_thinking", "thinking": "trace"}],
-        ),
-        LLMMessage(role="tool", tool_call_id="c1", name="read_file", content="ok"),
-    ]
-    res = asyncio.run(ad.complete(system="s", messages=msgs, tools=[]))
-    assert res.text == "Recovered."
-    assert len(http.bodies) == 2
-    assert "thinking" in http.bodies[0]["messages"][2]
-    assert "thinking" not in http.bodies[1]["messages"][2]
-    _NO_REPLAY_THINKING_MODELS.clear()
+    _NO_THINK_MODELS.clear()
+    try:
+        # _rejects_think must match whole-word "think", never "thinking"
+        assert _rejects_think("invalid field thinking in messages") is False
+        assert _rejects_think("unknown field 'thinking' in messages[1]") is False
+        assert _rejects_think("unknown field 'think'") is True
+
+        msgs = [
+            LLMMessage(role="user", content="go"),
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.py"})],
+                raw_blocks=[{"type": "ollama_thinking", "thinking": "trace"}],
+            ),
+            LLMMessage(role="tool", tool_call_id="c1", name="read_file", content="ok"),
+        ]
+
+        # 1. complete(..., think=True): strips ONLY message["thinking"], keeps top-level
+        #    think=True, records _NO_REPLAY_THINKING_MODELS, leaves _NO_THINK_MODELS empty!
+        reject_c = _FakeResp(400, {"error": "invalid field thinking in messages"})
+        ok_c = _FakeResp(
+            200,
+            {"message": {"role": "assistant", "content": "Recovered."}, "done": True, "done_reason": "stop"},
+        )
+        http_c = _ScriptedHttp([reject_c, ok_c])
+        ad_c = OllamaAdapter(model="qwen4-35b-a3b", base_url="http://127.0.0.1:11435", http=http_c)
+        monkeypatch.setattr(ad_c, "_should_memo_compat", lambda: True)
+        res = asyncio.run(ad_c.complete(system="s", messages=msgs, tools=[], think=True))
+        assert res.text == "Recovered."
+        assert len(http_c.bodies) == 2
+        assert http_c.bodies[0].get("think") is True
+        assert "thinking" in http_c.bodies[0]["messages"][2]
+        assert http_c.bodies[1].get("think") is True
+        assert "thinking" not in http_c.bodies[1]["messages"][2]
+        assert _NO_THINK_MODELS == set()
+        assert (ad_c._native_endpoint, "qwen4-35b-a3b") in _NO_REPLAY_THINKING_MODELS
+
+        # 2. stream(..., think=True): lockstep behavior on streaming path!
+        _NO_REPLAY_THINKING_MODELS.clear()
+        _NO_THINK_MODELS.clear()
+        reject_s = _FakeResp(400, {"error": "unknown field 'thinking' in messages[1]"})
+        ok_s = _FakeResp(
+            200,
+            lines=[
+                json.dumps({"message": {"role": "assistant", "content": "Stream OK."}, "done": True, "done_reason": "stop"})
+            ],
+        )
+        http_s = _ScriptedHttp([reject_s, ok_s])
+        ad_s = OllamaAdapter(model="qwen4-35b-a3b", base_url="http://127.0.0.1:11436", http=http_s)
+        monkeypatch.setattr(ad_s, "_should_memo_compat", lambda: True)
+
+        async def _run_stream():
+            out = []
+            async for frame in ad_s.stream(system="s", messages=msgs, tools=[], think=True):
+                out.append(frame)
+            return out
+
+        frames = asyncio.run(_run_stream())
+        assert any(f["type"] == "final" and f["response"].text == "Stream OK." for f in frames)
+        assert len(http_s.bodies) == 2
+        assert http_s.bodies[0].get("think") is True
+        assert "thinking" in http_s.bodies[0]["messages"][2]
+        assert http_s.bodies[1].get("think") is True
+        assert "thinking" not in http_s.bodies[1]["messages"][2]
+        assert _NO_THINK_MODELS == set()
+        assert (ad_s._native_endpoint, "qwen4-35b-a3b") in _NO_REPLAY_THINKING_MODELS
+    finally:
+        _NO_REPLAY_THINKING_MODELS.clear()
+        _NO_THINK_MODELS.clear()
 
 
 @pytest.mark.parametrize(
