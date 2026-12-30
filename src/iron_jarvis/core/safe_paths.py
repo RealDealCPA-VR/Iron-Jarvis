@@ -51,8 +51,13 @@ REPARSE_TAG_NAME_SURROGATE_BIT: int = 0x20000000
 #: Windows OneDrive Files On-Demand cloud placeholder tags (``IO_REPARSE_TAG_CLOUD*``).
 CLOUD_REPARSE_TAG: int = 0x9000001A
 CLOUD_REPARSE_MASK: int = 0xFFFF0FFF
-#: Non-redirecting same-file reparse tags (NTFS deduplication, WOF compression).
-SAME_FILE_REPARSE_TAGS: frozenset[int] = frozenset({0x80000013, 0x80000017})
+#: Non-redirecting same-file reparse tags (NTFS deduplication, WOF compression,
+#: and Projected File System).
+SAME_FILE_REPARSE_TAGS: frozenset[int] = frozenset({
+    0x80000013,  # IO_REPARSE_TAG_DEDUP
+    0x80000017,  # IO_REPARSE_TAG_WOF
+    0x9000001C,  # IO_REPARSE_TAG_PROJFS
+})
 
 #: Import-time snapshots of stdlib predicates so production takes the single-
 #: ``lstat`` fast path (PERF-2) while test monkeypatches are always honored.
@@ -238,6 +243,12 @@ def is_cloud_placeholder_tag(tag: int) -> bool:
     return bool(tag) and (int(tag) & CLOUD_REPARSE_MASK) == CLOUD_REPARSE_TAG
 
 
+def is_same_file_reparse_tag(tag: int) -> bool:
+    """True for Windows reparse tags that keep a file or folder in place
+    (OneDrive Files On-Demand cloud placeholders, ProjFS, NTFS dedup, WOF)."""
+    return is_cloud_placeholder_tag(tag) or int(tag) in SAME_FILE_REPARSE_TAGS
+
+
 def is_name_surrogate_reparse_tag(tag: int) -> bool:
     """True when *tag* carries the WinNT ``IsReparseTagNameSurrogate`` bit
     (junctions ``0xA0000003``, symlinks ``0xA000000C``, WSL symlinks)."""
@@ -268,7 +279,7 @@ def _reparse_stat_is_link(
     *,
     allow_cloud_placeholders: bool,
 ) -> bool:
-    """Classify an ``lstat`` result's Windows reparse metadata."""
+    """Classify an ``lstat`` result's Windows reparse metadata (fail-closed)."""
     tag = getattr(st, "st_reparse_tag", 0) or 0
     attrs = getattr(st, "st_file_attributes", 0) or 0
     if tag:
@@ -278,20 +289,21 @@ def _reparse_stat_is_link(
             or is_name_surrogate_reparse_tag(tag)
         ):
             return True
-        if allow_cloud_placeholders:
-            return False
-        # Strict mode rejects non-surrogate reparse points (including OneDrive
-        # cloud placeholders) unless allow_cloud_placeholders=True.
+        if is_same_file_reparse_tag(tag):
+            return not allow_cloud_placeholders
+        # Any other non-zero reparse tag (e.g. AppExecLink 0x8000001B,
+        # HSM 0xC0000004, unknown) fails closed.
         return True
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
-        return not allow_cloud_placeholders
+        # Reparse attribute set with missing/zero tag: fail closed.
+        return True
     return False
 
 
 def lstat_link_or_junction(
     path: str | os.PathLike[str],
     *,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
     fail_closed: bool = True,
     raise_on_error: bool = False,
     ignore_winerrors: frozenset[int] = frozenset(),
@@ -392,14 +404,16 @@ def lstat_link_or_junction(
 def is_link_or_junction(
     path: str | os.PathLike[str],
     *,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
     fail_closed: bool = True,
     raise_on_error: bool = False,
     ignore_winerrors: frozenset[int] = frozenset(),
 ) -> bool:
     """True if *path* is a symlink, Windows NTFS directory junction, or
-    (unless ``allow_cloud_placeholders=True``) non-surrogate Windows reparse
-    point. Never follows the final link target."""
+    redirecting/unknown Windows reparse point. Same-file cloud/WOF/ProjFS/dedup
+    reparse tags are permitted by default (``allow_cloud_placeholders=True``)
+    and rejected when ``allow_cloud_placeholders=False``. Never follows the
+    final link target."""
     return lstat_link_or_junction(
         path,
         allow_cloud_placeholders=allow_cloud_placeholders,
@@ -412,7 +426,7 @@ def is_link_or_junction(
 def entry_is_link_or_junction(
     entry: os.DirEntry[Any],
     *,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
     fail_closed: bool = True,
 ) -> bool:
     """Zero-syscall symlink/junction check on an :class:`os.DirEntry`
@@ -467,7 +481,7 @@ def has_link_or_junction_ancestor(
     root: str | os.PathLike[str] | None = None,
     *,
     stop_at: str | os.PathLike[str] | None = None,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
     fail_closed: bool = True,
     reject_unc: bool = False,
     skip_self: bool = False,
@@ -540,7 +554,10 @@ def has_link_or_junction_ancestor(
                 if seg in ("", "."):
                     continue
                 if seg == "..":
-                    return True
+                    if walk == stop_abs:
+                        return True
+                    walk = walk.parent
+                    continue
                 walk = walk / seg
                 if check_fn(walk):
                     return True
@@ -744,6 +761,10 @@ def walk_links_safe(
                     not _has_win_drive_prefix(cleaned) and Path(cleaned).is_absolute()
                 ):
                     base_next = Path(cleaned)
+                elif _has_win_drive_prefix(cleaned):
+                    raise PermissionError(
+                        f"path '{label[:120]}' contains a drive-relative symbolic link or junction target"
+                    )
                 else:
                     base_next = walk.parent / cleaned
                 tail = rest[idx + 1 :]
@@ -764,7 +785,7 @@ def safe_resolve(
     *,
     reject_network: bool = True,
     reject_links: bool = False,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
 ) -> Path:
     """Resolve *path* safely after lexical UNC/device checks and top-down
     link/junction inspection."""
@@ -789,7 +810,7 @@ def resolve_confined(
     root: str | os.PathLike[str],
     *,
     allow_equal: bool = True,
-    allow_cloud_placeholders: bool = False,
+    allow_cloud_placeholders: bool = True,
     reject_links: bool = False,
 ) -> Path:
     """Resolve *path* confined inside *root* with Windows+Linux
@@ -867,6 +888,7 @@ __all__ = [
     "is_name_surrogate_reparse_tag",
     "is_network_arg_spelling",
     "is_network_spelling",
+    "is_same_file_reparse_tag",
     "is_unc_or_device_path",
     "lstat_link_or_junction",
     "network_spelling_reason",

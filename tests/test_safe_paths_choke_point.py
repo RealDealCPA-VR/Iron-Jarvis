@@ -350,6 +350,7 @@ def test_onedrive_cloud_placeholder_reparse_tags(
     tag: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert SP.is_cloud_placeholder_tag(tag) is True
+    assert SP.is_same_file_reparse_tag(tag) is True
     assert SP.is_name_surrogate_reparse_tag(tag) is False
 
     fake_st = SimpleNamespace(
@@ -359,16 +360,18 @@ def test_onedrive_cloud_placeholder_reparse_tags(
     )
     monkeypatch.setattr(os, "lstat", lambda _p, *a, **k: fake_st)
 
-    # Strict mode treats non-surrogate reparse points as links/reparse points.
-    assert SP.is_link_or_junction("C:/OneDrive/Docs", allow_cloud_placeholders=False) is True
-    # Cloud-aware mode permits OneDrive Files On-Demand placeholders.
+    # Default (allow_cloud_placeholders=True) permits OneDrive Files On-Demand placeholders.
+    assert SP.is_link_or_junction("C:/OneDrive/Docs") is False
     assert SP.is_link_or_junction("C:/OneDrive/Docs", allow_cloud_placeholders=True) is False
+    # Explicit strict mode rejects non-surrogate cloud placeholders.
+    assert SP.is_link_or_junction("C:/OneDrive/Docs", allow_cloud_placeholders=False) is True
 
 
 @pytest.mark.parametrize("tag", [0x9000001C, 0x80000013, 0x80000017])
 def test_projfs_and_same_file_reparse_tags(
     tag: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert SP.is_same_file_reparse_tag(tag) is True
     assert SP.is_name_surrogate_reparse_tag(tag) is False
     fake_st = SimpleNamespace(
         st_mode=stat.S_IFREG | 0o644,
@@ -376,8 +379,59 @@ def test_projfs_and_same_file_reparse_tags(
         st_reparse_tag=tag,
     )
     monkeypatch.setattr(os, "lstat", lambda _p, *a, **k: fake_st)
+    assert SP.is_link_or_junction("C:/proj/file.txt") is False
     assert SP.is_link_or_junction("C:/proj/file.txt", allow_cloud_placeholders=True) is False
     assert SP.is_link_or_junction("C:/proj/file.txt", allow_cloud_placeholders=False) is True
+
+
+@pytest.mark.parametrize("tag", [0x8000001B, 0xC0000004, 0x12345678, 0])
+def test_unknown_and_zero_tag_reparse_points_fail_closed(
+    tag: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unknown / redirecting non-surrogate reparse tags (AppExecLink 0x8000001B,
+    HSM 0xC0000004, arbitrary unknown 0x12345678) and ``0x400`` with missing/zero
+    ``st_reparse_tag`` MUST always fail closed, even under default
+    ``allow_cloud_placeholders=True``."""
+    assert SP.is_same_file_reparse_tag(tag) is False
+    fake_st = SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o644,
+        st_file_attributes=0x400,
+        st_reparse_tag=tag,
+    )
+    monkeypatch.setattr(os, "lstat", lambda _p, *a, **k: fake_st)
+    assert SP.is_link_or_junction("C:/app/reparse.exe") is True
+    assert SP.is_link_or_junction("C:/app/reparse.exe", allow_cloud_placeholders=True) is True
+    assert SP.is_link_or_junction("C:/app/reparse.exe", allow_cloud_placeholders=False) is True
+
+
+def test_migrated_callers_allow_onedrive_cloud_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression pin: migrated callers (maintenance, undo, etc.) must NOT
+    falsely reject Windows OneDrive Files On-Demand cloud placeholders."""
+    from iron_jarvis import maintenance as M
+    from iron_jarvis.tools import undo as UNDO
+
+    onedrive = tmp_path / "OneDrive"
+    onedrive.mkdir()
+    doc = onedrive / "tax_2025.pdf"
+    doc.write_text("tax", encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def _mock_onedrive_lstat(p: Any, *a: Any, **k: Any) -> Any:
+        st = real_lstat(p, *a, **k)
+        if Path(str(p)) in (onedrive, doc):
+            return SimpleNamespace(
+                st_mode=st.st_mode,
+                st_file_attributes=0x410,
+                st_reparse_tag=0x9000101A,
+            )
+        return st
+
+    monkeypatch.setattr(os, "lstat", _mock_onedrive_lstat)
+    assert M._has_link_ancestor(doc) is False
+    assert UNDO._raw_path_has_link(onedrive, str(doc)) is None
 
 
 @pytest.mark.parametrize("tag", [0xA0000003, 0xA000000C, 0xA000001D])
@@ -558,8 +612,11 @@ def test_resolve_confined_and_pathcase_within_parity(tmp_path: Path) -> None:
     outside.mkdir()
     (outside / "secret.txt").write_text("top-secret", encoding="utf-8")
 
-    # Confined child and equal root
+    # Confined child, benign internal `..` staying under root, and equal root
     assert SP.resolve_confined("notes/ok.txt", root) == f.resolve()
+    assert SP.resolve_confined("notes/../notes/ok.txt", root, reject_links=True) == f.resolve()
+    assert SP.has_link_or_junction_ancestor(root / "notes" / ".." / "notes" / "ok.txt", root=root) is False
+    assert SP.has_link_or_junction_ancestor(root / ".." / "outside" / "secret.txt", root=root) is True
     assert SP.resolve_confined(".", root, allow_equal=True) == root.resolve()
     with pytest.raises(PermissionError):
         SP.resolve_confined(".", root, allow_equal=False)
@@ -576,14 +633,29 @@ def test_resolve_confined_and_pathcase_within_parity(tmp_path: Path) -> None:
         with pytest.raises(PermissionError):
             SP.resolve_confined(bad, root)
 
-    # Real junction escape refused even when inside root
+    # Real junction escape refused even when inside root (including `evil_junc/../ok.txt`)
     junc = root / "escape_junc"
     if _make_dir_link(junc, outside):
         with pytest.raises(PermissionError):
             SP.resolve_confined("escape_junc/secret.txt", root)
+        assert SP.has_link_or_junction_ancestor(root / "escape_junc" / ".." / "notes" / "ok.txt", root=root) is True
+        with pytest.raises(PermissionError):
+            SP.resolve_confined("escape_junc/../notes/ok.txt", root, reject_links=True)
         # Even a junction pointing inside root is refused when reject_links=True
         inner_junc = root / "inner_junc"
         if _make_dir_link(inner_junc, sub):
             assert SP.resolve_confined("inner_junc/ok.txt", root, reject_links=False) == f.resolve()
             with pytest.raises(PermissionError):
                 SP.resolve_confined("inner_junc/ok.txt", root, reject_links=True)
+
+
+def test_walk_links_safe_rejects_drive_relative_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = tmp_path / "dr_link"
+    real_islink = os.path.islink
+    real_readlink = os.readlink
+    monkeypatch.setattr(os.path, "islink", lambda p: True if str(p) == str(link) else real_islink(p))
+    monkeypatch.setattr(os, "readlink", lambda p: "D:foo" if str(p) == str(link) else real_readlink(p))
+    with pytest.raises(PermissionError, match="drive-relative"):
+        SP.walk_links_safe(link / "sub.txt", label="dr_link/sub.txt")

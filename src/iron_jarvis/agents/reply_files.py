@@ -59,7 +59,6 @@ def file_key(path: Any) -> str:
     said: a short digest, so a key kept beside a question holds no name.
     Pure."""
     import hashlib
-    import os
 
     raw = str(path or "").strip()
     try:
