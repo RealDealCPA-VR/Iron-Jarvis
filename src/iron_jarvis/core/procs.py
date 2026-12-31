@@ -73,6 +73,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import locale
+import logging
 import os
 import signal
 import subprocess
@@ -85,6 +86,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Sequence
 
 from . import progress as _progress
+
+_log = logging.getLogger(__name__)
 
 #: True while the current task is running unattended background work.
 _BACKGROUND: ContextVar[bool] = ContextVar("ij_background_lane", default=False)
@@ -146,7 +149,14 @@ _JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3  # JOBOBJECTINFOCLASS
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9  # JOBOBJECTINFOCLASS
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_STILL_ACTIVE = 259
+_WAIT_OBJECT_0 = 0x00000000
 _IMAGE_SUBSYSTEM_WINDOWS_GUI = 2
+
+#: Bounded retry count and per-attempt wait when verifying process termination.
+CLEANUP_TERMINATE_RETRIES = 3
+CLEANUP_WAIT_STEP_MS = 100
 
 
 @dataclass
@@ -159,10 +169,15 @@ class Result:
     stdout: bytes
     stderr: bytes
     timed_out: bool = False
-    #: True when :func:`run_async`'s await was cancelled before the child ran.
+    #: True when :func:`run_async`'s await was cancelled before or while the child ran.
     cancelled: bool = False
     args: Any = None
     timeout: float | None = None
+    #: True when detached child/headless browser work did not finish cleanly
+    #: and had to be forcibly terminated (incomplete execution).
+    terminated: bool = False
+    #: Target child PIDs that survived all bounded termination retries.
+    surviving_pids: tuple[int, ...] = ()
 
     def check_timeout(self) -> "Result":
         """Raise ``subprocess.TimeoutExpired`` when the run timed out, so a
@@ -249,6 +264,21 @@ class _Kernel:
         k32.LocalFree.argtypes = [H]
         k32.GetExitCodeProcess.restype = w.BOOL
         k32.GetExitCodeProcess.argtypes = [H, ctypes.POINTER(w.DWORD)]
+        k32.WaitForSingleObject.restype = w.DWORD
+        k32.WaitForSingleObject.argtypes = [H, w.DWORD]
+
+        class _FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", w.DWORD), ("dwHighDateTime", w.DWORD)]
+
+        k32.GetProcessTimes.restype = w.BOOL
+        k32.GetProcessTimes.argtypes = [
+            H,
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+        ]
+        self.FILETIME = _FILETIME
         self.adv = adv
         self.enum_proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
         u32.EnumWindows.restype = w.BOOL
@@ -646,13 +676,20 @@ def _pe_is_gui(pid: int) -> "bool | None":
 def _is_headless_cmdline(argv: Sequence[str]) -> bool:
     """True when *argv* invokes a GUI/browser binary in headless or one-shot
     capture mode (``--headless``, ``--headless=new``, ``--dump-dom``,
-    ``--screenshot=...``) — never an interactive window for the user."""
+    ``--screenshot=...``) — never an interactive window for the user.
+
+    Requires a leading ``-`` switch prefix (and stops at ``--``) so positional
+    filenames such as ``notepad.exe headless`` or ``notepad.exe screenshot``
+    are never misclassified as headless browser flags."""
     for raw in argv[1:]:
-        arg = str(raw or "").strip().lower()
-        if not arg:
+        token = str(raw or "").strip()
+        if not token:
             continue
-        while arg.startswith("-") or arg.startswith("/"):
-            arg = arg[1:]
+        if token == "--":
+            break
+        if not token.startswith("-"):
+            continue
+        arg = token.lstrip("-").lower()
         if (
             arg == "headless"
             or arg.startswith("headless=")
@@ -760,6 +797,35 @@ def _is_window_program(pid: int) -> bool:
     return True
 
 
+def _spared_interactive_browser_workers(job: Any, members: Sequence[int]) -> set[int]:
+    """Orphaned ``--type=...`` browser helper PIDs inside *job* that belong to
+    an active interactive (non-headless, non-worker) browser session in *job*
+    when zero ``--headless`` roots exist in *job*."""
+    if os.name != "nt" or not members or not isinstance(job, _Job):
+        return set()
+    has_interactive_browser_root = False
+    has_explicit_headless_root = False
+    worker_candidates: list[int] = []
+    for mpid in members:
+        if _pe_is_gui(mpid) is not True:
+            continue
+        st, av = _cmdline_or_state(mpid)
+        if st != "ok":
+            continue
+        if _is_headless_cmdline(av):
+            has_explicit_headless_root = True
+        elif _is_browser_worker_cmdline(av):
+            worker_candidates.append(mpid)
+        elif any(
+            b in os.path.basename(str(av[0] or "")).lower()
+            for b in ("msedge", "chrome", "chromium", "brave", "firefox")
+        ):
+            has_interactive_browser_root = True
+    if has_interactive_browser_root and not has_explicit_headless_root:
+        return set(worker_candidates)
+    return set()
+
+
 def _headless_browser_members(job: _Job) -> list[int]:
     """Live members of *job* that are GUI-subsystem processes running headless
     (or orphaned/headless ``--type=...`` browser workers) with no visible
@@ -771,10 +837,14 @@ def _headless_browser_members(job: _Job) -> list[int]:
     if not members:
         return []
     windowed = _pids_with_visible_windows()
+    spared_workers = _spared_interactive_browser_workers(job, members)
     return [
         pid
         for pid in members
-        if pid not in windowed and _pe_is_gui(pid) is True and not _is_window_program(pid)
+        if pid not in windowed
+        and pid not in spared_workers
+        and _pe_is_gui(pid) is True
+        and not _is_window_program(pid)
     ]
 
 
@@ -796,76 +866,440 @@ def _lower_pids_below_normal(pids: Sequence[int]) -> None:
         pass
 
 
+def _process_ctime_from_handle(handle: int, k: _Kernel | None = None) -> "int | None":
+    """64-bit Windows ``FILETIME`` creation timestamp for an open process
+    *handle*, or ``None`` when unavailable."""
+    kern = k if k is not None else _kernel()
+    if kern is None or not handle or not hasattr(kern, "FILETIME"):
+        return None
+    try:
+        c_t = kern.FILETIME()
+        e_t = kern.FILETIME()
+        k_t = kern.FILETIME()
+        u_t = kern.FILETIME()
+        ok = kern.k32.GetProcessTimes(
+            handle,
+            kern.ctypes.byref(c_t),
+            kern.ctypes.byref(e_t),
+            kern.ctypes.byref(k_t),
+            kern.ctypes.byref(u_t),
+        )
+        if not ok:
+            return None
+        return (int(c_t.dwHighDateTime) << 32) | int(c_t.dwLowDateTime)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _process_ctime(pid: int) -> "int | None":
+    """Creation-time identity token of *pid* (64-bit ``FILETIME`` on Windows,
+    microsecond epoch on POSIX), or ``None`` when the process is gone or
+    unreadable."""
+    if not pid or int(pid) <= 0:
+        return None
+    k = _kernel()
+    if k is not None:
+        h = None
+        try:
+            h = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return None
+            return _process_ctime_from_handle(h, k)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            if h:
+                with contextlib.suppress(Exception):
+                    k.k32.CloseHandle(h)
+    try:
+        import psutil
+
+        return int(round(psutil.Process(int(pid)).create_time() * 1_000_000))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _process_image_name(pid: int, handle: int | None = None) -> str:
+    """Best-effort executable basename for diagnostic survivor logging."""
+    k = _kernel()
+    if k is not None and handle and hasattr(k.k32, "QueryFullProcessImageNameW"):
+        try:
+            size = k.w.DWORD(32768)
+            buf = k.ctypes.create_unicode_buffer(size.value)
+            if k.k32.QueryFullProcessImageNameW(handle, 0, buf, k.ctypes.byref(size)) and buf.value:
+                return os.path.basename(buf.value)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        import psutil
+
+        return os.path.basename(psutil.Process(int(pid)).name() or "") or "<unknown>"
+    except Exception:  # noqa: BLE001
+        return "<unknown>"
+
+
+def _terminate_verified_pid(
+    pid: int,
+    *,
+    expected_ctime: int | None = None,
+    job: "_Job | None" = None,
+    max_retries: int = CLEANUP_TERMINATE_RETRIES,
+    wait_ms: int = CLEANUP_WAIT_STEP_MS,
+) -> bool:
+    """Terminate *pid* safely and verify actual exit with bounded retries.
+
+    Protects against PID reuse by verifying ``expected_ctime`` (and *job*
+    membership when given) on an open kernel process handle before signalling.
+    Returns ``True`` when the original target process is confirmed gone (exited
+    or its numeric PID was already recycled to a different process), and
+    ``False`` if the target process survived all bounded termination retries."""
+    target = int(pid or 0)
+    if target <= 0 or target == os.getpid():
+        return True
+    if job is not None and isinstance(job, _Job):
+        if job.closed:
+            return True
+        if target not in job.member_pids():
+            return True
+    attempts = max(1, int(max_retries))
+    step_ms = max(1, int(wait_ms))
+    k = _kernel()
+    if k is not None:
+        h = None
+        try:
+            h = k.k32.OpenProcess(
+                _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE,
+                False,
+                target,
+            )
+            if not h:
+                h = k.k32.OpenProcess(
+                    _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
+                    False,
+                    target,
+                )
+            if not h:
+                # Check whether the target is already gone vs alive with access denied.
+                qh = None
+                try:
+                    qh = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, target)
+                    if not qh:
+                        return True
+                    code = k.w.DWORD(0)
+                    if not k.k32.GetExitCodeProcess(qh, k.ctypes.byref(code)) or int(code.value) != _STILL_ACTIVE:
+                        return True
+                    ctime = _process_ctime_from_handle(qh, k)
+                    if expected_ctime is not None and ctime is not None and ctime != expected_ctime:
+                        return True
+                    if job is not None and isinstance(job, _Job) and target not in job.member_pids():
+                        return True
+                    img = _process_image_name(target, qh)
+                    _log.warning(
+                        "process pid=%d (%s) could not be opened for termination and remains active",
+                        target,
+                        img,
+                    )
+                    return False
+                finally:
+                    if qh:
+                        with contextlib.suppress(Exception):
+                            k.k32.CloseHandle(qh)
+
+            # Open handle pins the kernel EPROCESS object: verify exit state,
+            # CreationTime, and job membership before calling TerminateProcess.
+            code = k.w.DWORD(0)
+            if k.k32.GetExitCodeProcess(h, k.ctypes.byref(code)) and int(code.value) != _STILL_ACTIVE:
+                return True
+            ctime = _process_ctime_from_handle(h, k)
+            if expected_ctime is not None and ctime is not None and ctime != expected_ctime:
+                return True
+            if job is not None and isinstance(job, _Job) and not job.closed and target not in job.member_pids():
+                return True
+
+            for _ in range(attempts):
+                k.k32.TerminateProcess(h, 1)
+                if hasattr(k.k32, "WaitForSingleObject"):
+                    wres = k.k32.WaitForSingleObject(h, step_ms)
+                    if int(wres) == _WAIT_OBJECT_0:
+                        code = k.w.DWORD(0)
+                        if not k.k32.GetExitCodeProcess(h, k.ctypes.byref(code)) or int(code.value) != _STILL_ACTIVE:
+                            return True
+                code = k.w.DWORD(0)
+                if not k.k32.GetExitCodeProcess(h, k.ctypes.byref(code)) or int(code.value) != _STILL_ACTIVE:
+                    return True
+
+            code = k.w.DWORD(0)
+            if not k.k32.GetExitCodeProcess(h, k.ctypes.byref(code)) or int(code.value) != _STILL_ACTIVE:
+                return True
+            img = _process_image_name(target, h)
+            _log.warning(
+                "process pid=%d (%s) survived %d termination attempts",
+                target,
+                img,
+                attempts,
+            )
+            return False
+        except Exception:  # noqa: BLE001
+            return not pid_running(target)
+        finally:
+            if h:
+                with contextlib.suppress(Exception):
+                    k.k32.CloseHandle(h)
+
+    # POSIX fallback: verify creation time via psutil, send SIGKILL with bounded
+    # poll verification, and report if the process survives.
+    try:
+        import psutil
+
+        for _ in range(attempts):
+            cur_ct = _process_ctime(target)
+            if cur_ct is None:
+                return True
+            if expected_ctime is not None and cur_ct != expected_ctime:
+                return True
+            try:
+                proc_obj = psutil.Process(target)
+                if proc_obj.status() == psutil.STATUS_ZOMBIE:
+                    return True
+            except psutil.NoSuchProcess:
+                return True
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(target, signal.SIGKILL)
+            deadline = time.monotonic() + (step_ms / 1000.0)
+            while time.monotonic() < deadline:
+                try:
+                    proc_obj = psutil.Process(target)
+                    if proc_obj.status() == psutil.STATUS_ZOMBIE:
+                        return True
+                    cur_ct = _process_ctime(target)
+                    if cur_ct is None or (expected_ctime is not None and cur_ct != expected_ctime):
+                        return True
+                except psutil.NoSuchProcess:
+                    return True
+                time.sleep(0.01)
+        try:
+            proc_obj = psutil.Process(target)
+            if proc_obj.status() == psutil.STATUS_ZOMBIE:
+                return True
+            cur_ct = _process_ctime(target)
+            if cur_ct is not None and (expected_ctime is None or cur_ct == expected_ctime):
+                _log.warning(
+                    "process pid=%d (%s) survived %d SIGKILL attempts",
+                    target,
+                    _process_image_name(target),
+                    attempts,
+                )
+                return False
+        except psutil.NoSuchProcess:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+def _terminate_pid(pid: int) -> bool:
+    return _terminate_verified_pid(pid, expected_ctime=_process_ctime(pid))
+
+
+_DEFAULT_TERMINATE_PID = _terminate_pid
+
+
+@dataclass(frozen=True)
+class _HeadlessDrainOutcome:
+    had_headless: bool = False
+    timed_out: bool = False
+    cancelled: bool = False
+    terminated: bool = False
+    terminated_pids: tuple[int, ...] = ()
+    surviving_pids: tuple[int, ...] = ()
+    reason: str = ""
+
+
 def _drain_headless_browsers(
     proc: Any,
     started: float,
     timeout: float | None,
     cancelled: Callable[[], bool] | None,
-) -> None:
+) -> _HeadlessDrainOutcome:
     """Settle or stop detached headless browser trees left inside a finished
-    ``keep_windows`` call's job.
+    command's job, returning an accurate execution/termination outcome.
 
     On Windows, ``msedge --headless=new --screenshot=...`` can exit 0 in the
     launcher stub before its background browser process writes the image — or,
     under SwiftShader software WebGL, leave multiple heavy browser trees
     burning CPU for minutes after the script returned. Give detached headless
     browser members up to :data:`HEADLESS_DRAIN_S` (clamped by *timeout*) at
-    Below-Normal priority to finish cleanly, then terminate any still stuck.
+    Below-Normal priority to finish cleanly, then forcibly terminate any still
+    stuck with verified retries and propagate a non-zero / timeout / cancelled
+    status so callers never mistake forced termination for clean completion.
     Non-browser background servers (``python``, ``node``) and real GUI windows
     are untouched."""
     job = _job_of(proc)
     if job is None or job.closed:
-        return
+        return _HeadlessDrainOutcome()
     pending = _headless_browser_members(job)
     if not pending:
-        return
+        return _HeadlessDrainOutcome()
+    ctimes: dict[int, int] = {}
+    for pid in pending:
+        ct = _process_ctime(pid)
+        if ct is not None:
+            ctimes[pid] = ct
     _lower_pids_below_normal(pending)
     budget = float(HEADLESS_DRAIN_S)
     if timeout is not None:
         budget = min(budget, max(0.0, float(timeout) - (time.monotonic() - started)))
     deadline = time.monotonic() + budget
+    was_cancelled = False
     while pending and time.monotonic() < deadline:
         if cancelled is not None and cancelled():
+            was_cancelled = True
             break
         time.sleep(TREE_LOOK_S)
         pending = _headless_browser_members(job)
+        for pid in pending:
+            if pid not in ctimes:
+                ct = _process_ctime(pid)
+                if ct is not None:
+                    ctimes[pid] = ct
         if pending:
             _lower_pids_below_normal(pending)
+    was_cancelled = was_cancelled or bool(cancelled is not None and cancelled())
+    remaining = _headless_browser_members(job)
+    if not remaining:
+        if was_cancelled:
+            return _HeadlessDrainOutcome(
+                had_headless=True,
+                cancelled=True,
+                reason="command cancelled while waiting for headless browser",
+            )
+        return _HeadlessDrainOutcome(had_headless=True)
+
+    hit_call_timeout = bool(
+        not was_cancelled
+        and timeout is not None
+        and (time.monotonic() - started) >= float(timeout)
+    )
+    killed_set: set[int] = set()
+    survivor_set: set[int] = set()
+    for _ in range(CLEANUP_TERMINATE_RETRIES):
+        current = _headless_browser_members(job)
+        if not current:
+            survivor_set.clear()
+            break
+        next_survivors: set[int] = set()
+        for pid in current:
+            ct = ctimes.get(pid)
+            if ct is None:
+                ct = _process_ctime(pid)
+                if ct is not None:
+                    ctimes[pid] = ct
+            killed_set.add(pid)
+            if _terminate_pid is not _DEFAULT_TERMINATE_PID:
+                ok = _terminate_pid(pid) is not False
+            else:
+                ok = _terminate_verified_pid(pid, expected_ctime=ct, job=job)
+            if not ok:
+                next_survivors.add(pid)
+        survivor_set = next_survivors
+        if not _headless_browser_members(job):
+            survivor_set.clear()
+            break
     for pid in _headless_browser_members(job):
-        _terminate_pid(pid)
-
-
-def _terminate_pid(pid: int) -> None:
-    k = _kernel()
-    if k is None:
-        return
-    try:
-        h = k.k32.OpenProcess(_PROCESS_TERMINATE, False, pid)
-        if h:
-            try:
-                k.k32.TerminateProcess(h, 1)
-            finally:
-                k.k32.CloseHandle(h)
-    except Exception:  # noqa: BLE001 — already gone
-        pass
+        ct = ctimes.get(pid)
+        cur_ct = _process_ctime(pid)
+        if ct is None or cur_ct is None or cur_ct == ct:
+            survivor_set.add(pid)
+    if survivor_set:
+        _log.warning(
+            "headless browser cleanup finished with surviving processes: %s",
+            sorted(survivor_set),
+        )
+    if was_cancelled:
+        reason = "command cancelled before detached headless browser finished; browser forcibly terminated"
+    elif hit_call_timeout:
+        reason = (
+            f"command timed out after {timeout}s while detached headless browser was still running; "
+            "browser forcibly terminated"
+        )
+    else:
+        reason = (
+            f"detached headless browser did not finish within {HEADLESS_DRAIN_S:g}s after launcher "
+            "exited and was forcibly terminated (incomplete execution)"
+        )
+    if survivor_set:
+        reason += f"; surviving pids: {', '.join(str(p) for p in sorted(survivor_set))}"
+    return _HeadlessDrainOutcome(
+        had_headless=True,
+        timed_out=hit_call_timeout,
+        cancelled=was_cancelled,
+        terminated=True,
+        terminated_pids=tuple(sorted(killed_set)),
+        surviving_pids=tuple(sorted(survivor_set)),
+        reason=reason,
+    )
 
 
 def _windowless_members(job: _Job) -> list[int]:
     """The members of a keep-windows job that show the user nothing: no
-    visible top-level window AND not a window program."""
+    visible top-level window AND not a window program (sparing orphaned
+    ``--type=...`` helpers of an active interactive browser session)."""
     members = job.member_pids()
     if not members:
         return []
     windowed = _pids_with_visible_windows()
-    return [pid for pid in members if not (pid in windowed or _is_window_program(pid))]
+    spared_workers = _spared_interactive_browser_workers(job, members)
+    return [
+        pid
+        for pid in members
+        if not (pid in windowed or pid in spared_workers or _is_window_program(pid))
+    ]
 
 
 def _sweep_windowless(job: _Job) -> list[int]:
     """Stop the members of a keep-windows job that show the user nothing.
-    Returns the pids stopped (the pins count them)."""
-    stopped = _windowless_members(job)
-    for pid in stopped:
-        _terminate_pid(pid)
+    Verifies termination with bounded retries, protects against PID reuse, and
+    reports surviving PIDs. Returns the pids stopped (the pins count them)."""
+    initial = _windowless_members(job)
+    if not initial:
+        return []
+    if _terminate_pid is not _DEFAULT_TERMINATE_PID or not isinstance(job, _Job):
+        for pid in initial:
+            _terminate_pid(pid)
+        return initial
+    stopped: list[int] = []
+    seen: set[int] = set()
+    ctimes: dict[int, int] = {}
+    survivors: set[int] = set()
+    for _ in range(CLEANUP_TERMINATE_RETRIES):
+        current = _windowless_members(job)
+        if not current:
+            survivors.clear()
+            break
+        next_survivors: set[int] = set()
+        for pid in current:
+            if pid not in seen:
+                seen.add(pid)
+                stopped.append(pid)
+            ct = ctimes.get(pid)
+            if ct is None:
+                ct = _process_ctime(pid)
+                if ct is not None:
+                    ctimes[pid] = ct
+            if not _terminate_verified_pid(pid, expected_ctime=ct, job=job):
+                next_survivors.add(pid)
+        survivors = next_survivors
+        if not _windowless_members(job):
+            survivors.clear()
+            break
+    for pid in _windowless_members(job):
+        ct = ctimes.get(pid)
+        cur_ct = _process_ctime(pid)
+        if ct is None or cur_ct is None or cur_ct == ct:
+            survivors.add(pid)
+    job.surviving_pids = tuple(sorted(survivors))  # type: ignore[attr-defined]
+    if survivors:
+        _log.warning("windowless process sweep left surviving processes: %s", sorted(survivors))
     return stopped
 
 
@@ -1166,6 +1600,18 @@ def restrict(
     return done
 
 
+def _stamp_proc_ctime(proc: Any) -> Any:
+    """Record creation-time identity on *proc* so fallback PID kills never hit a
+    recycled PID."""
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        with contextlib.suppress(Exception):
+            ct = _process_ctime(pid)
+            if ct is not None:
+                proc._ij_ctime = ct  # type: ignore[attr-defined]
+    return proc
+
+
 def spawn(
     argv: Sequence[str] | str,
     *,
@@ -1237,6 +1683,7 @@ def spawn(
         if job is not None:
             job.close()
         raise
+    _stamp_proc_ctime(proc)
     if job is None:
         return proc
     handle = getattr(proc, "_handle", None)
@@ -1253,7 +1700,7 @@ def spawn(
         except Exception:  # noqa: BLE001
             pass
         job.close()
-        return subprocess.Popen(argv, creationflags=flags, **popen_kw)  # noqa: S603
+        return _stamp_proc_ctime(subprocess.Popen(argv, creationflags=flags, **popen_kw))  # noqa: S603
     if not assigned:
         job.close()
         return proc
@@ -1314,6 +1761,7 @@ def _spawn_fenced(argv: Sequence[str] | str, *, bg: bool, no_window: bool, keep_
     _note_fence_job(job)
     if not _resume(int(handle)):
         raise _refuse("the fenced program could not be started")
+    _stamp_proc_ctime(proc)
     proc._ij_job = job  # type: ignore[attr-defined]
     proc._ij_owner = _OWNER.get()  # type: ignore[attr-defined]
     proc._ij_job_release = weakref.finalize(proc, job.close)  # type: ignore[attr-defined]
@@ -1464,16 +1912,30 @@ def _plain_tree_kill(proc: Any) -> None:
     drain after it can never hang on a live direct child."""
     try:
         if os.name == "nt":
-            windir = os.environ.get("SystemRoot", r"C:\Windows")
-            taskkill = os.path.join(windir, "System32", "taskkill.exe")
-            if not os.path.exists(taskkill):
-                taskkill = "taskkill"
-            subprocess.run(
-                [taskkill, "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=15,
-                creationflags=CREATE_NO_WINDOW,
-            )
+            proc_pid = getattr(proc, "pid", None)
+            expected_ct = getattr(proc, "_ij_ctime", None)
+            already_done = False
+            try:
+                if hasattr(proc, "poll"):
+                    already_done = proc.poll() is not None
+            except Exception:  # noqa: BLE001
+                already_done = False
+            reused = False
+            if expected_ct is not None and isinstance(proc_pid, int) and proc_pid > 0:
+                cur_ct = _process_ctime(proc_pid)
+                if cur_ct is not None and cur_ct != expected_ct:
+                    reused = True
+            if not reused and not (already_done and getattr(proc, "_handle", None) is None):
+                windir = os.environ.get("SystemRoot", r"C:\Windows")
+                taskkill = os.path.join(windir, "System32", "taskkill.exe")
+                if not os.path.exists(taskkill):
+                    taskkill = "taskkill"
+                subprocess.run(
+                    [taskkill, "/T", "/F", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=15,
+                    creationflags=CREATE_NO_WINDOW,
+                )
         else:
             def _own_pgid(*, allow_getpgid: bool) -> int | None:
                 if hasattr(os, "getpgrp"):
@@ -1555,6 +2017,17 @@ def kill_tree(proc: Any) -> None:
                 proc.kill()
             except Exception:  # noqa: BLE001 — the job already ended it
                 pass
+            if isinstance(job, _Job):
+                for _ in range(CLEANUP_TERMINATE_RETRIES):
+                    rem = job.member_pids()
+                    if not rem:
+                        break
+                    time.sleep(0.02)
+                    if job.member_pids():
+                        job.terminate()
+                survivors = job.member_pids()
+                if survivors:
+                    _log.warning("job.terminate left surviving member pids: %s", survivors)
             return
     if job is not None and job.closed:
         try:
@@ -1642,26 +2115,53 @@ def run(
             if moving is not None:
                 out, err, timed_out = _communicate_moving(proc, timeout, drain_timeout, moving)
                 if timed_out:
-                    code = proc.returncode if proc.returncode is not None else -1
-                    return Result(code, out, err, timed_out=True, args=argv, timeout=timeout)
+                    code = proc.returncode if proc.returncode not in (None, 0) else -1
+                    return Result(
+                        code, out, err, timed_out=True, args=argv, timeout=timeout, terminated=True
+                    )
             else:
                 out, err = proc.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_tree(proc)
             out, err = _bounded_drain(proc, drain_timeout)
-            code = proc.returncode if proc.returncode is not None else -1
-            return Result(code, out, err, timed_out=True, args=argv, timeout=timeout)
+            code = proc.returncode if proc.returncode not in (None, 0) else -1
+            return Result(code, out, err, timed_out=True, args=argv, timeout=timeout, terminated=True)
         except BaseException:
             kill_tree(proc)
             raise
         if wait_tree and not _tree_ended(proc, started, timeout, cancelled):
             kill_tree(proc)
-            return Result(proc.returncode, out or b"", err or b"",
-                          timed_out=True, args=argv, timeout=timeout)
+            code = proc.returncode if proc.returncode not in (None, 0) else -1
+            return Result(
+                code, out or b"", err or b"", timed_out=True, args=argv, timeout=timeout, terminated=True
+            )
         ended_early = bool(cancelled is not None and cancelled())
-        if keep_windows and not ended_early:
-            _drain_headless_browsers(proc, started, timeout, cancelled)
+        if not ended_early and not wait_tree:
+            drain = _drain_headless_browsers(proc, started, timeout, cancelled)
+            if drain.cancelled or drain.timed_out:
+                ended_early = True
+            if drain.timed_out or drain.cancelled or drain.terminated:
+                err_bytes = err or b""
+                note = drain.reason.encode("utf-8", "replace")
+                if note and note not in err_bytes:
+                    sep = b"" if (not err_bytes or err_bytes.endswith(b"\n")) else b"\n"
+                    err_bytes = err_bytes + sep + note + b"\n"
+                rc = proc.returncode if proc.returncode not in (None, 0) else -1
+                return Result(
+                    rc,
+                    out or b"",
+                    err_bytes,
+                    timed_out=drain.timed_out,
+                    cancelled=drain.cancelled,
+                    args=argv,
+                    timeout=timeout,
+                    terminated=drain.terminated,
+                    surviving_pids=drain.surviving_pids,
+                )
             ended_early = bool(cancelled is not None and cancelled())
+        if ended_early:
+            rc = proc.returncode if proc.returncode not in (None, 0) else -1
+            return Result(rc, out or b"", err or b"", cancelled=True, args=argv, timeout=timeout)
         return Result(proc.returncode, out or b"", err or b"", args=argv, timeout=timeout)
     finally:
         release(proc, stop_windowless=ended_early)
@@ -1912,16 +2412,53 @@ def run_to_files(
             except subprocess.TimeoutExpired:
                 kill_tree(proc)
                 _bounded_wait(proc, drain_timeout)
-                code = proc.returncode if proc.returncode is not None else -1
-                return Result(code, _read_fd(out_r), _read_fd(err_r), timed_out=True, args=argv,
-                              timeout=timeout)
+                code = proc.returncode if proc.returncode not in (None, 0) else -1
+                return Result(
+                    code,
+                    _read_fd(out_r),
+                    _read_fd(err_r),
+                    timed_out=True,
+                    args=argv,
+                    timeout=timeout,
+                    terminated=True,
+                )
             except BaseException:
                 kill_tree(proc)
                 raise
             ended_early = bool(cancelled is not None and cancelled())
-            if keep_windows and not ended_early:
-                _drain_headless_browsers(proc, started, timeout, cancelled)
+            if not ended_early:
+                drain = _drain_headless_browsers(proc, started, timeout, cancelled)
+                if drain.cancelled or drain.timed_out:
+                    ended_early = True
+                if drain.timed_out or drain.cancelled or drain.terminated:
+                    err_bytes = _read_fd(err_r)
+                    note = drain.reason.encode("utf-8", "replace")
+                    if note and note not in err_bytes:
+                        sep = b"" if (not err_bytes or err_bytes.endswith(b"\n")) else b"\n"
+                        err_bytes = err_bytes + sep + note + b"\n"
+                    rc = proc.returncode if proc.returncode not in (None, 0) else -1
+                    return Result(
+                        rc,
+                        _read_fd(out_r),
+                        err_bytes,
+                        timed_out=drain.timed_out,
+                        cancelled=drain.cancelled,
+                        args=argv,
+                        timeout=timeout,
+                        terminated=drain.terminated,
+                        surviving_pids=drain.surviving_pids,
+                    )
                 ended_early = bool(cancelled is not None and cancelled())
+            if ended_early:
+                rc = proc.returncode if proc.returncode not in (None, 0) else -1
+                return Result(
+                    rc,
+                    _read_fd(out_r),
+                    _read_fd(err_r),
+                    cancelled=True,
+                    args=argv,
+                    timeout=timeout,
+                )
             return Result(proc.returncode, _read_fd(out_r), _read_fd(err_r), args=argv, timeout=timeout)
         finally:
             release(proc, stop_windowless=ended_early)

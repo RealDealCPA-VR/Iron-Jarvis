@@ -685,6 +685,68 @@ let pendingUpdateInfo = null;
 // abortUpdateInstall() putting everything back. Guards against a second click
 // (tray item, notification, Updates page) re-entering mid-teardown.
 let updateInstallInFlight = false;
+// Persistent restart-in-progress latch: once any self-relaunch or corrupt-install
+// exit begins, asynchronous updater callbacks, timers, and IPCs must never
+// rearm automatic install-on-quit or initiate a concurrent installer.
+let _restartingApp = false;
+
+function isUpdaterBlocked() {
+  return Boolean(
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+      (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+      (typeof shuttingDown !== "undefined" && shuttingDown) ||
+      (typeof isQuitting !== "undefined" && isQuitting)
+  );
+}
+
+function disarmUpdaterStateOnly() {
+  if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+  if (typeof _inFlight !== "undefined" && _inFlight) {
+    const cur = _inFlight;
+    _inFlight = null;
+    try {
+      if (cur.token && typeof cur.token.cancel === "function") cur.token.cancel();
+    } catch {
+      /* download already finished */
+    }
+  }
+  if (typeof installWhenIdleTimer !== "undefined" && installWhenIdleTimer) {
+    clearInterval(installWhenIdleTimer);
+    installWhenIdleTimer = null;
+  }
+  if (typeof _updateRetryTimer !== "undefined" && _updateRetryTimer) {
+    clearTimeout(_updateRetryTimer);
+    _updateRetryTimer = null;
+  }
+  try {
+    if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+      _autoUpdater.autoInstallOnAppQuit = false;
+    }
+  } catch {
+    /* updater gone */
+  }
+}
+
+function disarmUpdaterForRestart() {
+  _restartingApp = true;
+  isQuitting = true;
+  disarmUpdaterStateOnly();
+  if (typeof clearUpdatePending === "function") {
+    try {
+      clearUpdatePending();
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+if (app && typeof app.relaunch === "function") {
+  const _baseAppRelaunch = app.relaunch.bind(app);
+  app.relaunch = (options) => {
+    disarmUpdaterForRestart();
+    return _baseAppRelaunch(options);
+  };
+}
 
 // --- Per-install auth token ---------------------------------------------
 // The local daemon is RCE-by-design; a token blocks drive-by requests from any
@@ -1856,6 +1918,21 @@ function isWindowsShutdownExit(code) {
 function markWindowsSessionEnding(why) {
   if (windowsSessionEnding) return;
   windowsSessionEnding = true;
+  // Disarm silent install-on-quit WITHOUT setting isQuitting so supervisor
+  // onGone keeps its windowsSessionEnding branch while electron-updater never
+  // spawns silent NSIS extraction into a terminating Windows logon session.
+  if (typeof disarmUpdaterStateOnly === "function") {
+    disarmUpdaterStateOnly();
+  } else {
+    if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+    try {
+      if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+        _autoUpdater.autoInstallOnAppQuit = false;
+      }
+    } catch {
+      /* updater gone */
+    }
+  }
   desktopLog("warn", `[main] Windows is ${why} — the children will not be restarted`);
 }
 
@@ -3429,24 +3506,56 @@ function killChild(child, label, reason = "quit") {
         windowsHide: true,
         timeout: tkTimeout,
       });
+      const childExited = () => child.exitCode !== null || child.signalCode !== null;
       if (!tk || tk.error || tk.status !== 0) {
+        const realHandle = typeof child._handle !== "undefined";
+        const maxAttempts = realHandle ? 3 : 1;
         let directKilled = false;
-        try {
-          if (typeof child.kill === "function") directKilled = !!child.kill();
-        } catch {
-          /* fall through */
-        }
-        try {
-          process.kill(pid);
-          directKilled = true;
-        } catch {
-          /* already exited */
+        let survived = false;
+        const alreadyNotFound = Boolean(tk && !tk.error && tk.status === 128 && childExited());
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          if (childExited()) break;
+          try {
+            if (typeof child.kill === "function" && child.kill()) directKilled = true;
+          } catch {
+            /* fall through */
+          }
+          if (!childExited() && !alreadyNotFound) {
+            try {
+              process.kill(pid);
+              directKilled = true;
+            } catch {
+              /* already exited */
+            }
+          }
+          if (!realHandle || childExited()) break;
+          if (typeof _sleepSyncMs === "function") _sleepSyncMs(40);
+          let stillRunning = false;
+          try {
+            if (!childExited()) {
+              process.kill(pid, 0);
+              stillRunning = true;
+            }
+          } catch (probeErr) {
+            stillRunning = Boolean(probeErr && probeErr.code === "EPERM" && !childExited());
+          }
+          if (!stillRunning) break;
+          if (attempt === maxAttempts - 1) survived = true;
         }
         const why = (tk && tk.error && tk.error.message) || `status=${tk ? tk.status : "none"}`;
         desktopLog(
           "warn",
           `[${label}] taskkill /T did not finish cleanly (pid=${pid}, ${why}); direct terminate=${directKilled}`
         );
+        if (survived) {
+          desktopLog(
+            "error",
+            `[${label}] process pid=${pid} survived ${maxAttempts} termination retries (reason=${reason})`
+          );
+          fileLogger(label)(
+            `[main] ${new Date().toISOString()} survived termination retries pid=${pid} reason=${reason}\n`
+          );
+        }
       }
     } else {
       // P1-9: children are spawned detached on Linux/macOS (pgid === pid), so
@@ -3537,6 +3646,19 @@ function handleTerminationSignal(sig) {
     return;
   }
   shutdown(sig);
+  if (typeof disarmUpdaterForRestart === "function") {
+    disarmUpdaterForRestart();
+  } else {
+    if (typeof _restartingApp !== "undefined") _restartingApp = true;
+    if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+    try {
+      if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+        _autoUpdater.autoInstallOnAppQuit = false;
+      }
+    } catch {
+      /* updater gone */
+    }
+  }
   if (process.platform === "linux") {
     if (_daemonClaimedThisSession && typeof sweepOrphanDaemons === "function") {
       sweepOrphanDaemons();
@@ -4280,12 +4402,57 @@ function sweepOrphanDaemons(opts = {}) {
     pids = knownDaemonPids().filter((pid) => pid !== spare);
     desktopLog("warn", `[daemon] could not list the running daemons — sweeping only the one this app started (${pids.join(", ") || "none"})`);
   }
+  const survivors = [];
   for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pid === spare) continue;
+    let tk = null;
     try {
-      spawnSync("taskkill", sweepArgs(pid), { windowsHide: true, timeout: 15000 });
-    } catch {
-      /* best effort */
+      tk = spawnSync("taskkill", sweepArgs(pid), { windowsHide: true, timeout: 15000 });
+    } catch (err) {
+      tk = { status: null, error: err };
     }
+    if (!tk || tk.error || (tk.status !== 0 && tk.status !== 128)) {
+      const matchDaemon =
+        typeof daemonProc !== "undefined" &&
+        daemonProc &&
+        daemonProc.pid === pid &&
+        typeof daemonProc._handle !== "undefined";
+      let stillAlive = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (matchDaemon && daemonProc.exitCode === null && daemonProc.signalCode === null) {
+          try {
+            if (typeof daemonProc.kill === "function") daemonProc.kill();
+          } catch {
+            /* fall through */
+          }
+        }
+        if (!matchDaemon || (daemonProc.exitCode === null && daemonProc.signalCode === null)) {
+          try {
+            process.kill(pid);
+          } catch {
+            /* already exited */
+          }
+        }
+        if (typeof _sleepSyncMs === "function") _sleepSyncMs(40);
+        stillAlive = false;
+        try {
+          if (!matchDaemon || (daemonProc.exitCode === null && daemonProc.signalCode === null)) {
+            process.kill(pid, 0);
+            stillAlive = true;
+          }
+        } catch (probeErr) {
+          stillAlive = Boolean(probeErr && probeErr.code === "EPERM");
+        }
+        if (!stillAlive) break;
+      }
+      if (stillAlive) survivors.push(pid);
+    }
+  }
+  if (survivors.length > 0) {
+    desktopLog(
+      "error",
+      `[daemon] orphan sweep processes survived termination retries: ${survivors.join(", ")}`
+    );
   }
 }
 
@@ -4532,47 +4699,80 @@ function _sleepSyncMs(ms) {
 function waitAndKillLinuxPidsSync(pids, procDir = "/proc") {
   const waitMs = typeof LINUX_SWEEP_WAIT_MS === "number" ? LINUX_SWEEP_WAIT_MS : 1000;
   const pollMs = typeof LINUX_SWEEP_POLL_MS === "number" ? LINUX_SWEEP_POLL_MS : 50;
-  const isZombie = (pid) => {
-    if (typeof isLinuxZombiePid === "function") return isLinuxZombiePid(pid, procDir);
+  const readStatInfo = (pid) => {
     try {
-      if (typeof fs.readFileSync !== "function") return false;
+      if (typeof fs.readFileSync !== "function") return null;
       const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
       const closeIdx = statText.lastIndexOf(")");
-      if (closeIdx === -1) return false;
-      const st = statText.slice(closeIdx + 1).trim().charAt(0);
-      return st === "Z" || st === "X";
+      if (closeIdx === -1) return null;
+      const fields = statText.slice(closeIdx + 1).trim().split(/\s+/);
+      return {
+        state: fields[0] || "",
+        startTime: fields.length > 19 ? fields[19] : "",
+      };
     } catch {
-      return false;
+      return null;
+    }
+  };
+  const isZombie = (pid) => {
+    if (typeof isLinuxZombiePid === "function") return isLinuxZombiePid(pid, procDir);
+    const info = readStatInfo(pid);
+    return Boolean(info && (info.state === "Z" || info.state === "X"));
+  };
+  const expectedStart = new Map();
+  let alive = [];
+  for (const pid of Array.isArray(pids) ? pids : []) {
+    const info = readStatInfo(pid);
+    if (info && info.startTime) expectedStart.set(pid, info.startTime);
+    alive.push(pid);
+  }
+  const isSameLiveProcess = (pid) => {
+    if (isZombie(pid)) return false;
+    const exp = expectedStart.get(pid);
+    if (exp) {
+      const cur = readStatInfo(pid);
+      if (cur && cur.startTime && cur.startTime !== exp) return false; // PID reused
+    }
+    try {
+      process.kill(pid, 0);
+      if (isZombie(pid)) return false;
+      if (exp) {
+        const cur = readStatInfo(pid);
+        if (cur && cur.startTime && cur.startTime !== exp) return false;
+      }
+      return true;
+    } catch (err) {
+      return Boolean(err && err.code === "EPERM");
     }
   };
   const deadline = Date.now() + waitMs;
-  let alive = Array.isArray(pids) ? pids.slice() : [];
   while (alive.length > 0) {
-    const nextAlive = [];
-    for (const pid of alive) {
-      if (isZombie(pid)) continue;
-      try {
-        process.kill(pid, 0);
-        if (!isZombie(pid)) nextAlive.push(pid);
-      } catch (err) {
-        if (err && err.code === "EPERM") nextAlive.push(pid);
-      }
-    }
-    alive = nextAlive;
+    alive = alive.filter(isSameLiveProcess);
     if (!alive.length || Date.now() >= deadline) break;
     _sleepSyncMs(Math.min(pollMs, Math.max(1, deadline - Date.now())));
   }
-  for (const pid of alive) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
+  for (let attempt = 0; attempt < 3 && alive.length > 0; attempt += 1) {
+    for (const pid of alive) {
+      if (!isSameLiveProcess(pid)) continue;
       try {
-        process.kill(pid, "SIGKILL");
+        process.kill(-pid, "SIGKILL");
       } catch {
-        /* already exited */
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already exited */
+        }
       }
     }
+    alive = alive.filter(isSameLiveProcess);
+    if (!alive.length) break;
+    _sleepSyncMs(Math.min(pollMs, 50));
+    alive = alive.filter(isSameLiveProcess);
   }
+  if (alive.length > 0 && typeof desktopLog === "function") {
+    desktopLog("warn", `[daemon] processes survived SIGKILL cleanup: ${alive.join(", ")}`);
+  }
+  return alive;
 }
 
 function sweepLinuxOrphanDaemons(opts = {}) {
@@ -4946,6 +5146,19 @@ function handleCorruptInstall(result) {
       `First affected files:\n    ${examples}`,
   });
   isQuitting = true;
+  if (typeof disarmUpdaterForRestart === "function") {
+    disarmUpdaterForRestart();
+  } else {
+    if (typeof _restartingApp !== "undefined") _restartingApp = true;
+    if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+    try {
+      if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+        _autoUpdater.autoInstallOnAppQuit = false;
+      }
+    } catch {
+      /* updater gone */
+    }
+  }
   if (cached && choice === 0) {
     sweepOrphanDaemons(); // clear any locks BEFORE the installer extracts
     try {
@@ -9946,6 +10159,7 @@ function installSpotlightIpc() {
   // requests and starts a download on the user's PC. Refused = null.
   ipcMain.handle("update:check", async (event) => {
     if (!isTrustedDashboardSender(event)) return null;
+    if (typeof isUpdaterBlocked === "function" && isUpdaterBlocked()) return _updateState;
     const au = initUpdater();
     if (!au) {
       _emitUpdateState({ status: "unsupported" });
@@ -9973,6 +10187,7 @@ function installSpotlightIpc() {
   // they are main-process code and never come through here.
   ipcMain.handle("update:apply", (event) => {
     if (!isTrustedDashboardSender(event)) return false;
+    if (typeof isUpdaterBlocked === "function" && isUpdaterBlocked()) return false;
     if (pendingUpdateInfo) requestUpdateInstall();
     return true;
   });
@@ -11914,6 +12129,21 @@ function noteFoundOn(version, source) {
 //: After a check: the download it started (if any), with its token.
 function noteCheckResult(result) {
   if (!result || !result.isUpdateAvailable || !result.downloadPromise || !result.updateInfo) return;
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    try {
+      if (result.cancellationToken && typeof result.cancellationToken.cancel === "function") {
+        result.cancellationToken.cancel();
+      }
+    } catch {
+      /* already finished */
+    }
+    return;
+  }
   const rec = { version: result.updateInfo.version, token: result.cancellationToken || null };
   _inFlight = rec;
   Promise.resolve(result.downloadPromise)
@@ -12328,6 +12558,14 @@ function respawnStoppedServices() {
 async function applyPendingUpdate() {
   // v1.405.0 review: every install path ends here — re-judged by the channel now.
   if (dropPendingIfOffChannel()) return;
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    return;
+  }
   if (!pendingUpdateInfo || !_autoUpdater || updateInstallInFlight) return;
   updateInstallInFlight = true;
   // R-02: check the download BEFORE anything is stopped — a missing or
@@ -12338,6 +12576,17 @@ async function applyPendingUpdate() {
     typeof cachedInstallerStateAsync === "function"
       ? await cachedInstallerStateAsync()
       : cachedInstallerState();
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting) ||
+    !pendingUpdateInfo ||
+    !_autoUpdater
+  ) {
+    updateInstallInFlight = false;
+    return;
+  }
   if (cached !== "ok") {
     abortUpdateInstall(
       new Error(
@@ -12375,18 +12624,37 @@ async function applyPendingUpdate() {
   } catch {
     /* best effort */
   }
+  const droppedLate = dropPendingIfOffChannel();
+  const restartOrSessionEnd =
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding);
+  const concurrentQuit =
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof quitProcessed !== "undefined" && quitProcessed);
+  if (droppedLate || restartOrSessionEnd || concurrentQuit || !pendingUpdateInfo || !_autoUpdater) {
+    updateInstallInFlight = false;
+    if (!(concurrentQuit && pendingUpdateInfo) && typeof clearUpdatePending === "function") {
+      clearUpdatePending();
+    }
+    if (!restartOrSessionEnd && !concurrentQuit) {
+      isQuitting = false;
+      respawnStoppedServices();
+    }
+    return;
+  }
+  const au = _autoUpdater;
   let failure = null;
   const onInstallError = (err) => {
     failure = err || new Error("the installer did not start");
   };
-  _autoUpdater.once("error", onInstallError);
+  au.once("error", onInstallError);
   try {
-    _autoUpdater.quitAndInstall(false, true);
+    au.quitAndInstall(false, true);
   } catch (err) {
     failure = err;
   }
   try {
-    _autoUpdater.removeListener("error", onInstallError);
+    au.removeListener("error", onInstallError);
   } catch {
     /* listener already gone */
   }
@@ -12508,20 +12776,48 @@ let installWhenIdleTimer = null;
 // that cannot answer counts as idle — the same best-effort rule the prompt
 // itself follows, so a dead daemon never strands a ready update.
 function installWhenIdle() {
-  if (installWhenIdleTimer) return;
+  if (
+    installWhenIdleTimer ||
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    return;
+  }
   try {
     if (tray) tray.setToolTip("Iron Jarvis — update installs when the work finishes");
   } catch {
     /* tray may be gone */
   }
   installWhenIdleTimer = setInterval(() => {
-    if (!pendingUpdateInfo || updateInstallInFlight) {
+    if (
+      !pendingUpdateInfo ||
+      updateInstallInFlight ||
+      (typeof _restartingApp !== "undefined" && _restartingApp) ||
+      (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+      (typeof shuttingDown !== "undefined" && shuttingDown) ||
+      (typeof isQuitting !== "undefined" && isQuitting)
+    ) {
       clearInterval(installWhenIdleTimer);
       installWhenIdleTimer = null;
       return;
     }
     probeDaemonActivity(ACTIVITY_PROBE_TIMEOUT_MS).then((activity) => {
-      if (!pendingUpdateInfo || updateInstallInFlight) return;
+      if (
+        !pendingUpdateInfo ||
+        updateInstallInFlight ||
+        (typeof _restartingApp !== "undefined" && _restartingApp) ||
+        (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+        (typeof shuttingDown !== "undefined" && shuttingDown) ||
+        (typeof isQuitting !== "undefined" && isQuitting)
+      ) {
+        if (installWhenIdleTimer) {
+          clearInterval(installWhenIdleTimer);
+          installWhenIdleTimer = null;
+        }
+        return;
+      }
       if (activity && activity.busy) return; // still working — ask again in a minute
       clearInterval(installWhenIdleTimer);
       installWhenIdleTimer = null;
@@ -12764,11 +13060,28 @@ function installKeepAwake() {
 function requestUpdateInstall() {
   // v1.405.0 review: the PC moved to Stable after a Fresh download landed.
   if (dropPendingIfOffChannel()) return;
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    return;
+  }
   if (!pendingUpdateInfo || updateInstallInFlight || updatePromptInFlight) return;
   updatePromptInFlight = true;
   probeDaemonActivity(ACTIVITY_PROBE_TIMEOUT_MS)
     .then((activity) => {
-      if (!pendingUpdateInfo || updateInstallInFlight) return;
+      if (
+        !pendingUpdateInfo ||
+        updateInstallInFlight ||
+        (typeof _restartingApp !== "undefined" && _restartingApp) ||
+        (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+        (typeof shuttingDown !== "undefined" && shuttingDown) ||
+        (typeof isQuitting !== "undefined" && isQuitting)
+      ) {
+        return;
+      }
       if (activity && activity.busy) {
         let choice = 1;
         try {
@@ -12799,7 +13112,15 @@ function requestUpdateInstall() {
     })
     .catch((err) => {
       desktopLog("error", "[update] activity check failed:", err && err.message);
-      if (!updateInstallInFlight) applyPendingUpdate();
+      if (
+        !updateInstallInFlight &&
+        !(typeof _restartingApp !== "undefined" && _restartingApp) &&
+        !(typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) &&
+        !(typeof shuttingDown !== "undefined" && shuttingDown) &&
+        !(typeof isQuitting !== "undefined" && isQuitting)
+      ) {
+        applyPendingUpdate();
+      }
     })
     .finally(() => {
       updatePromptInFlight = false;
@@ -12944,6 +13265,14 @@ function friendlyStableError(msg) {
 // Returns whether a retry was armed. `checkForUpdates` clears a pending one, so
 // a manual check never stacks a second timer behind it.
 function scheduleUpdateRetry(msg) {
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    return false;
+  }
   if (updateErrorKind(msg) !== "transient") return false;
   if (_updateRetryTimer) return false;
   _updateRetryTimer = setTimeout(() => {
@@ -13035,9 +13364,17 @@ function initUpdater() {
     return null;
   }
   const autoUpdater = _autoUpdater;
-  autoUpdater.autoDownload = true;
-  // Also apply a downloaded update on a REAL Quit (tray/menu Quit) as a bonus.
-  autoUpdater.autoInstallOnAppQuit = true;
+  const blocked = () =>
+    Boolean(
+      (typeof _restartingApp !== "undefined" && _restartingApp) ||
+        (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+        (typeof shuttingDown !== "undefined" && shuttingDown) ||
+        (typeof isQuitting !== "undefined" && isQuitting)
+    );
+  autoUpdater.autoDownload = !blocked();
+  // Also apply a downloaded update on a REAL Quit (tray/menu Quit) as a bonus,
+  // unless a restart or shutdown is already in progress.
+  autoUpdater.autoInstallOnAppQuit = !blocked();
   autoUpdater.on("checking-for-update", () =>
     _emitUpdateState({ status: "checking", error: null })
   );
@@ -13052,12 +13389,29 @@ function initUpdater() {
   // UPDATE_MANIFEST_URL); checkForUpdatesWithFallback re-applies it per check.
   _setUpdateSource(autoUpdater, "manifest");
   autoUpdater.on("update-available", (info) => {
+    if (blocked()) {
+      try {
+        autoUpdater.autoInstallOnAppQuit = false;
+      } catch {
+        /* updater gone */
+      }
+      return;
+    }
     console.log("[update] available:", info && info.version);
     // v1.405.0 review: where it was found, before its download starts.
     noteFoundOn(info && info.version, _updateSource);
     _emitUpdateState({ status: "available", version: (info && info.version) || null });
   });
   autoUpdater.on("update-downloaded", (info) => {
+    if (blocked()) {
+      if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+      try {
+        autoUpdater.autoInstallOnAppQuit = false;
+      } catch {
+        /* updater gone */
+      }
+      return;
+    }
     // v1.405.0 review: a download judged by the channel the PC is on NOW. A
     // Fresh download that finishes after the switch to Stable (it was running,
     // or electron-updater handed a Stable check the download already under
@@ -13069,7 +13423,9 @@ function initUpdater() {
       pendingUpdateInfo = { version };
       forgetPendingUpdate(autoUpdater);
       _emitUpdateState({ status: "idle", version: null, percent: 0 });
-      const t = setTimeout(() => checkForUpdates(), UPDATE_DROP_RECHECK_MS);
+      const t = setTimeout(() => {
+        if (!blocked()) checkForUpdates();
+      }, UPDATE_DROP_RECHECK_MS);
       if (t && typeof t.unref === "function") t.unref();
       return;
     }
@@ -13085,7 +13441,9 @@ function initUpdater() {
     console.log("[update] downloaded + ready:", pendingUpdateInfo.version);
     if (updateRehearsalUrl() && process.env.IRONJARVIS_UPDATE_REHEARSAL_INSTALL === "restart") {
       // The rehearsal has no one to press the button (Linux only, see above).
-      const t = setTimeout(() => applyPendingUpdate(), 2000);
+      const t = setTimeout(() => {
+        if (!blocked()) applyPendingUpdate();
+      }, 2000);
       if (t && typeof t.unref === "function") t.unref();
     }
     refreshTrayMenu(); // inserts the "Restart to update (vX)" item
@@ -13113,6 +13471,14 @@ function initUpdater() {
 }
 
 function checkForUpdates() {
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding) ||
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
+  ) {
+    return;
+  }
   const autoUpdater = initUpdater();
   if (!autoUpdater) return;
   // checkForUpdates (not ...AndNotify): autoDownload fetches it, and our own
@@ -13662,13 +14028,18 @@ function handleStartupFailure(title, message, pendingUpdate, context) {
       }
       if (choice === 0) {
         isQuitting = true;
-        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
-        try {
-          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
-            _autoUpdater.autoInstallOnAppQuit = false;
+        if (typeof disarmUpdaterForRestart === "function") {
+          disarmUpdaterForRestart();
+        } else {
+          if (typeof _restartingApp !== "undefined") _restartingApp = true;
+          if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+          try {
+            if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+              _autoUpdater.autoInstallOnAppQuit = false;
+            }
+          } catch {
+            /* updater gone */
           }
-        } catch {
-          /* updater gone */
         }
         shutdown();
         app.relaunch();
@@ -13679,6 +14050,19 @@ function handleStartupFailure(title, message, pendingUpdate, context) {
     }
   }
   isQuitting = true;
+  if (typeof disarmUpdaterForRestart === "function") {
+    disarmUpdaterForRestart();
+  } else {
+    if (typeof _restartingApp !== "undefined") _restartingApp = true;
+    if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+    try {
+      if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+        _autoUpdater.autoInstallOnAppQuit = false;
+      }
+    } catch {
+      /* updater gone */
+    }
+  }
   shutdown();
   app.quit();
 }
@@ -13855,9 +14239,36 @@ let _wdMissed = 0;
 let _wdTimer = null;
 let _wdRecoveries = []; // timestamps of recent auto-recoveries (breaker)
 let _wdUnresponsiveTimer = null;
-let _wdForceCrashUntil = 0; // marks our own forcefullyCrashRenderer() so Windows' 'crashed (exit 2)' isn't double-counted
 let _wdExhaustedOpen = false; // prevents stacking duplicate warning dialogs every 15s while open
 let _wdAutoHealPaused = false; // honours "auto-heal paused" after "Not now" until the window answers again
+let _wdRendererGen = 0; // monotonic renderer generation token across crashes/reloads
+let _wdOpSeq = 0; // monotonic recovery operation id
+let _wdActiveRecovery = null; // single-flight active recovery operation bound to targetGen
+const _popoutPauseResetters = new Set(); // per-popout pause reset callbacks for reloadUI()
+
+function isAutoRecoveryAuthorized() {
+  return !(
+    (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+    (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+  );
+}
+
+function activeWatchdogRecovery(now = Date.now()) {
+  if (typeof _wdActiveRecovery === "undefined" || !_wdActiveRecovery) return null;
+  if (now > _wdActiveRecovery.deadlineAt) {
+    if (_wdActiveRecovery.reloadTimer) clearTimeout(_wdActiveRecovery.reloadTimer);
+    _wdActiveRecovery = null;
+    return null;
+  }
+  return _wdActiveRecovery;
+}
+
+function clearWatchdogRecovery() {
+  if (typeof _wdActiveRecovery !== "undefined" && _wdActiveRecovery) {
+    if (_wdActiveRecovery.reloadTimer) clearTimeout(_wdActiveRecovery.reloadTimer);
+    _wdActiveRecovery = null;
+  }
+}
 
 function rendererLog(line) {
   const stamp = new Date().toISOString();
@@ -13918,18 +14329,27 @@ function notifyRecovered(reason) {
   }
 }
 
-function recoveryExhausted() {
+function recoveryExhausted(targetWin, opts) {
+  const customPaused = Boolean(opts && opts.paused === true);
+  const hasCustomPause = Boolean(opts && typeof opts.onPause === "function");
   if (
     (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
-    (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+    customPaused ||
+    (!hasCustomPause && typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
   ) {
     return;
   }
   reportIncident("recovery-exhausted", "renderer failed repeatedly; auto-heal paused");
-  if (!mainWin || mainWin.isDestroyed()) return;
+  const parentWin =
+    targetWin && !targetWin.isDestroyed()
+      ? targetWin
+      : typeof mainWin !== "undefined" && mainWin && !mainWin.isDestroyed()
+        ? mainWin
+        : null;
+  if (!parentWin) return;
   if (typeof _wdExhaustedOpen !== "undefined") _wdExhaustedOpen = true;
   dialog
-    .showMessageBox(mainWin, {
+    .showMessageBox(parentWin, {
       type: "warning",
       buttons: ["Restart Iron Jarvis", "Turn off hardware acceleration + restart", "Not now"],
       defaultId: 0,
@@ -13947,18 +14367,25 @@ function recoveryExhausted() {
       if (response === 1) writeDesktopSetting("disableHardwareAcceleration", true);
       if (response === 0 || response === 1) {
         isQuitting = true;
-        // Disarm install-on-quit before relaunching so a newly spawned Iron Jarvis
-        // never races a concurrent silent NSIS update extraction.
-        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
-        try {
-          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
-            _autoUpdater.autoInstallOnAppQuit = false;
+        // Persistently disarm install-on-quit before relaunching so async updater
+        // callbacks cannot rearm NSIS extraction during shutdown or relaunch.
+        if (typeof disarmUpdaterForRestart === "function") {
+          disarmUpdaterForRestart();
+        } else {
+          if (typeof _restartingApp !== "undefined") _restartingApp = true;
+          if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+          try {
+            if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+              _autoUpdater.autoInstallOnAppQuit = false;
+            }
+          } catch {
+            /* updater gone */
           }
-        } catch {
-          /* updater gone */
         }
         app.relaunch();
         app.quit();
+      } else if (hasCustomPause) {
+        opts.onPause();
       } else if (typeof _wdAutoHealPaused !== "undefined") {
         _wdAutoHealPaused = true;
       }
@@ -13969,28 +14396,66 @@ function recoveryExhausted() {
 }
 
 // Recover from a HUNG (still-alive) renderer: kill it so 'render-process-gone'
-// runs the one shared reload path. Guarded by the breaker.
+// runs the one shared reload path. Single-flight and guarded by the breaker.
 function recoverRenderer(reason) {
   if (!mainWin || mainWin.isDestroyed()) return;
   if (
-    (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
-    (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+    (typeof shuttingDown !== "undefined" && shuttingDown) ||
+    (typeof isQuitting !== "undefined" && isQuitting)
   ) {
     return;
   }
+  if (
+    typeof isAutoRecoveryAuthorized === "function"
+      ? !isAutoRecoveryAuthorized()
+      : (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+        (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+  ) {
+    return;
+  }
+  const now = Date.now();
+  if (typeof activeWatchdogRecovery === "function" && activeWatchdogRecovery(now)) {
+    return;
+  }
+  if (typeof _wdUnresponsiveTimer !== "undefined" && _wdUnresponsiveTimer) {
+    clearTimeout(_wdUnresponsiveTimer);
+    _wdUnresponsiveTimer = null;
+  }
+  if (typeof _wdMissed !== "undefined") _wdMissed = 0;
   if (!recoveryAllowed()) {
     recoveryExhausted();
     return;
   }
-  _wdRecoveries.push(Date.now());
-  reportIncident("renderer-frozen", reason);
+  const wc = mainWin.webContents;
   const grace = typeof FORCE_CRASH_GRACE_MS === "number" ? FORCE_CRASH_GRACE_MS : 15000;
-  if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = Date.now() + grace;
+  let targetPid = 0;
   try {
-    mainWin.webContents.forcefullyCrashRenderer();
+    if (wc && typeof wc.getOSProcessId === "function") targetPid = Number(wc.getOSProcessId()) || 0;
+  } catch {
+    targetPid = 0;
+  }
+  _wdRecoveries.push(now);
+  reportIncident("renderer-frozen", reason);
+  if (typeof _wdActiveRecovery !== "undefined") {
+    _wdOpSeq = (typeof _wdOpSeq === "number" ? _wdOpSeq : 0) + 1;
+    _wdActiveRecovery = {
+      opId: _wdOpSeq,
+      reason,
+      targetGen: typeof _wdRendererGen === "number" ? _wdRendererGen : 0,
+      targetPid,
+      phase: "terminating",
+      startedAt: now,
+      deadlineAt: now + grace,
+      reloadTimer: null,
+    };
+  }
+  try {
+    wc.forcefullyCrashRenderer();
   } catch (err) {
-    if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = 0;
+    if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
+    _wdRecoveries.pop();
     rendererLog(`[watchdog] forcefullyCrashRenderer failed: ${err && err.message}`);
+    return;
   }
   notifyRecovered(reason);
 }
@@ -14001,7 +14466,18 @@ let _wdPongInstalled = false;
 function installWatchdogPong() {
   if (_wdPongInstalled) return;
   _wdPongInstalled = true;
-  ipcMain.on("watchdog:pong", () => {
+  ipcMain.on("watchdog:pong", (event) => {
+    if (
+      event &&
+      event.sender &&
+      typeof mainWin !== "undefined" &&
+      mainWin &&
+      !mainWin.isDestroyed() &&
+      mainWin.webContents &&
+      event.sender !== mainWin.webContents
+    ) {
+      return;
+    }
     _wdMissed = 0;
     if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
   });
@@ -14010,11 +14486,37 @@ function installWatchdogPong() {
 function installRendererWatchdog(win) {
   installWatchdogPong();
   const wc = win.webContents;
+  if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
+  if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
+  if (typeof _wdRendererGen !== "undefined") _wdRendererGen += 1;
+  try {
+    if (wc && typeof wc.getOSProcessId === "function") {
+      const initPid = Number(wc.getOSProcessId()) || 0;
+      if (initPid > 0) wc._ijLastWatchdogPid = initPid;
+    }
+  } catch {
+    /* optional on stand-in webContents */
+  }
   // C3-C10: pause renderer watchdog ticks & unresponsive recovery while the
   // system is suspended or inside the post-resume grace window.
   const isPowerPaused = () =>
     (typeof _systemSuspended !== "undefined" && _systemSuspended) ||
     (typeof _resumeGraceUntil !== "undefined" && Date.now() < _resumeGraceUntil);
+  const recoveryAuthorized = () =>
+    typeof isAutoRecoveryAuthorized === "function"
+      ? isAutoRecoveryAuthorized()
+      : !(
+          (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+          (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+        );
+  const hasInFlightRecovery = (now = Date.now()) =>
+    typeof activeWatchdogRecovery === "function"
+      ? Boolean(activeWatchdogRecovery(now))
+      : Boolean(
+          typeof _wdActiveRecovery !== "undefined" &&
+            _wdActiveRecovery &&
+            now <= _wdActiveRecovery.deadlineAt
+        );
 
   // Chromium's own hang detector. Give it a short grace ('responsive' often
   // follows a momentary stall, e.g. the OS paging under memory pressure) —
@@ -14028,11 +14530,14 @@ function installRendererWatchdog(win) {
       }
       return;
     }
+    if (hasInFlightRecovery() || !recoveryAuthorized()) {
+      return;
+    }
     rendererLog("[watchdog] renderer reported unresponsive");
     if (_wdUnresponsiveTimer) clearTimeout(_wdUnresponsiveTimer);
     _wdUnresponsiveTimer = setTimeout(() => {
       _wdUnresponsiveTimer = null;
-      if (isPowerPaused()) return;
+      if (isPowerPaused() || hasInFlightRecovery() || !recoveryAuthorized()) return;
       recoverRenderer("unresponsive");
     }, 5000);
   });
@@ -14046,33 +14551,74 @@ function installRendererWatchdog(win) {
 
   // The one shared recovery path: any renderer death that isn't an intentional
   // teardown reloads the window in place. Covers forcefullyCrashRenderer
-  // (watchdog), real crashes, and OOM kills.
+  // (watchdog), real crashes, external kills, and OOM kills.
   wc.on("render-process-gone", (_event, details) => {
+    if (_wdUnresponsiveTimer) {
+      clearTimeout(_wdUnresponsiveTimer);
+      _wdUnresponsiveTimer = null;
+    }
+    _wdMissed = 0;
+    const deadGen = typeof _wdRendererGen === "number" ? _wdRendererGen : 0;
+    if (typeof _wdRendererGen !== "undefined") _wdRendererGen = deadGen + 1;
     const why = `${details.reason} (exit ${details.exitCode})`;
     if (details.reason === "clean-exit" || shuttingDown || isQuitting) {
+      if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
       rendererLog(`[watchdog] renderer gone: ${why} — intentional, no action`);
       return;
     }
     reportIncident("renderer-gone", why);
-    // 'killed' — or a 'crashed' (exit 2) arriving on Windows right after our
-    // own forcefullyCrashRenderer() — was already counted and notified in
-    // recoverRenderer(); anything else is a spontaneous death that must pass
-    // the same breaker so a crash loop can't reload forever.
-    const ownWatchdogKill =
-      details.reason === "killed" ||
-      (typeof _wdForceCrashUntil !== "undefined" &&
-        _wdForceCrashUntil > 0 &&
-        Date.now() <= _wdForceCrashUntil);
-    if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = 0;
+    // Attribute intentional termination strictly to an active watchdog recovery
+    // operation targeting THIS renderer generation (never blanket `reason === "killed"`,
+    // which would let unexpected external kills bypass the breaker forever, and
+    // never carrying credit across to the next reloaded renderer generation).
+    const now = Date.now();
+    const op = typeof activeWatchdogRecovery === "function" ? activeWatchdogRecovery(now) : null;
+    let pidMatches = true;
+    if (op && op.targetPid > 0 && typeof wc.getOSProcessId === "function") {
+      try {
+        const curPid = Number(wc.getOSProcessId()) || 0;
+        if (curPid > 0 && curPid !== op.targetPid) pidMatches = false;
+      } catch {
+        /* dead webContents may return 0 or throw */
+      }
+    }
+    const ownWatchdogKill = Boolean(
+      op && op.phase === "terminating" && op.targetGen === deadGen && pidMatches
+    );
     if (!ownWatchdogKill) {
+      if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
+      if (!recoveryAuthorized()) {
+        return;
+      }
       if (!recoveryAllowed()) {
         recoveryExhausted();
         return;
       }
-      _wdRecoveries.push(Date.now());
+      _wdRecoveries.push(now);
       notifyRecovered(details.reason);
     }
-    setTimeout(() => {
+    const reloadOp =
+      ownWatchdogKill && op
+        ? op
+        : {
+            opId: typeof _wdOpSeq === "number" ? (_wdOpSeq += 1) : 0,
+            reason: details.reason,
+            targetGen: typeof _wdRendererGen === "number" ? _wdRendererGen : 0,
+            targetPid: 0,
+            phase: "reloading",
+            startedAt: now,
+            deadlineAt: now + 5000,
+            reloadTimer: null,
+          };
+    reloadOp.phase = "reloading";
+    reloadOp.deadlineAt = now + 5000;
+    if (reloadOp.reloadTimer) clearTimeout(reloadOp.reloadTimer);
+    if (typeof _wdActiveRecovery !== "undefined") _wdActiveRecovery = reloadOp;
+    reloadOp.reloadTimer = setTimeout(() => {
+      if (typeof _wdActiveRecovery !== "undefined" && _wdActiveRecovery === reloadOp) {
+        _wdActiveRecovery = null;
+      }
+      _wdMissed = 0;
       try {
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reload();
       } catch (err) {
@@ -14098,15 +14644,13 @@ function installRendererWatchdog(win) {
   // Heartbeat: catches soft freezes 'unresponsive' never fires for (input
   // dead but compositor alive). Only enforced while the window is visible —
   // a hidden/minimized window may be throttled and must not false-positive.
+  // Health monitoring (ping -> pong) stays active even when automatic recovery
+  // is paused so responsiveness can be detected without unauthorized recovery.
   if (_wdTimer) clearInterval(_wdTimer);
   _wdMissed = 0;
   _wdTimer = setInterval(() => {
     if (!mainWin || mainWin.isDestroyed()) return;
-    if (
-      isPowerPaused() ||
-      (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
-      (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
-    ) {
+    if (isPowerPaused()) {
       _wdMissed = 0;
       return;
     }
@@ -14114,12 +14658,23 @@ function installRendererWatchdog(win) {
       _wdMissed = 0;
       return;
     }
-    if (wc.isLoading()) {
-      _wdMissed = 0; // navigation/reload in flight — pings can't land yet
+    if (wc.isLoading() || hasInFlightRecovery()) {
+      _wdMissed = 0; // navigation/reload or single-flight recovery in flight
       return;
     }
-    _wdMissed += 1;
-    if (_wdMissed > WATCHDOG_MISSED_LIMIT) {
+    if (typeof _wdRendererGen !== "undefined" && typeof wc.getOSProcessId === "function") {
+      try {
+        const livePid = Number(wc.getOSProcessId()) || 0;
+        if (livePid > 0 && wc._ijLastWatchdogPid && wc._ijLastWatchdogPid !== livePid) {
+          _wdRendererGen += 1;
+        }
+        if (livePid > 0) wc._ijLastWatchdogPid = livePid;
+      } catch {
+        /* optional on stand-in webContents */
+      }
+    }
+    if (_wdMissed <= WATCHDOG_MISSED_LIMIT) _wdMissed += 1;
+    if (_wdMissed > WATCHDOG_MISSED_LIMIT && recoveryAuthorized()) {
       _wdMissed = 0;
       recoverRenderer("heartbeat");
       return;
@@ -14136,6 +14691,8 @@ function installRendererWatchdog(win) {
     _wdTimer = null;
     if (_wdUnresponsiveTimer) clearTimeout(_wdUnresponsiveTimer);
     _wdUnresponsiveTimer = null;
+    if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
+    if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
   });
 }
 
@@ -14143,6 +14700,17 @@ function installRendererWatchdog(win) {
 // state lives in the daemon, so this is always safe.
 function reloadUI() {
   if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
+  if (typeof _popoutPauseResetters !== "undefined" && _popoutPauseResetters) {
+    for (const reset of _popoutPauseResetters) {
+      try {
+        reset();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  if (typeof clearWatchdogRecovery === "function") clearWatchdogRecovery();
+  _wdMissed = 0;
   if (mainWin && !mainWin.isDestroyed()) {
     try {
       mainWin.webContents.reloadIgnoringCache();
@@ -14188,13 +14756,18 @@ function installGpuFallback() {
         if (response === 0) {
           writeDesktopSetting("disableHardwareAcceleration", true);
           isQuitting = true;
-          if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
-          try {
-            if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
-              _autoUpdater.autoInstallOnAppQuit = false;
+          if (typeof disarmUpdaterForRestart === "function") {
+            disarmUpdaterForRestart();
+          } else {
+            if (typeof _restartingApp !== "undefined") _restartingApp = true;
+            if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+            try {
+              if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+                _autoUpdater.autoInstallOnAppQuit = false;
+              }
+            } catch {
+              /* updater gone */
             }
-          } catch {
-            /* updater gone */
           }
           app.relaunch();
           app.quit();
@@ -14237,13 +14810,18 @@ function setHwAccelPref(disabled) {
     .then(({ response }) => {
       if (response === 0) {
         isQuitting = true;
-        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
-        try {
-          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
-            _autoUpdater.autoInstallOnAppQuit = false;
+        if (typeof disarmUpdaterForRestart === "function") {
+          disarmUpdaterForRestart();
+        } else {
+          if (typeof _restartingApp !== "undefined") _restartingApp = true;
+          if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+          try {
+            if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+              _autoUpdater.autoInstallOnAppQuit = false;
+            }
+          } catch {
+            /* updater gone */
           }
-        } catch {
-          /* updater gone */
         }
         app.relaunch();
         app.quit();
@@ -14630,6 +15208,21 @@ function popoutUrl(route) {
 // and levels with the user. The watchdog never kills a pop-out itself, so
 // `killed` here is an outside kill and is counted like any other death.
 function installPopoutCrashReload(win, route) {
+  let popoutPaused = false;
+  const resetPause = () => {
+    popoutPaused = false;
+  };
+  if (typeof _popoutPauseResetters !== "undefined" && _popoutPauseResetters) {
+    _popoutPauseResetters.add(resetPause);
+  }
+  if (typeof win.on === "function") {
+    win.on("closed", () => {
+      if (typeof _popoutPauseResetters !== "undefined" && _popoutPauseResetters) {
+        _popoutPauseResetters.delete(resetPause);
+      }
+    });
+  }
+  win.webContents.on("did-finish-load", resetPause);
   win.webContents.on("render-process-gone", (_event, details) => {
     const why = `${details.reason} (exit ${details.exitCode})`;
     if (details.reason === "clean-exit" || shuttingDown || isQuitting) {
@@ -14637,8 +15230,16 @@ function installPopoutCrashReload(win, route) {
       return;
     }
     reportIncident("renderer-gone", `pop-out ${route}: ${why}`);
+    if ((typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) || popoutPaused) {
+      return;
+    }
     if (!recoveryAllowed()) {
-      recoveryExhausted();
+      recoveryExhausted(win, {
+        paused: popoutPaused,
+        onPause: () => {
+          popoutPaused = true;
+        },
+      });
       return;
     }
     _wdRecoveries.push(Date.now());
@@ -14748,10 +15349,28 @@ if (!gotLock) {
 // update-pending or sweeping daemons; cancels autoInstallOnAppQuit if the
 // cached download is missing or corrupt.
 async function verifyPendingUpdateBeforeQuit() {
+  if (
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding)
+  ) {
+    pendingUpdateInfo = null;
+    try {
+      if (_autoUpdater) _autoUpdater.autoInstallOnAppQuit = false;
+    } catch {
+      /* updater gone */
+    }
+    return;
+  }
   if (!pendingUpdateInfo) return;
   const st = await cachedInstallerStateAsync();
-  if (st !== "ok") {
-    desktopLog("warn", `[update] cached installer is ${st} on quit; skipping install on quit`);
+  if (
+    st !== "ok" ||
+    (typeof _restartingApp !== "undefined" && _restartingApp) ||
+    (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding)
+  ) {
+    if (st !== "ok") {
+      desktopLog("warn", `[update] cached installer is ${st} on quit; skipping install on quit`);
+    }
     pendingUpdateInfo = null;
     try {
       if (_autoUpdater) _autoUpdater.autoInstallOnAppQuit = false;
@@ -14767,6 +15386,17 @@ async function verifyPendingUpdateBeforeQuit() {
   // synchronously (shuttingDown set) before quitAndInstall, so this falls through.
   app.on("before-quit", (event) => {
     isQuitting = true;
+    if (
+      (typeof _restartingApp !== "undefined" && _restartingApp) ||
+      (typeof windowsSessionEnding !== "undefined" && windowsSessionEnding)
+    ) {
+      pendingUpdateInfo = null;
+      try {
+        if (_autoUpdater) _autoUpdater.autoInstallOnAppQuit = false;
+      } catch {
+        /* updater gone */
+      }
+    }
     releaseKeepAwake(); // v1.391.0: Quit always lets the PC sleep again
     flushWindowState();
     if (shuttingDown || quitProcessed) return; // teardown already done/in-flight

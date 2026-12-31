@@ -1031,11 +1031,21 @@ class NativeSandbox(Sandbox):
                 returncode=-1,
                 timed_out=True,
                 duration_s=time.monotonic() - start,
+                terminated=bool(getattr(res, "terminated", False)),
+                surviving_pids=tuple(getattr(res, "surviving_pids", ()) or ()),
             )
+        was_cancelled = bool(getattr(res, "cancelled", False))
+        was_terminated = bool(getattr(res, "terminated", False))
+        rc = res.returncode
+        if (was_cancelled or was_terminated) and rc == 0:
+            rc = -1
         return SandboxResult(
             stdout=_as_text(res.stdout),
             stderr=_as_text(res.stderr),
-            returncode=res.returncode,
+            returncode=rc,
             timed_out=False,
             duration_s=time.monotonic() - start,
+            terminated=was_terminated,
+            cancelled=was_cancelled,
+            surviving_pids=tuple(getattr(res, "surviving_pids", ()) or ()),
         )

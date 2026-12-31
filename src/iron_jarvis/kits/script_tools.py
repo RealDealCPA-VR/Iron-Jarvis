@@ -37,7 +37,6 @@ import shutil
 import sys
 import threading
 import weakref
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -1623,6 +1622,25 @@ class ScriptTool(Tool):
                     f"Custom script tool '{self.name}' timed out after {int(eff_timeout)}s and was stopped."
                 ),
             )
+        if getattr(res, "cancelled", False):
+            return ToolResult(
+                ok=False,
+                error=redact_mask(
+                    f"Custom script tool '{self.name}' was cancelled before completion."
+                ),
+            )
+        if getattr(res, "terminated", False):
+            stderr_note = _as_text(res.stderr).strip()
+            detail = f" ({stderr_note})" if stderr_note else ""
+            return ToolResult(
+                ok=False,
+                error=_truncate_utf8(
+                    redact_mask(
+                        f"Custom script tool '{self.name}' did not finish cleanly and had to be "
+                        f"forcibly terminated{detail}."
+                    )
+                ),
+            )
 
         stdout_text = _as_text(res.stdout)
         stderr_text = _as_text(res.stderr)
@@ -1634,7 +1652,7 @@ class ScriptTool(Tool):
             safe_stdout = _truncate_utf8(redact_mask(raw_printed), MAX_PREVIEW_BYTES) if raw_printed else ""
             raw_tb = str(parsed.get("traceback") or "")
             safe_tb = _truncate_utf8(redact_mask(raw_tb), MAX_PREVIEW_BYTES) if raw_tb else ""
-            if parsed.get("ok") is True:
+            if parsed.get("ok") is True and res.returncode == 0:
                 raw_out = parsed.get("output")
                 if isinstance(raw_out, str):
                     out_str = raw_out

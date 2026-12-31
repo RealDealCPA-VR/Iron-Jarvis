@@ -24,7 +24,6 @@ Covers four compounding defects from the 2026-12-30 live freeze:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -234,7 +233,11 @@ def test_detached_headless_gui_trees_are_drained_or_swept_while_real_gui_and_ser
                 keep_windows=True,
                 breakaway_ok=False,
             )
-        assert res.returncode == 0 and res.timed_out is False
+        # Because the detached headless browser hung past HEADLESS_DRAIN_S and
+        # had to be forcibly terminated, run_to_files MUST report incomplete
+        # termination rather than false exit-0 completion (audit P1-2), while
+        # still keeping the session's console server and user GUI app alive.
+        assert res.returncode != 0 and res.timed_out is False and res.terminated is True
 
         h_pid = int(headless_pid_file.read_text().strip())
         w_pid = int(worker_pid_file.read_text().strip())
@@ -356,7 +359,6 @@ process.stdout.write(JSON.stringify({{ spawnCalls, directKills, warnings, fileLo
 
 @requires_node
 def test_renderer_watchdog_force_crash_exit2_counts_once_reloads_and_never_stacks_dialogs(tmp_path):
-    src = _main_src()
     block = _lift("const WATCHDOG_PING_MS =", "function installRendererWatchdog(")
     reload_fn = _lift("function reloadUI(")
 

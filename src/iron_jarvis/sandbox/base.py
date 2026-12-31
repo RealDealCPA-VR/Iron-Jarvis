@@ -16,6 +16,9 @@ class SandboxResult:
     returncode: int = 0
     timed_out: bool = False
     duration_s: float = 0.0
+    terminated: bool = False
+    cancelled: bool = False
+    surviving_pids: tuple[int, ...] = ()
 
     @property
     def combined(self) -> str:

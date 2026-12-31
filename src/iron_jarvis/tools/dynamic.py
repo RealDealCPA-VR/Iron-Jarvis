@@ -384,7 +384,12 @@ class CommandTool(Tool):
             res.check_timeout()
             # Decoded, secret-masked, and bounded in a worker thread (C19-A11):
             # scoring/redacting large output is not work for the event loop.
+            was_terminated = bool(getattr(res, "terminated", False))
+            was_cancelled = bool(getattr(res, "cancelled", False))
+            surviving = tuple(getattr(res, "surviving_pids", ()) or ())
             returncode = res.returncode
+            if (was_terminated or was_cancelled) and returncode == 0:
+                returncode = -1
             out = await asyncio.to_thread(_decode_and_sanitize_output, res.stdout, res.stderr)
         except subprocess.TimeoutExpired:
             return ToolResult(ok=False, error="command timed out")
@@ -399,11 +404,30 @@ class CommandTool(Tool):
             )
         except OSError as exc:
             return ToolResult(ok=False, error=f"could not run command: {exc}")
+        ok = returncode == 0 and not was_terminated and not was_cancelled
+        data: dict[str, Any] = {"returncode": returncode}
+        if was_terminated:
+            data["terminated"] = True
+        if was_cancelled:
+            data["cancelled"] = True
+        if surviving:
+            data["surviving_pids"] = list(surviving)
+        if was_cancelled:
+            err_msg: str | None = "command cancelled"
+        elif was_terminated:
+            err_msg = (
+                "headless browser did not finish and was forcibly terminated "
+                "(incomplete execution)"
+            )
+        elif not ok:
+            err_msg = f"exit {returncode}"
+        else:
+            err_msg = None
         return ToolResult(
-            ok=returncode == 0,
+            ok=ok,
             output=out,
-            data={"returncode": returncode},
-            error=None if returncode == 0 else f"exit {returncode}",
+            data=data,
+            error=err_msg,
         )
 
 

@@ -838,9 +838,24 @@ class SandboxedShellTool(Tool):
                 error=LOW_TRUST_SHELL_REFUSAL,
             )
         native_fallback = isinstance(sandbox, NativeSandbox)
-        ok = result.returncode == 0 and not result.timed_out
+        was_terminated = bool(getattr(result, "terminated", False))
+        was_cancelled = bool(getattr(result, "cancelled", False))
+        surviving = tuple(getattr(result, "surviving_pids", ()) or ())
+        ok = (
+            result.returncode == 0
+            and not result.timed_out
+            and not was_terminated
+            and not was_cancelled
+        )
         if result.timed_out:
             error: str | None = "command timed out"
+        elif was_cancelled:
+            error = "command cancelled"
+        elif was_terminated:
+            error = (
+                "headless browser did not finish and was forcibly terminated "
+                "(incomplete execution)"
+            )
         elif not ok:
             error = f"exit {result.returncode}"
         else:
@@ -860,6 +875,12 @@ class SandboxedShellTool(Tool):
                 else CONFINEMENT_NATIVE
             ),
         }
+        if was_terminated:
+            data["terminated"] = True
+        if was_cancelled:
+            data["cancelled"] = True
+        if surviving:
+            data["surviving_pids"] = list(surviving)
         if native_fallback and ran["bash"] is not None:
             # v1.386.0 (additive, only when bash ran): which shell ran it.
             data["shell"] = "bash"
