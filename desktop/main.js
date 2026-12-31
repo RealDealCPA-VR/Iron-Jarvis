@@ -12642,19 +12642,18 @@ async function applyPendingUpdate() {
     }
     return;
   }
-  const au = _autoUpdater;
   let failure = null;
   const onInstallError = (err) => {
     failure = err || new Error("the installer did not start");
   };
-  au.once("error", onInstallError);
+  _autoUpdater.once("error", onInstallError);
   try {
-    au.quitAndInstall(false, true);
+    _autoUpdater.quitAndInstall(false, true);
   } catch (err) {
     failure = err;
   }
   try {
-    au.removeListener("error", onInstallError);
+    if (_autoUpdater) _autoUpdater.removeListener("error", onInstallError);
   } catch {
     /* listener already gone */
   }
