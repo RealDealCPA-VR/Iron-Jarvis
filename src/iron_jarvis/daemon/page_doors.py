@@ -625,6 +625,34 @@ def _gmail_setup(t: str) -> bool:
     return _GMAIL_CONNECT.search(t) is not None
 
 
+#: Connecting / adding / setting up Microsoft 365 or Outlook in Iron Jarvis
+#: ("how to add my outlook", "how do I connect outlook", "where do I add
+#: Microsoft 365", "set up Microsoft 365"). Excludes connecting Outlook or
+#: Gmail on a phone / another computer / Apple Mail / Thunderbird, Outlook's
+#: own internal rules/settings ("add a rule in Outlook"), and view idioms.
+_M365_CONNECT = re.compile(
+    r"\b(?:connect|reconnect|set\s+up|setup|add|link|hook\s+up|turn\s+on|enable|configure|integrate)\s+"
+    r"(?:(?:my|our|your)\s+)?(?:(?:work|personal|school|office|main)\s+)?"
+    r"(?:(?:microsoft|office)[\s-]*365|m365|outlook(?:\.com)?)\b"
+    r"(?!['’]s\b)"
+    r"(?!\s+(?:filters?|labels?|signatures?|forwarding|rules?|oof|out[\s-]of[\s-]office"
+    r"|auto[\s-]?repl(?:y|ies)|vacation|folders?|spam|junk|settings?|preferences?|notifications?"
+    r"|add[\s-]?ins?|plugins?|themes?|views?|ribbons?|categories|pst|ost|archives?)\b)"
+    r"(?!\s+(?:on\s+(?:life|the\s+(?:market|economy|industry|future|world)|q[1-4])\b"
+    r"|for\s+(?:the\s+(?:market|economy|year|quarter)|20\d\d|q[1-4])\b))"
+    r"(?![^.!?\n]{0,40}?\b(?:to|on|with|in)\s+(?:my|the|her|his|our|a|another)\s+"
+    r"(?:(?:new|old|work|home|personal|other|second|office)\s+)?"
+    r"(?:phone|iphone|android|ipad|tablet|mac|macbook|laptop|computer|pc|desktop|surface|chromebook"
+    r"|gmail|apple\s+mail|thunderbird)\b)"
+    r"(?![^.!?\n]{0,40}?\b(?:to|with|into)\s+(?:gmail|apple\s+mail|thunderbird)\b)",
+    re.IGNORECASE,
+)
+
+
+def _microsoft_365_setup(t: str) -> bool:
+    return _M365_CONNECT.search(t) is not None
+
+
 #: v1.442.0 (Wave 7): a coding VIEW told to work in Full access FOR a folder
 #: ("Make Build › Code use Codex on my work account in Full access for this
 #: repo") is a folder default by another name.
@@ -737,6 +765,19 @@ STEPS: tuple[PageStep, ...] = (
         "Connect, its Sign in to Microsoft button opens a terminal with a web address and a code, and the "
         "user signs in there with their main account, in a private browser window. "
         f"{_NOT_FOR_THEM}.",
+    ),
+    PageStep(
+        "microsoft_365_setup", help_href("handbook", M365_ADMIN_SECTION), "Read the Microsoft 365 setup steps",
+        f"Microsoft 365 (Outlook, Calendar, OneDrive) is connected on its card in {DIRECTORY_PLACE} "
+        "(it is a locked card, so app_connect cannot connect it from chat): for a Personal account "
+        "(Outlook.com, Hotmail or Live) the user picks Personal account and types their Microsoft email "
+        "(no app ID needed); for a Work or school account the user picks Work or school account, types their "
+        "Microsoft email and pastes their firm's Application (client) ID registered by their Microsoft 365 "
+        "admin (the Handbook section \"Microsoft 365, locked down for client data\" in Help walks those steps), "
+        "then presses Connect and Sign in to Microsoft on the card to finish signing in with the code shown in "
+        "a Build terminal. It is read and save-draft only (it reads mail, calendar, contacts and OneDrive files "
+        "and saves drafts, and never sends mail or changes the calendar) and works only in Local only on the "
+        "user's own models (holding any chat that uses it in Local only). Say so plainly and point there.",
     ),
     PageStep(
         # Next leaps 45-a: an extension reached by its web address signs in
@@ -1017,6 +1058,7 @@ _STEP_RULES: dict[str, Callable[[str], bool]] = {
     "accounts": _any(_ACCOUNT_RULES),
     "vendor_approval": _vendor_approval,
     "signin_microsoft": _any(_M365_RULES),
+    "microsoft_365_setup": _microsoft_365_setup,
     # Next leaps 45-a.
     "extension_sign_in": _any(_EXTENSION_SIGN_IN_RULES),
     "install_claude_code": _any(_install_rules(_CLAUDE)),
@@ -1280,7 +1322,7 @@ ALL_PATTERNS: tuple[re.Pattern[str], ...] = (
     *_ACCOUNT_RULES, *_M365_RULES, _MS_VENDOR, _MS_APPROVAL, _ENTRA, _GOOGLE, _GOOGLE_SETUP, _GOOGLE_LITERAL,
     _SLACK, _SLACK_SETUP, *_BROWSER_RULES, *_LOCAL_MODEL_RULES, *_DESKTOP_RULES, *_ELSEWHERE_RULES,
     *_FULL_DEFAULT_RULES, _FOLDERISH, _NOT_A_GRANT, _SENTENCE,
-    _SET_UP_SLACK, _DESTINATION_WORDS, _GMAIL_CONNECT, _FULL_FOR_A_FOLDER, _CODING_WORDS, ASKS_TO_MESSAGE_ME,
+    _SET_UP_SLACK, _DESTINATION_WORDS, _GMAIL_CONNECT, _M365_CONNECT, _FULL_FOR_A_FOLDER, _CODING_WORDS, ASKS_TO_MESSAGE_ME,
     *W.ALL_PATTERNS,
     *_cli_rules(_CLAUDE, bare="claude"), *_cli_rules(_CODEX), *_cli_rules(_GROK), *_cli_rules(_OPENCODE),
     *_install_rules(_CLAUDE), *_install_rules(_CODEX),

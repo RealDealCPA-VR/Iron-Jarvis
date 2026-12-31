@@ -91,6 +91,7 @@ LINE_KEYS: tuple[str, ...] = (
     "panelNote",
     "panelAt",
     "documents",
+    "doors",
     "agentType",
     "sessionId",
     "fromSession",
@@ -541,6 +542,10 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         peer_question = _clean_peer_question(line.pop("peerQuestion"))
         if peer_question is not None:
             line["peerQuestion"] = peer_question
+    if "doors" in line:
+        cleaned_doors = _clean_line_doors(line.pop("doors"))
+        if cleaned_doors:
+            line["doors"] = cleaned_doors
     for key, cleaner in (("handedTo", "clean_to"), ("handedFrom", "clean_from")):
         if key in line:
             # Next leaps 41-c: only the hand-over line's own shape.
@@ -555,6 +560,31 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
     # stamp, the PUT route's format).
     line["at"] = stamp
     return line
+
+
+def _clean_line_doors(raw: Any) -> list[dict[str, Any]]:
+    """Keep only well-formed ``Door`` entries (``{href, label, press?, install?}``),
+    deduped by ``href`` and capped at ``doors.MAX_DOORS``. Pure."""
+    from .doors import collect_doors
+    from .page_doors import INSTALL_PRESSES, SIGN_IN_PRESSES
+
+    cand: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        href = str(item.get("href") or "").strip()
+        if not href or not href.startswith("/"):
+            continue
+        label = " ".join(str(item.get("label") or "").split())[:200] or href
+        entry: dict[str, str] = {"href": href[:1200], "label": label}
+        press = str(item.get("press") or "").strip()
+        if press in SIGN_IN_PRESSES:
+            entry["press"] = press
+        install = str(item.get("install") or "").strip()
+        if install in INSTALL_PRESSES:
+            entry["install"] = install
+        cand.append(entry)
+    return collect_doors(cand)
 
 
 _REHEARSAL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

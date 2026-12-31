@@ -53,6 +53,101 @@ def stop_panel_round(round_id: str) -> bool:
     return True
 
 
+def _strip_panel_mentions(text: Any) -> str:
+    """*text* without ``@mentions`` (or leading separator punctuation after one),
+    for the Connect-door and page-door matchers on ``@guide`` panel replies."""
+    from ...agents.threads import _MENTION_RE
+
+    cleaned = _MENTION_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"^\s*[,:;—–-]+\s*", "", cleaned)
+    return " ".join(cleaned.split())
+
+
+async def _guide_panel_doors(message: str, d: Any) -> list[dict[str, str]]:
+    """Compute main-chat-parity ``doors`` (``with_connect_door`` + ``with_page_door``)
+    for a ``builtin:guide`` panel reply. ``live_tools`` runs on the event loop;
+    blocking ``app_states`` status reads run off the loop via ``asyncio.to_thread``.
+    Never raises."""
+    try:
+        from ...connectors.app_names import (
+            app_states,
+            apps_named,
+            connect_offers,
+            kind_candidates,
+            live_tools,
+            resolve_kinds,
+        )
+        from ..chat_turn import _page_door_checks
+        from ..doors import collect_doors, with_connect_door
+        from ..page_doors import with_page_door
+
+        clean_msg = _strip_panel_mentions(message)
+        if not clean_msg:
+            return []
+        platform = getattr(d, "platform", None)
+        offers: list[dict[str, Any]] = []
+        if platform is not None:
+            named = apps_named(clean_msg)
+            if named:
+                live = live_tools(platform, kind_candidates(clean_msg, named))
+                named, choices = resolve_kinds(clean_msg, named, live)
+                apps_live = {c: v for c, v in live.items() if c in named}
+                rows = await asyncio.to_thread(
+                    app_states, platform, named, apps_live, None, choices
+                )
+                offers = connect_offers(clean_msg, rows)
+        raw_doors: list[Any] = with_connect_door([], offers)
+        ready, installed = _page_door_checks(platform)
+        raw_doors = with_page_door(
+            raw_doors, clean_msg, ready=ready, installed=installed
+        )
+        return collect_doors(raw_doors)
+    except Exception:  # noqa: BLE001 — no door beats failing a panel round
+        log.debug("computing @guide panel doors failed", exc_info=True)
+        return []
+
+
+def _persist_room_entry_doors(
+    engine: Any,
+    room_id: str,
+    stamped_ats: set[str],
+    doors_list: list[dict[str, str]],
+) -> None:
+    """Attach *doors_list* onto the persisted ``builtin:guide`` room entries
+    whose ``at`` is in *stamped_ats* (off the event loop, under
+    ``CONVERSATION_WRITE_LOCK``). Best-effort; never raises."""
+    if not room_id or not stamped_ats or not doors_list:
+        return
+    try:
+        from ...agents.threads import AgentThreadRecord
+        from ...core.db import CONVERSATION_WRITE_LOCK
+
+        with CONVERSATION_WRITE_LOCK, session_scope(engine) as db:
+            rec = db.get(AgentThreadRecord, room_id)
+            if rec is None:
+                return
+            msgs = json.loads(rec.messages_json or "[]")
+            if not isinstance(msgs, list):
+                return
+            changed = False
+            for m in reversed(msgs):
+                if (
+                    isinstance(m, dict)
+                    and str(m.get("who") or "").strip().lower() == "builtin:guide"
+                    and str(m.get("at") or "") in stamped_ats
+                    and not m.get("error")
+                    and not m.get("sat_out")
+                ):
+                    m["doors"] = [dict(d) for d in doors_list]
+                    changed = True
+            if changed:
+                rec.messages_json = json.dumps(msgs)
+                db.add(rec)
+                db.commit()
+    except Exception:  # noqa: BLE001 — decoration never fails a panel round
+        log.debug("could not persist doors on panel thread entry", exc_info=True)
+
+
 def panel_reply_lines(round_out: dict[str, Any], room_id: str) -> list[dict[str, Any]]:
     """The round's replies as the EXACT chat lines the page's ``sendPanel``
     composes (v1.345.0; read ``dashboard/app/chat/page.tsx`` sendPanel):
@@ -100,6 +195,13 @@ def panel_reply_lines(round_out: dict[str, Any], room_id: str) -> list[dict[str,
         docs = e.get("documents")
         if isinstance(docs, list) and docs:
             line["documents"] = [str(p) for p in docs]
+        raw_doors = e.get("doors")
+        if isinstance(raw_doors, list) and raw_doors:
+            from ..chat_append import _clean_line_doors
+
+            cleaned_doors = _clean_line_doors(raw_doors)
+            if cleaned_doors:
+                line["doors"] = cleaned_doors
         lines.append(line)
     return lines
 
@@ -702,6 +804,30 @@ def register_panel(
                 _PANEL_STOPPED.discard(round_id)
             if not round_task.done():
                 round_task.cancel()
+        guide_entries = [
+            e
+            for e in (round_out.get("entries") or [])
+            if isinstance(e, dict)
+            and str(e.get("who") or "").strip().lower() == "builtin:guide"
+            and not e.get("error")
+            and not e.get("sat_out")
+        ]
+        if guide_entries:
+            guide_doors = await _guide_panel_doors(message, d)
+            if guide_doors:
+                stamped_ats: set[str] = set()
+                for ge in guide_entries:
+                    ge["doors"] = [dict(item) for item in guide_doors]
+                    at_val = str(ge.get("at") or "")
+                    if at_val:
+                        stamped_ats.add(at_val)
+                await asyncio.to_thread(
+                    _persist_room_entry_doors,
+                    d.platform.engine,
+                    rec.id,
+                    stamped_ats,
+                    guide_doors,
+                )
         answer: dict[str, Any] = {
             "mode": "panel",
             "thread_id": rec.id,

@@ -90,11 +90,22 @@ _OUTLOOK_VIEW_IDIOM = (
     )
     + r")outlook\b)"
 )
+_OUTLOOK_CONNECT_LOOKBEHIND = (
+    r"(?:(?<=\bconnect\s)|(?<=\breconnect\s)|(?<=\badd\s)|(?<=\bset\sup\s)"
+    r"|(?<=\bsetup\s)|(?<=\blink\s)|(?<=\bhook\sup\s)|(?<=\bconfigure\s)"
+    r"|(?<=\benable\s)|(?<=\bintegrate\s)|(?<=\bturn\son\s))"
+)
 _LOWER_OUTLOOK = (
     _OUTLOOK_VIEW_IDIOM
     + r"(?:(?<=\bin\s)|(?<=\bon\s)|(?<=\bto\s)|(?<=\bvia\s)|(?<=\bfrom\s)|(?<=\binto\s)"
-    r"|(?<=\bmy\s)|(?<=\bour\s)|(?<=\busing\s)|(?<=\bthrough\s))"
+    r"|(?<=\bmy\s)|(?<=\bour\s)|(?<=\busing\s)|(?<=\bthrough\s)"
+    r"|(?<=\bmy\swork\s)|(?<=\bmy\spersonal\s)|(?<=\bmy\sschool\s)|(?<=\bour\swork\s))"
     r"outlook(?!\s+(?:on|for|of|about|is|was|has|had|remains|looks|seems|changed|will|would)\b)"
+    r"|"
+    + _OUTLOOK_CONNECT_LOOKBEHIND
+    + r"outlook(?!\s+(?:on\s+(?:life|the\s+(?:market|economy|industry|future|world)|q[1-4])\b"
+    r"|for\s+(?:the\s+(?:market|economy|year|quarter)|20\d\d|q[1-4])\b"
+    r"|of|about|is|was|has|had|remains|looks|seems|changed|will|would)\b)"
     r"|outlook(?=\s+(?:calendars?|inbox(?:es)?|mail|e-?mails?|accounts?|contacts?|folders?)\b)"
 )
 
@@ -655,6 +666,25 @@ def resolve_kinds(
 _CLAUSE_REACH = 80
 #: A connect / set-up verb in the app's clause ("how do I connect Dropbox").
 _CONNECT_VERB_RX = re.compile(rf"\b{CONNECT_VERB}\b", re.IGNORECASE)
+#: Asking to add, configure or integrate a named app itself ("how to add my
+#: outlook", "where do I add Microsoft 365", "how do I configure outlook").
+#: "add" stays out of CONNECT_VERB so "add a box" never names Box, and here
+#: the app sits directly after the verb (with at most a possessive / account
+#: qualifier) and ends the noun phrase (or names its account / mailbox /
+#: calendar / workspace), so "add the Stripe button to the checkout page" and
+#: "integrate our checkout with Stripe" stay out.
+_ADD_APP_DIRECT_RX = re.compile(
+    r"\b(?:add|configure|integrate)\s+(?:(?:my|our|your)\s+)?(?:(?:work|personal|school|office|main)\s+)?\Z",
+    re.IGNORECASE,
+)
+_ADD_APP_ARTICLE_RX = re.compile(
+    r"\b(?:add|configure|integrate)\s+(?:a|an|the)\s+\Z",
+    re.IGNORECASE,
+)
+_ADD_APP_AFTER_RX = re.compile(
+    r"\A(?:['’]s)?\s+(?:accounts?|mail|e-?mails?|inbox(?:es)?|mailbox(?:es)?|calendars?|workspaces?)\b",
+    re.IGNORECASE,
+)
 #: A how-to question about the app ("how to share a folder in my Drive").
 _HOW_TO_RX = re.compile(r"\bhow\s+(?:to|do|does|can|should|would)\b", re.IGNORECASE)
 #: "What is <app>?" — the app itself, right after the question words (never
@@ -1123,6 +1153,14 @@ def _own_verdict(
         after = t[end:end + 120]
     clause = _clause_before(t, start)
     if _CONNECT_VERB_RX.match(hit.lstrip()) or _CONNECT_VERB_RX.search(clause):
+        return True
+    if (
+        _ADD_APP_DIRECT_RX.search(clause)
+        and _JOINED_MODIFIER_RX.match(after) is None
+        and (_PHRASE_END_RX.match(after) is not None or _ADD_APP_AFTER_RX.match(after) is not None)
+    ) or (
+        _ADD_APP_ARTICLE_RX.search(clause) and _ADD_APP_AFTER_RX.match(after) is not None
+    ):
         return True
     if _STATE_AFTER_RX.match(after) or (
         _STATE_BARE_RX.match(after)
