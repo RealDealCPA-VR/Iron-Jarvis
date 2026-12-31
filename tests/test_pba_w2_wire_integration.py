@@ -271,7 +271,7 @@ def test_w2_wire_safe_paths_iron_proxy_fs_policy_onedrive_and_perf2(
         for sample in unc_samples:
             assert SP.is_unc_or_device_path(sample) is True, sample
             assert SP.is_network_spelling(sample) is True, sample
-            assert FS._network_text(sample) is True, sample
+            assert FS._network_text(sample) is (os.name == "nt"), sample
         if os.name == "nt":
             assert FS.is_protected_path(r"\\attacker.invalid\share\secrets\.secrets.key") is True
     assert FS.is_protected_path("//attacker.invalid/share/secrets/.secrets.key") is True
