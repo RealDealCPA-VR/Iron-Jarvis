@@ -534,6 +534,8 @@ interface PanelEntry {
   at?: string;
   /** v1.285.0: a remote that TOOK the task to answer later (202). */
   pending?: boolean;
+  /** Server-derived doors attached to a panel reply (e.g. builtin:guide). */
+  doors?: unknown;
 }
 /** What POST /chat/panel answers (v1.284.0): a ROUND (`mode: "panel"`), or a
  *  HAND-OFF (`mode: "session"`) when one local agent was asked for work a
@@ -1462,6 +1464,16 @@ function sessionTargetOf(key: string | undefined): string | null {
   return null;
 }
 
+/** Whether a panel seat can be handed off to an actionable tool session.
+ *  The built-in Guide is strictly read-only (reference and live install
+ *  lookup, with no write or action tools), so offering "Have guide do this"
+ *  would promise work Guide cannot perform. */
+function canHandOffPanelSeat(key: string | undefined): boolean {
+  const target = sessionTargetOf(key);
+  if (!target) return false;
+  return target.toLowerCase() !== "guide";
+}
+
 /** The message without its addresses — the task a hand-off session gets.
  *  Same token rule as the daemon's `_MENTION_RE`; the user's bubble keeps the
  *  original words. Falls back to the original when nothing else is left. */
@@ -1491,6 +1503,7 @@ interface RoomEntry {
   inbound?: boolean;
   kind?: string;
   documents?: string[];
+  doors?: unknown;
 }
 
 /** The conversation as the Iron Jarvis lanes send it (v1.284.0). A panel
@@ -3839,6 +3852,12 @@ const MessageRow = memo(function MessageRow({
             <MemoMarkdown content={m.content} />
           </Bubble>
         )}
+        {!m.panelError && m.doors && m.doors.length > 0 && (
+          <DoorsStrip
+            doors={decodeDoors(m.doors)}
+            onOpen={readOnly ? undefined : (door) => h.openDoor(i, door)}
+          />
+        )}
         {/* A hand-off's reply is the AGENT's AND a run (v1.284.0): the ledger
             card — files, tools, revert — renders here exactly as it does for
             an unnamed escalation. This branch returns before the `runResult`
@@ -3892,7 +3911,7 @@ const MessageRow = memo(function MessageRow({
             it makes back here in chat. A remote agent has no local session
             shape, so it gets no chip rather than a chip that lies; a reply
             that already IS a run gets none either. */}
-        {isLast && !busy && !m.panelError && !m.fromSession && sessionTargetOf(m.panelWho) && (
+        {isLast && !busy && !readOnly && !m.panelError && !m.fromSession && canHandOffPanelSeat(m.panelWho) && (
           <button
             type="button"
             data-testid="panel-hand-off"
@@ -7531,6 +7550,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       if (!e.at || seen.has(e.at)) continue;
       const content = (e.content || "").trim();
       if (!content) continue;
+      const doors = decodeDoors(e.doors);
       fresh.push({
         role: "assistant",
         content,
@@ -7539,6 +7559,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         panelKind: e.kind || "message",
         panelAt: e.at,
         ...(e.documents?.length ? { documents: e.documents } : {}),
+        ...(doors && doors.length > 0 ? { doors } : {}),
       });
     }
     if (fresh.length === 0) return;
@@ -13355,20 +13376,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         : "";
     return [
       ...history,
-      ...replies.map((e, idx) => ({
-        role: "assistant" as const,
-        content: e.content || e.error_words || "(no reply)",
-        panelWho: e.who,
-        panelThreadId: res.thread_id,
-        ...(e.error ? { panelError: true } : {}),
-        ...(idx === 0 && note ? { panelNote: note } : {}),
-        // v1.355.0 (G62): the daemon's own line shape for a remote that took
-        // the task (routes/agents.panel_reply_lines: a quiet "progress"
-        // line), so this fallback copy also shows the wait; and the entry's
-        // time, so the reply's receipt line can say how long it took.
-        ...(e.pending ? { panelKind: "progress" } : {}),
-        ...(e.at ? { at: e.at } : {}),
-      })),
+      ...replies.map((e, idx) => {
+        const doors = e.error ? null : decodeDoors(e.doors);
+        return {
+          role: "assistant" as const,
+          content: e.content || e.error_words || "(no reply)",
+          panelWho: e.who,
+          panelThreadId: res.thread_id,
+          ...(e.error ? { panelError: true } : {}),
+          ...(idx === 0 && note ? { panelNote: note } : {}),
+          // v1.355.0 (G62): the daemon's own line shape for a remote that took
+          // the task (routes/agents.panel_reply_lines: a quiet "progress"
+          // line), so this fallback copy also shows the wait; and the entry's
+          // time, so the reply's receipt line can say how long it took.
+          ...(e.pending ? { panelKind: "progress" } : {}),
+          ...(e.at ? { at: e.at } : {}),
+          ...(doors && doors.length > 0 ? { doors } : {}),
+        };
+      }),
     ];
   }
 
@@ -13385,7 +13410,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (askBeforeSplit(() => void handOffPanelReply(index))) return;
     const reply = messagesRef.current[index];
     const who = reply?.panelWho;
-    const target = sessionTargetOf(who);
+    const target = canHandOffPanelSeat(who) ? sessionTargetOf(who) : null;
     if (!who || !target) return;
     let ask = "";
     for (let j = index - 1; j >= 0; j--) {
