@@ -178,8 +178,10 @@ describe("the daemon's doors resolve on this dashboard", () => {
       }
     }
     // Next leaps 43-a (moved on purpose): "Which local model to download"
-    // left Help for the model library (Model servers › Models).
-    expect(helpDoors).toBe(1);
+    // left Help for the model library (Model servers › Models). Both
+    // `vendor_approval` and `microsoft_365_setup` open the Handbook's
+    // Microsoft 365 setup section.
+    expect(helpDoors).toBe(2);
     expect(FIXTURE.table.steps.find((s) => s.id === "local_model")?.door.href).toBe("/fleet?view=models");
     // Anti-vacuity: a section no heading has is not "found".
     expect(HANDBOOK_SLUGS.some((s) => sectionMatches(s, "no-such-section-anywhere"))).toBe(false);

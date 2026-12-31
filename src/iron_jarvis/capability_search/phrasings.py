@@ -2846,6 +2846,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'keep this in your memory from now on',
         'add this to what you remember',
     ),
+    'microsoft_365_setup': (
+        'How do I connect my Outlook email?',
+        'Add my Microsoft 365 work account',
+        'Set up Outlook calendar and OneDrive',
+        'Connect my personal Hotmail or Outlook',
+        'Where do I paste my firm app ID for Outlook?',
+        'Walk me through Microsoft 365 setup steps',
+        'Read my Outlook mail and save drafts locally',
+        'Hook up my work or school Outlook mailbox',
+    ),
     'mission_list': (
         'show my recent team objectives',
         'how is my team objective going',

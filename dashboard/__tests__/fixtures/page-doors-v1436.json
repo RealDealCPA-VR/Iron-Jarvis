@@ -54,6 +54,13 @@
       },
       {
         "door": {
+          "href": "/help?guide=handbook&section=microsoft-365-locked-down-for-client-data",
+          "label": "Read the Microsoft 365 setup steps"
+        },
+        "id": "microsoft_365_setup"
+      },
+      {
+        "door": {
           "href": "/tools",
           "label": "Sign in to it in Tools"
         },

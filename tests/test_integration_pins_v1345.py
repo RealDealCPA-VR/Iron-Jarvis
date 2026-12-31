@@ -223,10 +223,12 @@ def test_the_daemon_panel_line_is_the_pages_roundmessages_shape():
     page_keys = {k for k in page_keys if k in chat_append.LINE_KEYS or k == "role"}
     # v1.355.0 (G62), moved ON PURPOSE: the page's fallback copy now marks a
     # remote that took the task (`pending`) as the daemon's own quiet
-    # "progress" line (panel_reply_lines' panelKind), so it shows the wait.
-    assert page_keys == {
+    # "progress" line (panel_reply_lines' panelKind), so it shows the wait;
+    # @guide panel replies may also carry `doors`.
+    base_keys = {
         "role", "content", "panelWho", "panelThreadId", "panelError", "panelNote", "panelKind"
-    }, page_keys
+    }
+    assert base_keys <= page_keys <= (base_keys | {"doors"}), page_keys
     assert '...(e.pending ? { panelKind: "progress" } : {})' in block
     assert page_keys <= set(chat_append.LINE_KEYS)
     round_out = {

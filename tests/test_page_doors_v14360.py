@@ -102,6 +102,8 @@ DOOR_ROWS: list[tuple[str, str]] = [
     ("my M365 sign-in expired", "signin_microsoft"),
     ("can you sign in to my Outlook so you can read my mail", "signin_microsoft"),
     ("Microsoft 365 says I'm logged out", "signin_microsoft"),
+    ("how to add my outlook", "microsoft_365_setup"),
+    ("how do I connect Microsoft 365", "microsoft_365_setup"),
     ("my IT admin needs to grant admin consent for Microsoft 365", "vendor_approval"),
     ("Outlook says it needs admin approval", "vendor_approval"),
     ("how do I register the app in Entra", "vendor_approval"),
@@ -774,6 +776,7 @@ pieces = [
     "sign in ", "log in to my ", "a", "claude code ", "codex ", "the ", "my second claude ",
     "google client ", "slack bot ", "browser ", "download ", "local ", "control my ", "open jarvis ",
     "full access default folder ", "llama3 ", "x-", "'s ", "pi ", "outlook you ", "iron proxy ",
+    "connect my outlook ", "set up microsoft 365 ",
 ]
 n = int(sys.argv[1])
 t0 = time.perf_counter()
