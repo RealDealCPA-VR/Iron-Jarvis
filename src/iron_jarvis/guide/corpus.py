@@ -125,9 +125,23 @@ HISTORY_STARTS_AFTER = "Troubleshooting in one minute"
 CURRENT_RELEASES = 12
 OLD_RELEASE_PRIOR = 0.35
 _VERSION_IN_HEADING = re.compile(r"\bv(\d+)\.(\d+)\.(\d+)\b")
+_TRAILING_VERSION = re.compile(r"\s*\(v\d+\.\d+\.\d+\)\s*$")
+
+#: Handbook chapters in the release-history tail that remain the active
+#: step-by-step setup reference for a current surface (kept at full weight).
+ACTIVE_SETUP_CHAPTERS: frozenset[str] = frozenset(
+    {
+        "Microsoft 365, locked down for client data",
+    }
+)
 
 
 _PART_SUFFIX = re.compile(r" \(\d+/\d+\)$")
+
+
+def _chapter_base(chapter: str) -> str:
+    """A chapter title without its trailing ``(vX.Y.Z)`` version tag."""
+    return _TRAILING_VERSION.sub("", chapter or "").strip()
 
 
 def _section_chapter(sec: "Section") -> str:
@@ -168,7 +182,11 @@ def mark_release_history(sections: list["Section"]) -> int:
 
         versions = sorted({version(c) for c in history if version(c)}, reverse=True)
         current = set(versions[:CURRENT_RELEASES])
-        old = {c for c in history if version(c) not in current}
+        old = {
+            c
+            for c in history
+            if version(c) not in current and _chapter_base(c) not in ACTIVE_SETUP_CHAPTERS
+        }
         marked = 0
         for sec in sections:
             chapter = _section_chapter(sec)
@@ -180,9 +198,36 @@ def mark_release_history(sections: list["Section"]) -> int:
         return 0
 
 
+#: Strip ``@guide`` / ``@<seat>`` address tokens (never mid-word ``@`` in an
+#: email address like ``alice@outlook.com``) and transcript speaker prefixes
+#: (``user:``, ``assistant:``) before lexical retrieval so panel transcripts
+#: and ``@guide`` prompts never pollute BM25 with ``"user"`` and ``"guide"``.
+_MENTION_RX = re.compile(
+    r'(?<![A-Za-z0-9._-])@(?:"[^"\n]{1,80}"|[A-Za-z0-9][A-Za-z0-9._-]{0,80})'
+)
+_SPEAKER_PREFIX_RX = re.compile(
+    r"(?:^|(?<=\s))(?:user|assistant)\s*:",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LEADING_PUNCT_RX = re.compile(r"^[\s,:;\-–—]+")
+
+
+def clean_query(query: str) -> str:
+    """Return *query* without transcript speaker prefixes (``user:``,
+    ``assistant:``) or ``@mention`` tokens, preserving email addresses and
+    ordinary mentions of the Guide (``"what does the Guide know"``)."""
+    text = str(query or "")[:4000]
+    if not text:
+        return ""
+    text = _SPEAKER_PREFIX_RX.sub(" ", text)
+    text = _MENTION_RX.sub(" ", text)
+    text = " ".join(text.split())
+    return _LEADING_PUNCT_RX.sub("", text).strip()
+
+
 def is_definition_question(query: str) -> bool:
     """True for "what is X" / "what does X mean" / "define X" questions."""
-    return bool(_DEFINITION_RX.search(query[:200]))
+    return bool(_DEFINITION_RX.search(clean_query(query)[:200]))
 
 
 #: Bonus for an adjacent query pair appearing verbatim ("memory base",
@@ -404,7 +449,309 @@ _WHERE_BONUS = 2.5
 
 def is_where_question(query: str) -> bool:
     """True for a question about WHERE something is in the app."""
-    return bool(_WHERE_RX.search(str(query or "")[:200]))
+    return bool(_WHERE_RX.search(clean_query(query)[:200]))
+
+
+#: The heading every connectable-app catalog page starts with.
+APP_PLACE_HEAD = "Where to connect an app"
+DIRECTORY_PLACE = "the Directory in Settings › Connections"
+M365_HANDBOOK_PLACE = "Help › The Handbook › Microsoft 365, locked down for client data"
+
+#: Plain human names and everyday search words per connectable app (never raw
+#: regexes or engine words).
+APP_HUMAN_ALIASES: dict[str, tuple[str, ...]] = {
+    "microsoft_365": (
+        "Outlook",
+        "Outlook email",
+        "Outlook.com",
+        "Hotmail",
+        "Live",
+        "Office 365",
+        "M365",
+        "Calendar",
+        "OneDrive",
+    ),
+    "gmail": ("Google Mail", "Gmail inbox", "Google email"),
+    "slack": ("Slack workspace", "Slack channels", "Slack messages"),
+    "github": ("GitHub repositories", "GitHub issues", "pull requests"),
+    "notion": ("Notion workspace", "Notion pages", "Notion databases"),
+    "google_drive": ("Drive", "GDrive", "My Drive", "Google Docs files"),
+    "onedrive": ("Microsoft OneDrive", "OneDrive cloud files"),
+    "dropbox": ("Dropbox files", "Dropbox cloud storage"),
+    "box": ("Box files", "Box cloud storage"),
+    "postgres": ("PostgreSQL", "SQL database"),
+    "filesystem": ("Filesystem", "scoped local folder"),
+    "sentry": ("Sentry errors", "Sentry issues"),
+    "google_maps": ("Maps", "directions", "places", "geocoding"),
+    "fetch": ("Web Fetch", "read web pages"),
+    "brave_search": ("Brave web search",),
+    "memory": ("Knowledge Graph Memory",),
+    "sequential_thinking": ("Sequential Thinking",),
+    "stripe": ("Stripe payments", "Stripe customers", "Stripe invoices"),
+    "quickbooks_online": ("QuickBooks", "QBO", "Intuit QuickBooks"),
+    "xero": ("Xero accounting",),
+    "taxdome": ("TaxDome practice", "TaxDome client portal"),
+    "karbon": ("Karbon practice",),
+    "sharefile": ("Progress ShareFile", "Citrix ShareFile"),
+    "docusign": ("DocuSign e-signature", "DocuSign envelopes"),
+    "pixio": ("Pixio media", "image generation", "video generation", "music generation"),
+}
+
+_APP_CONNECT_RX = re.compile(
+    r"\b(?:connect|reconnect|disconnect|set\s*up|setup|hook\s+up|link|unlink"
+    r"|integrate|configure|enable|turn\s+on|switch\s+on|sign\s+in(?:\s+to)?|log\s+in(?:\s+to)?)\b"
+    r"|\b(?:how|where)\b[^.!?\n]{0,40}?\b(?:add|use|get)\b",
+    re.IGNORECASE,
+)
+_APP_CONNECT_BONUS = 3.0
+_APP_NAMED_BONUS = 1.8
+
+#: Unambiguous brand aliases people type when asking about an app, plus
+#: connect-context aliases (such as lowercase ``outlook`` in ``"how do I
+#: connect outlook"``) checked only when :func:`is_app_connect_question` holds.
+_BRAND_ALIAS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("microsoft_365", re.compile(r"\bhotmail(?:\.com)?\b|\blive\.com\b", re.IGNORECASE)),
+    ("quickbooks_online", re.compile(r"\bquick\s*books\b|\bqbo\b", re.IGNORECASE)),
+    ("google_drive", re.compile(r"\bgdrive\b", re.IGNORECASE)),
+    ("sharefile", re.compile(r"\bshare\s*file\b", re.IGNORECASE)),
+    ("docusign", re.compile(r"\bdocu\s*sign\b", re.IGNORECASE)),
+    ("taxdome", re.compile(r"\btax\s*dome\b", re.IGNORECASE)),
+)
+_CONNECT_ONLY_ALIAS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "microsoft_365",
+        re.compile(
+            r"(?<!\bin my )(?<!\bfrom my )(?<!\bin our )(?<!\bfrom our )"
+            r"\boutlook\b(?!\s+(?:on|for|of|about|is|was|has|had|remains|looks|seems|changed|will|would)\b)"
+            r"|\blive\s+(?:mail|e-?mail|account)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def is_app_connect_question(query: str) -> bool:
+    """True when *query* asks how or where to add, connect, set up, link,
+    enable, or sign in to an app."""
+    return bool(_APP_CONNECT_RX.search(clean_query(query)[:400]))
+
+
+def matched_apps(query: str) -> list[str]:
+    """Catalog app IDs named in *query*, combining ``connectors.app_names``
+    with plain brand and connect-question aliases. Never raises."""
+    cleaned = clean_query(query)
+    if not cleaned:
+        return []
+    out: list[str] = []
+    try:
+        from ..connectors.app_names import apps_named
+
+        for cid in apps_named(cleaned):
+            if cid and cid not in out:
+                out.append(cid)
+    except Exception:  # noqa: BLE001
+        pass
+    sample = cleaned[:1000]
+    for cid, rx in _BRAND_ALIAS_PATTERNS:
+        if cid not in out and rx.search(sample):
+            out.append(cid)
+    if is_app_connect_question(cleaned):
+        for cid, rx in _CONNECT_ONLY_ALIAS_PATTERNS:
+            if cid not in out and rx.search(sample):
+                out.append(cid)
+    return out
+
+
+def _app_status_line(platform: Any, connector: Any) -> str:
+    """Safe in-memory live status line for *connector* on *platform*. Never
+    raises, never touches the network, vault, or database."""
+    try:
+        cfg = getattr(platform, "config", None)
+        servers = list(getattr(cfg, "mcp_servers", None) or [])
+        names = [connector.id]
+        tools_id = str(getattr(connector, "tools_id", "") or "")
+        if tools_id and tools_id not in names:
+            names.append(tools_id)
+        row = next(
+            (s for s in servers if isinstance(s, dict) and s.get("name") in names),
+            None,
+        )
+        if row is not None:
+            raw_enabled = row.get("enabled", True)
+            off = raw_enabled is False or (
+                isinstance(raw_enabled, str)
+                and raw_enabled.strip().lower() in ("false", "0", "off", "no")
+            )
+            if off:
+                return (
+                    f"Status on this install: Switched off in {DIRECTORY_PLACE} "
+                    "(saved, tools currently paused)."
+                )
+            server_name = str(row.get("name") or connector.id)
+            prefix = f"mcp__{server_name}__"
+            loaded_count: int | None = None
+            reg = getattr(platform, "registry", None)
+            mcp_names = getattr(reg, "mcp_names", None)
+            all_names = getattr(reg, "names", None)
+            if callable(mcp_names) or callable(all_names):
+                try:
+                    found: set[str] = set()
+                    if callable(mcp_names):
+                        found.update(
+                            str(n) for n in (mcp_names(server_name) or ()) if str(n).startswith(prefix)
+                        )
+                    if callable(all_names):
+                        found.update(
+                            str(n) for n in (all_names() or ()) if str(n).startswith(prefix)
+                        )
+                    loaded_count = len(found)
+                except Exception:  # noqa: BLE001
+                    loaded_count = None
+            if loaded_count and loaded_count > 0:
+                unit = "tool" if loaded_count == 1 else "tools"
+                return f"Status on this install: Connected ({loaded_count} {unit} ready)."
+            if loaded_count == 0 and getattr(connector, "signin_args", None):
+                who = getattr(connector, "signin_name", "") or connector.name
+                return (
+                    f"Status on this install: Connected (saved in Settings › Connections; "
+                    f"press Sign in to {who} on its card if you have not finished signing in yet)."
+                )
+            return "Status on this install: Connected (saved in Settings › Connections)."
+        if getattr(connector, "connect_via", "") == "mcp":
+            return "Status on this install: Not connected yet."
+        return f"Status on this install: Check its card in {DIRECTORY_PLACE} for live sign-in or key status."
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _describe_fields(connector: Any) -> str:
+    parts: list[str] = []
+    for f in getattr(connector, "fields", None) or ():
+        label = str(getattr(f, "label", "") or "").strip()
+        if not label:
+            continue
+        opts = [str(getattr(o, "label", "") or "").strip() for o in (getattr(f, "options", None) or ())]
+        opts = [o for o in opts if o]
+        suffix = f" ({' or '.join(opts)})" if opts else ""
+        opt_tag = " (optional)" if getattr(f, "optional", False) else ""
+        parts.append(f"{label}{suffix}{opt_tag}")
+    return ", ".join(parts)
+
+
+def app_places(platform: Any = None) -> list[tuple[str, list[str]]]:
+    """``(heading, lines)`` per connectable app in ``connectors.catalog.CATALOG``:
+    where to connect it in Settings, its plain human aliases, fields and
+    account choices, permissions, Local only rules, and live state when
+    *platform* is provided. No secret value is ever read."""
+    from ..connectors.catalog import CATALOG, HOSTED
+
+    hosted_ids = {c.id for c in HOSTED}
+    out: list[tuple[str, list[str]]] = []
+    for c in CATALOG:
+        lines: list[str] = [
+            f"{c.name} ({c.category}) is connected in {DIRECTORY_PLACE}, on the {c.name} card."
+        ]
+        aliases = APP_HUMAN_ALIASES.get(c.id, ())
+        if aliases:
+            lines.append(f"Also called: {', '.join(aliases)}.")
+        what = " ".join(p.strip() for p in (c.blurb, c.unlocks, c.built_in_note) if p and p.strip())
+        if what:
+            lines.append(f"What it does: {what}")
+        if c.id == "microsoft_365":
+            lines.append(
+                "Account choices on the card: "
+                "Personal account (Outlook.com, Hotmail or Live — needs only Your Microsoft email; "
+                "leave Your firm's app ID empty, no app ID needed) or "
+                "Work or school account (needs Your Microsoft email plus Your firm's app ID, the "
+                "Application (client) ID from your Microsoft 365 admin; step-by-step admin setup is "
+                f"in {M365_HANDBOOK_PLACE})."
+            )
+            lines.append(
+                "How to connect: Open the Microsoft 365 (Outlook, Calendar, OneDrive) card in "
+                f"{DIRECTORY_PLACE}, choose Personal account or Work or school account, fill in your "
+                "Microsoft email (and your firm's Application (client) ID for a work or school account), "
+                "press Connect, then press Sign in to Microsoft (shown as Sign in to finish until signed in) "
+                "on the card. A Build terminal opens with a web address and a code so you can sign in with "
+                "that one Microsoft account (Node.js is used on first connect to install Iron Jarvis's locked "
+                "copy). Because this card is locked down for client data, it connects only on its card in "
+                "Settings › Connections, never directly from chat via app_connect."
+            )
+            lines.append(
+                "Permissions: Read email and save drafts (never sends mail on its own — you send drafts "
+                "from Outlook yourself), Read calendar events (never changes your calendar), Read contacts, "
+                "Read OneDrive files."
+            )
+            lines.append(
+                "Local only rule: Runs only in a chat on this PC on your own models with Local only on, "
+                "and holds any chat that uses it in Local only so mailbox data never leaves to a cloud model."
+            )
+        else:
+            if c.needs:
+                if c.id in ("gmail", "google_drive", "onedrive", "dropbox"):
+                    lines.append(
+                        f"Before connecting: {c.needs} (step-by-step setup is in Help › Your own sign-in apps)."
+                    )
+                else:
+                    lines.append(f"Before connecting: {c.needs}.")
+            fields_desc = _describe_fields(c)
+            if fields_desc:
+                lines.append(
+                    f"How to connect: Fill in {fields_desc} and press Connect on the {c.name} card in {DIRECTORY_PLACE}."
+                )
+            elif c.connect_via == "oauth":
+                lines.append(
+                    f"How to connect: Open the {c.name} card in {DIRECTORY_PLACE} and press Connect to sign in through your browser."
+                )
+            elif c.connect_via == "api_key":
+                lines.append(
+                    f"How to connect: Paste your API key on the {c.name} card in {DIRECTORY_PLACE} (or on the secure key card in chat)."
+                )
+            else:
+                lines.append(
+                    f"How to connect: Press Connect on the {c.name} card in {DIRECTORY_PLACE} (no key or token needed)."
+                )
+            if c.id in hosted_ids:
+                lines.append(
+                    f"Alternative: You can also add {c.name}'s hosted extension in Settings › Tools and sign in on {c.name}'s own page without pasting a token."
+                )
+            if c.scopes:
+                lines.append(f"Permissions: {', '.join(c.scopes)}.")
+            if c.local_only:
+                lines.append(
+                    "Local only rule: Runs only on your own models with Local only on, and holds any chat that uses it in Local only."
+                )
+        if platform is not None:
+            status = _app_status_line(platform, c)
+            if status:
+                lines.append(status)
+        out.append((f"{APP_PLACE_HEAD}: {c.name}", lines))
+    return out
+
+
+_STATIC_APP_LOCK = threading.Lock()
+_STATIC_APP_SECTIONS: tuple["Section", ...] | None = None
+
+
+def _static_app_sections() -> tuple["Section", ...]:
+    """Cached connectable-app sections for ``GuideIndex(platform=None)``.
+    Holds immutable :class:`Section` rows only — never a platform reference."""
+    global _STATIC_APP_SECTIONS
+    with _STATIC_APP_LOCK:
+        if _STATIC_APP_SECTIONS is not None:
+            return _STATIC_APP_SECTIONS
+    built: list[Section] = []
+    try:
+        for heading, lines in app_places(None):
+            body = "\n".join(x for x in lines if x)
+            if body.strip():
+                built.append(Section("live", "Live: this install", heading, body, live=True))
+    except Exception:  # noqa: BLE001
+        log.exception("guide static app catalog unavailable")
+        return ()
+    res = tuple(built)
+    with _STATIC_APP_LOCK:
+        _STATIC_APP_SECTIONS = res
+    return res
 
 
 def settings_places() -> list[tuple[str, list[str]]]:
@@ -485,6 +832,14 @@ def live_sections(platform, app=None) -> list[Section]:
             add(heading, lines)
     except Exception:  # noqa: BLE001
         log.exception("guide live catalog: settings places unavailable")
+
+    # Connectable apps from the Directory in Settings › Connections (with live
+    # install status when platform is present).
+    try:
+        for heading, lines in app_places(platform):
+            add(heading, lines)
+    except Exception:  # noqa: BLE001
+        log.exception("guide live catalog: app places unavailable")
 
     # Connected models.
     try:
@@ -677,7 +1032,10 @@ class GuideIndex:
 
     def live(self, *, force: bool = False) -> list[Section]:
         if self.platform is None:
-            return []
+            if force or not self._live:
+                self._live = list(_static_app_sections())
+                self._stats_cache = None
+            return self._live
         now = time.monotonic()
         if force or not self._live or now - self._live_at > LIVE_TTL_SECONDS:
             try:
@@ -710,10 +1068,28 @@ class GuideIndex:
     def search(self, query: str, k: int = 8) -> list[tuple[float, Section]]:
         """BM25 over every section (stopwords dropped), plus a verbatim-phrase
         bonus and the per-document prior; ``[]`` for an empty query."""
-        raw = tokens(query)
+        cleaned = clean_query(query)
+        raw = tokens(cleaned)
         q = [t for t in raw if t not in _STOP] or raw
         if not q:
             return []
+        app_ids = matched_apps(cleaned)
+        matched_app_headings: set[str] = set()
+        if app_ids:
+            try:
+                from ..connectors.catalog import get_connector
+
+                for cid in app_ids:
+                    conn = get_connector(cid)
+                    if conn is None:
+                        continue
+                    matched_app_headings.add(f"{APP_PLACE_HEAD}: {conn.name}")
+                    primary_name = conn.name.split(" (", 1)[0]
+                    for extra in tokens(f"{conn.id} {primary_name}"):
+                        if extra not in _STOP and extra not in q:
+                            q.append(extra)
+            except Exception:  # noqa: BLE001
+                pass
         secs = self.sections()
         n = len(secs)
         if n == 0:
@@ -721,8 +1097,9 @@ class GuideIndex:
         n, avg, df_all = self._corpus_stats(secs)
         phrases = [f"{a} {b}" for a, b in zip(q, q[1:]) if a != b]
         k1, b = 1.2, 0.75
-        defining = is_definition_question(query)
-        asks_where = is_where_question(query)
+        defining = is_definition_question(cleaned)
+        asks_where = is_where_question(cleaned)
+        asks_app_connect = is_app_connect_question(cleaned)
         scored: list[tuple[float, Section]] = []
         for s in secs:
             score = 0.0
@@ -743,6 +1120,8 @@ class GuideIndex:
                 score *= _DEFINITION_BONUS
             if asks_where and s.live and s.heading.startswith(SETTINGS_PLACE_HEAD):
                 score *= _WHERE_BONUS
+            if matched_app_headings and s.live and s.heading in matched_app_headings:
+                score *= _APP_CONNECT_BONUS if asks_app_connect else _APP_NAMED_BONUS
             scored.append((score, s))
         scored.sort(key=lambda x: x[0], reverse=True)
         return scored[:k]
@@ -818,9 +1197,17 @@ class GuideIndex:
             body += block
             used += len(block)
         # v1.490.5: one line for the per-setting pages, never ~170 headings.
-        heads = [s.heading for s in live if not s.heading.startswith(SETTINGS_PLACE_HEAD)]
+        heads = [
+            s.heading
+            for s in live
+            if not s.heading.startswith((SETTINGS_PLACE_HEAD, APP_PLACE_HEAD))
+        ]
         if any(s.heading.startswith(SETTINGS_PLACE_HEAD) for s in live):
             heads.append(f"{SETTINGS_PLACE_HEAD} (one page per setting: its place on the Settings page)")
+        if any(s.heading.startswith(APP_PLACE_HEAD) for s in live):
+            heads.append(
+                f"{APP_PLACE_HEAD} (one page per connectable app: where to set it up in Settings › Connections)"
+            )
         if heads:
             body += "\n\nLive catalogs guide_search can reach: " + "; ".join(heads)
         return body
