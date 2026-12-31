@@ -479,17 +479,15 @@ def _merge_ground_blocks(primary: str, supplements: list[str], *, budget: int) -
     return out
 
 
-async def _run_merged_app_search(
-    tool: Any, primary_res: Any, supplements: list[str], *, k: int = 8
-) -> str:
-    """Merge deduplicated ``AppSearchTool`` hits across primary + supplemental queries."""
+def _merge_app_search_results(results: list[Any], *, k: int = 8) -> str:
+    """Merge deduplicated ``AppSearchTool`` hits across primary + supplemental results."""
     rows_out: list[dict[str, Any]] = []
     seen_ids: set[tuple[str, str]] = set()
     unreadable: list[str] = []
 
-    def _absorb(res: Any) -> None:
+    for res in results:
         if not (res and getattr(res, "ok", False) and isinstance(getattr(res, "data", None), dict)):
-            return
+            continue
         for u in res.data.get("unreadable") or []:
             if u not in unreadable:
                 unreadable.append(u)
@@ -501,15 +499,6 @@ async def _run_merged_app_search(
                 seen_ids.add(key)
                 rows_out.append(row)
 
-    _absorb(primary_res)
-    for sq in supplements:
-        if len(rows_out) >= k:
-            break
-        try:
-            sres = await tool.execute({"query": sq, "k": k}, None)
-            _absorb(sres)
-        except Exception:  # noqa: BLE001
-            continue
     if not rows_out:
         return ""
     msg = "\n".join(
@@ -2549,17 +2538,21 @@ class AgentThreads:
                 from ..guide.tools import AppSearchTool
 
                 tool = AppSearchTool(d.platform)
-                primary_res = await tool.execute({"query": clean_query, "k": 8}, None)
+                search_results: list[Any] = []
+                for sq in [clean_query, *app_search_supplements]:
+                    try:
+                        search_results.append(await tool.execute({"query": sq, "k": 8}, None))
+                    except Exception:  # noqa: BLE001
+                        continue
                 if not app_search_supplements:
-                    if primary_res.ok and primary_res.data and primary_res.data.get("hits"):
+                    primary_res = search_results[0] if search_results else None
+                    if primary_res and primary_res.ok and primary_res.data and primary_res.data.get("hits"):
                         out += (
                             "\n\n# Matching things in this install (from app_search)\n"
                             + primary_res.output
                         )
                 else:
-                    merged_output = await _run_merged_app_search(
-                        tool, primary_res, app_search_supplements, k=8
-                    )
+                    merged_output = _merge_app_search_results(search_results, k=8)
                     if merged_output:
                         out += (
                             "\n\n# Matching things in this install (from app_search)\n"
