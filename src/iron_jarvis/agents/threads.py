@@ -52,6 +52,7 @@ follow-up WITHOUT an "@" keep talking to the same agent.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 from datetime import datetime
@@ -129,6 +130,29 @@ PANEL_NO_TOOLS = (
     "actually running something, say so plainly and hand it back."
 )
 
+#: Extra framing for the built-in Guide panelist, placed right after
+#: :data:`PANEL_NO_TOOLS`: ``_speak_local`` runs Guide retrieval ahead of the
+#: model call and appends ``# Iron Jarvis reference`` + matching install items,
+#: so the Guide must answer directly in user words rather than deflecting to
+#: "the main chat" or leaking internal retrieval terms.
+PANEL_GUIDE_RULES = (
+    "AS THE GUIDE IN CHAT, YOUR LOOKUP IS ALREADY PROVIDED BELOW. Answer "
+    "directly in plain, everyday user words from the Iron Jarvis reference and "
+    "install sections below — name the exact page, card, setting or button to "
+    "use (such as Settings › Connections or Help › The Handbook). "
+    "NEVER leak internal prompt mechanics or engine words: never say "
+    "\"for this round\", \"the guide reference I was handed\", \"handed\", "
+    "\"live catalog\", \"chat routes\", or \"injected block\", and never "
+    "mention guide_search, guide_read, app_search, or app_status to the user. "
+    "NEVER tell the user \"in a normal session I would search...\", "
+    "\"ask me in the main chat\", or \"if you ask me that in the main chat...\" "
+    "— the user is already in the main chat. "
+    "If the reference genuinely does not cover a question, state that gap in "
+    "one plain sentence and name the nearest real page in the app — NEVER "
+    "guess or improvise unverified SaaS, OAuth, or account-permission details "
+    "(such as guessing whether mail and calendar are separate grants)."
+)
+
 #: An @-mention in the user's message: ``@"quoted name"`` (for names with
 #: spaces) or a bare token of letters/digits/``._-`` — so ``@hermes-mac-mini``
 #: works as-is. Two naturalness guards: the ``@`` must not be glued to the
@@ -201,6 +225,304 @@ class AgentThreadRecord(SQLModel, table=True):
     messages_json: str = "[]"
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+_GUIDE_SPEAKER_PREFIX_RE = re.compile(r"^\s*(?:user|you)\s*:\s*", re.IGNORECASE)
+_GUIDE_STANDALONE_PUNCT_RE = re.compile(r"(?:^|\s)[.,:;!?—–-]+(?=\s|$)")
+_GUIDE_EDGE_PUNCT = " \t\r\n.,:;!?—–-"
+_GUIDE_QUERY_WORD_RE = re.compile(r"[a-z0-9]+")
+_GUIDE_QUERY_STOP = frozenset(
+    "a an the and or of to in on at for by with is are was were be been do does "
+    "did how what which who whom whose why when where can could should would "
+    "will i me my we our you your it its this that these those there here "
+    "from into about as if than then so not no yes any some all".split()
+)
+_TRANSCRIPT_USER_LINE_RE = re.compile(r"^\s*(?:user|you)\s*:\s*(.*)$", re.IGNORECASE)
+_TRANSCRIPT_OTHER_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"iron\s+jarvis|jarvis|assistant|system"
+    r"|a\s+report\s+\(outside\s+words,\s+not\s+iron\s+jarvis\)"
+    r"|(?:builtin|dynamic|remote):[A-Za-z0-9._-]+"
+    r"|[A-Za-z0-9][A-Za-z0-9._ -]{0,60}\s+\([^)\n]{1,40}\)"
+    r")\s*:\s*",
+    re.IGNORECASE,
+)
+_TRANSCRIPT_BANNER_RE = re.compile(
+    r"^\s*\[(?:"
+    r"the start of this round was cut"
+    r"|\d+\s+earlier\s+messages?\s+omitted"
+    r")\b.*\]\s*$",
+    re.IGNORECASE,
+)
+_FOLLOWUP_LEAD_RE = re.compile(
+    r"^(?:"
+    r"what\s+about|how\s+about|and\b|or\b|also\b|but\b|then\b|so\b"
+    r"|instead\b|otherwise\b|what\s+if\b|how\s+for\b"
+    r"|for\s+(?:a|an|my|our|the|work|personal|school)\b"
+    r"|on\s+(?:a|an|my|our|the)\b"
+    r"|with\s+(?:a|an|my|our|the)\b"
+    r"|without\b"
+    r")",
+    re.IGNORECASE,
+)
+_FOLLOWUP_PRONOUN_RE = re.compile(
+    r"\b(?:it|its|that|this|those|these|them|they|there|one|ones|same|instead|else|again)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_QUESTION_RE = re.compile(
+    r"^(?:"
+    r"how\s+(?:do|does|can|to|should|would)\b"
+    r"|where\s+(?:is|are|do|does|can)\b"
+    r"|what\s+(?:is|are|does|can|do)\b"
+    r"|what's\b|whats\b|define\b|meaning\s+of\b"
+    r"|which\s+\w+\s+(?:is|are|do|does|can|runs)\b"
+    r"|do\s+i\s+have\b"
+    r"|show\s+me\b|find\b|list\b"
+    r")",
+    re.IGNORECASE,
+)
+_GROUND_SECTION_HEAD_RE = re.compile(r"^## \[([^\]]+)\]", re.MULTILINE)
+_GROUND_SECTION_SPLIT_RE = re.compile(r"(?=\n\n## \[)")
+_TRUNCATED_TAIL = "\n…(truncated)"
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """True when *fn* accepts keyword argument *name* (explicitly or via ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    for param_name, param in params.items():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param_name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _clean_guide_query(raw: str) -> str:
+    """Strip speaker tags (``user:``), ``@mentions``, and stray/edge punctuation."""
+    text = str(raw or "").strip()
+    if not text or text == "(no messages yet)":
+        return ""
+    text = _GUIDE_SPEAKER_PREFIX_RE.sub("", text)
+    text = _MENTION_RE.sub(" ", text)
+    text = _GUIDE_STANDALONE_PUNCT_RE.sub(" ", text)
+    return " ".join(text.split()).strip(_GUIDE_EDGE_PUNCT)
+
+
+def _extract_user_turns(transcript: str) -> list[str]:
+    """Cleaned ``User:`` turns from *transcript*, oldest first, without
+    assistant/panelist prose or transcript headers."""
+    raw = str(transcript or "").strip()
+    if not raw or raw == "(no messages yet)":
+        return []
+    turns: list[list[str]] = []
+    current: list[str] | None = None
+    saw_speaker_or_header = False
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped == _CHAT_TRANSCRIPT_HEADER or _TRANSCRIPT_BANNER_RE.match(stripped):
+            saw_speaker_or_header = True
+            current = None
+            continue
+        m_user = _TRANSCRIPT_USER_LINE_RE.match(line)
+        if m_user:
+            saw_speaker_or_header = True
+            current = [m_user.group(1)]
+            turns.append(current)
+            continue
+        if _TRANSCRIPT_OTHER_LINE_RE.match(line):
+            saw_speaker_or_header = True
+            current = None
+            continue
+        if current is not None and stripped:
+            current.append(stripped)
+    if not saw_speaker_or_header:
+        cleaned = _clean_guide_query(raw)
+        return [cleaned] if cleaned else []
+    out: list[str] = []
+    for parts in turns:
+        cleaned = _clean_guide_query(" ".join(parts))
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _meaningful_guide_tokens(clean_query: str) -> list[str]:
+    words = _GUIDE_QUERY_WORD_RE.findall((clean_query or "").lower())
+    return [w for w in words if w not in _GUIDE_QUERY_STOP]
+
+
+def _is_short_followup_query(clean_query: str) -> bool:
+    """True when *clean_query* is a short follow-up needing prior-question
+    context (e.g. ``"what about a work account"``), False for clear standalone
+    questions (e.g. ``"how to add my outlook"``)."""
+    q = (clean_query or "").strip()
+    if not q:
+        return False
+    if len(_meaningful_guide_tokens(q)) >= 4:
+        return False
+    try:
+        from ..connectors.app_names import apps_named
+
+        if apps_named(q):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    if re.search(r"\boutlook\b", q, re.IGNORECASE):
+        return False
+    if _FOLLOWUP_LEAD_RE.search(q) or _FOLLOWUP_PRONOUN_RE.search(q):
+        return True
+    return not bool(_STANDALONE_QUESTION_RE.search(q))
+
+
+def _prior_guide_question(transcript: str, current_clean: str) -> str:
+    """Most recent prior cleaned user question from *transcript*, folding back
+    to the anchor topic if the immediately preceding turn was also a short
+    follow-up."""
+    earlier = _extract_user_turns(transcript)
+    if earlier and earlier[-1].lower() == (current_clean or "").strip().lower():
+        earlier.pop()
+    if not earlier:
+        return ""
+    immediate = earlier[-1]
+    for candidate in reversed(earlier[-4:]):
+        if not _is_short_followup_query(candidate):
+            if candidate == immediate:
+                return candidate
+            return f"{candidate} {immediate}".strip()
+    return immediate
+
+
+def _canonical_app_names(query: str) -> list[str]:
+    """Canonical short names for catalog apps named by alias in *query* that
+    are not already spelled out in *query*."""
+    if not query:
+        return []
+    try:
+        from ..connectors import catalog as _catalog
+        from ..connectors.app_names import apps_named
+
+        by_id = getattr(_catalog, "BY_ID", None)
+        low = query.lower()
+        out: list[str] = []
+        for app_id in apps_named(query):
+            conn = (
+                by_id.get(app_id)
+                if isinstance(by_id, dict)
+                else _catalog.get_connector(app_id)
+            )
+            raw_name = str(getattr(conn, "name", "") or "").strip()
+            if not raw_name:
+                continue
+            short = raw_name.split(" (", 1)[0].strip() or raw_name
+            if short.lower() not in low and short not in out:
+                out.append(short)
+        return out
+    except Exception:  # noqa: BLE001 — best-effort alias expansion
+        return []
+
+
+def _call_ground(ground_fn: Any, platform: Any, query: str, budget: int | None) -> str:
+    if budget is not None and _accepts_kwarg(ground_fn, "char_budget"):
+        return ground_fn(platform, query, char_budget=budget)
+    return ground_fn(platform, query)
+
+
+def _merge_ground_blocks(primary: str, supplements: list[str], *, budget: int) -> str:
+    """Combine *primary* and *supplements* ``ground()`` blocks without
+    duplicating ``## [label]`` sections, capped at *budget* chars."""
+    non_empty = [b for b in supplements if b]
+    if not primary:
+        return non_empty[0][:budget] if non_empty else ""
+    if not non_empty:
+        return primary
+    parts = _GROUND_SECTION_SPLIT_RE.split(primary)
+    deferred_partial = ""
+    if len(parts) > 2 and parts[-1].endswith(_TRUNCATED_TAIL):
+        deferred_partial = parts[-1]
+        out = "".join(parts[:-1])
+    else:
+        out = primary
+    seen = set(_GROUND_SECTION_HEAD_RE.findall(out))
+    for supp in non_empty:
+        for sec in _GROUND_SECTION_SPLIT_RE.split(supp)[1:]:
+            m = re.match(r"\n\n## \[([^\]]+)\]", sec)
+            if not m or m.group(1) in seen:
+                continue
+            raw_sec = sec[: -len(_TRUNCATED_TAIL)] if sec.endswith(_TRUNCATED_TAIL) else sec
+            if len(out) + len(sec) > budget:
+                rem = budget - len(out)
+                if rem > 400:
+                    out += raw_sec[:rem].rstrip() + _TRUNCATED_TAIL
+                    seen.add(m.group(1))
+                break
+            out += sec
+            seen.add(m.group(1))
+    if deferred_partial:
+        m_def = re.match(r"\n\n## \[([^\]]+)\]", deferred_partial)
+        if m_def and m_def.group(1) not in seen and len(out) + 400 < budget:
+            rem = budget - len(out)
+            raw_def = (
+                deferred_partial[: -len(_TRUNCATED_TAIL)]
+                if deferred_partial.endswith(_TRUNCATED_TAIL)
+                else deferred_partial
+            )
+            if len(raw_def) <= rem:
+                out += raw_def
+            else:
+                out += raw_def[:rem].rstrip() + _TRUNCATED_TAIL
+    return out
+
+
+async def _run_merged_app_search(
+    tool: Any, primary_res: Any, supplements: list[str], *, k: int = 8
+) -> str:
+    """Merge deduplicated ``AppSearchTool`` hits across primary + supplemental queries."""
+    rows_out: list[dict[str, Any]] = []
+    seen_ids: set[tuple[str, str]] = set()
+    unreadable: list[str] = []
+
+    def _absorb(res: Any) -> None:
+        if not (res and getattr(res, "ok", False) and isinstance(getattr(res, "data", None), dict)):
+            return
+        for u in res.data.get("unreadable") or []:
+            if u not in unreadable:
+                unreadable.append(u)
+        for row in res.data.get("hits") or []:
+            if not isinstance(row, dict):
+                continue
+            key = (str(row.get("kind") or ""), str(row.get("id") or ""))
+            if key not in seen_ids and len(rows_out) < k:
+                seen_ids.add(key)
+                rows_out.append(row)
+
+    _absorb(primary_res)
+    for sq in supplements:
+        if len(rows_out) >= k:
+            break
+        try:
+            sres = await tool.execute({"query": sq, "k": k}, None)
+            _absorb(sres)
+        except Exception:  # noqa: BLE001
+            continue
+    if not rows_out:
+        return ""
+    msg = "\n".join(
+        f"- {r.get('kind', '')}: {r.get('name', '')} — "
+        f"{str(r.get('detail') or '')[:140]}  (open: {r.get('open', '')})"
+        for r in rows_out
+    )
+    if unreadable:
+        msg += (
+            f"\n\n(could not read: {', '.join(unreadable)} — "
+            "say so rather than claiming they are empty)"
+        )
+    return msg
 
 
 def parse_mentions(text: str) -> list[str]:
@@ -1516,10 +1838,15 @@ class AgentThreads:
             "agree or disagree, and keep it under ~200 words. Never speak for "
             "the others or fabricate their views."
         )
-        # Order is load-bearing: identity → seat → NO TOOLS. The base prompt is
-        # the agent's real working prompt and it talks about tools; the
-        # correction has to come after it, never before. See PANEL_NO_TOOLS.
+        # Order is load-bearing: identity → seat → NO TOOLS (→ Guide panel rules).
+        # The base prompt is the agent's real working prompt and it talks about
+        # tools; the correction has to come after it, never before.
         parts = [base_prompt.strip(), role_line, PANEL_NO_TOOLS]
+        if (
+            str(p.get("source") or "").strip() == "builtin"
+            and str(p.get("name") or "").strip().lower() == "guide"
+        ):
+            parts.append(PANEL_GUIDE_RULES)
         return "\n\n".join(part for part in parts if part)
 
     @staticmethod
@@ -1935,6 +2262,10 @@ class AgentThreads:
                             local_kw = {"project_block": project_block}
                         else:
                             local_kw = {}
+                        if (user_message or "").strip() and _accepts_kwarg(
+                            self._speak_local, "user_message"
+                        ):
+                            local_kw["user_message"] = user_message
                         reply = await self._speak_local(seat, others, transcript, d, **local_kw)
                     entry["content"] = reply
                 except Exception as exc:  # noqa: BLE001 — honest error, round continues
@@ -1970,6 +2301,7 @@ class AgentThreads:
         d: Any,
         project_block: str = "",
         seat_note: str = "",
+        user_message: str = "",
     ) -> str:
         """A builtin/dynamic participant answers via the one-shot LLM path
         (retry + cross-provider failover — the same path terminal assist uses).
@@ -2082,7 +2414,10 @@ class AgentThreads:
         # exactly what they now are. Best-effort; the seat still answers
         # without them, and its prompt says to admit what it cannot see.
         if p["source"] == "builtin" and str(p["name"]).strip().lower() == "guide":
-            system += await self._guide_material(transcript, d)
+            guide_kw: dict[str, Any] = {}
+            if user_message and _accepts_kwarg(self._guide_material, "user_message"):
+                guide_kw["user_message"] = user_message
+            system += await self._guide_material(transcript, d, **guide_kw)
 
         # A SEAT ON ITS OWN MODEL IS HELD THERE (v1.499.3 review, the
         # v1.394.0 rule "a member whose provider is down is refused, never
@@ -2142,29 +2477,96 @@ class AgentThreads:
         )
 
     @staticmethod
-    async def _guide_material(transcript: str, d: Any) -> str:
+    async def _guide_material(transcript: str, d: Any, user_message: str = "") -> str:
         """The Guide's looked-up material for one round: reference sections
-        for the transcript's tail (the latest question dominates) and the
+        for the user's cleaned question (with bounded secondary context for
+        short follow-ups and canonical app-alias supplementation) plus the
         user's matching things in this install. ``""`` when nothing could be
         gathered — never raises."""
-        query = " ".join((transcript or "")[-600:].split())
+        clean_query = _clean_guide_query(user_message) if (user_message or "").strip() else ""
+        if not clean_query:
+            turns = _extract_user_turns(transcript)
+            clean_query = turns[-1] if turns else ""
+
+        ground_supplements: list[str] = []
+        app_search_supplements: list[str] = []
+
+        canon_names = _canonical_app_names(clean_query)
+        if canon_names:
+            canon_joined = " ".join(canon_names)
+            supp = f"{clean_query} {canon_joined}".strip()
+            if supp and supp.lower() != clean_query.lower():
+                ground_supplements.append(supp)
+            for cname in canon_names:
+                if cname not in app_search_supplements:
+                    app_search_supplements.append(cname)
+
+        if clean_query and _is_short_followup_query(clean_query):
+            prior_q = _prior_guide_question(transcript, clean_query)
+            if prior_q:
+                prior_canon = _canonical_app_names(prior_q)
+                combined = f"{prior_q} {clean_query}".strip()
+                if prior_canon:
+                    combined = f"{combined} {' '.join(prior_canon)}".strip()
+                if combined and combined not in ground_supplements:
+                    ground_supplements.append(combined)
+                if prior_q not in app_search_supplements:
+                    app_search_supplements.append(prior_q)
+                for cname in prior_canon:
+                    if cname not in app_search_supplements:
+                        app_search_supplements.append(cname)
+
         out = ""
         try:
             from ..guide import ground
+            from ..guide.corpus import DEFAULT_GROUND_CHARS
 
-            block = await asyncio.to_thread(ground, d.platform, query)
+            if not ground_supplements:
+                block = await asyncio.to_thread(_call_ground, ground, d.platform, clean_query, None)
+            else:
+                primary_budget = int(DEFAULT_GROUND_CHARS * 0.52)
+                supp_budget = int(DEFAULT_GROUND_CHARS * 0.8)
+                primary_block = await asyncio.to_thread(
+                    _call_ground, ground, d.platform, clean_query, primary_budget
+                )
+                supp_blocks: list[str] = []
+                for sq in ground_supplements:
+                    sb = await asyncio.to_thread(
+                        _call_ground, ground, d.platform, sq, supp_budget
+                    )
+                    if sb:
+                        supp_blocks.append(sb)
+                block = _merge_ground_blocks(
+                    primary_block, supp_blocks, budget=DEFAULT_GROUND_CHARS
+                )
             if block:
                 out += "\n\n" + block
         except Exception:  # noqa: BLE001
             pass
-        try:
-            from ..guide.tools import AppSearchTool
 
-            res = await AppSearchTool(d.platform).execute({"query": query, "k": 8}, None)
-            if res.ok and res.data and res.data.get("hits"):
-                out += "\n\n# Matching things in this install (from app_search)\n" + res.output
-        except Exception:  # noqa: BLE001
-            pass
+        if clean_query:
+            try:
+                from ..guide.tools import AppSearchTool
+
+                tool = AppSearchTool(d.platform)
+                primary_res = await tool.execute({"query": clean_query, "k": 8}, None)
+                if not app_search_supplements:
+                    if primary_res.ok and primary_res.data and primary_res.data.get("hits"):
+                        out += (
+                            "\n\n# Matching things in this install (from app_search)\n"
+                            + primary_res.output
+                        )
+                else:
+                    merged_output = await _run_merged_app_search(
+                        tool, primary_res, app_search_supplements, k=8
+                    )
+                    if merged_output:
+                        out += (
+                            "\n\n# Matching things in this install (from app_search)\n"
+                            + merged_output
+                        )
+            except Exception:  # noqa: BLE001
+                pass
         return out
 
     @staticmethod
