@@ -593,39 +593,35 @@ def _pids_with_visible_windows() -> set[int]:
 
 _GUI_IMAGE_CACHE: dict[str, bool] = {}
 
+#: Maximum settle window after a keep-windows command exits for detached
+#: headless browser children (e.g. Edge 157's stub returning 0 before its
+#: background ``--headless=new --screenshot`` child writes the PNG) to finish
+#: at Below-Normal priority before any wedged headless workers are terminated.
+HEADLESS_DRAIN_S = 15.0
 
-def _is_window_program(pid: int) -> bool:
-    """Whether *pid* runs a Windows-GUI-subsystem program (notepad, a
-    browser) rather than a console one (cmd, python, node, ping).
 
-    This is what makes the sweep safe in the first moments after ``start
-    notepad``: the program exists before its window does, and a sweep that
-    judged by the window alone would kill it in that gap. Read from the
-    image's PE header (no new dependency); unknown reads as a window program,
-    because sparing a console helper costs less than killing a user's app.
-
-    Off Windows there is no such header to read and no window list either, so
-    nothing is spared: "unknown" used to answer True there, and a stop on
-    Linux or macOS then ended no program at all."""
+def _pe_is_gui(pid: int) -> "bool | None":
+    """Whether *pid*'s executable carries ``IMAGE_SUBSYSTEM_WINDOWS_GUI`` in
+    its PE header, or ``None`` when the image cannot be opened or parsed."""
     if os.name != "nt":
         return False
     k = _kernel()
     if k is None:
-        return True
+        return None
     try:
-        h = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        h = k.k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not h:
-            return True
+            return None
         try:
             size = k.w.DWORD(32768)
             buf = k.ctypes.create_unicode_buffer(size.value)
             if not k.k32.QueryFullProcessImageNameW(h, 0, buf, k.ctypes.byref(size)):
-                return True
+                return None
             path = buf.value
         finally:
             k.k32.CloseHandle(h)
     except Exception:  # noqa: BLE001
-        return True
+        return None
     cached = _GUI_IMAGE_CACHE.get(path)
     if cached is not None:
         return cached
@@ -634,17 +630,209 @@ def _is_window_program(pid: int) -> bool:
             head = fh.read(4096)
         pe = int.from_bytes(head[0x3C:0x40], "little")
         if head[pe:pe + 4] != b"PE\0\0":
-            return True
+            return None
         # Optional header starts 24 bytes after "PE\0\0"; Subsystem is at +68
         # in both the PE32 and PE32+ layouts.
         at = pe + 24 + 68
         gui = int.from_bytes(head[at:at + 2], "little") == _IMAGE_SUBSYSTEM_WINDOWS_GUI
     except Exception:  # noqa: BLE001
-        return True
+        return None
     if len(_GUI_IMAGE_CACHE) > 256:
         _GUI_IMAGE_CACHE.clear()
     _GUI_IMAGE_CACHE[path] = gui
     return gui
+
+
+def _is_headless_cmdline(argv: Sequence[str]) -> bool:
+    """True when *argv* invokes a GUI/browser binary in headless or one-shot
+    capture mode (``--headless``, ``--headless=new``, ``--dump-dom``,
+    ``--screenshot=...``) — never an interactive window for the user."""
+    for raw in argv[1:]:
+        arg = str(raw or "").strip().lower()
+        if not arg:
+            continue
+        while arg.startswith("-") or arg.startswith("/"):
+            arg = arg[1:]
+        if (
+            arg == "headless"
+            or arg.startswith("headless=")
+            or arg == "dump-dom"
+            or arg == "screenshot"
+            or arg.startswith("screenshot=")
+        ):
+            return True
+    return False
+
+
+def _is_browser_worker_cmdline(argv: Sequence[str]) -> bool:
+    """True for Chromium / Electron multi-process helper children
+    (``--type=gpu-process``, ``--type=renderer``, ``--type=utility``,
+    ``--type=crashpad-handler``, ``crashpad_handler.exe``). They share the
+    browser's GUI PE header even under a ``--headless`` parent and never open
+    a user window of their own."""
+    if argv:
+        exe = os.path.basename(str(argv[0] or "")).lower()
+        if exe in ("crashpad_handler.exe", "crashpad_handler"):
+            return True
+    for raw in argv[1:]:
+        arg = str(raw or "").strip().lower()
+        if arg.startswith("--type="):
+            return True
+    return False
+
+
+def _cmdline_or_state(pid: int) -> tuple[str, list[str]]:
+    """``("ok", argv)``, ``("gone", [])`` when the process already exited, or
+    ``("unknown", [])`` when its command line cannot be inspected."""
+    try:
+        import psutil
+
+        return ("ok", list(psutil.Process(int(pid)).cmdline()))
+    except Exception as exc:  # noqa: BLE001
+        name = type(exc).__name__
+        if name in ("NoSuchProcess", "ZombieProcess"):
+            return ("gone", [])
+        return ("unknown", [])
+
+
+def _parent_pid_of(pid: int) -> int:
+    """Parent PID of *pid*, or ``0`` when unavailable."""
+    try:
+        import psutil
+
+        return int(psutil.Process(int(pid)).ppid() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _is_window_program(pid: int) -> bool:
+    """Whether *pid* runs a Windows-GUI-subsystem program (notepad, a
+    browser) rather than a console one (cmd, python, node, ping) — excluding
+    explicitly headless GUI invocations (``msedge --headless=new``,
+    ``--dump-dom``, ``--screenshot=...``) and their ``--type=...`` worker
+    subprocesses, which show the user nothing.
+
+    This is what makes the sweep safe in the first moments after ``start
+    notepad``: the program exists before its window does, and a sweep that
+    judged by the window alone would kill it in that gap. Read from the
+    image's PE header; unknown reads as a window program, because sparing a
+    console helper costs less than killing a user's app.
+
+    Off Windows there is no such header to read and no window list either, so
+    nothing is spared: "unknown" used to answer True there, and a stop on
+    Linux or macOS then ended no program at all."""
+    if os.name != "nt":
+        return False
+    gui = _pe_is_gui(pid)
+    if gui is None:
+        return True
+    if not gui:
+        return False
+    state, argv = _cmdline_or_state(pid)
+    if state == "unknown":
+        return True
+    if state == "gone":
+        return False
+    if _is_headless_cmdline(argv):
+        return False
+    if _is_browser_worker_cmdline(argv):
+        seen = {int(pid)}
+        curr = int(pid)
+        for _ in range(6):
+            ppid = _parent_pid_of(curr)
+            if ppid <= 0 or ppid in seen:
+                break
+            seen.add(ppid)
+            p_state, p_argv = _cmdline_or_state(ppid)
+            if p_state == "unknown":
+                return True
+            if p_state == "gone":
+                break
+            if _is_headless_cmdline(p_argv):
+                return False
+            if _is_browser_worker_cmdline(p_argv):
+                curr = ppid
+                continue
+            if _pe_is_gui(ppid) is not False:
+                return True
+            break
+        return False
+    return True
+
+
+def _headless_browser_members(job: _Job) -> list[int]:
+    """Live members of *job* that are GUI-subsystem processes running headless
+    (or orphaned/headless ``--type=...`` browser workers) with no visible
+    window — detached headless browsers, never console dev servers or real
+    user windows."""
+    if os.name != "nt":
+        return []
+    members = job.member_pids()
+    if not members:
+        return []
+    windowed = _pids_with_visible_windows()
+    return [
+        pid
+        for pid in members
+        if pid not in windowed and _pe_is_gui(pid) is True and not _is_window_program(pid)
+    ]
+
+
+def _lower_pids_below_normal(pids: Sequence[int]) -> None:
+    """Best-effort: lower detached headless browser workers to Below-Normal
+    priority so CPU-bound software WebGL (SwiftShader) never starves the
+    daemon loop or Electron shell."""
+    if os.name != "nt" or not pids:
+        return
+    try:
+        import psutil
+
+        for pid in pids:
+            with contextlib.suppress(Exception):
+                proc = psutil.Process(int(pid))
+                if proc.nice() == psutil.NORMAL_PRIORITY_CLASS:
+                    proc.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _drain_headless_browsers(
+    proc: Any,
+    started: float,
+    timeout: float | None,
+    cancelled: Callable[[], bool] | None,
+) -> None:
+    """Settle or stop detached headless browser trees left inside a finished
+    ``keep_windows`` call's job.
+
+    On Windows, ``msedge --headless=new --screenshot=...`` can exit 0 in the
+    launcher stub before its background browser process writes the image — or,
+    under SwiftShader software WebGL, leave multiple heavy browser trees
+    burning CPU for minutes after the script returned. Give detached headless
+    browser members up to :data:`HEADLESS_DRAIN_S` (clamped by *timeout*) at
+    Below-Normal priority to finish cleanly, then terminate any still stuck.
+    Non-browser background servers (``python``, ``node``) and real GUI windows
+    are untouched."""
+    job = _job_of(proc)
+    if job is None or job.closed:
+        return
+    pending = _headless_browser_members(job)
+    if not pending:
+        return
+    _lower_pids_below_normal(pending)
+    budget = float(HEADLESS_DRAIN_S)
+    if timeout is not None:
+        budget = min(budget, max(0.0, float(timeout) - (time.monotonic() - started)))
+    deadline = time.monotonic() + budget
+    while pending and time.monotonic() < deadline:
+        if cancelled is not None and cancelled():
+            break
+        time.sleep(TREE_LOOK_S)
+        pending = _headless_browser_members(job)
+        if pending:
+            _lower_pids_below_normal(pending)
+    for pid in _headless_browser_members(job):
+        _terminate_pid(pid)
 
 
 def _terminate_pid(pid: int) -> None:
@@ -1471,6 +1659,9 @@ def run(
             return Result(proc.returncode, out or b"", err or b"",
                           timed_out=True, args=argv, timeout=timeout)
         ended_early = bool(cancelled is not None and cancelled())
+        if keep_windows and not ended_early:
+            _drain_headless_browsers(proc, started, timeout, cancelled)
+            ended_early = bool(cancelled is not None and cancelled())
         return Result(proc.returncode, out or b"", err or b"", args=argv, timeout=timeout)
     finally:
         release(proc, stop_windowless=ended_early)
@@ -1704,6 +1895,7 @@ def run_to_files(
             os.close(out_w)
             os.close(err_w)
         ended_early = True  # a timeout, a cancel or an error: stop what it left
+        started = time.monotonic()
         try:
             if on_spawn is not None and on_spawn(proc):
                 kill_tree(proc)
@@ -1727,6 +1919,9 @@ def run_to_files(
                 kill_tree(proc)
                 raise
             ended_early = bool(cancelled is not None and cancelled())
+            if keep_windows and not ended_early:
+                _drain_headless_browsers(proc, started, timeout, cancelled)
+                ended_early = bool(cancelled is not None and cancelled())
             return Result(proc.returncode, _read_fd(out_r), _read_fd(err_r), args=argv, timeout=timeout)
         finally:
             release(proc, stop_windowless=ended_early)

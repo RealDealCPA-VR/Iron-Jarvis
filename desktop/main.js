@@ -3419,7 +3419,35 @@ function killChild(child, label, reason = "quit") {
       // (resources/daemon/ironjarvis.exe) — if we return before the process tree
       // dies, NSIS hits a file lock and CORRUPTS the upgrade. spawnSync blocks
       // until taskkill has force-terminated the tree. /T = tree, /F = force.
-      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 15000 });
+      // Watchdog kills use a tight 2.5s budget so a WMI stall under 100% CPU
+      // cannot freeze Electron's main thread for 15-19s; if taskkill /T times
+      // out or fails, fall back immediately to direct Win32 TerminateProcess
+      // (child.kill / process.kill, no WMI) — the daemon's own KILL_ON_JOB_CLOSE
+      // handles then reap its child tree in the kernel.
+      const tkTimeout = reason === "watchdog" ? 2500 : 15000;
+      const tk = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        timeout: tkTimeout,
+      });
+      if (!tk || tk.error || tk.status !== 0) {
+        let directKilled = false;
+        try {
+          if (typeof child.kill === "function") directKilled = !!child.kill();
+        } catch {
+          /* fall through */
+        }
+        try {
+          process.kill(pid);
+          directKilled = true;
+        } catch {
+          /* already exited */
+        }
+        const why = (tk && tk.error && tk.error.message) || `status=${tk ? tk.status : "none"}`;
+        desktopLog(
+          "warn",
+          `[${label}] taskkill /T did not finish cleanly (pid=${pid}, ${why}); direct terminate=${directKilled}`
+        );
+      }
     } else {
       // P1-9: children are spawned detached on Linux/macOS (pgid === pid), so
       // signal the entire process group (-pid) first with bounded SIGKILL fallback.
@@ -13634,6 +13662,14 @@ function handleStartupFailure(title, message, pendingUpdate, context) {
       }
       if (choice === 0) {
         isQuitting = true;
+        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+        try {
+          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+            _autoUpdater.autoInstallOnAppQuit = false;
+          }
+        } catch {
+          /* updater gone */
+        }
         shutdown();
         app.relaunch();
         app.exit(0);
@@ -13813,11 +13849,15 @@ const WATCHDOG_PING_MS = 5000;
 const WATCHDOG_MISSED_LIMIT = 3; // ≥15s of a blocked renderer thread = frozen
 const RECOVERY_WINDOW_MS = 5 * 60 * 1000;
 const RECOVERY_MAX_IN_WINDOW = 3;
+const FORCE_CRASH_GRACE_MS = 15000;
 
 let _wdMissed = 0;
 let _wdTimer = null;
 let _wdRecoveries = []; // timestamps of recent auto-recoveries (breaker)
 let _wdUnresponsiveTimer = null;
+let _wdForceCrashUntil = 0; // marks our own forcefullyCrashRenderer() so Windows' 'crashed (exit 2)' isn't double-counted
+let _wdExhaustedOpen = false; // prevents stacking duplicate warning dialogs every 15s while open
+let _wdAutoHealPaused = false; // honours "auto-heal paused" after "Not now" until the window answers again
 
 function rendererLog(line) {
   const stamp = new Date().toISOString();
@@ -13879,8 +13919,15 @@ function notifyRecovered(reason) {
 }
 
 function recoveryExhausted() {
+  if (
+    (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+    (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+  ) {
+    return;
+  }
   reportIncident("recovery-exhausted", "renderer failed repeatedly; auto-heal paused");
   if (!mainWin || mainWin.isDestroyed()) return;
+  if (typeof _wdExhaustedOpen !== "undefined") _wdExhaustedOpen = true;
   dialog
     .showMessageBox(mainWin, {
       type: "warning",
@@ -13896,29 +13943,53 @@ function recoveryExhausted() {
         "cause). Your data is safe either way.",
     })
     .then(({ response }) => {
+      if (typeof _wdExhaustedOpen !== "undefined") _wdExhaustedOpen = false;
       if (response === 1) writeDesktopSetting("disableHardwareAcceleration", true);
       if (response === 0 || response === 1) {
         isQuitting = true;
+        // Disarm install-on-quit before relaunching so a newly spawned Iron Jarvis
+        // never races a concurrent silent NSIS update extraction.
+        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+        try {
+          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+            _autoUpdater.autoInstallOnAppQuit = false;
+          }
+        } catch {
+          /* updater gone */
+        }
         app.relaunch();
         app.quit();
+      } else if (typeof _wdAutoHealPaused !== "undefined") {
+        _wdAutoHealPaused = true;
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      if (typeof _wdExhaustedOpen !== "undefined") _wdExhaustedOpen = false;
+    });
 }
 
 // Recover from a HUNG (still-alive) renderer: kill it so 'render-process-gone'
 // runs the one shared reload path. Guarded by the breaker.
 function recoverRenderer(reason) {
   if (!mainWin || mainWin.isDestroyed()) return;
+  if (
+    (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+    (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+  ) {
+    return;
+  }
   if (!recoveryAllowed()) {
     recoveryExhausted();
     return;
   }
   _wdRecoveries.push(Date.now());
   reportIncident("renderer-frozen", reason);
+  const grace = typeof FORCE_CRASH_GRACE_MS === "number" ? FORCE_CRASH_GRACE_MS : 15000;
+  if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = Date.now() + grace;
   try {
     mainWin.webContents.forcefullyCrashRenderer();
   } catch (err) {
+    if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = 0;
     rendererLog(`[watchdog] forcefullyCrashRenderer failed: ${err && err.message}`);
   }
   notifyRecovered(reason);
@@ -13932,6 +14003,7 @@ function installWatchdogPong() {
   _wdPongInstalled = true;
   ipcMain.on("watchdog:pong", () => {
     _wdMissed = 0;
+    if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
   });
 }
 
@@ -13982,10 +14054,17 @@ function installRendererWatchdog(win) {
       return;
     }
     reportIncident("renderer-gone", why);
-    // 'killed' is the watchdog's own forcefullyCrashRenderer (already counted
-    // + notified in recoverRenderer); anything else is a spontaneous death
-    // that must pass the same breaker so a crash loop can't reload forever.
-    if (details.reason !== "killed") {
+    // 'killed' — or a 'crashed' (exit 2) arriving on Windows right after our
+    // own forcefullyCrashRenderer() — was already counted and notified in
+    // recoverRenderer(); anything else is a spontaneous death that must pass
+    // the same breaker so a crash loop can't reload forever.
+    const ownWatchdogKill =
+      details.reason === "killed" ||
+      (typeof _wdForceCrashUntil !== "undefined" &&
+        _wdForceCrashUntil > 0 &&
+        Date.now() <= _wdForceCrashUntil);
+    if (typeof _wdForceCrashUntil !== "undefined") _wdForceCrashUntil = 0;
+    if (!ownWatchdogKill) {
       if (!recoveryAllowed()) {
         recoveryExhausted();
         return;
@@ -14023,7 +14102,11 @@ function installRendererWatchdog(win) {
   _wdMissed = 0;
   _wdTimer = setInterval(() => {
     if (!mainWin || mainWin.isDestroyed()) return;
-    if (isPowerPaused()) {
+    if (
+      isPowerPaused() ||
+      (typeof _wdExhaustedOpen !== "undefined" && _wdExhaustedOpen) ||
+      (typeof _wdAutoHealPaused !== "undefined" && _wdAutoHealPaused)
+    ) {
       _wdMissed = 0;
       return;
     }
@@ -14059,6 +14142,7 @@ function installRendererWatchdog(win) {
 // Always-available escape hatch (tray + Ctrl+R): reload just the UI. All
 // state lives in the daemon, so this is always safe.
 function reloadUI() {
+  if (typeof _wdAutoHealPaused !== "undefined") _wdAutoHealPaused = false;
   if (mainWin && !mainWin.isDestroyed()) {
     try {
       mainWin.webContents.reloadIgnoringCache();
@@ -14104,6 +14188,14 @@ function installGpuFallback() {
         if (response === 0) {
           writeDesktopSetting("disableHardwareAcceleration", true);
           isQuitting = true;
+          if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+          try {
+            if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+              _autoUpdater.autoInstallOnAppQuit = false;
+            }
+          } catch {
+            /* updater gone */
+          }
           app.relaunch();
           app.quit();
         }
@@ -14145,6 +14237,14 @@ function setHwAccelPref(disabled) {
     .then(({ response }) => {
       if (response === 0) {
         isQuitting = true;
+        if (typeof pendingUpdateInfo !== "undefined") pendingUpdateInfo = null;
+        try {
+          if (typeof _autoUpdater !== "undefined" && _autoUpdater) {
+            _autoUpdater.autoInstallOnAppQuit = false;
+          }
+        } catch {
+          /* updater gone */
+        }
         app.relaunch();
         app.quit();
       } else {

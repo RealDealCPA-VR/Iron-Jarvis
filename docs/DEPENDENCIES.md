@@ -283,7 +283,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | pikepdf | `pikepdf>=10.11.0` | documents |
 | pillow | `pillow>=11` | creative, daemon, desktop_worker, documents, harness, media, tools |
 | playwright | `playwright>=1.60.0` | browser, computeruse, harness_bench |
-| psutil | `psutil>=7.2.2` | browser, daemon, desktop, documents, fleet, harness, harness_bench, hosted, iron_proxy, mcpserver, meaning_model, memory, peers, phone, terminals |
+| psutil | `psutil>=7.2.2` | browser, core, daemon, desktop, documents, fleet, harness, harness_bench, hosted, iron_proxy, mcpserver, meaning_model, memory, peers, phone, terminals |
 | pydantic | `pydantic>=2.7` | core, daemon, fleet, settings |
 | pypdf | `pypdf>=6.14.2` | checks, deliverables, documents, tools |
 | python-docx | `python-docx>=1.2.0` | checks, deliverables, documents, skills |
