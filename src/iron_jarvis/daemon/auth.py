@@ -1274,21 +1274,88 @@ def unhandled_error_response(request: Request, exc: BaseException) -> JSONRespon
     returns the same id in ``detail`` — the dashboard renders ``detail``, so
     the user can quote the id and it is greppable in the daemon log."""
     from ..core.logging import get_logger
+    from ..core.trace import TRACE_HEADER, get_trace_id
     from ..detections.redact import MASK, mask
 
     err_id = "err_" + uuid.uuid4().hex[:8]
+    trace_id = get_trace_id()
     get_logger("daemon").exception(
-        "unhandled error on %s %s [%s]", request.method, request.url.path, err_id
+        "unhandled error on %s %s [%s]",
+        request.method,
+        request.url.path,
+        err_id,
+        extra={"trace_id": trace_id} if trace_id else None,
     )
     safe_msg = mask(str(exc))
     for env_key in ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN"):
         tok = (os.environ.get(env_key) or "").strip()
         if tok and len(tok) >= 8 and tok in safe_msg:
             safe_msg = safe_msg.replace(tok, MASK)
+    headers = {TRACE_HEADER: trace_id} if trace_id else None
     return JSONResponse(
         status_code=500,
         content={"detail": f"internal error [{err_id}]: {type(exc).__name__}: {safe_msg}"},
+        headers=headers,
     )
+
+
+_FAULT_POOL: list = []
+
+
+async def record_unhandled_fault_async(request: Request, exc: BaseException) -> None:
+    """Persist an unhandled HTTP exception to ``faultrecord`` off the event loop.
+
+    Deduplicated per-request via ``request.state``, isolated onto a dedicated
+    2-worker pool (never starving the default threadpool), skipped on SQLite
+    lock storms, and strictly bounded so observability never masks the 500.
+    """
+    try:
+        if "database is locked" in str(exc).lower():
+            return
+        state = getattr(request, "state", None)
+        if state is not None and getattr(state, "_fault_recorded", False):
+            return
+        app = request.scope.get("app") if hasattr(request, "scope") else None
+        platform = getattr(getattr(app, "state", None), "platform", None)
+        engine = getattr(platform, "engine", None)
+        if engine is None:
+            return
+        if state is not None:
+            state._fault_recorded = True
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ..core.faults import infer_subsystem, record_fault, top_app_frame
+        from ..core.trace import get_trace_id
+
+        if not _FAULT_POOL:
+            _FAULT_POOL.append(
+                ThreadPoolExecutor(max_workers=2, thread_name_prefix="ij-faults")
+            )
+        path = str(getattr(getattr(request, "url", None), "path", "") or "")
+        method = str(getattr(request, "method", "") or "")
+        frame = top_app_frame(exc)
+        location = f"{method} {path}" + (f" ({frame})" if frame else "")
+        tid = get_trace_id()
+        loop = asyncio.get_running_loop()
+        await asyncio.wait_for(
+            loop.run_in_executor(
+                _FAULT_POOL[0],
+                lambda: record_fault(
+                    engine,
+                    subsystem=infer_subsystem(path),
+                    kind="unhandled_error",
+                    summary=f"{type(exc).__name__}: {exc}",
+                    location=location.strip(),
+                    trace_id=tid,
+                    severity="error",
+                    details={"method": method, "path": path, "exc_type": type(exc).__name__},
+                    platform=platform,
+                ),
+            ),
+            timeout=2.0,
+        )
+    except Exception:  # noqa: BLE001 — fault recording never crashes error handling
+        pass
 
 
 class ErrorEnvelopeMiddleware:
@@ -1320,12 +1387,33 @@ class ErrorEnvelopeMiddleware:
             await self.app(scope, receive, send)
             return
 
+        from ..core.trace import (
+            TRACE_HEADER,
+            get_trace_id,
+            reset_trace_id,
+            set_trace_id,
+        )
+
+        incoming_tid = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"x-ij-trace-id":
+                if len(v) <= 128:
+                    try:
+                        incoming_tid = v.decode("ascii", errors="strict")
+                    except UnicodeDecodeError:
+                        incoming_tid = ""
+                break
+        trace_tok = set_trace_id(incoming_tid)
+        active_tid = get_trace_id()
         response_started = False
 
         async def guarded_send(message) -> None:
             nonlocal response_started
             if message.get("type") == "http.response.start":
                 response_started = True
+                headers = MutableHeaders(scope=message)
+                if TRACE_HEADER not in headers:
+                    headers[TRACE_HEADER] = active_tid
             await send(message)
 
         async def _closed():
@@ -1350,14 +1438,19 @@ class ErrorEnvelopeMiddleware:
                 await JSONResponse(
                     status_code=499,  # nginx's "client closed request"; never a 5xx
                     content={"detail": "client disconnected"},
+                    headers={TRACE_HEADER: active_tid},
                 )(scope, _closed, send)
         except Exception as exc:  # noqa: BLE001 — this IS the catch-all
             # One envelope with app.py's backstop handler: an error id the
             # user can quote, logged with its traceback under the app tree.
-            resp = unhandled_error_response(Request(scope), exc)
+            req = Request(scope)
+            await record_unhandled_fault_async(req, exc)
+            resp = unhandled_error_response(req, exc)
             if response_started:
                 raise
             await resp(scope, _closed, send)
+        finally:
+            reset_trace_id(trace_tok)
 
     async def dispatch(self, request: Request, call_next):  # noqa: ANN001
         """Compatibility shim for direct ``dispatch()`` callers."""
@@ -1376,4 +1469,5 @@ class ErrorEnvelopeMiddleware:
                 content={"detail": "client disconnected"},
             )
         except Exception as exc:  # noqa: BLE001
+            await record_unhandled_fault_async(request, exc)
             return unhandled_error_response(request, exc)

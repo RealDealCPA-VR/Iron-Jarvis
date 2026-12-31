@@ -16,6 +16,7 @@ import { useDaemon } from "@/lib/daemon";
 import { isDesktopShell, requestTidyRestart } from "@/lib/desktopShell";
 import { Card, ConfirmButton, ErrorNote, LoaderInline, SectionLabel, SuccessNote } from "@/components/ui";
 import { MaintenanceTools } from "@/components/settings/MaintenanceTools";
+import { MaintenanceIssuesCard } from "@/components/settings/MaintenanceIssuesCard";
 import { DatabaseSetAsideNote } from "@/components/overview/DatabaseSetAsideNote";
 import { RESTART_WORDS } from "@/lib/restartWords";
 import { useWaitWhileMounted } from "@/lib/useWaitWhileMounted";
@@ -158,6 +159,7 @@ export function MaintenanceCard() {
           onRestartRequested={(note: string) => void reconnect(note)}
           refreshKey={backupsVersion}
         />
+        <MaintenanceIssuesCard disabled={backupBusy || restarting} />
         <div className="border-t hairline pt-4">
           <SectionLabel>{RESTART_WORDS.label}</SectionLabel>
           <p className="mt-1 text-[12px] leading-relaxed text-zinc-500">

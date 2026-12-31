@@ -3628,7 +3628,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # ETag is not a CORS-safelisted response header: without exposing it the
     # dashboard's `res.headers.get("etag")` reads null cross-origin and the
     # /sessions 304 path (v1.230.0, FP3) silently never engages.
-    _expose = ["ETag"]
+    _expose = ["ETag", "X-IJ-Trace-Id"]
     if _origins:
         app.add_middleware(
             CORSMiddleware,
@@ -3730,8 +3730,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):  # noqa: ANN202
         # Same envelope as ErrorEnvelopeMiddleware (err_ id in detail + log).
-        from .auth import unhandled_error_response
+        from .auth import record_unhandled_fault_async, unhandled_error_response
 
+        await record_unhandled_fault_async(request, exc)
         return unhandled_error_response(request, exc)
 
     app.state.platform = platform
@@ -5380,6 +5381,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # Standing grants (v1.299.0): exact-argument grants, listed + revoked here.
     _routes.grants.register(app, d)
     _routes.settings.register(app, d)
+    from .routes import diagnostics_issues as _diagnostics_issues_routes
+
+    _diagnostics_issues_routes.register(app, d)
     # What Jarvis can reach (v1.352.0, G27): Settings › Permissions & ledger.
     _routes.access_summary.register(app, d)
     _routes.knowledge.register(app, d)

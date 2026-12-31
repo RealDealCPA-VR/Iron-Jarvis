@@ -809,3 +809,25 @@ class EventRecord(SQLModel, table=True):
     session_id: str | None = Field(default=None, index=True)
     payload_json: str = "{}"
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class FaultRecord(SQLModel, table=True):
+    """Deduplicated, scrubbed problem ledger for fast issue triage (Track 0).
+
+    Captures unhandled backend errors, plug-in circuit-breaker failures, and
+    frontend UI errors in a bounded ring buffer. Every text field is scrubbed
+    of secrets, local PC paths, and confirmed client names before persistence.
+    """
+
+    fingerprint: str = Field(primary_key=True)
+    subsystem: str = Field(index=True)
+    kind: str = Field(index=True)
+    severity: str = Field(default="error")
+    summary: str = Field(default="")
+    location: str = Field(default="")
+    last_trace_id: str = Field(default="", index=True)
+    count: int = Field(default=1)
+    status: str = Field(default="open", index=True)
+    first_seen_at: datetime = Field(default_factory=utcnow)
+    last_seen_at: datetime = Field(default_factory=utcnow, index=True)
+    details_json: str = Field(default="{}")

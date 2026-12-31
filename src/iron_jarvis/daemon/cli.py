@@ -999,6 +999,87 @@ def doctor(root: str = typer.Option(".", help="Project root (for state location)
 
 
 @app.command()
+def diagnose(
+    root: str = typer.Option(".", help="Project root (for state location)."),
+    all_issues: bool = typer.Option(False, "--all", help="Include resolved problems too."),
+    subsystem: str = typer.Option("", "--subsystem", help="Filter by subsystem name."),
+    bundle: str = typer.Option("", "--bundle", help="Print a scrubbed JSON problem bundle for one fingerprint."),
+    as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON output."),
+) -> None:
+    """List recorded Iron Jarvis problems or export a scrubbed triage bundle (works offline, read-only)."""
+    import json as _json
+
+    from rich.markup import escape as _rich_escape
+    from sqlalchemy import inspect as _sa_inspect
+
+    from .. import __version__
+    from ..core.db import make_engine
+    from ..core.faults import build_repro_bundle, list_faults
+
+    home = _home_for(root)
+    db_path = home / "ironjarvis.db"
+    if not db_path.is_file():
+        if bundle:
+            typer.echo(_json.dumps({"error": "Problem not found (database not initialized)."}, indent=2))
+            raise typer.Exit(code=1)
+        empty = {"issues": [], "counts": {"open": 0, "resolved": 0, "by_subsystem": {}}}
+        if as_json:
+            typer.echo(_json.dumps(empty, indent=2))
+        else:
+            console.print("[green]No problems recorded yet (database not initialized).[/green]")
+        return
+
+    engine = make_engine(db_path)
+    try:
+        has_table = _sa_inspect(engine).has_table("faultrecord")
+        if not has_table:
+            if bundle:
+                typer.echo(_json.dumps({"error": "Problem not found."}, indent=2))
+                raise typer.Exit(code=1)
+            data = {"issues": [], "counts": {"open": 0, "resolved": 0, "by_subsystem": {}}}
+        elif bundle:
+            pkt = build_repro_bundle(engine, fingerprint=bundle.strip(), app_version=__version__)
+            if not pkt["issues"]:
+                typer.echo(_json.dumps({"error": "Problem not found.", "fingerprint": bundle.strip()}, indent=2))
+                raise typer.Exit(code=1)
+            typer.echo(_json.dumps(pkt, indent=2))
+            return
+        else:
+            data = list_faults(
+                engine,
+                status="all" if all_issues else "open",
+                subsystem=subsystem.strip(),
+                limit=50,
+            )
+    finally:
+        engine.dispose()
+
+    if as_json:
+        typer.echo(_json.dumps(data, indent=2))
+        return
+
+    issues = data["issues"]
+    if not issues:
+        console.print("[green]No matching problems recorded.[/green]")
+        return
+    table = Table(title=f"Iron Jarvis problems ({data['counts']['open']} open)")
+    table.add_column("area")
+    table.add_column("count", justify="right")
+    table.add_column("status")
+    table.add_column("id")
+    table.add_column("summary", overflow="fold")
+    for row in issues:
+        table.add_row(
+            _rich_escape(str(row["subsystem"])),
+            str(row["count"]),
+            _rich_escape(str(row["status"])),
+            _rich_escape(str(row["fingerprint"])),
+            _rich_escape(str(row["summary"])),
+        )
+    console.print(table)
+
+
+@app.command()
 def connect(provider: str, key: str, root: str = typer.Option(".")) -> None:
     """Connect an LLM provider with an API key (stored encrypted in the vault)."""
     platform = build_platform(root)

@@ -320,6 +320,104 @@ def test_spaced_dashes_catches_ui_copy_and_ignores_comments(pre_ci):
     )
 
 
+def test_monolith_ratchet_catches_growth_and_passes_within_ceiling(pre_ci, tmp_path):
+    # Live repo must pass its own ratchet
+    st, det = pre_ci.check_monolith_ratchet(REPO_ROOT, "all", [])
+    assert st == "PASS", det
+
+    # Synthetic repo: exceeding ceiling fails; staying under ceiling passes
+    mini = tmp_path / "ratchet"
+    target = mini / "src" / "iron_jarvis" / "daemon" / "app.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x = 1\n" * 12, encoding="utf-8")
+    caps = {"src/iron_jarvis/daemon/app.py": 10}
+    st_bad, det_bad = pre_ci.check_monolith_ratchet(
+        mini, "diff", ["src/iron_jarvis/daemon/app.py"], ceilings=caps
+    )
+    assert st_bad == "FAIL" and "exceeds ratchet ceiling 10" in det_bad
+
+    # CRLF normalization: 8 lines with \r\n must count as 9 lines (not double)
+    target.write_bytes(b"x = 1\r\n" * 8)
+    st_ok, det_ok = pre_ci.check_monolith_ratchet(
+        mini, "diff", ["src/iron_jarvis/daemon/app.py"], ceilings=caps
+    )
+    assert st_ok == "PASS", det_ok
+
+
+def test_module_boundaries_catch_py_and_ts_upward_imports(pre_ci, tmp_path):
+    # Live repo must have zero boundary violations
+    st, det = pre_ci.check_module_boundaries(REPO_ROOT, "all", [])
+    assert st == "PASS", det
+
+    mini = tmp_path / "bounds"
+    bad_py = mini / "src" / "iron_jarvis" / "kits" / "bad.py"
+    bad_py.parent.mkdir(parents=True, exist_ok=True)
+    bad_py.write_text("from ..daemon import chat_turn\n", encoding="utf-8")
+    st_py, det_py = pre_ci.check_module_boundaries(
+        mini, "diff", ["src/iron_jarvis/kits/bad.py"]
+    )
+    assert st_py == "FAIL" and "iron_jarvis.daemon.chat_turn" in det_py
+
+    # Comment mentioning chat_turn is ignored
+    bad_py.write_text("# never import chat_turn here\nfrom ..core import ids\n", encoding="utf-8")
+    st_py_ok, det_py_ok = pre_ci.check_module_boundaries(
+        mini, "diff", ["src/iron_jarvis/kits/bad.py"]
+    )
+    assert st_py_ok == "PASS", det_py_ok
+
+    bad_ts = mini / "dashboard" / "components" / "plugins" / "Bad.tsx"
+    bad_ts.parent.mkdir(parents=True, exist_ok=True)
+    bad_ts.write_text("import { foo } from '@/app/chat/page';\n", encoding="utf-8")
+    st_ts, det_ts = pre_ci.check_module_boundaries(
+        mini, "diff", ["dashboard/components/plugins/Bad.tsx"]
+    )
+    assert st_ts == "FAIL" and "Bad.tsx:1:" in det_ts
+
+    # Earlier valid import must NOT shift line numbers or false-positive on prose strings
+    bad_ts.write_text(
+        'import { useState } from "react";\n'
+        'const msg = "moved from \'@/app/chat/page\'";\n'
+        "export const ok = msg;\n",
+        encoding="utf-8",
+    )
+    st_prose, det_prose = pre_ci.check_module_boundaries(
+        mini, "diff", ["dashboard/components/plugins/Bad.tsx"]
+    )
+    assert st_prose == "PASS", det_prose
+
+    bad_ts.write_text(
+        'import { useState } from "react";\n'
+        "const a = 1;\n"
+        "import {\n"
+        "  foo,\n"
+        "} from '@/app/chat/page';\n",
+        encoding="utf-8",
+    )
+    st_ml, det_ml = pre_ci.check_module_boundaries(
+        mini, "diff", ["dashboard/components/plugins/Bad.tsx"]
+    )
+    assert st_ml == "FAIL" and "Bad.tsx:3:" in det_ml
+
+    bad_ts.write_text(
+        "const load = () => import('@/app/chat/page');\n",
+        encoding="utf-8",
+    )
+    st_dyn, det_dyn = pre_ci.check_module_boundaries(
+        mini, "diff", ["dashboard/components/plugins/Bad.tsx"]
+    )
+    assert st_dyn == "FAIL" and "Bad.tsx:1:" in det_dyn
+
+    # Commented import is ignored
+    bad_ts.write_text(
+        "/* import { foo } from '@/app/chat/page'; */\nexport const ok = 1;\n",
+        encoding="utf-8",
+    )
+    st_cmt, det_cmt = pre_ci.check_module_boundaries(
+        mini, "diff", ["dashboard/components/plugins/Bad.tsx"]
+    )
+    assert st_cmt == "PASS", det_cmt
+
+
 def test_cli_diff_smoke_exits_zero(pre_ci):
     proc = subprocess.run(
         [

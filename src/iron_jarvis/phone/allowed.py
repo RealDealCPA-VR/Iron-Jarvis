@@ -424,6 +424,9 @@ REFUSED: tuple[Refusal, ...] = (
     _r("restore", WRITES, r"^/diagnostics/repair$",
        "Database repair and maintenance run on your PC only. Open this on your PC: Settings › System.",
        "/settings?section=system"),
+    _r("restore", ANY, r"^/diagnostics/(issues(/.*)?|ui-fault)$",
+       "Diagnostics and problem reports are viewed on your PC only. Open this on your PC: Settings › System.",
+       "/settings?section=system"),
     _r("updates", WRITES, r"^/(update/(apply|stable-hold)|shutdown)$",
        "Updates and quitting are done on your PC. Open this on your PC: Updates.", "/updates"),
     # v1.801.0: refreshing coding tool checks/catalogs and opening a visible

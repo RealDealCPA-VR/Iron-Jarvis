@@ -175,6 +175,26 @@ def record_failure(
         store["items"][ik] = rec
         _write_store(home, store)
 
+    # Track 0: mirror plug-in failures into the unified fault ledger when an
+    # engine is attached, never raising into the caller.
+    engine = getattr(platform, "engine", None) if platform is not None else None
+    if engine is not None:
+        try:
+            from ..core.faults import record_fault
+
+            record_fault(
+                engine,
+                subsystem="plugins",
+                kind="plugin_circuit_breaker" if disabled_now else "plugin_failure",
+                summary=f"{kind} '{item_id}' failed: {clean_reason}",
+                location=f"{kind}:{item_id}",
+                severity="error" if disabled_now else "warning",
+                details={"kind": kind, "item_id": item_id, "consecutive_failures": fails, "disabled": disabled_now},
+                platform=platform,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     return {
         "kind": kind,
         "id": item_id,

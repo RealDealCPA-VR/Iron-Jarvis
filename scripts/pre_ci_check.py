@@ -84,6 +84,43 @@ _LEGACY_BARE_ISJUNCTION_MAX: dict[str, int] = {
     "skills/native.py": 1,
 }
 
+#: Modularity ratchet: hard LF-normalized line ceilings on the largest legacy
+#: monoliths (Track 0). New features must land in focused domain modules with
+#: only thin wiring hooks here; lower a ceiling whenever a file shrinks.
+_MONOLITH_LINE_CEILINGS: dict[str, int] = {
+    "dashboard/app/chat/page.tsx": 19500,
+    "src/iron_jarvis/daemon/chat_turn.py": 18000,
+    "src/iron_jarvis/daemon/routes/chat.py": 10700,
+    "src/iron_jarvis/agents/runtime.py": 8000,
+    "src/iron_jarvis/daemon/routes/build.py": 7700,
+    "src/iron_jarvis/hosted/service.py": 7150,
+    "src/iron_jarvis/daemon/app.py": 5760,
+    "src/iron_jarvis/platform.py": 4560,
+}
+
+#: Clean modular Python packages/files that must never pull in legacy monoliths.
+_MODULAR_PY_BOUNDARIES: tuple[str, ...] = (
+    "src/iron_jarvis/kits/",
+    "src/iron_jarvis/core/trace.py",
+    "src/iron_jarvis/core/faults.py",
+)
+_FORBIDDEN_PY_IMPORT_PREFIXES: tuple[str, ...] = (
+    "iron_jarvis.daemon.chat_turn",
+    "iron_jarvis.daemon.routes",
+    "iron_jarvis.agents.runtime",
+    "iron_jarvis.hosted.service",
+)
+
+#: Clean modular dashboard surfaces that must never import from the chat monolith.
+_MODULAR_TS_BOUNDARIES: tuple[str, ...] = (
+    "dashboard/components/canvas/",
+    "dashboard/components/plugins/",
+    "dashboard/components/settings/MaintenanceIssuesCard.tsx",
+)
+_FORBIDDEN_TS_IMPORT_RE = re.compile(
+    r"""(?:import\s+(?:type\s+)?[^;"']*?\bfrom\s+|import\s+|export\s+[^;"']*?\bfrom\s+|import\s*\(\s*)['"](?:@/app/chat/page|(?:\.\./)+app/chat/page)['"]"""
+)
+
 #: GitHub secret-scanning shapes (zero tolerance across the entire repo,
 #: matching ``tests/test_no_secret_shaped_values_v14340.py``).
 GITHUB_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -995,6 +1032,129 @@ def check_spaced_dashes(
     return "PASS", f"checked {scanned} pinned dashboard file(s) + builtin roster, 0 spaced dashes"
 
 
+def _resolve_py_import(rel_posix: str, module: str | None, level: int) -> str:
+    """Resolve a Python AST import target to a dotted ``iron_jarvis.*`` name."""
+    if level == 0:
+        return module or ""
+    if not rel_posix.startswith("src/"):
+        return module or ""
+    parts = rel_posix[4:].removesuffix(".py").split("/")
+    pkg = parts[:-1]
+    up = level - 1
+    if up > len(pkg):
+        return module or ""
+    base = pkg[: len(pkg) - up] if up > 0 else list(pkg)
+    if module:
+        base.extend(module.split("."))
+    return ".".join(base)
+
+
+def check_monolith_ratchet(
+    repo: Path,
+    mode: str,
+    touched_files: list[str],
+    ceilings: dict[str, int] | None = None,
+) -> tuple[str, str]:
+    """Ensure legacy monoliths do not grow past their LF-normalized line caps."""
+    caps = _MONOLITH_LINE_CEILINGS if ceilings is None else ceilings
+    if mode == "diff":
+        candidates = [rel for rel in touched_files if rel in caps]
+    else:
+        candidates = sorted(caps.keys())
+
+    breaches: list[str] = []
+    checked = 0
+    for rel in candidates:
+        p = repo / rel
+        if not p.is_file():
+            continue
+        checked += 1
+        lines = _read_lf(p).count("\n") + 1
+        cap = caps[rel]
+        if lines > cap:
+            breaches.append(
+                f"{rel}: {lines} lines exceeds ratchet ceiling {cap} "
+                f"(put new logic in a focused module and keep only a thin hook here)"
+            )
+    if breaches:
+        return "FAIL", "; ".join(breaches[:10])
+    return "PASS", f"checked {checked} guarded monolith(s), all within line ceilings"
+
+
+def _matches_boundary(rel: str, prefixes: tuple[str, ...]) -> bool:
+    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in prefixes)
+
+
+def find_module_boundary_violations(repo: Path, rel: str) -> list[str]:
+    """Return forbidden-import violations for one file under a modular boundary."""
+    p = repo / rel
+    if not p.is_file():
+        return []
+    hits: list[str] = []
+    if rel.endswith(".py") and _matches_boundary(rel, _MODULAR_PY_BOUNDARIES):
+        src = _read_lf(p)
+        try:
+            tree = ast.parse(src, filename=rel)
+        except SyntaxError:
+            return []
+        for node in ast.walk(tree):
+            targets: list[tuple[int, str]] = []
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    targets.append((node.lineno, alias.name))
+            elif isinstance(node, ast.ImportFrom):
+                resolved = _resolve_py_import(rel, node.module, node.level or 0)
+                if resolved:
+                    targets.append((node.lineno, resolved))
+                    for alias in node.names:
+                        if alias.name != "*":
+                            targets.append((node.lineno, f"{resolved}.{alias.name}"))
+            for lineno, mod_name in targets:
+                for bad in _FORBIDDEN_PY_IMPORT_PREFIXES:
+                    if mod_name == bad or mod_name.startswith(bad + "."):
+                        hits.append(f"{rel}:{lineno}: forbidden import '{mod_name}'")
+                        break
+    elif rel.endswith((".ts", ".tsx")) and _matches_boundary(rel, _MODULAR_TS_BOUNDARIES):
+        src = strip_js_comments(_read_lf(p))
+        for m in _FORBIDDEN_TS_IMPORT_RE.finditer(src):
+            lineno = src[: m.start()].count("\n") + 1
+            hits.append(f"{rel}:{lineno}: forbidden import from chat page monolith")
+    return hits
+
+
+def check_module_boundaries(
+    repo: Path,
+    mode: str,
+    touched_files: list[str],
+) -> tuple[str, str]:
+    """Enforce downward-only imports for clean modular packages and UI surfaces."""
+    if mode == "diff":
+        candidates = [
+            rel
+            for rel in touched_files
+            if _matches_boundary(rel, _MODULAR_PY_BOUNDARIES)
+            or _matches_boundary(rel, _MODULAR_TS_BOUNDARIES)
+        ]
+    else:
+        found: list[str] = []
+        for entry in (*_MODULAR_PY_BOUNDARIES, *_MODULAR_TS_BOUNDARIES):
+            target = repo / entry
+            if entry.endswith("/") and target.is_dir():
+                for f in sorted(target.rglob("*")):
+                    if f.is_file() and f.suffix in (".py", ".ts", ".tsx"):
+                        found.append(f.relative_to(repo).as_posix())
+            elif target.is_file():
+                found.append(entry)
+        candidates = found
+
+    hits: list[str] = []
+    for rel in candidates:
+        hits.extend(find_module_boundary_violations(repo, rel))
+    if hits:
+        return "FAIL", "; ".join(hits[:10])
+    return "PASS", f"checked {len(candidates)} modular file(s), 0 boundary violations"
+
+
 def check_lint(repo: Path, base_ref: str) -> tuple[str, str]:
     script = repo / "scripts" / "lint_redesign.py"
     if not script.is_file():
@@ -1133,6 +1293,18 @@ def run_pre_ci(
         _run_timed(
             "spaced em/en dashes",
             lambda: check_spaced_dashes(repo, mode, touched_files, added_by_file),
+        )
+    )
+    results.append(
+        _run_timed(
+            "monolith ratchet",
+            lambda: check_monolith_ratchet(repo, mode, touched_files),
+        )
+    )
+    results.append(
+        _run_timed(
+            "module boundaries",
+            lambda: check_module_boundaries(repo, mode, touched_files),
         )
     )
 
