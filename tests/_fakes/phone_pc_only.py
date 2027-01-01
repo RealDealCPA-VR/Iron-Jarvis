@@ -474,7 +474,12 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/phone/secure'): 'phones',
     ('POST', '/phone/secure/off'): 'phones',
     # restore
+    ('DELETE', '/diagnostics/issues'): 'restore',
+    ('GET', '/diagnostics/issues'): 'restore',
+    ('GET', '/diagnostics/issues/{fingerprint}/bundle'): 'restore',
+    ('POST', '/diagnostics/issues/{fingerprint}/resolve'): 'restore',
     ('POST', '/diagnostics/repair'): 'restore',
+    ('POST', '/diagnostics/ui-fault'): 'restore',
     ('POST', '/maintenance/restore'): 'restore',
     ('POST', '/maintenance/set-aside/keep'): 'restore',
     ('POST', '/maintenance/set-aside/restore'): 'restore',

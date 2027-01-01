@@ -269,7 +269,7 @@ export function MaintenanceIssuesCard({ disabled = false }: { disabled?: boolean
                   type="button"
                   onClick={() => void clearResolved()}
                   disabled={actionLocked}
-                  className="btn-ghost py-0.5 px-2 text-[11px]"
+                  className="btn-ghost btn-sm"
                 >
                   <Trash2 size={12} /> {clearing ? "Clearing…" : "Clear resolved"}
                 </button>
@@ -278,7 +278,7 @@ export function MaintenanceIssuesCard({ disabled = false }: { disabled?: boolean
                 type="button"
                 onClick={() => void load(filterRef.current)}
                 disabled={disabled || loading}
-                className="btn-ghost py-0.5 px-2 text-[11px]"
+                className="btn-ghost btn-sm"
                 aria-label="Refresh problems"
               >
                 <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Refresh
@@ -336,7 +336,7 @@ export function MaintenanceIssuesCard({ disabled = false }: { disabled?: boolean
                       type="button"
                       onClick={() => void copyReport(item.fingerprint)}
                       disabled={actionLocked}
-                      className="btn-ghost py-1 px-2 text-[11px]"
+                      className="btn-ghost btn-sm"
                     >
                       <ClipboardCopy size={12} />{" "}
                       {copiedFp === item.fingerprint ? "Copied" : "Copy report"}
@@ -346,7 +346,7 @@ export function MaintenanceIssuesCard({ disabled = false }: { disabled?: boolean
                         type="button"
                         onClick={() => void markResolved(item.fingerprint)}
                         disabled={actionLocked}
-                        className="btn-ghost py-1 px-2 text-[11px]"
+                        className="btn-ghost btn-sm"
                       >
                         <Check size={12} /> Mark resolved
                       </button>
