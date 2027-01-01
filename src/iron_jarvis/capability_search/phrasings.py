@@ -2848,7 +2848,7 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
     ),
     'microapp_render': (
         'build an interactive dashboard beside this chat',
-        'open an interactive calculator in the side canvas',
+        'open an interactive planner in the side canvas',
         'show an interactive table I can filter and sort',
         'make a clickable checklist in the side panel',
         'render a custom interactive view for this data',
@@ -2860,7 +2860,7 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'update the interactive view in the side canvas',
         'change the layout of the interactive view here',
         'add a filter column to the open interactive table',
-        'revise the calculator view and save a new version',
+        'revise the interactive view and save a new version',
         'edit the interactive dashboard we just opened',
         'update the state of the open interactive view',
         'tweak the interactive checklist in place',

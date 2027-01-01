@@ -187,6 +187,9 @@ const BOOKS = "C:\\Work\\Books";
 const LEDGERS = "C:\\Work\\Ledgers";
 
 const NOW = Date.parse("2026-11-20T15:00:00Z");
+const THIS_YEAR = new Date().getFullYear();
+const SAME_YEAR_AT = `${THIS_YEAR}-11-18T10:00:00+00:00`;
+const NEXT_DAY_AT = `${THIS_YEAR}-11-19T10:00:00+00:00`;
 /** An open item's id, as the daemon makes them. */
 const ITEM = "open_0123456789ab";
 
@@ -200,13 +203,13 @@ function answer(over: Record<string, unknown> = {}): Record<string, unknown> {
       kind: "chat",
       title: "Reconcile March bank statement",
       tool: "",
-      at: "2026-11-18T10:00:00+00:00",
+      at: SAME_YEAR_AT,
       link: "/chat?thread=t1",
       outcome: "",
     },
     done: ["Wrote recon_march.xlsx"],
     decided: [
-      { text: "Use the bank's dates", entry_id: "chat:t1", title: "Reconcile March", link: "/chat?thread=t1", at: "2026-11-18T10:00:00+00:00" },
+      { text: "Use the bank's dates", entry_id: "chat:t1", title: "Reconcile March", link: "/chat?thread=t1", at: SAME_YEAR_AT },
     ],
     open: [
       {
@@ -215,7 +218,7 @@ function answer(over: Record<string, unknown> = {}): Record<string, unknown> {
         entry_id: "chat:t1",
         title: "Reconcile March",
         link: "/chat?thread=t1",
-        at: "2026-11-18T10:00:00+00:00",
+        at: SAME_YEAR_AT,
         maybe_done: null,
       },
     ],
@@ -301,7 +304,7 @@ describe("the answer, the day and the cross", () => {
     expect(isHidden(BOOKS, p)).toBe(true);
     expect(isHidden("c:/work/books/", p)).toBe(true); // the same folder, spelled another way
     expect(isHidden(LEDGERS, p)).toBe(false);
-    const later = decodePickUp(answer({ last: { ...(answer().last as object), at: "2026-11-19T10:00:00+00:00" } })) as PickUp;
+    const later = decodePickUp(answer({ last: { ...(answer().last as object), at: NEXT_DAY_AT } })) as PickUp;
     expect(isHidden(BOOKS, later)).toBe(false);
   });
 

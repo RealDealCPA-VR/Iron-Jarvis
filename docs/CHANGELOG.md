@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.834.0
+
+**On-demand interactive views in Chat and Recent problems in Maintenance.** This release adds on-demand sealed interactive views in Chat's side panel and a quiet Recent problems inspector in **Settings › System › Maintenance**.
+
 ## v1.791.0
 
 **Frontier desktop polish for Code and Build.** This release brings **Chat › Code** and **Build › Code** together with calmer streaming feedback, unified shortcuts, rich diffs and file browsing, local model status badges, and seamless handoffs across coding surfaces.
@@ -77,7 +81,3 @@
 ## v1.764.0
 
 **The model servers card is as short as its neighbours.** **On Settings › Connections, the Model servers on your network card now stands as tall as the cards beside it.** It used to list every server you saved, each with its tags, Measure, Delete and measurement lines, so the one card ran several times the height of xAI or OpenRouter next to it.
-
-## v1.763.5
-
-**A chat in one client's folder never acts on another client's task.** **Answering a task that waits for its account keeps to this client's work.** In a chat in one client's folder, **Start anyway** or **Wait for the reset** said in words now finds only that client's own tasks: a night task on **Tonight**, and now also a task queued for an agent (its folder, the project it belongs to, and the run or the chat that asked for it decide whose it is).

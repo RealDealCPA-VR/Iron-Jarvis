@@ -390,11 +390,14 @@ def test_a_new_skill_is_moved_into_the_archive_not_deleted(desk):
 
 def test_a_new_skill_edited_after_the_accept_is_not_moved(desk):
     pid = _proposal(desk, kind="create", name="weekly-plan", body="Plan the week.")
-    _approve(desk, pid)  # its file is written now, long after the 12 March accept
+    _approve(desk, pid)
+    path = _skill_file(desk, "weekly-plan")
+    os.utime(path, (path.stat().st_atime, (ACCEPTED_AT + timedelta(hours=1)).replace(
+        tzinfo=timezone.utc).timestamp()))
     R.refresh(desk.engine, now=LATER)
     r = _undo(desk, f"skill:{pid}")
     assert r.status_code == 409 and "was changed after you accepted it" in r.json()["detail"], r.text
-    assert _skill_file(desk, "weekly-plan").exists()
+    assert path.exists()
 
 
 def _habit(desk, *, worse: bool = True) -> str:

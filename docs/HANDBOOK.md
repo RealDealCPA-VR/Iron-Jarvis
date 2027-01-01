@@ -135,6 +135,16 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## On-demand interactive views in Chat and Recent problems in Maintenance (v1.834.0)
+
+This release adds on-demand sealed interactive views in Chat's side panel and a quiet Recent problems inspector in **Settings › System › Maintenance**.
+
+**On-demand interactive views in Chat.** Jarvis can now open a live, sealed interactive view beside your chat for tables, planners, checklists, and summaries. Every view runs inside an isolated frame with no internet access and no sign-in access, keeps version history with one-click Rollback, and can be pinned to the current project or everywhere in Apps. Any write action the view requests appears outside the frame as a host approval card with **Allow once** and **Decline**, so nothing changes silently.
+
+**Recent problems in Maintenance.** **Settings › System › Maintenance** now includes a collapsed-by-default **Recent problems** inspector that groups recurring issues by cause, lets you copy a privacy-scrubbed support report (with keys, paths, and client names removed), and offers one-click resolve and clear controls.
+
+---
+
 ## Frontier desktop polish for Code and Build (v1.791.0)
 
 This release brings **Chat › Code** and **Build › Code** together with calmer streaming feedback, unified shortcuts, rich diffs and file browsing, local model status badges, and seamless handoffs across coding surfaces.

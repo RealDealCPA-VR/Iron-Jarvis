@@ -39,8 +39,8 @@ class MicroAppRenderTool(Tool):
 
     name = "microapp_render"
     description = (
-        "Render a self-contained sealed interactive HTML view (dashboard, calculator, "
-        "interactive table, checklist, or review workflow) in the chat side canvas. "
+        "Render a self-contained sealed interactive HTML view (dashboard, interactive planner, "
+        "sortable table, checklist, or review workflow) in the chat side canvas. "
         "The view runs offline with zero internet access, uses bundled --ij-* theme CSS "
         "variables, and can call window.jarvis.read(tool, args), "
         "window.jarvis.propose(tool, args, summary) (user-approved), "
