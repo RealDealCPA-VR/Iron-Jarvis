@@ -83,6 +83,7 @@ import { ErrorNote, LoaderInline } from "@/components/ui";
 import { DocPreview } from "@/components/chat/DocPreview";
 import { VERSIONS_LABEL, VersionCompare, VersionList, compareTitle } from "./CanvasVersions";
 import { ChartCanvas } from "./ChartCanvas";
+import { ScreenCanvas, isMicroappPath } from "./ScreenCanvas";
 import { SheetCanvas } from "./SheetCanvas";
 
 export type CanvasTree = {
@@ -352,7 +353,16 @@ function blockOf(node: Node | null, root: HTMLElement): HTMLElement | null {
 /** The canvas beside the chat: a Word document or a markdown file as blocks
  *  (below), a workbook as cells (SheetCanvas, 34-c) or a saved chart
  *  (ChartCanvas, 34-c). The chat page opens this one for all of them. */
-export function DocCanvas({ path, onClose }: { path: string; onClose: () => void }) {
+export function DocCanvas({
+  path,
+  onClose,
+  onSendToChat,
+}: {
+  path: string;
+  onClose: () => void;
+  onSendToChat?: (text: string) => void;
+}) {
+  if (isMicroappPath(path)) return <ScreenCanvas path={path} onClose={onClose} onSendToChat={onSendToChat} />;
   if (isSheetFile(path)) return <SheetCanvas path={path} onClose={onClose} />;
   if (isChartFile(path)) return <ChartCanvas path={path} onClose={onClose} />;
   return <BlockCanvas path={path} onClose={onClose} />;

@@ -34,6 +34,9 @@ export const CHAT_EVENT_TYPES: readonly string[] = Object.freeze([
   // The undo fold (revertedActionIds) and the folder-batch card's progress.
   "action.reverted",
   "batch.file_done",
+  // On-demand sealed micro-apps in the chat side canvas.
+  "microapp.opened",
+  "microapp.updated",
   // stepLabel — the human-readable progress lines of an agent turn.
   "agent.started",
   "agent.state_changed",

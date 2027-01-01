@@ -904,6 +904,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "coding_session_steer": ("sent a note to a coding session", "coding session note"),
     "mission_list": ("listed your team objectives", "team objective list"),
     "mission_start": ("started a team objective", "team objective start"),
+    # Option B: on-demand sealed micro-apps in the chat side canvas.
+    # Twin: lib/runWords.ts AGENT_TOOLS.
+    "microapp_render": ("opened an interactive view", "interactive view"),
+    "microapp_update": ("updated an interactive view", "interactive view update"),
 }
 
 #: browser/tools.py's 15 built-in browser tools, by EXACT name (the

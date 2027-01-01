@@ -182,6 +182,8 @@
     "memory_used",
     "memory_write",
     "message_agent",
+    "microapp_render",
+    "microapp_update",
     "mission_list",
     "mission_start",
     "model_download",
@@ -527,6 +529,8 @@
     "memory_used": "look up what memory gave a reply",
     "memory_write": "save to its memory",
     "message_agent": "message a teammate",
+    "microapp_render": "open an interactive view",
+    "microapp_update": "update an interactive view",
     "mission_list": "list your team objectives",
     "mission_start": "start a team objective",
     "model_download": "download a model into your model server",
@@ -1291,6 +1295,14 @@
       "Messaged a teammate",
       "Messaging a teammate"
     ],
+    "microapp_render": [
+      "Opened an interactive view",
+      "Opening an interactive view"
+    ],
+    "microapp_update": [
+      "Updated an interactive view",
+      "Updating an interactive view"
+    ],
     "mission_list": [
       "Listed your team objectives",
       "Listing your team objectives"
@@ -2014,6 +2026,8 @@
     "memory_used": "",
     "memory_write": "",
     "message_agent": "",
+    "microapp_render": "",
+    "microapp_update": "",
     "mission_list": "",
     "mission_start": "",
     "model_download": "",

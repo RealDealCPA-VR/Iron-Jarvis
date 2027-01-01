@@ -656,6 +656,14 @@
       "ok": "saved to its memory",
       "failed": "tried a memory save and it failed"
     },
+    "microapp_render": {
+      "ok": "opened an interactive view",
+      "failed": "tried an interactive view and it failed"
+    },
+    "microapp_update": {
+      "ok": "updated an interactive view",
+      "failed": "tried an interactive view update and it failed"
+    },
     "mission_list": {
       "ok": "listed your team objectives",
       "failed": "tried a team objective list and it failed"

@@ -460,6 +460,8 @@ REFUSED: tuple[Refusal, ...] = (
     _r("board_merge", WRITES, r"^/board/coding/merge$", BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
     _r("apps", ANY, r"^/plugins/.+$",
        "Extensions and add-ons are managed on your PC. Open this on your PC: Apps.", "/plugins"),
+    _r("apps", ANY, r"^/microapps(/.*)?$",
+       "Interactive views run on your PC only. Open this on your PC: Chat.", "/chat"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",
        "This page is not on your phone. Open this on your PC.", "/"),
 )

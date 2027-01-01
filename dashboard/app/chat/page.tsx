@@ -7474,6 +7474,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     };
   }
 
+  const [lastMicroapp, setLastMicroapp] = useState<{ path: string; tid: string | null } | null>(null);
+  const microappSeenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!events[0]) return;
+    const boundary = microappSeenRef.current; microappSeenRef.current = events[0].id;
+    for (const e of events) {
+      if (e.id === boundary) break;
+      if (e.type !== "microapp.opened" && e.type !== "microapp.updated") continue;
+      const p = (e.payload ?? {}) as { microapp_id?: string; thread_id?: string; canvas_path?: string };
+      const activeTid = saveTargetRef.current.id ?? threadId;
+      if (p.thread_id && (activeTid ? p.thread_id !== activeTid : !sendingRef.current && !awaitingId)) continue;
+      const path = p.canvas_path?.startsWith("microapp://") ? p.canvas_path : p.microapp_id ? `microapp://${p.microapp_id}` : "";
+      if (!path || compactRef.current) continue;
+      setLastMicroapp({ path, tid: p.thread_id || activeTid }); setWorking(null); setPreviewAt(null); setPreviewPath(path); showProjectPanel("app"); break;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events]);
+
   // A REMOTE AGENT MESSAGED BACK (v1.285.0). Its line lands in the ROOM this
   // conversation's @-rounds live in (the daemon owns the room; the browser
   // owns this thread), and the room announces it as agent_thread.updated
@@ -14066,6 +14084,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             <span className="hidden sm:inline">Voice on</span>
           </button>
         )}
+        {lastMicroapp && lastMicroapp.tid === threadId && (!workspaceOpen || previewPath !== lastMicroapp.path) && <button type="button" data-testid="chat-open-microapp" onClick={() => openDocPreview(lastMicroapp.path)} className="inline-flex h-7 items-center rounded-lg border border-emerald-400/20 bg-emerald-500/10 px-2 text-[12px] text-emerald-300 hover:bg-emerald-500/20">Open interactive view</button>}
         {/* v1.315.0's rule kept: icon-only below sm and NAMED with the
             project, so on a phone the button still says which one. */}
         <button
@@ -19009,6 +19028,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   <div className="min-h-0 flex-1">
                     <HowWorkedOut key={working.id} mark={working} onClose={() => setWorking(null)} />
                   </div>
+                ) : previewPath?.startsWith("microapp://") ? (
+                  <div className="min-h-0 flex-1"><DocCanvas key={`${previewNonce}:${previewPath}`} path={previewPath} onClose={() => setPreviewPath(null)} onSendToChat={prefill} /></div>
                 ) : previewPath && isCanvasFile(previewPath) && previewAt?.path !== previewPath ? (
                   // Next leaps 34-a: a Word document or a markdown file opens
                   // on the canvas, where a selected part can be changed; a

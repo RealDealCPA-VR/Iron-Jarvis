@@ -430,6 +430,10 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   coding_session_steer: { did: "Sent a note to a coding session", noun: "coding session note" },
   mission_list: { did: "Listed your team objectives", noun: "team objective list" },
   mission_start: { did: "Started a team objective", noun: "team objective start" },
+  // Option B: on-demand sealed micro-apps in the chat side canvas.
+  // Twin: agents/mission.py _RUN_TOOL_WORDS.
+  microapp_render: { did: "Opened an interactive view", noun: "interactive view" },
+  microapp_update: { did: "Updated an interactive view", noun: "interactive view update" },
 };
 
 /** One failed call of a KNOWN step kind (lib/stepWords), as a noun. A kind

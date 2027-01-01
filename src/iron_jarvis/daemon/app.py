@@ -5698,4 +5698,8 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from ..capability import register as _register_capability
 
     _register_capability(app, d)
+    # On-demand sealed micro-apps in the chat side canvas.
+    from .routes import microapps as _microapps_routes
+
+    _microapps_routes.register(app, d)
     return app
