@@ -2346,6 +2346,13 @@ def build_platform(
     for _swarm_tool_name in platform.registry.register_swarm_tools():
         platform.permissions._base.setdefault(_swarm_tool_name, "allow")
         platform.config.permissions.setdefault(_swarm_tool_name, "allow")
+    # On-demand sealed micro-apps: render/update interactive views in chat.
+    from .microapps.tools import microapp_tools as _microapp_tools
+
+    for _ma_tool in _microapp_tools():
+        platform.registry.register(_ma_tool)
+        platform.permissions._base.setdefault(_ma_tool.perm_key(), "allow")
+        platform.config.permissions.setdefault(_ma_tool.perm_key(), "allow")
     # Declared beside the registration exactly as the worklist keys are below,
     # and for the identical fail-closed reason: the permission engine resolves
     # an unknown key to "ask", and a headless "ask" (no resolver) is a DENY, so

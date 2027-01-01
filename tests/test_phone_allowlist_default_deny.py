@@ -9,7 +9,7 @@ Locks in default-deny isolation on both paired-phone boundaries:
    - Pruned PC-only routes fail closed with 403 ``NOT_YET`` live through
      ``PhoneDoor``.
    - Tight ceiling: ``len(census.ALLOWED) <= 410``.
-   - All 340 pinned ``PC_ONLY_ROUTES`` keep their exact refusal class and
+   - All 348 pinned ``PC_ONLY_ROUTES`` keep their exact refusal class and
      stay outside ``census.ALLOWED``; all 10 Leap 11-b ``FRESH_ROUTES`` stay
      in ``census.ALLOWED`` and outside ``REFUSED``.
 
@@ -101,7 +101,7 @@ def test_all_335_pc_only_routes_and_all_10_fresh_routes_stay_green(tmp_path: Pat
     app = create_app(str(tmp_path / "pc_lockstep"))
     try:
         routes = _app_routes(app)
-        assert len(PC_ONLY_ROUTES) == 340
+        assert len(PC_ONLY_ROUTES) == 348
         for (method, template), expected_cls in PC_ONLY_ROUTES.items():
             assert (method, template) in routes, f"stale PC_ONLY_ROUTES row: {(method, template)}"
             assert (method, template) not in census.ALLOWED, (

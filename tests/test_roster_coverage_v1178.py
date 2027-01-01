@@ -570,6 +570,12 @@ _OFF_ROSTER_BY_DESIGN = {
     "coding_session_list", "coding_session_start", "coding_session_steer",
     "mission_list", "mission_start",
     "assignment_list", "assignment_manage",
+    # Option B: sealed interactive views rendered inside a chat thread's side
+    # canvas (microapp://<id>). Chat turns open and update views for the active
+    # conversation; unattended background agent runs have no side canvas to
+    # display them on. Pinned by tests/test_microapps_core.py and
+    # tests/test_microapps_routes.py.
+    "microapp_render", "microapp_update",
 }
 
 #: The eight that CHANGE something, named once so the exemption above and the

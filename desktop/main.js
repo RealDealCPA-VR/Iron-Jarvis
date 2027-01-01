@@ -10512,6 +10512,8 @@ const TOOL_WORDS_BUILTIN = {
   memory_used: "look up what memory gave a reply",
   memory_write: "save to its memory",
   message_agent: "message a teammate",
+  microapp_render: "open an interactive view",
+  microapp_update: "update an interactive view",
   mission_list: "list your team objectives",
   mission_start: "start a team objective",
   model_download: "download a model into your model server",

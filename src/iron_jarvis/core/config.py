@@ -446,6 +446,10 @@ def default_permissions() -> dict[str, str]:
         # v1.806.0: zero-network confined Python data & office script sandbox
         # (workspace-confined OUTPUT_DIR, read-only INPUT_DIR, no network/subproc).
         "run_data_script": "allow",
+        # Option B: on-demand sealed micro-apps in the chat side canvas
+        # (offline, zero-network HTML stored in SQLite with version rollback and Undo).
+        "microapp_render": "allow",
+        "microapp_update": "allow",
         # Disposable code — same trust tier as shell (arming in chat = consent).
         "run_code": "ask",
         # Code Lab reuse (v1.97.0): finding and READING a saved script is text

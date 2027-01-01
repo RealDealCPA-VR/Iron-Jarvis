@@ -88,6 +88,8 @@ export const EVENT_WORDS: Record<string, string> = {
   "assignment.requeued": "Queued tasks were put back after a restart",
   "artifact.generated": "A file was made",
   "document.version": "A version of a document was kept",
+  "microapp.opened": "An interactive view was opened",
+  "microapp.updated": "An interactive view was updated",
   "memory.updated": "Memory was updated",
   "workflow.completed": "Workflow finished",
   "workflow.step_started": "A workflow step started",

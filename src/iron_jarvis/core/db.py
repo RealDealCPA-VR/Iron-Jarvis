@@ -446,6 +446,7 @@ _LATE_MODEL_MODULES = (
     "..desktop.replay",  # DesktopReplayRun — a saved desktop task's runs (next leaps 35-c)
     "..phone.models",         # PhoneDevice — a phone paired with this PC (next leaps 11-a)
     "..memory.meaning_history",  # MeaningVector — past chats and past work found by meaning (next leaps 16-c)
+    "..microapps.models",     # MicroAppRecord — on-demand sealed micro-apps in chat side canvas
 )
 
 

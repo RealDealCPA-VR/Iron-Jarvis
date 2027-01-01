@@ -294,6 +294,8 @@ EVENT_WORDS: dict[str, str] = {
     "grant.created": "A standing approval was granted",
     "grant.revoked": "A standing approval was revoked",
     "mcp.loaded": "Tool extensions loaded",
+    "microapp.opened": "An interactive view was opened",
+    "microapp.updated": "An interactive view was updated",
     "comm.email_composed": "An email was drafted or sent",
     "desktop.incident": "The desktop app reported a problem",
     "envelope.adapted": "The request was adapted to the model's limits",

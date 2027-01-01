@@ -73,7 +73,13 @@ REHEARSAL_HELPERS = frozenset({"delegate", "spawn_agent"})
 #: and wake workers / emit SSE, so a rehearsal holds them too.
 #: ``run_data_script`` (v1.806.0) writes output files inside the workspace, so
 #: a rehearsal always holds it.
-REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender", "swarm_plan", "swarm_post", "run_data_script"})
+#: ``microapp_render`` (Option B) creates a persisted micro-app record and opens
+#: an interactive view in chat, so a rehearsal holds it (``microapp_update`` is
+#: REVERSIBLE and already held).
+REHEARSAL_HOLDS = frozenset({
+    "browser_screenshot", "ask_sender", "swarm_plan", "swarm_post", "run_data_script",
+    "microapp_render",
+})
 
 
 def _reads_only() -> frozenset[str]:

@@ -505,6 +505,10 @@ class EventType:
     #: waits on pack handshakes, so this says when the packs' tools reached
     #: the registry. {packs: [{name, state, tools_loaded}], tools, ms}.
     MCP_LOADED = "mcp.loaded"
+    #: On-demand sealed micro-apps: opened or updated in a chat thread's side
+    #: canvas. {microapp_id, thread_id, title, version, canvas_path}.
+    MICROAPP_OPENED = "microapp.opened"
+    MICROAPP_UPDATED = "microapp.updated"
 
 
 #: v1.433.0 (W1): event names the daemon publishes OUTSIDE ``EventType`` —
