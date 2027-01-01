@@ -685,7 +685,7 @@ export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps)
           </span>
           <span
             data-testid="screen-canvas-sealed-pill"
-            className="shrink-0 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300"
+            className="shrink-0 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300"
           >
             Sealed · No internet
           </span>
@@ -727,7 +727,7 @@ export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps)
           {pinReceipt ? (
             <span
               data-testid="screen-canvas-pinned-badge"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-400/20 bg-emerald-500/10 px-2 text-[11px] text-emerald-300"
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 text-[11px] text-emerald-300"
             >
               <Check size={11} aria-hidden="true" />
               Pinned
@@ -793,7 +793,7 @@ export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps)
         <div
           data-testid="screen-canvas-pin-note"
           role="status"
-          className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-1.5 text-[11px] text-zinc-300"
+          className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/[0.06] px-3 py-1.5 text-[11px] text-zinc-300"
         >
           <span>
             {pinReceipt.scope === "project"
