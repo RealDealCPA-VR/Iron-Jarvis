@@ -299,6 +299,20 @@ SITES: dict[tuple[str, str], Site] = {
         must_call=(("register.plugins_custom_tools_test", "_custom_tool_own_check_refusal"),),
         cards=(CARD,),
     ),
+    # Option B (On-Demand Sealed Micro-Apps): read bridge reads spend_checks_for
+    # via _microapp_own_check_refusal and passes no session_allow.
+    ("microapps/bridge.py", "handle_microapp_read"): Site(
+        (READS,), lanes=("_microapp_own_check_refusal",),
+        must_call=(("handle_microapp_read", "_microapp_own_check_refusal"),),
+        cards=(NO_GRANT,),
+    ),
+    # Option B: host-approved proposal execution reads spend_checks_for via
+    # _microapp_own_check_refusal and passes card_allow for the one approved call.
+    ("microapps/bridge.py", "decide_microapp_proposal"): Site(
+        (READS,), lanes=("_microapp_own_check_refusal",),
+        must_call=(("decide_microapp_proposal", "_microapp_own_check_refusal"),),
+        cards=(CARD,),
+    ),
 }
 
 #: ``X.invoke(`` calls that are NOT a tool registry: (file, function) -> why.
@@ -365,8 +379,10 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # 20 since Native Swarm's headless worker runner (v1.805.0,
     # ``harness/swarm_runtime.make_worker_step_runner.run_worker_step``);
     # 21 since custom script tool test button (v1.807.0,
-    # ``daemon/routes/plugins.register.plugins_custom_tools_test``).
-    assert sum(registry_sites.values()) == 21
+    # ``daemon/routes/plugins.register.plugins_custom_tools_test``);
+    # 22 and 23 since Option B sealed micro-apps (``microapps/bridge.handle_microapp_read``
+    # and ``microapps/bridge.decide_microapp_proposal``).
+    assert sum(registry_sites.values()) == 23
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")

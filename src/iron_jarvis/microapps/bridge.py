@@ -37,10 +37,9 @@ from ..kits.screens import (
     DEFAULT_SCREEN_ASK_TOOLS,
     _has_live_office_arg,
     _mask_screen_data,
-    _screen_own_check_refusal,
 )
 from ..providers import egress
-from ..tools.base import ToolContext
+from ..tools.base import ToolContext, spend_checks_for
 from ..tools.permissions import DENY_FLOOR_TOOLS
 from ..workmap.clients import TurnWall, wall
 from .models import MicroAppRecord
@@ -352,6 +351,32 @@ def _blocked_proposal_tools(platform: Any) -> frozenset[str]:
     return DENY_FLOOR_TOOLS | deny_names(True, registry=getattr(platform, "registry", None))
 
 
+async def _microapp_own_check_refusal(
+    platform: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    ctx: Any,
+    *,
+    allowed_names: set[str] | None = None,
+) -> str:
+    """Honour a tool's own spend/file-guard check (``spend_checks_for``) before
+    a sealed micro-app read or approved proposal invokes it."""
+    from types import SimpleNamespace
+
+    call = SimpleNamespace(name=tool_name, arguments=args)
+    checks = await spend_checks_for(platform.registry, [call], ctx, allowed_names)
+    check = checks.get(id(call))
+    if check is None or not getattr(check, "ask", False):
+        return ""
+    reason = str(
+        getattr(check, "words", "")
+        or getattr(check, "reason", "")
+        or getattr(check, "question", "")
+        or "needs your approval"
+    ).strip()
+    return f'"{tool_name}" requires approval in chat ({reason}). Not run from a sealed view.'
+
+
 def _verify_and_load_scope(
     engine: Any,
     microapp_id: str,
@@ -493,7 +518,7 @@ async def handle_microapp_read(
     )
 
     with egress.local_only_scope(effective_local_only), wall.turn_scope(bound_turn):
-        own_refusal = await _screen_own_check_refusal(
+        own_refusal = await _microapp_own_check_refusal(
             platform, clean_tool, clean_args, ctx, allowed_names=effective_allowed
         )
         res = await platform.registry.invoke(
@@ -782,6 +807,9 @@ async def decide_microapp_proposal(
     grant_set = {prop.tool, tool.perm_key()}
 
     with egress.local_only_scope(effective_local_only), wall.turn_scope(bound_turn):
+        own_refusal = await _microapp_own_check_refusal(
+            platform, prop.tool, prop.args, ctx, allowed_names={prop.tool}
+        )
         res = await platform.registry.invoke(
             prop.tool,
             prop.args,
@@ -790,6 +818,8 @@ async def decide_microapp_proposal(
             agent_overrides=low_overrides,
             session_allow=grant_set,
             card_allow=grant_set,
+            deny_reason=own_refusal,
+            deny_label="needs approval" if own_refusal else "permission denied",
             allowed_names={prop.tool},
         )
 

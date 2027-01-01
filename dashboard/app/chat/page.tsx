@@ -14084,7 +14084,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             <span className="hidden sm:inline">Voice on</span>
           </button>
         )}
-        {lastMicroapp && lastMicroapp.tid === threadId && (!workspaceOpen || previewPath !== lastMicroapp.path) && <button type="button" data-testid="chat-open-microapp" onClick={() => openDocPreview(lastMicroapp.path)} className="inline-flex h-7 items-center rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-2 text-[12px] text-emerald-300 hover:bg-emerald-500/20">Open interactive view</button>}
+        {lastMicroapp && lastMicroapp.tid === threadId && (!workspaceOpen || previewPath !== lastMicroapp.path) && <button type="button" data-testid="chat-open-microapp" onClick={() => openDocPreview(lastMicroapp.path)} className="inline-flex h-7 items-center rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 text-[12px] text-zinc-200 hover:bg-white/[0.08]">Open interactive view</button>}
         {/* v1.315.0's rule kept: icon-only below sm and NAMED with the
             project, so on a phone the button still says which one. */}
         <button

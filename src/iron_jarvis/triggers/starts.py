@@ -401,7 +401,7 @@ NO_PUT_BACK_KINDS = frozenset({
     "excel_live_restore", "office_live_restore",
     "setting_restore", "secret_restore", "record_restore", "skill_restore",
     "memory_entry_restore", "memory_entry_remove", "memory_external",
-    "reported_chat", "open_item",
+    "reported_chat", "open_item", "microapp_rollback",
 })
 #: Idea 31-c (review 3): the kinds whose change MOVES or RENAMES a file,
 #: read forward by :func:`_moved_within`: a file Iron Jarvis moved or
