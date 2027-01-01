@@ -500,6 +500,7 @@ def tools_section(stable: Any, f: ToolFacts) -> str:
     said only by a lane that can show a card: the POST lane can ask nobody,
     and refuses what a card would ask (v1.511.0)."""
     from . import chat_turn as ct
+    from ..microapps.arming import MICROAPP_TOOL_NOTE as _MICROAPP_TOOL_NOTE
 
     ask = list(f.ask_armed or ()) if f.can_ask else []
     return (
@@ -512,6 +513,11 @@ def tools_section(stable: Any, f: ToolFacts) -> str:
         + "\n" + ct.RECOVERY_BLOCK
         # ASKING (v1.402.0): only on a turn that holds a tool that does work.
         + ("\n" + ct.CHAT_ASK_POLICY if ct.arms_work(f.held) else "")
+        + (
+            "\n" + _MICROAPP_TOOL_NOTE
+            if any(t in ("microapp_render", "microapp_update") for t in f.armed)
+            else ""
+        )
         + (
             "\nSPREADSHEET FIGURES: never compute numbers yourself —"
             " call excel_query (profile the workbook first with"

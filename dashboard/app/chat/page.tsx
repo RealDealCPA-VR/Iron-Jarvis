@@ -275,6 +275,7 @@ const InFrontStrip = dynamic(
 import { excelNowForSend } from "@/lib/excelNow";
 import { officeNowForSend } from "@/lib/officeNow";
 import { canvasForSend, isCanvasFile } from "@/lib/canvasSelection";
+import { useThreadMicroApps } from "@/components/canvas/useThreadMicroApps";
 const PreferenceSuggestion = dynamic(
   () => import("@/components/chat/PreferenceSuggestion").then((m) => ({ default: m.PreferenceSuggestion })),
   { ssr: false },
@@ -7474,23 +7475,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     };
   }
 
-  const [lastMicroapp, setLastMicroapp] = useState<{ path: string; tid: string | null } | null>(null);
-  const microappSeenRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!events[0]) return;
-    const boundary = microappSeenRef.current; microappSeenRef.current = events[0].id;
-    for (const e of events) {
-      if (e.id === boundary) break;
-      if (e.type !== "microapp.opened" && e.type !== "microapp.updated") continue;
-      const p = (e.payload ?? {}) as { microapp_id?: string; thread_id?: string; canvas_path?: string };
-      const activeTid = saveTargetRef.current.id ?? threadId;
-      if (p.thread_id && (activeTid ? p.thread_id !== activeTid : !sendingRef.current && !awaitingId)) continue;
-      const path = p.canvas_path?.startsWith("microapp://") ? p.canvas_path : p.microapp_id ? `microapp://${p.microapp_id}` : "";
-      if (!path || compactRef.current) continue;
-      setLastMicroapp({ path, tid: p.thread_id || activeTid }); setWorking(null); setPreviewAt(null); setPreviewPath(path); showProjectPanel("app"); break;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events]);
+  const { latest: lastMicroapp, inspectReply: inspectMicroappReply } = useThreadMicroApps({
+    threadId,
+    activeThreadId: saveTargetRef.current.id ?? threadId,
+    events,
+    activeTurn: sendingRef.current || awaitingId !== null,
+    compact,
+    onOpen: (path) => { setWorking(null); setPreviewAt(null); setPreviewPath(path); showProjectPanel("app"); },
+  });
 
   // A REMOTE AGENT MESSAGED BACK (v1.285.0). Its line lands in the ROOM this
   // conversation's @-rounds live in (the daemon owns the room; the browser
@@ -11532,6 +11524,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         if (!opts.quietly) {
           askFollowups(settled, route);
           showDocPreview(madeDocs); // a generated doc appears beside the chat
+          inspectMicroappReply({ content: reply, documents: madeDocs, toolsUsed, steps: turnSteps, raw: streamRes });
           maybePopMemory(settled, gen, turnId); // 15-a: MIRROR NOTE — the POST lane below
         }
         return; // streamed successfully
@@ -11901,6 +11894,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       if (!ttsStreamStartedRef.current) tts.speak(reply, speakTurnRef.current); // 37-b: the talk key's turn
       queueSave(mergeContinuation(full)); // the turn is complete — persist it
       showDocPreview(res.documents); // a generated doc appears beside the chat
+      inspectMicroappReply({ content: reply, documents: res.documents, toolsUsed, steps: (res as { steps?: unknown }).steps, raw: res });
       if (!opts.quietly) maybePopMemory(mergeContinuation(full), gen, turnId); // 15-a: MIRROR NOTE — the stream lane
     } catch (e) {
       if (chatGenRef.current !== gen) return;

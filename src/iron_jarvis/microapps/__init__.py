@@ -54,6 +54,12 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "MicroAppRenderTool": (".tools", "MicroAppRenderTool"),
     "MicroAppUpdateTool": (".tools", "MicroAppUpdateTool"),
     "microapp_tools": (".tools", "microapp_tools"),
+    # arming
+    "MICROAPP_TOOLS": (".arming", "MICROAPP_TOOLS"),
+    "MICROAPP_TOOL_NOTE": (".arming", "MICROAPP_TOOL_NOTE"),
+    "arm_microapp_tools": (".arming", "arm_microapp_tools"),
+    "thread_has_microapps": (".arming", "thread_has_microapps"),
+    "wants_microapp": (".arming", "wants_microapp"),
 }
 
 __all__ = sorted(_LAZY_EXPORTS)

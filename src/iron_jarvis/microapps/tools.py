@@ -22,6 +22,30 @@ def _event_name(attr: str, fallback: str) -> str:
     return str(getattr(EventType, attr, fallback))
 
 
+def _resolve_thread_id(ctx: ToolContext) -> str:
+    """Resolve the real saved chat ``thread_id`` for both POST and stream lanes.
+
+    Falls back to ``core.turn_ref.CURRENT`` when a brand-new chat was linked
+    mid-turn before ``ctx.thread_id`` was populated, then ``ctx.session_id``.
+    """
+    tid = str(getattr(ctx, "thread_id", "") or "").strip()
+    if tid:
+        return tid
+    turn_id = str(getattr(ctx, "turn_id", "") or "").strip()
+    if turn_id:
+        try:
+            from ..core.turn_ref import CURRENT as _TURN_REF
+
+            ref = _TURN_REF.get()
+            if ref is not None and ref.turn_id == turn_id:
+                live_tid = str(ref.thread_id() or "").strip()
+                if live_tid:
+                    return live_tid
+        except Exception:  # noqa: BLE001
+            pass
+    return str(getattr(ctx, "session_id", "") or "").strip()
+
+
 def _resolve_local_only_sync(ctx: ToolContext, thread_id: str) -> bool:
     """Fail-closed check of whether the active turn/thread is Local only."""
     if bool(getattr(ctx, "local_only", False)) or egress.local_only_now():
@@ -79,7 +103,7 @@ class MicroAppRenderTool(Tool):
         if initial_state is not None and not isinstance(initial_state, dict):
             return ToolResult(ok=False, error="initial_state must be a JSON object.")
 
-        thread_id = str(getattr(ctx, "thread_id", "") or getattr(ctx, "session_id", "") or "").strip()
+        thread_id = _resolve_thread_id(ctx)
         project_id = getattr(ctx, "project_id", None)
         workspace = str(ctx.workspace) if getattr(ctx, "workspace", None) else ""
 
@@ -228,8 +252,8 @@ class MicroAppUpdateTool(Tool):
             existing = get_microapp(ctx.engine, microapp_id)
             if existing is None:
                 raise MicroAppError("not_found", f"Micro-app '{microapp_id}' was not found.")
-            ctx_thread = str(getattr(ctx, "thread_id", "") or "").strip()
-            if ctx_thread and existing.thread_id and existing.thread_id != ctx_thread:
+            ctx_thread = _resolve_thread_id(ctx)
+            if ctx_thread and ctx_thread != "chat" and existing.thread_id and existing.thread_id != ctx_thread:
                 raise MicroAppError(
                     "forbidden",
                     "Cannot update an interactive view belonging to a different conversation.",

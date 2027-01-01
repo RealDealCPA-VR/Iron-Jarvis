@@ -4171,6 +4171,13 @@ def live_excel_companions(text: str) -> "list[str]":
     return out
 
 
+def wants_microapp(message: str, *, has_existing: bool = False) -> bool:
+    """Delegate to ``microapps.arming.wants_microapp`` for chat side-canvas views."""
+    from ..microapps.arming import wants_microapp as _wants_microapp
+
+    return _wants_microapp(message, has_existing=has_existing)
+
+
 def wants_calculator(text: str, picked: "list[str] | tuple[str, ...]") -> bool:
     """True when the turn will state figures the model should not work out in
     its head (v1.465.0): it asks for arithmetic, or it reads or writes a

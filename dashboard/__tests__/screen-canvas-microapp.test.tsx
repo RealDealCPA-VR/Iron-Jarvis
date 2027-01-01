@@ -30,6 +30,7 @@ vi.mock("@/components/chat/DocPreview", () => ({
 
 import { DocCanvas } from "@/components/canvas/DocCanvas";
 import { ScreenCanvas, isMicroappPath, microappIdFromPath } from "@/components/canvas/ScreenCanvas";
+import { extractMicroappPath, useThreadMicroApps } from "@/components/canvas/useThreadMicroApps";
 
 const MA_ID = "ma_a1b2c3d4e5f6";
 const MA_PATH = `microapp://${MA_ID}`;
@@ -511,5 +512,127 @@ describe("ScreenCanvas version rollback, pinning with Undo, and lifecycle guards
     await screen.findByText("Q4 Tax Summary");
     fireEvent.click(screen.getByLabelText("Close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+function ThreadMicroAppHarness({
+  threadId,
+  events = [],
+  activeTurn = false,
+  compact = false,
+  onOpen,
+  replySource,
+}: {
+  threadId: string | null;
+  events?: { id: string; type: string; payload?: Record<string, unknown> }[];
+  activeTurn?: boolean;
+  compact?: boolean;
+  onOpen: (path: string) => void;
+  replySource?: { content?: string; documents?: string[]; toolsUsed?: unknown; steps?: unknown; raw?: unknown };
+}) {
+  const { latest, inspectReply } = useThreadMicroApps({
+    threadId,
+    events,
+    activeTurn,
+    compact,
+    onOpen,
+  });
+  return (
+    <div>
+      {latest && (
+        <button type="button" data-testid="harness-open-microapp" onClick={() => onOpen(latest.path)}>
+          {latest.path}
+        </button>
+      )}
+      {replySource && (
+        <button type="button" data-testid="harness-inspect" onClick={() => inspectReply(replySource)}>
+          Inspect
+        </button>
+      )}
+    </div>
+  );
+}
+
+describe("useThreadMicroApps persistence and reply fallback", () => {
+  it("never imports from @/app/chat/page inside useThreadMicroApps.ts", () => {
+    const src = readFileSync(join(__dirname, "..", "components/canvas/useThreadMicroApps.ts"), "utf-8");
+    expect(src).not.toContain("@/app/chat/page");
+    expect(src).not.toMatch(/ [—–] /);
+  });
+
+  it("extracts microapp://<id> from reply metadata, tool outputs, and document lists", () => {
+    expect(extractMicroappPath({ canvas_path: MA_PATH })).toBe(MA_PATH);
+    expect(extractMicroappPath({ documents: ["C:\\a.docx", MA_PATH] })).toBe(MA_PATH);
+    expect(extractMicroappPath({ content: `Opened interactive view 'Tax' (${MA_ID}, v1).` })).toBe(MA_PATH);
+    expect(extractMicroappPath({ content: "Plain answer with no interactive view." })).toBeNull();
+  });
+
+  it("restores the latest thread micro-app on mount via GET /microapps/thread/{id} without auto-opening", async () => {
+    const onOpen = vi.fn();
+    H.get.mockImplementation((url: string) => {
+      if (url === "/microapps/thread/t-9") {
+        return Promise.resolve({
+          microapps: [
+            { id: MA_ID, thread_id: "t-9", title: "Q4 Tax Summary", version: 2 },
+          ],
+        });
+      }
+      return Promise.reject(new Error(`unexpected GET ${url}`));
+    });
+
+    render(<ThreadMicroAppHarness threadId="t-9" onOpen={onOpen} />);
+    const btn = await screen.findByTestId("harness-open-microapp");
+    expect(btn.textContent).toBe(MA_PATH);
+    // Calm reload: restores button without forcibly popping open the panel.
+    expect(onOpen).not.toHaveBeenCalled();
+
+    fireEvent.click(btn);
+    expect(onOpen).toHaveBeenCalledWith(MA_PATH);
+  });
+
+  it("opens ScreenCanvas via reply/tool-result fallback when WS event was missed", async () => {
+    const onOpen = vi.fn();
+    H.get.mockResolvedValue({ microapps: [] });
+
+    render(
+      <ThreadMicroAppHarness
+        threadId="t-1"
+        onOpen={onOpen}
+        replySource={{
+          content: `Opened interactive view 'Slider' (${MA_ID}, v1).`,
+          toolsUsed: ["microapp_render"],
+        }}
+      />,
+    );
+    await waitFor(() => expect(H.get).toHaveBeenCalledWith("/microapps/thread/t-1", expect.anything()));
+    fireEvent.click(screen.getByTestId("harness-inspect"));
+
+    expect(onOpen).toHaveBeenCalledWith(MA_PATH);
+    expect((await screen.findByTestId("harness-open-microapp")).textContent).toBe(MA_PATH);
+  });
+
+  it("refreshes thread micro-apps and opens newest when microapp_render ran with no inline id", async () => {
+    const onOpen = vi.fn();
+    H.get
+      .mockResolvedValueOnce({ microapps: [] })
+      .mockResolvedValueOnce({
+        microapps: [{ id: MA_ID, thread_id: "t-2", title: "Live Table", version: 1 }],
+      });
+
+    render(
+      <ThreadMicroAppHarness
+        threadId="t-2"
+        onOpen={onOpen}
+        replySource={{
+          content: "Your interactive table is ready on the right.",
+          toolsUsed: ["microapp_render"],
+        }}
+      />,
+    );
+    await waitFor(() => expect(H.get).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId("harness-inspect"));
+
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(MA_PATH));
+    expect((await screen.findByTestId("harness-open-microapp")).textContent).toBe(MA_PATH);
   });
 });

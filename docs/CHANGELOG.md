@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.834.1
+
+**Interactive views open directly in Chat's side panel.** Asking Chat for an interactive table, dashboard, slider, reconciler, or live visual view now arms the interactive view tools automatically on the first reply so views open directly inside Iron Jarvis's side panel instead of as a standalone HTML file.
+
 ## v1.834.0
 
 **On-demand interactive views in Chat and Recent problems in Maintenance.** This release adds on-demand sealed interactive views in Chat's side panel and a quiet Recent problems inspector in **Settings › System › Maintenance**.
@@ -77,7 +81,3 @@
 ## v1.765.0
 
 **Remote is in Chat › Code, and no longer in the plain chat.** **Remote** (the switch that also sends an ask for your OK to your phone) now sits beside the model name in **Chat › Code**: in the new session box, in a session's message box, and on the row under a waiting card, where you can turn it on and answer from your phone.
-
-## v1.764.0
-
-**The model servers card is as short as its neighbours.** **On Settings › Connections, the Model servers on your network card now stands as tall as the cards beside it.** It used to list every server you saved, each with its tags, Measure, Delete and measurement lines, so the one card ran several times the height of xAI or OpenRouter next to it.

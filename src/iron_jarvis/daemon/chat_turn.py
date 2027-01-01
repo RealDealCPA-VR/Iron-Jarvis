@@ -5977,6 +5977,14 @@ def _resolve_armed_tools(
 
         if wants_calculator(last_user, explicit + auto):
             auto.append("calculate")
+    # ON-DEMAND INTERACTIVE VIEWS (v1.834.1): arm microapp_render +
+    # microapp_update on Round 1 for both POST and stream chat lanes.
+    from ..microapps.arming import arm_microapp_tools as _arm_microapp_tools
+
+    _arm_microapp_tools(
+        d, body, last_user, explicit, auto,
+        ceiling=_ceiling, max_armed=_MAX_ARMED_TOOLS,
+    )
     # A NEW FILE THE MESSAGE ASKS FOR, IN ITS OWN PLACE (v1.473.0). "Save the
     # totals to totals.xlsx" armed `write_document`; "put every payment row
     # into one workbook called payments-check.xlsx" and "merge the statements

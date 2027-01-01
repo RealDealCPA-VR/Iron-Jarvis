@@ -135,6 +135,12 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Interactive views open directly in Chat's side panel (v1.834.1)
+
+Asking Chat for an interactive table, dashboard, slider, reconciler, or live visual view now arms the interactive view tools automatically on the first reply so views open directly inside Iron Jarvis's side panel instead of as a standalone HTML file. Saved views also stay reachable via the **Open interactive view** button when you reload or switch back to an earlier conversation, and open reliably even when live updates arrive out of order.
+
+---
+
 ## On-demand interactive views in Chat and Recent problems in Maintenance (v1.834.0)
 
 This release adds on-demand sealed interactive views in Chat's side panel and a quiet Recent problems inspector in **Settings › System › Maintenance**.
