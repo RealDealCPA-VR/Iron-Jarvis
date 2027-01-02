@@ -14949,8 +14949,8 @@ async function verifyPendingUpdateBeforeQuit() {
     _dwTimer = null;
     if (_hotkeyRetryTimer) clearInterval(_hotkeyRetryTimer);
     _hotkeyRetryTimer = null;
-    cancelMinimizeIdleTrim();
-    cancelTrayIdleTrim();
+    if (typeof cancelMinimizeIdleTrim === "function") cancelMinimizeIdleTrim();
+    if (typeof cancelTrayIdleTrim === "function") cancelTrayIdleTrim();
     stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
     closeWakeWindow(); // 37-c: and the wake word's microphone and socket
     closeDaemonEvents(); // S1: close shared /events WebSocket

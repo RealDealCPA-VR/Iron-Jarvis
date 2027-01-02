@@ -292,3 +292,39 @@ def test_lazy_terminal_rehydration_defers_spawn_preserves_scrollback_and_wakes_o
     finally:
         s1.unsubscribe(sub)
         mgr.kill_all()
+
+
+def test_lazy_terminal_rehydration_reports_missing_shell_in_restore_failed_panes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "terminals.json"
+    gone = "definitely-not-a-real-shell-binary-v1837"
+    monkeypatch.setattr(
+        "iron_jarvis.terminals.shells.available_shells",
+        lambda: [{"name": "fish", "argv": [gone], "label": "fish"}],
+    )
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "terminals": [
+                    {
+                        "id": "term_gone_1",
+                        "name": "Gone Shell",
+                        "cwd": str(tmp_path),
+                        "shell": "fish",
+                        "argv": [gone],
+                        "cols": 80,
+                        "rows": 24,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    mgr = TerminalManager(state_path=state_path)
+    assert mgr.rehydrate(lazy=True) == 0
+    failed = mgr.restore_failed_panes()
+    assert [row["id"] for row in failed] == ["term_gone_1"]
+    assert "no longer on this pc" in failed[0]["reason"].lower()
+

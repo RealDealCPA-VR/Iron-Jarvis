@@ -359,6 +359,12 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "Your custom script tools weren't loaded",
     href: "/plugins",
   },
+  // v1.837.0: idle memory trimming while Iron Jarvis is quiet.
+  idle_memory_trim: {
+    label: "Idle memory cleanup",
+    problem: "Idle memory cleanup isn't running",
+    href: STATUS_HREF,
+  },
 };
 
 const UNKNOWN: Row = { label: "A background task", problem: "A background task isn't working", href: STATUS_HREF };

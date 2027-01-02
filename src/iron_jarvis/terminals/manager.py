@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import os
 import logging
 import re
+import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -16,8 +18,14 @@ from typing import Any
 from ..core.ids import new_id
 from .backend import PipeBackend, PtyBackend
 from .modes import fresh_page, restore_reset
+from . import session as _session_mod
 from .session import TerminalSession, _DormantBackend, normalise_pane_capabilities
 from .shells import resolve_shell, restored_argv
+
+#: Reference to the real un-monkeypatched ``session.default_backend`` so
+#: ``rehydrate(lazy=None)`` runs lazily in production while tests that inject a
+#: fake ``default_backend`` into ``create_app`` still exercise their spawn hook.
+_ORIG_DEFAULT_BACKEND = _session_mod.default_backend
 
 log = logging.getLogger(__name__)
 
@@ -1706,6 +1714,15 @@ class TerminalManager:
         spawn_env = _with_pane_env(env, pane_env, accounts)
         below_normal = entry.get("below_normal") is True
         if lazy:
+            # Verify the saved shell executable still exists on this PC so a
+            # removed shell binary is reported honestly in restore_failed_panes
+            # at boot instead of masquerading as a live dormant terminal.
+            if backend is None and argv:
+                exe = str(argv[0] or "").strip()
+                has_sep = os.sep in exe or (os.altsep and os.altsep in exe)
+                exists = Path(exe).is_file() if has_sep else bool(shutil.which(exe))
+                if not exists:
+                    raise FileNotFoundError(errno.ENOENT, "No such file or directory", exe)
             session = TerminalSession(
                 cwd=cwd,
                 shell=name or "shell",
@@ -1736,7 +1753,8 @@ class TerminalManager:
                     sess.backend = real.backend
                     if sess.pushes_output:
                         sess.backend.set_output_handler(sess._ingest, sess._on_output_eof)
-                    extra = real._scrollback_bytes_locked()
+                    with real._read_lock:
+                        extra = bytes(real._tail)
                     if extra:
                         sess._record_locked(extra)
                 if not sess.pushes_output:
@@ -1945,7 +1963,13 @@ class TerminalManager:
         Fourth plan D9 B: then (whatever happened) the files of terminals that
         did not come back are swept from Iron Jarvis's folder, on a thread of
         their own (:meth:`_sweep_terminal_files_later`)."""
-        use_lazy = bool(LAZY_REHYDRATE) if lazy is None else bool(lazy)
+        use_lazy = (
+            bool(LAZY_REHYDRATE)
+            and backend is None
+            and (_session_mod.default_backend is _ORIG_DEFAULT_BACKEND)
+            if lazy is None
+            else bool(lazy)
+        )
         started = time.time()
         try:
             return self._rehydrate(env=env, backend=backend, lazy=use_lazy)

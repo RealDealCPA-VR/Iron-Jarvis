@@ -1277,12 +1277,14 @@ class TerminalSession:
 
     def resize(self, cols: int, rows: int) -> None:
         cols, rows = clamp_terminal_size(cols, rows)
-        self.cols = cols
-        self.rows = rows
         if self._dormant_wake is not None:
+            self.cols = cols
+            self.rows = rows
             self.ensure_started()
             return
         self.backend.resize(cols, rows)
+        self.cols = cols
+        self.rows = rows
 
     def kill(self) -> None:
         self._dormant_wake = None

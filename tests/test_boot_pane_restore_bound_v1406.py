@@ -343,7 +343,6 @@ def test_the_daemon_finishes_starting_while_a_pane_shell_is_stuck(tmp_path, monk
     gate = _Gate()
     monkeypatch.setattr("iron_jarvis.terminals.session.default_backend", _backend_factory(gate))
     monkeypatch.setattr(term_mgr, "RESTORE_WAIT_S", 2.0)
-    monkeypatch.setattr(term_mgr, "LAZY_REHYDRATE", False)
     monkeypatch.setattr(
         "iron_jarvis.terminals.shells.available_shells",
         lambda: [
