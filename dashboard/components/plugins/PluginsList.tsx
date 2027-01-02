@@ -1376,9 +1376,20 @@ export function PluginsList() {
                   </span>
                 </label>
               )}
+              {reachModal.level === "sealed" && (
+                <p
+                  data-testid="plugin-reach-sealed-note"
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs text-zinc-300"
+                >
+                  Sealed runs scripts inside a sealed room with access only to the approved folder and no internet. If no sealed room is ready on this PC, sealed scripts refuse to run instead of running open.
+                </p>
+              )}
               {reachModal.level === "this_pc" && (
-                <p className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn">
-                  This PC means the plug-in is not shut in and may interact with programs on this computer.
+                <p
+                  data-testid="plugin-reach-this-pc-note"
+                  className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn"
+                >
+                  This PC means the plug-in is not shut in and may interact with desktop programs on this computer (such as Excel or Word).
                 </p>
               )}
               {reachErr && (

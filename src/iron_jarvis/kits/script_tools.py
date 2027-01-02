@@ -1265,19 +1265,30 @@ def _venv_python_for(script_path: Path | None) -> str | None:
     return None
 
 
-def _resolve_python_command(script_path: Path | None = None) -> list[str]:
+def _resolve_python_command(
+    script_path: Path | None = None,
+    *,
+    home: Path | str | None = None,
+) -> list[str]:
     """Resolve a real Python command prefix (never Windows Store stubs or frozen exe).
 
     Preference order:
     1. ``<script_dir>/.venv`` (if present alongside the script)
-    2. Current non-frozen ``sys.executable`` (unless it is a WindowsApps stub)
-    3. ``uv run --no-project python`` (when ``uv`` is on PATH)
-    4. ``py -3`` (Windows Python Launcher)
-    5. Real ``python`` / ``python3`` on PATH (skipping ``WindowsApps`` stubs)
+    2. Managed portable Python installed inside Iron Jarvis (``kits.runtimes``)
+    3. Current non-frozen ``sys.executable`` (unless it is a WindowsApps stub)
+    4. ``uv run --no-project python`` (when ``uv`` is on PATH)
+    5. ``py -3`` (Windows Python Launcher)
+    6. Real ``python`` / ``python3`` on PATH (skipping ``WindowsApps`` stubs)
     """
     venv_py = _venv_python_for(script_path)
     if venv_py:
         return [venv_py]
+    if home:
+        from .runtimes import resolve_runtime_command
+
+        managed_py = resolve_runtime_command(home, "python")
+        if managed_py:
+            return [managed_py]
     if not getattr(sys, "frozen", False) and sys.executable and not _is_windows_store_python_stub(sys.executable):
         return [sys.executable]
     uv_bin = shutil.which("uv")
@@ -1295,9 +1306,13 @@ def _resolve_python_command(script_path: Path | None = None) -> list[str]:
     )
 
 
-def _resolve_python_executable(script_path: Path | None = None) -> str:
+def _resolve_python_executable(
+    script_path: Path | None = None,
+    *,
+    home: Path | str | None = None,
+) -> str:
     """Resolve a real Python executable path (skipping Windows Store stubs)."""
-    cmd = _resolve_python_command(script_path)
+    cmd = _resolve_python_command(script_path, home=home)
     return cmd[0]
 
 
@@ -1306,6 +1321,7 @@ def _build_subprocess_argv(
     *,
     runtime: str,
     func_name: str,
+    home: Path | str | None = None,
 ) -> list[str]:
     suffix = script_path.suffix.lower()
     allowed = _ALLOWED_RUNTIMES_BY_SUFFIX.get(suffix, frozenset())
@@ -1316,15 +1332,25 @@ def _build_subprocess_argv(
             f"Runtime '{rt}' is not allowed for '{suffix}' scripts.",
         )
     if suffix == ".py":
-        py_cmd = _resolve_python_command(script_path)
+        py_cmd = _resolve_python_command(script_path, home=home)
         if func_name:
             return [*py_cmd, "-c", _PY_CHILD_RUNNER, str(script_path), func_name]
         return [*py_cmd, str(script_path)]
     if suffix in (".js", ".mjs"):
-        node = shutil.which("node") or "node"
+        managed_node = None
+        if home:
+            from .runtimes import resolve_runtime_command
+
+            managed_node = resolve_runtime_command(home, "node")
+        node = managed_node or shutil.which("node") or "node"
         return [node, str(script_path)]
     if suffix == ".ts":
-        node = shutil.which("node") or "node"
+        managed_node = None
+        if home:
+            from .runtimes import resolve_runtime_command
+
+            managed_node = resolve_runtime_command(home, "node")
+        node = managed_node or shutil.which("node") or "node"
         return [node, "--experimental-strip-types", str(script_path)]
     if suffix == ".ps1":
         pwsh = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
@@ -1514,28 +1540,34 @@ class ScriptTool(Tool):
                         ),
                     )
 
-        # 3b. C7-A10 + C18-A7 (P0): Confine cwd and injected `workspace` for
-        # sealed / may_reach kits — fail closed on corrupt reach.json, fall back
-        # to fallback_kit_reach() when no reach.json entry exists, and when no
-        # allowed folder is configured NEVER expose ctx.workspace (confine to
-        # the kit's own directory or script directory).
+        # 3b. C7-A10 + C18-A7 (P0) + Track 3 M3.2: Confine cwd and injected
+        # `workspace` for sealed / may_reach kits — fail closed on corrupt
+        # reach.json, fall back to fallback_kit_reach() when no reach.json
+        # entry exists, and when no allowed folder is configured NEVER expose
+        # ctx.workspace (confine to the kit's own directory or script
+        # directory). Track kit_reach_level so `sealed` runs through the
+        # OS-enforced sealed room (`kits/sealed_exec.py`) and never silently
+        # falls back to the host PC.
         effective_workspace = Path(ctx.workspace)
+        kit_reach_level: str | None = None
         if _home:
-            def _kit_bound_cwd() -> tuple[str | None, Path | None]:
+            def _kit_bound_cwd() -> tuple[str | None, Path | None, str | None]:
                 kit_id = kit_id_for_script_tool(_home, self)
                 if not kit_id:
-                    return None, None
+                    return None, None, None
                 from .reach import _store_corrupt, fallback_kit_reach, get_reach
 
                 if _store_corrupt(_home):
                     return (
                         f"'{kit_id}' has an unreadable reach policy, so `{self.name}` was stopped.",
                         None,
+                        None,
                     )
                 pol = get_reach(_home, "kit", kit_id)
                 if pol is None:
                     pol = fallback_kit_reach(_home, kit_id)
-                if pol and str(pol.get("level") or "sealed") in ("sealed", "may_reach"):
+                level = str((pol or {}).get("level") or "sealed")
+                if pol and level in ("sealed", "may_reach"):
                     bf = str(pol.get("folder") or "").strip()
                     if bf:
                         if (
@@ -1543,17 +1575,18 @@ class ScriptTool(Tool):
                             or is_link_or_junction(Path(bf))
                             or has_link_or_junction_ancestor(Path(bf))
                         ):
-                            return f"'{kit_id}' has an invalid allowed folder, so `{self.name}` was stopped.", None
+                            return f"'{kit_id}' has an invalid allowed folder, so `{self.name}` was stopped.", None, level
                         try:
                             bp = Path(bf).resolve()
                         except OSError:
-                            return f"'{kit_id}' has an unreadable allowed folder, so `{self.name}` was stopped.", None
+                            return f"'{kit_id}' has an unreadable allowed folder, so `{self.name}` was stopped.", None, level
                         try:
                             ws_r = Path(ctx.workspace).resolve()
                         except OSError:
-                            return None, bp
+                            return None, bp, level
                         if not (pathcase.same(ws_r, bp) or pathcase.within(ws_r, bp)):
-                            return None, bp
+                            return None, bp, level
+                        return None, ws_r, level
                     else:
                         kits_root = Path(_home) / "kits"
                         kit_dir = kits_root / kit_id
@@ -1568,10 +1601,10 @@ class ScriptTool(Tool):
                                 confined = kit_dir.resolve()
                             except OSError:
                                 confined = resolved.parent
-                        return None, confined
-                return None, None
+                        return None, confined, level
+                return None, None, level
 
-            pol_deny, confined_ws = await asyncio.to_thread(_kit_bound_cwd)
+            pol_deny, confined_ws, kit_reach_level = await asyncio.to_thread(_kit_bound_cwd)
             if pol_deny:
                 return ToolResult(ok=False, error=pol_deny)
             if confined_ws is not None:
@@ -1589,43 +1622,90 @@ class ScriptTool(Tool):
             ensure_ascii=False,
         ).encode("utf-8")
 
-        try:
-            argv = _build_subprocess_argv(
-                resolved,
-                runtime=self.runtime,
-                func_name=self.func_name,
-            )
-        except ScriptToolError as exc:
-            return ToolResult(ok=False, error=redact_mask(exc.message))
         cwd = effective_workspace if Path(effective_workspace).is_dir() else resolved.parent
         eff_timeout = self._effective_timeout(ctx)
 
-        # 5. Isolated subprocess via core/procs (bounded timeout, tree kill).
-        try:
-            with procs.owned_by(ctx.session_id):
-                res = await procs.run_async(
-                    argv,
-                    timeout=eff_timeout,
-                    input=payload_bytes,
-                    cwd=cwd,
-                    env=env,
+        # 5. Track 3 M3.2: OS-enforced Sealed execution for reach == "sealed".
+        # Fails closed honestly when no sealed room is available on this PC
+        # (NEVER silently falls back to host execution). `this_pc` keeps
+        # running directly on the host for Windows COM / desktop integrations.
+        if kit_reach_level == "sealed":
+            from .runtimes import managed_runtime_dir
+            from .sealed_exec import run_sealed_script
+
+            rt_dir, rt_rel_bin = (
+                await asyncio.to_thread(managed_runtime_dir, _home, self.runtime)
+                if _home and self.runtime in ("python", "node")
+                else (None, "")
+            )
+            sealed_res = await run_sealed_script(
+                _home,
+                runtime=self.runtime,
+                script_file=resolved,
+                script_dir=resolved.parent,
+                allowed_folder=cwd,
+                stdin_bytes=payload_bytes,
+                timeout=eff_timeout,
+                session_id=ctx.session_id,
+                func_name=self.func_name,
+                py_runner_code=_PY_CHILD_RUNNER if self.runtime == "python" and self.func_name else "",
+                runtime_dir=rt_dir,
+                runtime_rel_bin=rt_rel_bin,
+            )
+            if sealed_res.refused:
+                return ToolResult(ok=False, error=redact_mask(sealed_res.error))
+            if sealed_res.timed_out:
+                return ToolResult(
+                    ok=False,
+                    error=redact_mask(
+                        f"Custom script tool '{self.name}' timed out after {int(eff_timeout)}s and was stopped."
+                    ),
                 )
-        except OSError as exc:
-            return ToolResult(
-                ok=False,
-                error=redact_mask(f"Could not start '{self.name}' ({self.runtime}): {exc}"),
+            stdout_text = sealed_res.stdout
+            stderr_text = sealed_res.stderr
+            res = procs.Result(
+                returncode=sealed_res.returncode,
+                stdout=stdout_text.encode("utf-8", errors="replace"),
+                stderr=stderr_text.encode("utf-8", errors="replace"),
+                timed_out=False,
             )
+        else:
+            try:
+                argv = _build_subprocess_argv(
+                    resolved,
+                    runtime=self.runtime,
+                    func_name=self.func_name,
+                    home=_home,
+                )
+            except ScriptToolError as exc:
+                return ToolResult(ok=False, error=redact_mask(exc.message))
 
-        if res.timed_out:
-            return ToolResult(
-                ok=False,
-                error=redact_mask(
-                    f"Custom script tool '{self.name}' timed out after {int(eff_timeout)}s and was stopped."
-                ),
-            )
+            # 5b. Host subprocess via core/procs (bounded timeout, tree kill).
+            try:
+                with procs.owned_by(ctx.session_id):
+                    res = await procs.run_async(
+                        argv,
+                        timeout=eff_timeout,
+                        input=payload_bytes,
+                        cwd=cwd,
+                        env=env,
+                    )
+            except OSError as exc:
+                return ToolResult(
+                    ok=False,
+                    error=redact_mask(f"Could not start '{self.name}' ({self.runtime}): {exc}"),
+                )
 
-        stdout_text = _as_text(res.stdout)
-        stderr_text = _as_text(res.stderr)
+            if res.timed_out:
+                return ToolResult(
+                    ok=False,
+                    error=redact_mask(
+                        f"Custom script tool '{self.name}' timed out after {int(eff_timeout)}s and was stopped."
+                    ),
+                )
+
+            stdout_text = _as_text(res.stdout)
+            stderr_text = _as_text(res.stderr)
         parsed = _parse_child_stdout(stdout_text)
 
         if parsed is not None:

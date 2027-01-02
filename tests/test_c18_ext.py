@@ -482,12 +482,35 @@ def test_c18_a6_skill_junction_precheck_and_existence_oracle(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_c18_a7_script_tool_sealed_cwd_corrupt_reach_and_venv_junction(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from iron_jarvis.core import procs as core_procs
     from iron_jarvis.kits import lifecycle as KL
     from iron_jarvis.kits import reach as KR
+    from iron_jarvis.kits import sealed_exec as KSE
     from iron_jarvis.kits import script_tools as KST
     from iron_jarvis.tools.base import ToolContext
+
+    # Track 3 M3.2 routes reach == "sealed" through kits.sealed_exec; conftest
+    # disables real Docker/bwrap/WSL rooms, so simulate a sealed-room runner
+    # executing strictly in the handed allowed_folder so C18-A7 still verifies
+    # user_live_workspace is never exposed.
+    async def _fake_sealed_run(
+        _home, *, runtime, script_file, script_dir, allowed_folder, stdin_bytes=b"", timeout=30.0, func_name="", **_kw
+    ):
+        argv = KST._build_subprocess_argv(Path(script_file), runtime=runtime, func_name=func_name)
+        r = await core_procs.run_async(argv, timeout=timeout, input=stdin_bytes, cwd=Path(allowed_folder))
+        return KSE.SealedExecResult(
+            ok=(not r.timed_out and r.returncode == 0),
+            refused=False,
+            stdout=core_procs.text(r.stdout),
+            stderr=core_procs.text(r.stderr),
+            returncode=int(r.returncode or 0),
+            timed_out=bool(r.timed_out),
+            backend="fake-sealed",
+        )
+
+    monkeypatch.setattr(KSE, "run_sealed_script", _fake_sealed_run)
 
     home = tmp_path / "home"
     home.mkdir()

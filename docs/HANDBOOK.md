@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.835.0 (2026-11-19).*
+holds itself to. Current as of v1.836.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,18 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Universal plug-in runtimes, OS-enforced Sealed execution, and Build › Code project scope (v1.836.0)
+
+Plug-ins now run reliably even on machines without preinstalled Node.js or Python, enforce real OS isolation when set to **Sealed**, and respect your per-project plug-in switches inside **Build › Code**.
+
+**Managed portable runtimes.** On **Plug-ins**, a new **Plug-in runtimes** card shows whether Node.js and Python are ready via your system or Iron Jarvis's managed runtime folder. Installing a managed runtime is PC-only, requires explicit approval, downloads only pinned official releases verified by SHA-256 checksum, and never edits your system `PATH`. Script plug-ins and MCP extensions use Iron Jarvis's managed runtime automatically when needed, and **Status** (`doctor`) checks runtime readiness offline with zero network calls.
+
+**OS-enforced Sealed execution.** Script plug-ins set to **Sealed** now execute inside Iron Jarvis's OS-enforced sealed room (container or bubblewrap / WSL) with no network access and only the allowed folder mounted. If no sealed room is ready on this PC, or a script requires PowerShell, **Sealed** fails closed honestly with a clear explanation instead of running on the host. Desktop and Office programs that genuinely need host access stay honestly labeled **This PC**.
+
+**Build › Code per-project plug-in scope.** **Build › Code** sessions, new-branch copies of a folder, adopted sessions, forked sessions, live `/mcp` tool calls, and the passthrough preview now resolve the session's folder to its canonical project first, so a plug-in switched off for Project A stays off in Project A's coding sessions without leaking the globally active project's rules.
 
 ---
 

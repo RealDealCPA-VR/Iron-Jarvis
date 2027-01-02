@@ -102,6 +102,11 @@ class CustomToolTestBody(BaseModel):
     workspace: str = ""
 
 
+class RuntimeInstallBody(BaseModel):
+    runtime: str
+    approved: bool = False
+
+
 async def _custom_tool_own_check_refusal(
     registry: Any,
     tool_name: str,
@@ -471,6 +476,52 @@ def register(app: FastAPI, d) -> None:
             "duration_ms": elapsed_ms,
         }
 
+    @app.get("/plugins/runtimes")
+    async def plugins_runtimes(request: Request) -> dict[str, Any]:
+        from ...kits.runtimes import list_runtimes
+        from ...phone.context import from_phone
+
+        if from_phone(request.scope):
+            raise HTTPException(
+                status_code=403,
+                detail="Managed runtimes are viewed and installed on your PC. Open this on your PC: Apps.",
+            )
+        items = await asyncio.to_thread(list_runtimes, d.platform.config.home)
+        return {"runtimes": items}
+
+    @app.post("/plugins/runtimes/install")
+    async def plugins_runtimes_install(
+        body: RuntimeInstallBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        from ...kits.runtimes import RuntimeInstallError, install_runtime
+        from ...phone.context import from_phone
+        from ..auth import _peer_is_this_computer
+
+        if from_phone(request.scope) or not _peer_is_this_computer(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Managed runtimes are installed on your PC only. Open this on your PC: Apps.",
+            )
+        try:
+            item = await asyncio.to_thread(
+                install_runtime,
+                d.platform.config.home,
+                body.runtime,
+                approved=body.approved,
+            )
+            return {
+                "ok": True,
+                "version": str(item.get("version") or item.get("pinned_version") or ""),
+                "runtime": item,
+            }
+        except RuntimeInstallError as exc:
+            status = 409 if exc.code == "approval_required" else 400
+            raise HTTPException(
+                status_code=status,
+                detail=plain_failure("That runtime could not be installed.", exc),
+            )
+
     @app.get("/plugins/passthrough-preview")
     async def plugins_passthrough_preview(
         folder: str = Query(default=""),
@@ -479,15 +530,23 @@ def register(app: FastAPI, d) -> None:
         harness: str = Query(default=""),
     ) -> dict[str, Any]:
         from ...hosted.jarvis_tools import passthrough_preview
+        from ...hosted.project_scope import resolve_session_project_scope
 
-        return await asyncio.to_thread(
-            passthrough_preview,
-            d.platform,
-            folder=folder,
-            project_id=project,
-            local_only=local_only,
-            harness=harness,
-        )
+        def _preview() -> dict[str, Any]:
+            resolved_project, canonical_folder = resolve_session_project_scope(
+                d.platform,
+                folder=folder,
+                explicit_project_id=project,
+            )
+            return passthrough_preview(
+                d.platform,
+                folder=canonical_folder or folder,
+                project_id=resolved_project,
+                local_only=local_only,
+                harness=harness,
+            )
+
+        return await asyncio.to_thread(_preview)
 
     @app.post("/plugins/scaffold")
     async def plugins_scaffold(body: ScaffoldBody) -> dict[str, Any]:

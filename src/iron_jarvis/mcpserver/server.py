@@ -1140,19 +1140,29 @@ def _pane_workspace(d, pane_id: str) -> Path:
 
 
 def _code_project(d, pane_id: str, workspace: Path) -> "str | None":
-    """v1.414.0: a Build › Code session's project — the one whose folder holds
-    the session's (``projects/locate.project_for_path``), so ``brain_search``
-    reads THAT project's memory profile. None for a terminal's grant (its
-    behaviour is unchanged) and for no project. BLOCKING; never raises."""
+    """v1.414.0 + Track 3 M3.3: a Build › Code session's project — the one
+    whose folder holds the session's canonical checkout folder (handling git
+    worktrees via ``hosted/project_scope.resolve_session_project_scope``), so
+    ``brain_search`` and ``kits/scope`` enforce THAT project's profile and
+    plug-in switches. None for a terminal's grant (its behaviour is unchanged)
+    and for no project. BLOCKING; never raises."""
     from ..hosted.jarvis_tools import session_of
 
-    if not session_of(pane_id):
+    code = session_of(pane_id)
+    if not code:
         return None
     try:
-        from ..projects.locate import project_for_path
+        from ..hosted.project_scope import resolve_session_project_scope
 
-        project = project_for_path(d.platform.engine, str(workspace))
-        return getattr(project, "id", None) if project is not None else None
+        hosted = getattr(getattr(d, "platform", None), "hosted", None)
+        live = hosted.live.get(code) if hosted is not None else None
+        scope_folder = str(getattr(live, "scope_folder", "") or "") or str(workspace)
+        project_id, _ = resolve_session_project_scope(
+            d.platform,
+            scope_folder,
+            explicit_project_id=getattr(live, "project_id", None),
+        )
+        return project_id
     except Exception:  # noqa: BLE001
         return None
 

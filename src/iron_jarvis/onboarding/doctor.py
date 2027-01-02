@@ -1392,6 +1392,14 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
             _result("connector_bridge", False, f"bridge check failed: {exc}", level=RECOMMENDED)
         )
 
+    # Track 3 (M3.1): managed portable Node.js & Python runtimes inside Iron Jarvis.
+    try:
+        checks.append(check_managed_runtimes(platform.config.home))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(
+            _result("managed_runtimes", False, f"managed runtimes check failed: {exc}", level=RECOMMENDED)
+        )
+
     # Next leaps 37-a: the natural voice, once its files are here.
     try:
         checks.append(check_natural_voice(platform, probe=probe))
@@ -1650,6 +1658,26 @@ def check_hold_to_talk(platform, *, executable: str | None = None) -> dict:
         "Hold to talk is on, but it could not start on this PC" + (f" ({detail})" if detail else "")
         + "; pressing the talk key twice still works.",
         fix="Restart Iron Jarvis. If this stays, reinstall it.",
+        level=RECOMMENDED,
+    )
+
+
+def check_managed_runtimes(home: Path | str | None = None) -> dict:
+    """Track 3 (M3.1): report managed or system Node.js and Python availability
+    for custom tools without making any network calls or touching system PATH."""
+    from ..kits.runtimes import doctor_summary
+
+    target_home = home
+    if target_home is None:
+        from ..core.config import default_home
+
+        target_home = default_home()
+    summary = doctor_summary(target_home)
+    return _result(
+        "managed_runtimes",
+        bool(summary.get("ok")),
+        str(summary.get("detail") or ""),
+        fix=str(summary.get("fix") or ""),
         level=RECOMMENDED,
     )
 

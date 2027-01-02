@@ -731,6 +731,20 @@ async def fork(svc: Any, sid: str, at: str = "") -> dict[str, Any]:
                                 fork_servers = drv.acp_servers(agent_caps)
                         else:
                             fork_servers = list(getattr(drv, "mcp_servers", []) or [])
+                        # Track 3 M3.3: Re-apply current per-project plug-in
+                        # switches before forking so off-toggled extensions
+                        # never survive into the branched Build › Code session.
+                        if fork_servers:
+                            from .project_scope import filter_hosted_servers_for_session
+
+                            fork_servers = await asyncio.to_thread(
+                                filter_hosted_servers_for_session,
+                                getattr(svc, "platform", None),
+                                list(fork_servers),
+                                folder=row.folder,
+                                git_json=getattr(row, "git_json", "") or "",
+                                explicit_project_id=getattr(row, "project_id", None),
+                            )
                         res = await drv.request("session/fork", {
                             "sessionId": row.harness_session_id, "cwd": cwd_val,
                             "mcpServers": fork_servers,

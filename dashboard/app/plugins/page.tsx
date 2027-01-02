@@ -3,6 +3,7 @@
 import { PageShell, Reveal } from "@/components/motion";
 import { PageHeader } from "@/components/PageHeader";
 import { PluginsList } from "@/components/plugins/PluginsList";
+import { PluginRuntimesCard } from "@/components/plugins/PluginRuntimesCard";
 import { PLUGINS_LABEL, PLUGINS_SUBTITLE } from "@/lib/pluginWords";
 
 /**
@@ -19,6 +20,9 @@ export default function PluginsPage() {
       </Reveal>
       <Reveal>
         <PluginsList />
+      </Reveal>
+      <Reveal>
+        <PluginRuntimesCard />
       </Reveal>
     </PageShell>
   );

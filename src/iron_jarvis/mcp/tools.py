@@ -829,7 +829,12 @@ _SUPERSEDED_PACKAGES: dict[str, str] = {
 }
 
 
-def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None) -> Any:
+def _build_transport(
+    cfg: dict[str, Any],
+    secret_resolver: SecretResolver | None,
+    *,
+    home: "str | Path | None" = None,
+) -> Any:
     """Construct (or accept an injected) transport from a server config dict."""
     # Direct injection wins (tests / advanced use): a pre-built transport object.
     injected = cfg.get("transport_obj")
@@ -988,7 +993,25 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
     # loading pages, a long repo search) and silently override the user's
     # setting. A caller that passes no deadline keeps its unbounded wait, off
     # the loop.
-    launcher = resolve_launcher(str(cfg["command"]))
+    if home is not None:
+        try:
+            launcher = resolve_launcher(str(cfg["command"]), home=home)
+        except TypeError:
+            launcher = resolve_launcher(str(cfg["command"]))
+    else:
+        launcher = resolve_launcher(str(cfg["command"]))
+    # Track 3 M3.1: If the resolved launcher lives inside Iron Jarvis's managed
+    # portable runtimes folder, prepend its bin folder ONLY on the child's env
+    # (never mutating os.environ["PATH"]) so wrappers like npx.cmd find node.exe.
+    if home:
+        from ..kits.runtimes import resolve_runtime_command as _rt_resolve
+
+        managed_bin = _rt_resolve(home, str(cfg["command"]))
+        if managed_bin and managed_bin == launcher:
+            bin_dir = str(Path(managed_bin).parent)
+            for target_env in (merged_env, launcher_env):
+                cur_path = target_env.get("PATH") or ""
+                target_env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
     # v1.415.0: an `npx -y <pkg>` / `uvx <pkg>` pack is started straight from
     # the files its launcher would run once the launcher has said which they
     # are (`mcp/direct_launch`) — the launcher process no longer idles beside
@@ -1006,7 +1029,7 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
     )
 
 
-def resolve_launcher(command: str) -> str:
+def resolve_launcher(command: str, *, home: "str | Path | None" = None) -> str:
     """The executable path for a stdio server's ``command`` (v1.233.0).
 
     THE LIVE DEFECT: ``brave_search`` is configured as ``command = "npx"`` and
@@ -1019,9 +1042,11 @@ def resolve_launcher(command: str) -> str:
     the doctor's ``mcp`` check already searches. So the pack was "visible as
     failed" (v1.229.0) but could never start.
 
-    Resolution mirrors the doctor exactly — ``terminals.ai_clis._find``: real
-    PATH via ``shutil.which`` (PATHEXT-aware, so ``npx`` → ``npx.CMD``), then
-    the well-known per-user bin dirs with Windows extensions. A command that
+    Resolution checks Iron Jarvis's managed portable runtimes first (Track 3
+    M3.1, when ``home`` is known, without mutating ``os.environ["PATH"]``),
+    then mirrors the doctor — ``terminals.ai_clis._find``: real PATH via
+    ``shutil.which`` (PATHEXT-aware, so ``npx`` → ``npx.CMD``), then the
+    well-known per-user bin dirs with Windows extensions. A command that
     already carries a path separator is the user's explicit choice and is
     passed through untouched. When nothing resolves, raise a FileNotFoundError
     that SAYS what is missing and how to fix it, so the Tools-page row and the
@@ -1035,6 +1060,12 @@ def resolve_launcher(command: str) -> str:
         raise FileNotFoundError("this extension has no launcher command configured")
     if _os.sep in cmd or (_os.altsep and _os.altsep in cmd):
         return cmd  # an explicit path: the user's choice, never rewritten
+    if home:
+        from ..kits.runtimes import resolve_runtime_command
+
+        managed = resolve_runtime_command(home, cmd)
+        if managed:
+            return managed
     from ..terminals.ai_clis import _find
 
     found = _find(cmd)
@@ -1126,7 +1157,7 @@ class PackLoadFailed(Exception):
         super().__init__(f"{type(cause).__name__}: {cause}")
 
 
-def _connect_with_timeout(cfg, name, secret_resolver, timeout):
+def _connect_with_timeout(cfg, name, secret_resolver, timeout, *, home=None):
     """Connect + list_tools for one server on a daemon thread, bounded by
     ``timeout``. On timeout, close the transport (killing a hung stdio child to
     unblock its pipe read). Every failure is raised as :class:`PackLoadFailed`
@@ -1147,7 +1178,7 @@ def _connect_with_timeout(cfg, name, secret_resolver, timeout):
 
         def work(box: dict[str, Any] = box) -> None:
             try:
-                transport = _build_transport(cfg, secret_resolver)
+                transport = _build_transport(cfg, secret_resolver, home=home)
                 if hasattr(transport, "start_budget"):
                     transport.start_budget = timeout
                 box["transport"] = transport
@@ -2464,7 +2495,7 @@ def _load_one_server(
     if _kept:
         return _register_kept(cfg, name, _kept, secret_resolver, home, error=None)
     try:
-        client, specs = _connect_with_timeout(cfg, name, secret_resolver, timeout)
+        client, specs = _connect_with_timeout(cfg, name, secret_resolver, timeout, home=home)
     except Exception as exc:  # skip the bad/hung server; keep booting
         launch = None
         if isinstance(exc, PackLoadFailed):
@@ -2596,7 +2627,7 @@ def _register_kept(
     from . import resilience as _resilience
 
     try:
-        client = MCPClient(_build_transport(cfg, secret_resolver), name=name)
+        client = MCPClient(_build_transport(cfg, secret_resolver, home=home), name=name)
     except Exception as exc:  # noqa: BLE001 — nothing to start it with
         _record_load(name, error=error or f"{type(exc).__name__}: {exc}", tools_loaded=0, cfg=cfg)
         forget_live_client(name)

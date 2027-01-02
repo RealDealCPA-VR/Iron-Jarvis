@@ -1263,13 +1263,36 @@ async def test_c7_a9_skill_create_stamps_client_local_only_and_redacts_secrets(t
 
 
 @pytest.mark.asyncio
-async def test_c7_a10_kit_folder_confinement_blocks_relative_path_escape(tmp_path):
+async def test_c7_a10_kit_folder_confinement_blocks_relative_path_escape(tmp_path, monkeypatch):
     from iron_jarvis.kits import reach as kit_reach
+    from iron_jarvis.kits import sealed_exec as kit_sealed
     from iron_jarvis.kits.script_tools import (
         ScriptTool,
+        _build_subprocess_argv,
         check_script_tool_policy,
         custom_tools_dir,
     )
+    from iron_jarvis.core import procs as core_procs
+
+    # Track 3 M3.2 routes reach == "sealed" through kits.sealed_exec; conftest
+    # disables real Docker/bwrap/WSL rooms, so simulate a sealed-room runner
+    # confined strictly to the handed allowed_folder.
+    async def _fake_sealed_run(
+        _home, *, runtime, script_file, script_dir, allowed_folder, stdin_bytes=b"", timeout=30.0, func_name="", **_kw
+    ):
+        argv = _build_subprocess_argv(Path(script_file), runtime=runtime, func_name=func_name)
+        r = await core_procs.run_async(argv, timeout=timeout, input=stdin_bytes, cwd=Path(allowed_folder))
+        return kit_sealed.SealedExecResult(
+            ok=(not r.timed_out and r.returncode == 0),
+            refused=False,
+            stdout=core_procs.text(r.stdout),
+            stderr=core_procs.text(r.stderr),
+            returncode=int(r.returncode or 0),
+            timed_out=bool(r.timed_out),
+            backend="fake-sealed",
+        )
+
+    monkeypatch.setattr(kit_sealed, "run_sealed_script", _fake_sealed_run)
 
     home = tmp_path / "home"
     allowed_dir = tmp_path / "allowed_kit_dir"

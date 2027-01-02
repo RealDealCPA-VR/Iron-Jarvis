@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.836.0
+
+**Universal plug-in runtimes, OS-enforced Sealed execution, and Build › Code project scope.** Plug-ins now run reliably even on machines without preinstalled Node.js or Python, enforce real OS isolation when set to **Sealed**, and respect your per-project plug-in switches inside **Build › Code**.
+
 ## v1.835.0
 
 **Studio-grade interactive views and always-warm chat tools.** Interactive views in Chat now feel like a dedicated studio beside your conversation, and common follow-up tools arm automatically on the first reply.
@@ -77,7 +81,3 @@
 ## v1.767.0
 
 **The sidebar is one column, with the app's name on screen once.** **The name, once.** The top-left corner used to say **Iron Jarvis** twice: in the bar across the top of the window, and again as a heading in the sidebar right under it.
-
-## v1.766.0
-
-**Projects is the icon at the foot of the sidebar.** **One way to Projects, not two.** The sidebar used to show **Projects** twice: as a row near the top, and as the folder icon at the bottom left.

@@ -21,7 +21,7 @@ Verifies all three permanent backend choke points working together end-to-end:
 3. Paired-phone true default-deny (Pattern 3):
    - Ceilings hold (``len(census.ALLOWED) <= 410``,
      ``len(PHONE_ALLOWED_SETTINGS) <= 30``) with dynamic ``PHONE_PC_ONLY_KEYS``.
-   - All 348 pinned ``PC_ONLY_ROUTES`` and all 10 ``FRESH_ROUTES`` stay intact.
+   - All 350 pinned ``PC_ONLY_ROUTES`` and all 10 ``FRESH_ROUTES`` stay intact.
    - A synthetic FastAPI route and a synthetic ``SettingDef`` both fail closed
      from a paired phone while remaining allowed on the PC.
 4. Cross-choke-point composition & ``docs/DEPENDENCIES.md`` lockstep:
@@ -388,7 +388,7 @@ async def test_w2_wire_paired_phone_true_default_deny(
     )
     assert settings_writer.PHONE_PC_ONLY_KEYS == expected_pc_only
 
-    # Live app check: 348 PC_ONLY_ROUTES + 10 FRESH_ROUTES + synthetic route & setting.
+    # Live app check: 350 PC_ONLY_ROUTES + 10 FRESH_ROUTES + synthetic route & setting.
     monkeypatch.setenv("IRONJARVIS_TOKEN", WIRE_INSTALL_WORD)
     app = create_app(str(tmp_path / "w2_phone_app"))
     try:
@@ -399,7 +399,7 @@ async def test_w2_wire_paired_phone_true_default_deny(
             elif isinstance(r, Route):
                 app_routes |= {(m, r.path) for m in (r.methods or []) if m != "HEAD"}
 
-        assert len(PC_ONLY_ROUTES) == 348
+        assert len(PC_ONLY_ROUTES) == 350
         for rt, want_cls in PC_ONLY_ROUTES.items():
             assert rt in app_routes, rt
             assert rt not in phone_census.ALLOWED, rt

@@ -1390,6 +1390,8 @@ class LiveSession:
         #: folder (where a tool call through that token runs).
         self.caps: dict[str, bool] = {}
         self.folder = ""
+        self.scope_folder = ""
+        self.project_id: str | None = None
         #: v1.417.0 (C1.11): ask id -> its ``core.approvals.InterruptNote``
         #: (the autonomy metrics count Build › Code's cards too).
         self.notes: dict[str, Any] = {}
@@ -3825,7 +3827,17 @@ class HostedService:
         took_before = JT.takes(row.harness)
         cfg_obj = getattr(self.platform, "config", None)
         passthrough_on = bool(getattr(cfg_obj, "mcp_passthrough_to_harnesses", False))
-        active_project_id = getattr(row, "project_id", None) or getattr(cfg_obj, "active_project_id", None)
+        from .project_scope import resolve_session_project_scope
+
+        active_project_id, scope_folder = await asyncio.to_thread(
+            resolve_session_project_scope,
+            self.platform,
+            row.folder,
+            getattr(row, "git_json", "") or "",
+            explicit_project_id=getattr(row, "project_id", None),
+        )
+        live.scope_folder = scope_folder or (row.folder or "")
+        live.project_id = active_project_id
         from ..providers import egress as _egress_mod
 
         _egress_sc = _egress_mod.current_scope()
@@ -3837,7 +3849,7 @@ class HostedService:
                 h_name = str(row.harness or "")
                 included = JT.passthrough_mcp_servers(
                     self.platform,
-                    folder=str(row.folder or ""),
+                    folder=scope_folder or str(row.folder or ""),
                     project_id=active_project_id,
                     local_only=session_local_only,
                     enabled=True,
@@ -3845,7 +3857,7 @@ class HostedService:
                 )
                 prev = JT.passthrough_preview(
                     self.platform,
-                    folder=str(row.folder or ""),
+                    folder=scope_folder or str(row.folder or ""),
                     project_id=active_project_id,
                     local_only=session_local_only,
                     harness=h_name,
@@ -3921,7 +3933,7 @@ class HostedService:
                 self.home,
                 list(connection.acp_servers),
                 project_id=active_project_id,
-                workspace=row.folder,
+                workspace=scope_folder or row.folder,
             )
             if connection.acp_servers
             else []

@@ -455,13 +455,23 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
     ]
     plat = getattr(svc, "platform", None)
     cfg_obj = getattr(plat, "config", None)
-    active_project_id = getattr(row, "project_id", None) or getattr(cfg_obj, "active_project_id", None)
+    from .project_scope import resolve_session_project_scope
+
+    active_project_id, scope_folder = await asyncio.to_thread(
+        resolve_session_project_scope,
+        plat,
+        row.folder,
+        getattr(row, "git_json", "") or "",
+        explicit_project_id=getattr(row, "project_id", None),
+    )
+    live.scope_folder = scope_folder or (row.folder or "")
+    live.project_id = active_project_id
     scoped_acp = await asyncio.to_thread(
         filter_mcp_servers_for_context,
         svc.home,
         safe_acp,
         project_id=active_project_id,
-        workspace=row.folder,
+        workspace=scope_folder or row.folder,
     )
     passthrough_enabled = bool(getattr(cfg_obj, "mcp_passthrough_to_harnesses", False))
     if passthrough_enabled:
@@ -477,7 +487,7 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
         extra_servers = await asyncio.to_thread(
             _JT.passthrough_mcp_servers,
             plat,
-            folder=str(row.folder or ""),
+            folder=scope_folder or str(row.folder or ""),
             project_id=active_project_id,
             local_only=adopt_local_only,
             enabled=passthrough_enabled,
