@@ -1136,6 +1136,7 @@ function hideToTray() {
   if (mainWin.isFullScreen()) mainWin.setFullScreen(false);
   const win = mainWin;
   win.hide();
+  scheduleTrayIdleTrim();
   setImmediate(() => {
     try {
       if (!win.isDestroyed()) win.destroy(); // fires 'closed' -> mainWin = null
@@ -5030,6 +5031,9 @@ function createLoadingWindow() {
   loadingWin.webContents.on("will-navigate", (event) => event.preventDefault());
   loadingWin.webContents.on("will-redirect", (event) => event.preventDefault());
   loadingWin.loadFile(path.join(__dirname, "loading.html"));
+  loadingWin.on("closed", () => {
+    loadingWin = null;
+  });
 }
 
 // Chromium's spellchecker underlines misspellings out of the box, but
@@ -5445,6 +5449,7 @@ function createMainWindow() {
   // showMainWindow rebuilds it, so the watchdog rides every incarnation.
   installRendererWatchdog(mainWin);
   installDashboardReloadOnFailure(mainWin);
+  installMainWindowIdleReclaim(mainWin);
 
   mainWin.loadURL(DASHBOARD_URL);
   // v1.264.0: a window born from an ironjarvis:// link opens at that page —
@@ -5507,6 +5512,108 @@ function installDashboardReloadOnFailure(win) {
       _dashboardLoadFailed = false;
     }
   });
+}
+
+// v1.837.0 (idle RAM Phase 1/2): gentle idle memory reclaim when the main
+// window stays minimized (>60s) or after hideToTray() destroys the last
+// BrowserWindow. Keeps disk caches, V8 code caches, storage, and reopen speed
+// 100% intact; never spawns helper subprocesses.
+const MINIMIZE_IDLE_TRIM_MS = 60 * 1000;
+const TRAY_IDLE_TRIM_MS = 2 * 1000;
+let _minimizeIdleTimer = null;
+let _trayIdleTimer = null;
+
+function cancelMinimizeIdleTrim() {
+  if (_minimizeIdleTimer) clearTimeout(_minimizeIdleTimer);
+  _minimizeIdleTimer = null;
+}
+
+function cancelTrayIdleTrim() {
+  if (_trayIdleTimer) clearTimeout(_trayIdleTimer);
+  _trayIdleTimer = null;
+}
+
+function runMinimizedIdleTrim(win, deps) {
+  const d = deps || {};
+  const gcFn = typeof d.gc === "function" ? d.gc : (typeof global.gc === "function" ? global.gc : null);
+  if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return false;
+  if (typeof win.isMinimized === "function" && !win.isMinimized()) return false;
+  try {
+    const wc = win.webContents;
+    if (wc && (typeof wc.isDestroyed !== "function" || !wc.isDestroyed())) {
+      if (typeof wc.setBackgroundThrottling === "function") {
+        wc.setBackgroundThrottling(true);
+      }
+      if (typeof wc.send === "function") {
+        wc.send("memory:trim", { reason: "minimized" });
+      }
+    }
+  } catch {
+    /* window gone mid-trim */
+  }
+  try {
+    if (gcFn) gcFn();
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function scheduleMinimizeIdleTrim(win, delayMs) {
+  cancelMinimizeIdleTrim();
+  const ms = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : MINIMIZE_IDLE_TRIM_MS;
+  _minimizeIdleTimer = setTimeout(() => {
+    _minimizeIdleTimer = null;
+    runMinimizedIdleTrim(win);
+  }, ms);
+  if (typeof _minimizeIdleTimer.unref === "function") _minimizeIdleTimer.unref();
+}
+
+function runTrayIdleTrim(deps) {
+  const d = deps || {};
+  const getAll =
+    typeof d.getAllWindows === "function"
+      ? d.getAllWindows
+      : () => (BrowserWindow && typeof BrowserWindow.getAllWindows === "function" ? BrowserWindow.getAllWindows() : []);
+  const defSess =
+    d.defaultSession !== undefined ? d.defaultSession : (session && session.defaultSession ? session.defaultSession : null);
+  const gcFn = typeof d.gc === "function" ? d.gc : (typeof global.gc === "function" ? global.gc : null);
+  const live = getAll().filter((w) => w && (typeof w.isDestroyed !== "function" || !w.isDestroyed()));
+  if (live.length > 0) return false;
+  try {
+    if (defSess && typeof defSess.clearHostResolverCache === "function") {
+      Promise.resolve(defSess.clearHostResolverCache()).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (gcFn) gcFn();
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function scheduleTrayIdleTrim(delayMs) {
+  cancelTrayIdleTrim();
+  const ms = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : TRAY_IDLE_TRIM_MS;
+  _trayIdleTimer = setTimeout(() => {
+    _trayIdleTimer = null;
+    runTrayIdleTrim();
+  }, ms);
+  if (typeof _trayIdleTimer.unref === "function") _trayIdleTimer.unref();
+}
+
+function installMainWindowIdleReclaim(win) {
+  if (!win || typeof win.on !== "function") return;
+  win.on("minimize", () => scheduleMinimizeIdleTrim(win));
+  win.on("restore", () => cancelMinimizeIdleTrim());
+  win.on("show", () => {
+    cancelMinimizeIdleTrim();
+    cancelTrayIdleTrim();
+  });
+  win.on("closed", () => cancelMinimizeIdleTrim());
 }
 
 // Show (and if necessary recreate) the main window — used by the tray, the
@@ -14223,6 +14330,35 @@ try {
   /* no settings yet — hardware acceleration stays on (the default) */
 }
 
+// v1.837.0 (idle RAM Phase 1/2): conservative, zero-UX-loss Chromium GPU and
+// raster switches applied before app.whenReady(). Never degrades font
+// rendering, scrolling, WebGL, or video; bounds idle GPU/raster cache bloat.
+const CHROMIUM_MEMORY_SWITCHES = Object.freeze([
+  ["num-raster-threads", "2"],
+  ["gpu-program-cache-size-kb", "8192"],
+]);
+
+function applyMemoryTuningSwitches(cmdLine) {
+  if (!cmdLine || typeof cmdLine.appendSwitch !== "function") return [];
+  const applied = [];
+  for (const [flag, value] of CHROMIUM_MEMORY_SWITCHES) {
+    try {
+      if (typeof cmdLine.hasSwitch === "function" && cmdLine.hasSwitch(flag)) continue;
+      if (value === undefined || value === null) {
+        cmdLine.appendSwitch(flag);
+      } else {
+        cmdLine.appendSwitch(flag, String(value));
+      }
+      applied.push([flag, value]);
+    } catch {
+      /* ignore unavailable switch */
+    }
+  }
+  return applied;
+}
+
+applyMemoryTuningSwitches(app && app.commandLine);
+
 function setHwAccelPref(disabled) {
   writeDesktopSetting("disableHardwareAcceleration", !!disabled);
   dialog
@@ -14813,6 +14949,8 @@ async function verifyPendingUpdateBeforeQuit() {
     _dwTimer = null;
     if (_hotkeyRetryTimer) clearInterval(_hotkeyRetryTimer);
     _hotkeyRetryTimer = null;
+    cancelMinimizeIdleTrim();
+    cancelTrayIdleTrim();
     stopKeyHook(); // 37-c: the system's keyboard hook goes with the app
     closeWakeWindow(); // 37-c: and the wake word's microphone and socket
     closeDaemonEvents(); // S1: close shared /events WebSocket

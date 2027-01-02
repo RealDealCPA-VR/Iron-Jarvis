@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.836.0 (2026-11-19).*
+holds itself to. Current as of v1.837.0 (2026-11-19).*
 
 ---
 
@@ -132,6 +132,18 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Lighter idle memory across Iron Jarvis, backgrounds, and the desktop app (v1.837.0)
+
+Iron Jarvis now uses significantly less memory while sitting idle, minimized, or in the tray, without changing how any screen looks, responds, or stays isolated.
+
+**Lighter background service at rest.** Iron Jarvis right-sizes its local database connection pool and per-connection cache while keeping the same peak concurrency, trims idle database and process memory once startup settles and after two minutes of quiet, defers heavy PDF and image-reading libraries until you actually use them, restores saved **Build** terminals lazily (showing their history immediately and starting the shell process only when you open or type into one), and puts an Iron Jarvis-managed account manager process to sleep after ten minutes of inactivity while waking it automatically on the next request.
+
+**Quieter animated backgrounds and chrome.** Animated backgrounds keep the same isolated frame, pause motion when the window loses focus or after twenty seconds of inactivity (resuming immediately when you interact), release the hidden background frame after fifteen seconds minimized or hidden, and skip redundant backdrop blur passes when no animated background is active.
+
+**Leaner desktop graphics and minimized handling.** The desktop app bounds idle Chromium raster threads and GPU program cache size conservatively before startup (preserving hardware acceleration, font quality, and caches), enables gentle idle memory trimming after sixty seconds minimized or after hiding to the tray with no windows open, and keeps instant reopen behavior intact.
 
 ---
 

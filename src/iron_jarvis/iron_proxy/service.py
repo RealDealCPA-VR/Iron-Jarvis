@@ -71,6 +71,11 @@ log = logging.getLogger(__name__)
 START_TIMEOUT_S = 10.0
 #: Health probes are local and tiny; a proxy that takes longer is not healthy.
 HEALTH_TIMEOUT_S = 2.0
+#: v1.837.0: seconds of zero leases/requests before an OWNED ``iron-proxy.mjs``
+#: child is put to sleep to reclaim ~60+ MB of idle RAM. External proxies
+#: (``owned=False``) are never stopped; cached accounts stay available and any
+#: ``client()`` / ``lease_client()`` call wakes the child transparently.
+IDLE_STOP_S = 600.0
 #: The log a spawned Iron-Proxy writes to is rotated past this size.
 _LOG_MAX_BYTES = 2 * 1024 * 1024
 #: Never handed to the child: the daemon's own credentials (same list the
@@ -531,6 +536,10 @@ class IronProxyService:
         self._outdated = False
         self._token_bad = False
         self._last_lease_start = 0.0
+        # v1.837.0: idle-sleep state for owned iron-proxy.mjs child.
+        self._clock: Callable[[], float] = time.monotonic
+        self._last_activity: float = self._clock()
+        self._sleeping = False
         #: Iron-Proxy provider -> "has an enabled CLI account not needing
         #: sign-in", from the last account read. Read by ``has_usable_account``
         #: (provider availability), which must never block.
@@ -602,6 +611,7 @@ class IronProxyService:
         self._config.iron_proxy_enabled = bool(value)
         persist_config_values(self._config.home, {"iron_proxy_enabled": bool(value)})
         if not value:
+            self._sleeping = False
             self._error = None
             self._usable = {}
             self._accounts_cache = None
@@ -817,6 +827,8 @@ class IronProxyService:
         if (self._url, self._token) != (url, token):
             self._token_bad = False
         self._url, self._token, self._pid, self._owned = url, token, pid, owned
+        self._sleeping = False
+        self._last_activity = self._clock()
         if self._client is None:
             self._client = IronProxyClient(
                 url,
@@ -1152,6 +1164,7 @@ class IronProxyService:
         """Stop an OWNED Iron-Proxy; forget one the user started (never kill
         it). Never raises."""
         with self._lock:
+            self._sleeping = False
             try:
                 if self._owned or self._proc is not None:
                     self._kill_owned()
@@ -1166,6 +1179,55 @@ class IronProxyService:
                 with self._refresh_lock:
                     self._refresh_futures.clear()
                 self._forget()
+
+    def touch_activity(self) -> None:
+        """Record real Iron-Proxy activity (resets the idle-sleep timer)."""
+        self._last_activity = self._clock()
+
+    @property
+    def sleeping(self) -> bool:
+        """True while the daemon-owned ``iron-proxy.mjs`` child was put to
+        sleep for idle RAM savings (cached accounts stay instant; any
+        ``client()`` or ``lease_client()`` call wakes it transparently)."""
+        return bool(self._sleeping and self.enabled and not self.running())
+
+    def maybe_sleep_if_idle(self, *, idle_s: float = IDLE_STOP_S) -> bool:
+        """Stop an OWNED ``iron-proxy.mjs`` child after ``idle_s`` seconds of
+        zero leases/requests while preserving the cached account snapshot.
+
+        External user-started proxies (``owned=False``) are NEVER stopped.
+        Returns True iff the owned child was put to sleep on this call."""
+        if not self.enabled:
+            return False
+        with self._lock:
+            if not self.enabled or not self._owned or self._sleeping or not self.running():
+                return False
+            if self.signing_in():
+                return False
+            with self._refresh_lock:
+                if any(not fut.done() for fut in self._refresh_futures.values()):
+                    return False
+            if self._clock() - self._last_activity < float(idle_s):
+                return False
+            try:
+                self._kill_owned()
+            except Exception:  # noqa: BLE001 — idle sleep never raises
+                log.debug("iron-proxy idle sleep failed", exc_info=True)
+                return False
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._client = None
+            self._url = None
+            self._token = None
+            self._pid = None
+            self._proc = None
+            self._error = None
+            self._sleeping = True
+            log.info("iron-proxy: sleeping owned child after %ds idle", int(idle_s))
+            return True
 
     # ------------------------------------------------------------- health
     def check(self) -> bool:
@@ -1393,13 +1455,18 @@ class IronProxyService:
         return out
 
     def has_usable_account(self, ij_provider: str) -> bool:
-        """Does Iron-Proxy (on, running, current) have an enabled CLI account
-        for this Iron Jarvis provider that does not need sign-in? CACHED — reads
-        the last snapshot only; safe on the event loop (provider availability,
-        ``/health``)."""
+        """Does Iron-Proxy (on, running or idle-sleeping, current) have an
+        enabled CLI account for this Iron Jarvis provider that does not need
+        sign-in? CACHED — reads the last snapshot only; safe on the event loop
+        (provider availability, ``/health``)."""
         try:
             proxy = JARVIS_TO_PROXY.get(ij_provider)
-            if proxy is None or not self.running() or self._outdated or self._token_bad:
+            if (
+                proxy is None
+                or not (self.running() or self.sleeping)
+                or self._outdated
+                or self._token_bad
+            ):
                 return False
             return bool(self._usable.get(proxy))
         except Exception:  # noqa: BLE001 — availability never raises
@@ -1411,7 +1478,7 @@ class IronProxyService:
         Iron-Proxy is off / not running / has not been read. CACHED — no
         network, safe on the event loop (the Build pane rows read it)."""
         try:
-            if not self.running():
+            if not (self.running() or self.sleeping):
                 return None
             return self._accounts_cache
         except Exception:  # noqa: BLE001 — a chip never breaks a list
@@ -1453,6 +1520,7 @@ class IronProxyService:
         return {
             "enabled": self.enabled,
             "running": running,
+            "sleeping": self.sleeping,
             "owned": bool(running and self._owned),
             "url": self._url if running else None,
             "version": version,
@@ -1465,12 +1533,14 @@ class IronProxyService:
         """The client, or ``None`` when off / not running — for the Connections
         routes, which manage accounts even on an older Iron-Proxy. Re-locates
         (blocking, one file read + one health probe) when the cache was
-        dropped; never waits behind a start in progress. A CALL that runs as an
-        account uses :meth:`lease_client` instead."""
+        dropped, and transparently wakes an idle-sleeping owned child; never
+        waits behind a start in progress. A CALL that runs as an account uses
+        :meth:`lease_client` instead."""
         if not self.enabled:
             return None
         c = self._client
         if c is not None:
+            self.touch_activity()
             return c
         if not self._lock.acquire(timeout=0.5):
             return None  # a start/stop is in progress: not running yet
@@ -1479,6 +1549,10 @@ class IronProxyService:
                 loc = self.locate()
                 if loc is not None:
                     self._adopt_located(loc)
+                elif self._sleeping:
+                    self._start_guarded()
+            if self._client is not None:
+                self.touch_activity()
             return self._client
         except Exception:  # noqa: BLE001 — the adapters' door must never raise
             log.debug("iron-proxy client lookup failed", exc_info=True)
@@ -1493,10 +1567,11 @@ class IronProxyService:
         as before, on this PC's own login). When it is on, this waits (blocking
         — callers are already off the loop) up to ``timeout_s`` for a start in
         progress, starts Iron-Proxy itself when nothing is running (at most
-        once per :data:`_LEASE_START_COOLDOWN_S`), and raises
-        :class:`IronProxyUnavailable` with one sentence when it still cannot be
-        used: not answering, too old (no ``executor-v1``), or our token
-        refused. Never falls back to the default login silently."""
+        once per :data:`_LEASE_START_COOLDOWN_S`, or immediately when waking
+        from deliberate idle sleep), and raises :class:`IronProxyUnavailable`
+        with one sentence when it still cannot be used: not answering, too old
+        (no ``executor-v1``), or our token refused. Never falls back to the
+        default login silently."""
         if not self.enabled:
             return None
         if not self._lock.acquire(timeout=max(0.0, float(timeout_s))):
@@ -1504,11 +1579,12 @@ class IronProxyService:
         try:
             if not self.enabled:
                 return None
+            self.touch_activity()
             if self._client is None:
                 loc = self.locate()
                 if loc is not None:
                     self._adopt_located(loc)
-                elif time.monotonic() - self._last_lease_start >= _LEASE_START_COOLDOWN_S:
+                elif self._sleeping or (time.monotonic() - self._last_lease_start >= _LEASE_START_COOLDOWN_S):
                     self._last_lease_start = time.monotonic()
                     self._start_guarded()
             if self._client is None:
@@ -1521,6 +1597,7 @@ class IronProxyService:
                 raise IronProxyUnavailable(TOKEN_REFUSED)
             if self._outdated:
                 raise IronProxyUnavailable(OUTDATED)
+            self.touch_activity()
             return self._client
         finally:
             self._lock.release()
@@ -1533,19 +1610,36 @@ async def watch(
     clear: Callable[[], None] | None = None,
     interval: float = 30.0,
     max_interval: float = 600.0,
+    idle_stop_s: float = IDLE_STOP_S,
+    sleep_fn: Callable[[float], Any] = asyncio.sleep,
 ) -> None:
     """The lifespan loop: while the switch is on, keep Iron-Proxy running, keep
-    the account snapshot fresh, and report EACH cycle's outcome (CLAUDE.md
-    "Armed is not healthy"). The first cycle runs as soon as the loop is
-    scheduled — after boot, off the event loop — so a slow or failing start
-    never delays the daemon. Off: nothing runs and the health row is cleared."""
+    the account snapshot fresh, put an idle daemon-owned child to sleep after
+    ``idle_stop_s`` seconds of zero leases/requests, and report EACH cycle's
+    outcome (CLAUDE.md "Armed is not healthy"). The first cycle runs as soon as
+    the loop is scheduled — after boot, off the event loop — so a slow or
+    failing start never delays the daemon. Off: nothing runs and the health row
+    is cleared."""
     delay = interval
     while True:
         if service.enabled:
             try:
-                await asyncio.to_thread(service.ensure_running)
-                on_tick(True, None)
-                delay = interval
+                if getattr(service, "sleeping", False):
+                    on_tick(True, None)
+                    delay = interval
+                else:
+                    sleep_fn_idle = getattr(service, "maybe_sleep_if_idle", None)
+                    slept = False
+                    if (
+                        callable(sleep_fn_idle)
+                        and callable(getattr(service, "running", None))
+                        and service.running()
+                    ):
+                        slept = bool(await asyncio.to_thread(sleep_fn_idle, idle_s=idle_stop_s))
+                    if not slept:
+                        await asyncio.to_thread(service.ensure_running)
+                    on_tick(True, None)
+                    delay = interval
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — a failed cycle is a row, not a crash
@@ -1555,4 +1649,4 @@ async def watch(
             if clear is not None:
                 clear()
             delay = interval
-        await asyncio.sleep(delay)
+        await sleep_fn(delay)

@@ -44,6 +44,37 @@ RESTART_FAILED_NOTE = (
 )
 
 
+class _DormantBackend:
+    """Zero-process stand-in backend for a lazily rehydrated terminal pane
+    (v1.837.0). Holds no OS process or ConPTY until the first attach, write,
+    or resize triggers :meth:`TerminalSession.ensure_started`."""
+
+    pushes_output = False
+    pid: int | None = None
+
+    def __init__(self) -> None:
+        self._killed = False
+        self.exit_code: int | None = None
+
+    def start(self, argv: list[str], cwd: str, env: dict | None, cols: int, rows: int) -> None:
+        return None
+
+    def is_alive(self) -> bool:
+        return not self._killed
+
+    def read(self, max_bytes: int = 65536) -> bytes:
+        return b""
+
+    def write(self, data: str | bytes) -> None:
+        return None
+
+    def resize(self, cols: int, rows: int) -> None:
+        return None
+
+    def kill(self) -> None:
+        self._killed = True
+
+
 class _HeldOutput:
     """A new shell's first output, held until the session takes it over (third
     plan TM2): a pushing backend needs its handler BEFORE it starts, and the
@@ -626,6 +657,33 @@ class TerminalSession:
         #: launch route and shown on the row as ``tools``. Not saved: a
         #: reopened terminal is not given the tools again (D19).
         self.tools_note: dict[str, Any] | None = None
+        # v1.837.0: lazy ConPTY rehydration — set when a restored pane starts
+        # dormant with its saved scrollback and wakes its real shell on first
+        # attach, write, or resize.
+        self._dormant_wake: Callable[["TerminalSession"], None] | None = None
+        self._wake_lock = threading.Lock()
+
+    @property
+    def dormant(self) -> bool:
+        """True while this restored pane holds its saved scrollback without
+        having spawned an OS shell process yet (v1.837.0)."""
+        return self._dormant_wake is not None and not self._killed
+
+    def ensure_started(self) -> bool:
+        """Wake a dormant restored pane into a real shell (single-flight).
+
+        No-op for already-running or killed panes. BLOCKING when waking;
+        async callers should offload via ``asyncio.to_thread`` when
+        :attr:`dormant` is True."""
+        if self._dormant_wake is None or self._killed:
+            return not self._killed
+        with self._wake_lock:
+            wake = self._dormant_wake
+            if wake is None or self._killed:
+                return not self._killed
+            wake(self)
+            self._dormant_wake = None
+            return not self._killed
 
     def start(self, env: dict | None = None) -> "TerminalSession":
         """Spawn the shell (idempotent).
@@ -648,6 +706,8 @@ class TerminalSession:
         return self
 
     def write(self, data: str | bytes) -> None:
+        if self._dormant_wake is not None:
+            self.ensure_started()
         with self._write_lock:  # one writer at a time — keystrokes never interleave
             self._untouched = False  # someone typed: never restart this shell
             self.backend.write(data)
@@ -1069,6 +1129,8 @@ class TerminalSession:
         The scrollback snapshot and the registration happen under ONE hold of
         the read lock, so no chunk can land between them — every byte is in
         the replay or in the subscription, never both and never neither."""
+        if self._dormant_wake is not None:
+            self.ensure_started()
         with self._read_lock:
             history = self._scrollback_bytes_locked()
             sub = OutputSubscription(self._read_lock, limit)
@@ -1215,11 +1277,15 @@ class TerminalSession:
 
     def resize(self, cols: int, rows: int) -> None:
         cols, rows = clamp_terminal_size(cols, rows)
-        self.backend.resize(cols, rows)
         self.cols = cols
         self.rows = rows
+        if self._dormant_wake is not None:
+            self.ensure_started()
+            return
+        self.backend.resize(cols, rows)
 
     def kill(self) -> None:
+        self._dormant_wake = None
         self._drain_stop.set()  # stop the background reader before the PTY dies
         self._killed = True  # alive flips NOW — backend termination may lag
         self.backend.kill()

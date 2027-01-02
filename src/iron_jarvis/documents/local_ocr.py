@@ -640,10 +640,37 @@ def note_for(result: "OcrResult | None") -> str:
 
 # ------------------------------------------------------------ self-test ---
 
+#: Pre-rendered 900x160 1-bit PNG reading "IRON JARVIS 4821" (1,075 bytes).
+#: Keeping this static image avoids importing Pillow (PIL / _imaging.pyd) into
+#: the daemon on GET /onboarding or /doctor when no image is being processed.
+_SELF_TEST_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAA4QAAACgAQAAAAB84J8rAAAD+klEQVR42u2aP24jNxSHP44n"
+    "NgtjTSCNq2SOsGUqZ3ITHSEHcBb0QkXKHEEXCXbsE/gEwQhwoSIFlYoyRsMUnL8r7SIZGls9"
+    "FgJEvpkP7/G9Hx8hqcC3HfuMbz2EKEQhClGIQhSiEIUoRCEKUYhCFKIQhShEIQpRiG9APKqv"
+    "G+/1WxG3PCoFvFBwNAQTJzmUBKU0T8DT3vLH4U19LGDD7ozJgQBUECwlwLHkoDuPf08g7sDS"
+    "gB8XfQ1AWUTDFmqABnYHeH5N3scALTRftG3AAXjYYCmDBZtAbGhVO/8twjkAamNhDVx5D+DA"
+    "UgWoCIt9VKFtad4pa2nHRQXchI4L/qfLMQB1C/XU+H/7qCzesKpOTa4HZ8pYPTXhwjuunPvK"
+    "FvyHqP6MW2HqaaBqD5B5DegumjFt85xGX8/SbJECWDTTZMg+y4su5JZWZ573mec5rR5ryB1m"
+    "XKyauJt5TRuny27FqOheleajil/Ht+TluUf6sJeK8JBGrACPrsconqTiHdCO6tpmacQs1sMZ"
+    "I0dTDDvcmD6Fu4+lxN613A1TuphGcaYNgQsLvE8hqpOZ0MG08vgSzCYKQUHm0SRnTsUauJ/W"
+    "mDHARFdeon8lqnk1EPRFipIf+9pTg460cedehiBHm9rCbzr1fAwqz8Y6n537qjDc4yzk42lY"
+    "sqKv0cVRzSeu9aKg+7O6sz0APAIFliWiOiPqUWDH87CKDt2xjWJfAh+BDSX4Io345RANYf6V"
+    "Zwg5YKnBlWnEQWqKnuDLvAauBpN3fR6HC+8mTyw7kS/OOPuQw42/hR95AlB1E0Wuvb70UNkk"
+    "H/+c6+s4Lif93Q9tJ3IG4CEtc4ZYjlLuwMX6NHY96JIvoEHB8TKNaGK2rydlcqY+PwGP+omC"
+    "exqdWB3V8Go35pKP9ak583Zv0ojjsZj1wqpC6OvzE9H/aQW6Io2YO9rJybQHnuB+tsPzsVlU"
+    "jrNNK6PyqAZwN3MrM5O/uL8hzcfMd7eAk87eVPDX+PUm+LuoAol3KwWFjcXW+7KOfY2GjGLS"
+    "yAE1ts1Tb3MNVFHFys8creHvrv3YDnuRo1OJHzB1zL+Yg9vQ9ThD41PYQY5c6BusBGKJ3lEP"
+    "LXBVoSM8AxX93vCxe+qfV73srJr3UflrKG0vmvUYVt/1PmY33MqDhkelU2/lWciGflVvs9aA"
+    "sVFMrQX0QedDmi2M6axDtt0t4CQlmrF29aC1hUsmmgobBSEHcvKmP7k+jLa9Z6slneqZPmfF"
+    "7Th/S9H5VMIv3aV21S3fXi3uHtVUqo7fjUL2EE7ldP99Q+rYK/nfoxCFKEQhClGIQhSiEIUo"
+    "RCEKUYhCFKIQhShEIQpRiEIUohCFKEQhCnEy/gVw5EN6JKpGjwAAAABJRU5ErkJggg=="
+)
+
 
 def self_test() -> "dict[str, Any]":
-    """Render a known line and read it back — proof the engine WORKS here, not
-    just that it imports (the frozen-build rule). Cached; never raises."""
+    """Read a known pre-rendered line back — proof the engine WORKS here, not
+    just that it imports (the frozen-build rule) without importing Pillow at
+    idle. Cached; never raises."""
     global _SELF_TEST
     if _SELF_TEST is not None:
         return _SELF_TEST
@@ -654,16 +681,9 @@ def self_test() -> "dict[str, Any]":
         out["detail"] = "no OCR language is installed (or the OCR bindings are missing)"
     else:
         try:
-            from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
+            import base64
 
-            im = Image.new("RGB", (900, 160), "white")
-            try:
-                font = ImageFont.truetype("arial.ttf", 56)
-            except Exception:  # noqa: BLE001
-                font = ImageFont.load_default()
-            ImageDraw.Draw(im).text((30, 40), "IRON JARVIS 4821", fill="black", font=font)
-            buf = io.BytesIO()
-            im.save(buf, format="PNG")
+            png_bytes = base64.b64decode(_SELF_TEST_PNG_B64)
             holder: dict[str, Any] = {}
             # When languages() just spawned the pool worker it cleared child.fresh,
             # so the very first WinRT OcrEngine/BitmapDecoder activation still gets
@@ -671,7 +691,7 @@ def self_test() -> "dict[str, Any]":
             first_deadline = 10.0 if _POOL._child is None else (WORKER_START_S + 10.0)
             # A worker thread: this may be asked from inside the event loop.
             worker = threading.Thread(
-                target=lambda: holder.update(text=recognize_png(buf.getvalue(), deadline_s=first_deadline)),
+                target=lambda: holder.update(text=recognize_png(png_bytes, deadline_s=first_deadline)),
                 daemon=True,
             )
             worker.start()

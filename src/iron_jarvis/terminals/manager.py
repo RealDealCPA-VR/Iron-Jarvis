@@ -16,7 +16,7 @@ from typing import Any
 from ..core.ids import new_id
 from .backend import PipeBackend, PtyBackend
 from .modes import fresh_page, restore_reset
-from .session import TerminalSession, normalise_pane_capabilities
+from .session import TerminalSession, _DormantBackend, normalise_pane_capabilities
 from .shells import resolve_shell, restored_argv
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ class ReopenFailed(Exception):
 #: Cap on how much per-session scrollback is persisted (bytes). Enough to show
 #: meaningful history after a restart without bloating the snapshot file.
 _SNAPSHOT_SCROLLBACK = 64 * 1024
+
+#: v1.837.0: whether daemon boot rehydration defers ConPTY shell spawning until
+#: first attach/write/resize. Direct ``TerminalManager.rehydrate()`` callers
+#: keep ``lazy=False`` unless they pass ``lazy=True`` or ``lazy=None``.
+LAZY_REHYDRATE = True
 
 #: Default cap on concurrent live sessions to prevent runaway shell spawning.
 MAX_SESSIONS = 20
@@ -1651,6 +1656,7 @@ class TerminalManager:
         env: dict | None = None,
         backend: PtyBackend | None = None,
         register: bool = True,
+        lazy: bool = False,
     ) -> TerminalSession | None:
         """Re-open ONE persisted session under its original id, with its prior
         scrollback preloaded. Returns None at the session cap.
@@ -1698,16 +1704,56 @@ class TerminalManager:
             pane_env["IRONJARVIS_PANE_CLI"] = agent_cli
         accounts = self._restore_accounts(entry.get("accounts"))
         spawn_env = _with_pane_env(env, pane_env, accounts)
-        session = self._spawn(
-            cwd,
-            name or "shell",
-            list(argv),
-            cols,
-            rows,
-            backend,
-            spawn_env,
-            **({"below_normal": True} if entry.get("below_normal") is True else {}),
-        )
+        below_normal = entry.get("below_normal") is True
+        if lazy:
+            session = TerminalSession(
+                cwd=cwd,
+                shell=name or "shell",
+                argv=list(argv),
+                backend=_DormantBackend(),
+                cols=cols,
+                rows=rows,
+                below_normal=below_normal,
+            )
+            session._started = True
+
+            def _wake_dormant(sess: TerminalSession) -> None:
+                if backend is None:
+                    from .backend import warm_conpty
+
+                    warm_conpty()
+                real = self._spawn(
+                    sess.cwd,
+                    sess.shell,
+                    list(sess.argv),
+                    sess.cols,
+                    sess.rows,
+                    backend,
+                    spawn_env,
+                    **({"below_normal": True} if below_normal else {}),
+                )
+                with sess._read_lock:
+                    sess.backend = real.backend
+                    if sess.pushes_output:
+                        sess.backend.set_output_handler(sess._ingest, sess._on_output_eof)
+                    extra = real._scrollback_bytes_locked()
+                    if extra:
+                        sess._record_locked(extra)
+                if not sess.pushes_output:
+                    sess.start_autodrain()
+
+            session._dormant_wake = _wake_dormant
+        else:
+            session = self._spawn(
+                cwd,
+                name or "shell",
+                list(argv),
+                cols,
+                rows,
+                backend,
+                spawn_env,
+                **({"below_normal": True} if below_normal else {}),
+            )
         session.accounts = _account_records(accounts)
         sid = entry.get("claude_session_id")
         session.claude_session_id = sid if isinstance(sid, str) and sid else None
@@ -1880,16 +1926,29 @@ class TerminalManager:
 
         threading.Thread(target=run, name="pane-accounts-verify", daemon=True).start()
 
-    def rehydrate(self, *, env: dict | None = None, backend: PtyBackend | None = None) -> int:
+    def rehydrate(
+        self,
+        *,
+        env: dict | None = None,
+        backend: PtyBackend | None = None,
+        lazy: bool | None = False,
+    ) -> int:
         """On boot, re-open every persisted session. Best-effort per entry;
         returns how many were restored. No-op without a snapshot file.
+
+        When ``lazy=True`` (or ``lazy=None`` with :data:`LAZY_REHYDRATE` on,
+        as used by the daemon boot lifespan in v1.837.0), restored panes
+        register their metadata and saved scrollback immediately without
+        eagerly spawning ConPTY / ``OpenConsole.exe`` shells until the first
+        attach, write, or resize.
 
         Fourth plan D9 B: then (whatever happened) the files of terminals that
         did not come back are swept from Iron Jarvis's folder, on a thread of
         their own (:meth:`_sweep_terminal_files_later`)."""
+        use_lazy = bool(LAZY_REHYDRATE) if lazy is None else bool(lazy)
         started = time.time()
         try:
-            return self._rehydrate(env=env, backend=backend)
+            return self._rehydrate(env=env, backend=backend, lazy=use_lazy)
         finally:
             self._sweep_terminal_files_later(older_than=started)
 
@@ -1925,7 +1984,13 @@ class TerminalManager:
         except Exception:  # noqa: BLE001 - tidiness never blocks a boot
             log.warning("could not tidy the terminals' own files", exc_info=True)
 
-    def _rehydrate(self, *, env: dict | None = None, backend: PtyBackend | None = None) -> int:
+    def _rehydrate(
+        self,
+        *,
+        env: dict | None = None,
+        backend: PtyBackend | None = None,
+        lazy: bool = False,
+    ) -> int:
         if not self.state_path or not self.state_path.is_file():
             return 0
         try:
@@ -1977,7 +2042,7 @@ class TerminalManager:
         # be reopened, with its plain reason (it was dropped with a debug line,
         # and its kept history deleted at the next save).
         why: list[str | None] = [None] * len(batch)
-        if backend is None and batch:
+        if backend is None and batch and not lazy:
             # v1.418.1: load the ConPTY DLLs ONCE, here on the boot thread,
             # before any restore thread starts. A frozen daemon (2026-10-31)
             # had two restore threads loading conpty.dll at the same moment
@@ -1991,14 +2056,17 @@ class TerminalManager:
             from .backend import ShellStartStuck
 
             try:
-                session = self.restore(batch[i], env=env, backend=backend, register=False)
+                session = self.restore(
+                    batch[i], env=env, backend=backend, register=False, lazy=lazy
+                )
                 if session is not None:
-                    # No pane is attached at boot, so without a reader the fresh
-                    # shell's output (banner + prompt) never reaches the tail —
-                    # a studio session resumed against the STALE replayed tail
-                    # would then type briefs into a bare shell. Drain from the
-                    # start; it yields whenever a Build pane attaches.
-                    session.start_autodrain()
+                    if not lazy:
+                        # No pane is attached at boot, so without a reader the fresh
+                        # shell's output (banner + prompt) never reaches the tail —
+                        # a studio session resumed against the STALE replayed tail
+                        # would then type briefs into a bare shell. Drain from the
+                        # start; it yields whenever a Build pane attaches.
+                        session.start_autodrain()
                     slots[i] = session
             except ShellStartStuck as exc:
                 stuck[i] = True

@@ -439,7 +439,7 @@ def test_dc_p0_4_sqlite_pragmas_order_cache_size_memory_and_lock_resilience(tmp_
             temp_store = conn.exec_driver_sql("PRAGMA temp_store").scalar()
             mmap_size = conn.exec_driver_sql("PRAGMA mmap_size").scalar()
             journal_mode = conn.exec_driver_sql("PRAGMA journal_mode").scalar()
-            assert cache_size == -8000
+            assert cache_size == -4000
             assert busy_timeout == 30000
             assert temp_store == 2  # MEMORY
             assert str(journal_mode).lower() == "wal"
@@ -488,11 +488,11 @@ def test_dc_p0_4_sqlite_pragmas_order_cache_size_memory_and_lock_resilience(tmp_
     finally:
         eng.dispose()
 
-    # In-memory DB skips WAL and cache_size=-8000 override.
+    # In-memory DB skips WAL and cache_size=-4000 override.
     mem = db_mod.make_engine(":memory:")
     try:
         with mem.connect() as conn:
-            assert conn.exec_driver_sql("PRAGMA cache_size").scalar() != -8000
+            assert conn.exec_driver_sql("PRAGMA cache_size").scalar() != -4000
             assert str(conn.exec_driver_sql("PRAGMA journal_mode").scalar()).lower() == "memory"
     finally:
         mem.dispose()

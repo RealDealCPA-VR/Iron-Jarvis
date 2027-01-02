@@ -1,32 +1,31 @@
 "use client";
 
 /**
- * THE ANIMATED BACKGROUND BEHIND THE APP (v1.410.0).
+ * THE ANIMATED BACKGROUND BEHIND THE APP (v1.410.0, Phase 2 idle RAM v1.837.0).
  *
  * When the theme in use is one of the user's palettes with a background
- * (lib/themePalette `background`), this draws that background — the file the
- * daemon downloaded and verified — fixed behind everything, in every window
+ * (lib/themePalette `background`), this draws that background, the file Iron
+ * Jarvis downloaded and verified, fixed behind everything in every window
  * (pop-outs render the same layout).
  *
  * SEALED OFF. The iframe is `sandbox="allow-scripts"` and NEVER
  * `allow-same-origin`: the page runs in an opaque origin, so it cannot read
- * this window's storage (where the daemon's token lives), its cookies or its
- * DOM. The daemon serves it under a CSP with `default-src 'none'`, so it
- * cannot reach the network or the daemon either. It takes no pointer events,
- * no focus and is hidden from screen readers.
+ * this window's storage (where the sign-in token lives), its cookies or its
+ * DOM. The server serves it under a CSP with `default-src 'none'`, so it
+ * cannot reach the network either. It takes no pointer events, no focus and
+ * is hidden from screen readers.
  *
  * READABLE. The iframe is drawn at BACKGROUND_PEAK opacity and a scrim of the
- * page colour (SCRIM_ALPHA) lies over it — the exact figures the theme
- * maker's readability check measures text against.
+ * page colour (SCRIM_ALPHA) lies over it, the exact figures the theme maker's
+ * readability check measures text against.
  *
- * LIGHT ON THE PC (the v1.333.0 rule). The animation is told to stop while the
- * window is hidden or minimised, and to draw one still frame when the user
- * chose Still, when Windows asks for less motion, and while on battery power.
- *
- * MISSING IS FINE. A file that was deleted, never downloaded, or no longer
- * matches the catalog shows nothing: the iframe stays invisible until the
- * page says it drew (`ij-bg-ready`), so the plain theme simply stays. A file
- * that is out of date after an update (`outdated`) is downloaded again once.
+ * LIGHT ON THE PC (v1.333.0 + v1.837.0). The animation stops while the window
+ * is hidden, blurred, or after 20s of zero pointer/keyboard/wheel activity
+ * (keeping the rendered frame visible and resuming immediately on focus or
+ * input), and draws one still frame when the user chose Still, when the OS
+ * asks for less motion, or on battery power. If the window stays hidden for
+ * more than 15s, the iframe unmounts so Chromium reclaims the second renderer
+ * process, and remounts seamlessly when the window returns.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -49,6 +48,12 @@ import {
   type CustomPalette,
 } from "@/lib/themePalette";
 
+/** Pause background motion after 20s of zero user input (keeps frame visible). */
+export const BACKGROUND_IDLE_MS = 20_000;
+
+/** Unmount the hidden background iframe after 15s to release its 2nd renderer. */
+export const BACKGROUND_HIDDEN_UNMOUNT_MS = 15_000;
+
 /** What the page is told (it is in an opaque origin, so the messages carry
  *  nothing but these two booleans). */
 export function backgroundMessages(still: boolean, run: boolean): { type: "ij-bg"; still?: boolean; run?: boolean }[] {
@@ -58,7 +63,7 @@ export function backgroundMessages(still: boolean, run: boolean): { type: "ij-bg
   ];
 }
 
-/** The iframe's attributes — pinned by test (no allow-same-origin, ever). */
+/** The iframe's attributes (pinned by test: no allow-same-origin, ever). */
 export const BACKGROUND_SANDBOX = "allow-scripts";
 
 function useThemeAttrs(): { theme: string; scheme: "dark" | "light" } {
@@ -165,6 +170,79 @@ function useHidden(): boolean {
   return hidden;
 }
 
+function useWindowFocused(): boolean {
+  // Starts true so initial visible render runs cleanly without requiring a
+  // synthetic focus event in tests or fresh desktop launches.
+  const [focused, setFocused] = useState(true);
+  useEffect(() => {
+    const onFocus = () => setFocused(true);
+    const onBlur = () => setFocused(false);
+    const onVis = () => {
+      if (document.visibilityState === "visible" && document.hasFocus?.()) {
+        setFocused(true);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+  return focused;
+}
+
+const IDLE_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
+
+function useUserIdle(active: boolean, idleMs = BACKGROUND_IDLE_MS): boolean {
+  const [idle, setIdle] = useState(false);
+  const idleRef = useRef(false);
+  idleRef.current = idle;
+
+  useEffect(() => {
+    if (!active) {
+      setIdle(false);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastReset = Date.now();
+
+    const arm = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setIdle(true);
+      }, idleMs);
+    };
+
+    const onActivity = () => {
+      const now = Date.now();
+      if (idleRef.current) {
+        lastReset = now;
+        setIdle(false);
+        arm();
+        return;
+      }
+      if (now - lastReset >= 250) {
+        lastReset = now;
+        arm();
+      }
+    };
+
+    arm();
+    const opts: AddEventListenerOptions = { passive: true };
+    for (const ev of IDLE_EVENTS) window.addEventListener(ev, onActivity, opts);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      for (const ev of IDLE_EVENTS) window.removeEventListener(ev, onActivity, opts);
+    };
+  }, [active, idleMs]);
+
+  return idle;
+}
+
 export function BackgroundLayer() {
   const { theme, scheme } = useThemeAttrs();
   const palette = usePalette(theme);
@@ -176,7 +254,7 @@ export function BackgroundLayer() {
   const refreshed = useRef<Set<string>>(new Set());
   const reqSeqRef = useRef(0);
 
-  // What the daemon has on this PC for this background.
+  // What Iron Jarvis has on this PC for this background.
   useEffect(() => {
     if (!id) {
       reqSeqRef.current += 1;
@@ -213,22 +291,39 @@ export function BackgroundLayer() {
   }, [id, online]);
 
   const hidden = useHidden();
+  const focused = useWindowFocused();
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
   const onBattery = useOnBattery();
   const still = choice?.motion === "still" || reduced || onBattery;
-  const run = !hidden;
 
   const hash = palette ? backgroundHash(palette.vars[scheme], scheme) : "";
   const src = id && state === "ready" ? backgroundViewUrl(id, hash) : null;
+  const hasSrc = src !== null;
+
+  const userIdle = useUserIdle(hasSrc && !hidden && focused && !still, BACKGROUND_IDLE_MS);
+  const run = !hidden && focused && !userIdle;
 
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [drawn, setDrawn] = useState(false);
-  const hasSrc = src !== null;
+  const [released, setReleased] = useState(false);
   useEffect(() => setDrawn(false), [id, hasSrc]);
+
+  // Reclaim the 2nd renderer process if the window remains hidden/minimized >15s.
+  useEffect(() => {
+    if (!hasSrc || !hidden) {
+      setReleased(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setReleased(true);
+      setDrawn(false);
+    }, BACKGROUND_HIDDEN_UNMOUNT_MS);
+    return () => clearTimeout(timer);
+  }, [hasSrc, hidden]);
 
   // The page says when it has drawn; until then nothing (no scrim) shows.
   useEffect(() => {
-    if (!src) return;
+    if (!src || released) return;
     const onMessage = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow) return;
       const m = e.data as { type?: unknown } | null;
@@ -236,19 +331,21 @@ export function BackgroundLayer() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [src]);
+  }, [src, released]);
 
-  // While a background shows, the app's own drifting glow (globals.css
-  // body::before) is covered by it: stop drawing it, so a Still background
-  // costs nothing while it sits there.
+  // While a background shows, stop body::before and enable backdrop blur via
+  // data-has-bg="1". Clearing data-has-bg when absent avoids GPU blur textures
+  // over flat solid themes.
   useEffect(() => {
-    if (!drawn || !src) return;
+    if (!drawn || !src || released) return;
     const html = document.documentElement;
     html.dataset.background = "on";
+    html.dataset.hasBg = "1";
     return () => {
       delete html.dataset.background;
+      delete html.dataset.hasBg;
     };
-  }, [drawn, src]);
+  }, [drawn, src, released]);
 
   const tell = useMemo(
     () => () => {
@@ -261,9 +358,9 @@ export function BackgroundLayer() {
   );
   useEffect(() => {
     tell();
-  }, [tell, drawn]);
+  }, [tell, drawn, released]);
 
-  if (!src) return null;
+  if (!src || released) return null;
   return (
     <div
       aria-hidden="true"

@@ -1122,3 +1122,22 @@ html[data-ij-pointing] #main-content iframe,
 html[data-ij-point-settling] #main-content iframe {
   pointer-events: none !important;
 }
+
+/* Phase 2 idle GPU memory optimization (v1.837.0): when no animated background
+   is actively shown (html:not([data-has-bg="1"])), neutralizing backdrop-filter
+   on non-modal chrome avoids allocating full-screen GPU blur buffers over a
+   flat solid theme. Modals and Mark 8 Liquid Glass keep their own blur. */
+html:not([data-has-bg="1"]):not([data-theme="mark8"]) :where(
+  .card-surface,
+  .field,
+  .btn-ghost,
+  .backdrop-blur,
+  .backdrop-blur-sm,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl
+):not([role="dialog"]):not([aria-modal="true"]):not(:has(> [role="dialog"])) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}

@@ -89,15 +89,19 @@ class PdfScanPlan:
 def available() -> bool:
     """Whether the classifier can be used at all on this install.
 
-    Cheap and honest: used by diagnostics so a packaged build that dropped the
-    native extension can SAY so, rather than silently degrading to the old
-    whole-document behaviour forever (the pikepdf lesson).
+    Cheap and honest: checks whether the ``pdf_inspector`` extension is present
+    via ``importlib.util.find_spec`` WITHOUT loading its native binary into the
+    daemon's idle memory until :func:`classify` is actually called on a PDF.
     """
+    import importlib.util
+    import sys
+
+    if "pdf_inspector" in sys.modules:
+        return sys.modules["pdf_inspector"] is not None
     try:
-        import pdf_inspector  # noqa: F401
-    except Exception:  # noqa: BLE001 — a broken extension is "not available"
+        return importlib.util.find_spec("pdf_inspector") is not None
+    except Exception:  # noqa: BLE001 — a broken spec lookup is "not available"
         return False
-    return True
 
 
 def classify(path: "str | Path") -> "PdfScanPlan | None":

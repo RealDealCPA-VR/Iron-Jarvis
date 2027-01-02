@@ -56,14 +56,16 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
         path.parent.mkdir(parents=True, exist_ok=True)
     url: str | URL = "sqlite://" if is_memory else URL.create("sqlite", database=str(path))
     # In-memory engines use a thread-local pool that takes no timeout.
-    # S4: size the file-backed pool (12 + 16 overflow) so 12-way chat grounding
-    # and concurrent readers never starve behind QueuePool's default 5.
+    # v1.837.0: right-size the file-backed pool (4 warm + 24 overflow = 28 max
+    # concurrency, same peak capacity as before, with 1800 s recycle) so idle
+    # daemons retain far fewer per-connection SQLite page caches in RAM.
     pool_kw: dict[str, Any] = (
         {}
         if is_memory
         else {
-            "pool_size": 12,
-            "max_overflow": 16,
+            "pool_size": 4,
+            "max_overflow": 24,
+            "pool_recycle": 1800,
             "pool_timeout": pool_timeout_for(busy_timeout_ms),
         }
     )
@@ -89,10 +91,11 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
                 if not wal_initialized:
                     cur.execute("PRAGMA journal_mode=WAL")
                     wal_initialized = True
-                # DC-P0-4 RAM guardrail: cache_size is PER CONNECTION (up to 28
-                # in QueuePool), so cap at -8000 (8 MB) instead of -32000 to
-                # keep daemon RSS near the ~84 MB target; skip for :memory:.
-                cur.execute("PRAGMA cache_size=-8000")
+                # v1.837.0 RAM guardrail: cache_size is PER CONNECTION (up to 28
+                # in QueuePool), so cap at -4000 (4 MB) to cut idle SQLite page
+                # cache footprint in half while keeping warm reads fast; skip
+                # for :memory:.
+                cur.execute("PRAGMA cache_size=-4000")
                 cur.execute("PRAGMA temp_store=MEMORY")
                 # Keep mmap_size off on Windows (avoids virtual-address bloat
                 # and Win32 file-replace/restore lock hazards).

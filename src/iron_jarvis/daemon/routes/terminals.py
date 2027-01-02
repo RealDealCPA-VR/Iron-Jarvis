@@ -1763,6 +1763,10 @@ def register(app: FastAPI, d) -> None:
         # the middle of an escape sequence and printed the rest as text. Every
         # reader now delivers to every attach. Balanced by unsubscribe() in the
         # finally, which also hands the PTY back to the background drain.
+        # v1.837.0: lazily rehydrated panes wake their real ConPTY shell off
+        # the event loop on first WebSocket attach, keeping scrollback intact.
+        if getattr(session, "dormant", False):
+            await asyncio.to_thread(session.ensure_started)
         history, sub = session.subscribe()
 
         # PERSISTENCE: replay the session's scrollback so a RE-ATTACHING pane

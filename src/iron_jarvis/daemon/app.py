@@ -707,6 +707,9 @@ def _freeze_boot_heap() -> "_GcPauseWatch | None":
     try:
         if not _GC_FROZEN:
             _GC_FROZEN = True
+            # Two full passes before gc.freeze() so cyclic boot temporaries
+            # with finalizers are collected rather than immortalized (v1.837.0).
+            gc.collect()
             gc.collect()
             gc.freeze()
         if not any(isinstance(cb, _GcPauseWatch) for cb in gc.callbacks):
@@ -1948,7 +1951,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # panes' saved view/thread/layout keys — and the 30 s snapshot loop
         # could persist that partial set over the real one. max(spawn) is the
         # accepted boot cost.
-        _rehydrate_step("rehydrate_terminals", platform.terminals.rehydrate)
+        # v1.837.0: lazy=None honors terminals.manager.LAZY_REHYDRATE (True by
+        # default) to restore metadata and saved scrollback immediately without
+        # spawning idle ConPTY / OpenConsole.exe shells until first attach/input.
+        _rehydrate_step("rehydrate_terminals", lambda: platform.terminals.rehydrate(lazy=None))
         # v1.234.0: start the subscription-CLI sign-in probes on a thread so
         # the first /health after boot already knows whether `claude` /
         # `codex` can answer (warm() returns at once; nothing blocks boot).
@@ -2368,6 +2374,29 @@ def create_app(project_root: str | None = None) -> FastAPI:
             bg_tasks["repl_sweep"] = asyncio.create_task(_repl_sweep_loop(platform.repl))
         # EVENT RETENTION EVERY DAY (v1.333.0, D12), not only at boot.
         bg_tasks["event_prune"] = asyncio.create_task(_event_prune_loop(platform))
+        # v1.837.0: one-shot post-boot memory trim + once-per-idle-window trim
+        # (non-blocking SQLite shrink_memory, gc.collect, Windows WS trim).
+        from .memory_trim import idle_trim_loop as _idle_trim_loop
+
+        _last_act_ref: list[float] = getattr(_app.state, "last_activity_ref", None) or [time.monotonic()]
+        _app.state.last_activity_ref = _last_act_ref
+
+        def _daemon_is_busy() -> bool:
+            if TURNS.thread_states():
+                return True
+            if getattr(orchestrator, "_active_tasks", None):
+                return True
+            return False
+
+        bg_tasks["idle_memory_trim"] = asyncio.create_task(
+            _idle_trim_loop(
+                platform.engine,
+                app=_app,
+                is_busy=_daemon_is_busy,
+                last_activity=lambda: _last_act_ref[0],
+                on_tick=lambda ok, exc: _tick("idle_memory_trim", ok, exc),
+            )
+        )
         # S4: non-critical boot maintenance sweeps (orphan worktrees, event
         # retention, 30-day cleared-records trash walk) run off the lifespan
         # critical path and off the event loop, cancelled cleanly on shutdown.
@@ -3617,6 +3646,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # purpose: the preflight CORSMiddleware answers itself keeps its max-age,
     # which is the whole point (the dashboard dropped its client-side no-store
     # so Chromium can cache that preflight again). See the class docstring.
+    # v1.837.0: cheap activity timestamp for idle_trim_loop (1 float write).
+    _activity_ref: list[float] = [time.monotonic()]
+    app.state.last_activity_ref = _activity_ref
+
+    @app.middleware("http")
+    async def _track_activity(request, call_next):
+        if request.url.path != "/health":
+            _activity_ref[0] = time.monotonic()
+        return await call_next(request)
+
     app.add_middleware(NoStoreMiddleware)
     # CORS: default to loopback dashboard origins ONLY (never wildcard, since the
     # daemon is RCE-by-design); a public deployment sets IRONJARVIS_CORS_ORIGINS.

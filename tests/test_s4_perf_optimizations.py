@@ -57,9 +57,10 @@ def test_sqlite_pragmas_pool_sizing_and_agentrun_provider_index(tmp_path):
     eng = make_engine(db_path)
     try:
         init_db(eng)
-        # File-backed pool sizing prevents 12-way chat grounding starvation.
-        assert eng.pool.size() == 12
-        assert eng.pool._max_overflow == 16
+        # File-backed pool sizing right-sizes warm idle connections while keeping
+        # 28 total max concurrency (4 warm + 24 overflow).
+        assert eng.pool.size() == 4
+        assert eng.pool._max_overflow == 24
 
         with eng.connect() as conn:
             cache_size = conn.exec_driver_sql("PRAGMA cache_size").scalar()
@@ -71,8 +72,8 @@ def test_sqlite_pragmas_pool_sizing_and_agentrun_provider_index(tmp_path):
                     text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agentrun'")
                 )
             }
-        # DC-P0-4 RAM guardrail: cache_size is per connection, capped at -8000 (8 MB).
-        assert cache_size == -8000
+        # v1.837.0 RAM guardrail: cache_size is per connection, capped at -4000 (4 MB).
+        assert cache_size == -4000
         assert temp_store == 2  # MEMORY
         assert journal_mode == "wal"
         assert "ix_agentrun_provider" in indexes

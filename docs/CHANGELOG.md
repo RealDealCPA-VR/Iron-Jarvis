@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.837.0
+
+**Lighter idle memory across Iron Jarvis, backgrounds, and the desktop app.** Iron Jarvis now uses significantly less memory while sitting idle, minimized, or in the tray, without changing how any screen looks, responds, or stays isolated.
+
 ## v1.836.0
 
 **Universal plug-in runtimes, OS-enforced Sealed execution, and Build › Code project scope.** Plug-ins now run reliably even on machines without preinstalled Node.js or Python, enforce real OS isolation when set to **Sealed**, and respect your per-project plug-in switches inside **Build › Code**.
@@ -77,7 +81,3 @@
 ## v1.768.0
 
 **A little more room in the sidebar, and Archived stays at the bottom.** **More room at the top.** **New chat** and everything under it sit a little lower, so the button no longer crowds the **Iron Jarvis / Chat** line above it.
-
-## v1.767.0
-
-**The sidebar is one column, with the app's name on screen once.** **The name, once.** The top-left corner used to say **Iron Jarvis** twice: in the bar across the top of the window, and again as a heading in the sidebar right under it.
