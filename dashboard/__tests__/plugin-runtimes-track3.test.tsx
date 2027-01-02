@@ -81,7 +81,7 @@ afterEach(() => {
 });
 
 describe("PluginRuntimesCard (Track 3 M3.1)", () => {
-  it("loads runtimes once, shows honest status pills, and keeps zero chat imports or spaced dashes", async () => {
+  it("stays collapsed with zero network fetch on mount, then loads once on expand", async () => {
     const src = readFileSync(
       join(__dirname, "..", "components/plugins/PluginRuntimesCard.tsx"),
       "utf-8",
@@ -92,11 +92,17 @@ describe("PluginRuntimesCard (Track 3 M3.1)", () => {
     H.get.mockResolvedValueOnce(RUNTIMES_INITIAL);
     render(<PluginRuntimesCard />);
 
+    // Collapsed by default: zero mount fetch (preserves /plugins 1-request mount contract).
+    expect(H.get).not.toHaveBeenCalled();
+    expect(screen.getByTestId("plugin-runtimes-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("plugin-runtime-row-node")).toBeNull();
+    expect(screen.getByText(/never changes your system PATH/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("plugin-runtimes-toggle"));
     expect(await screen.findByTestId("plugin-runtime-row-node")).toBeTruthy();
     expect(screen.getByTestId("plugin-runtime-status-node").textContent).toContain("Missing");
     expect(screen.getByTestId("plugin-runtime-status-python").textContent).toContain("Ready (managed)");
     expect(screen.getByText("SHA-256 verified")).toBeTruthy();
-    expect(screen.getByText(/never changes your system PATH/i)).toBeTruthy();
     expect(H.get).toHaveBeenCalledTimes(1);
     expect(H.get).toHaveBeenCalledWith("/plugins/runtimes");
   });
@@ -112,6 +118,7 @@ describe("PluginRuntimesCard (Track 3 M3.1)", () => {
     });
 
     render(<PluginRuntimesCard />);
+    fireEvent.click(screen.getByTestId("plugin-runtimes-toggle"));
     fireEvent.click(await screen.findByTestId("plugin-runtime-install-open-node"));
 
     // Opening the approval card must NEVER trigger installation silently.
@@ -150,6 +157,7 @@ describe("PluginRuntimesCard (Track 3 M3.1)", () => {
       .mockResolvedValueOnce({ ok: false, error: "SHA-256 digest mismatch; staging files deleted." });
 
     render(<PluginRuntimesCard />);
+    fireEvent.click(screen.getByTestId("plugin-runtimes-toggle"));
     fireEvent.click(await screen.findByTestId("plugin-runtime-install-open-node"));
     fireEvent.click(await screen.findByTestId("plugin-runtime-install-confirm-node"));
 
@@ -165,15 +173,22 @@ describe("PluginRuntimesCard (Track 3 M3.1)", () => {
     );
   });
 
-  it("recovers automatically on daemon epoch bump after an initial read failure", async () => {
+  it("recovers automatically on daemon epoch bump only while expanded", async () => {
     H.get
       .mockRejectedValueOnce(new Error("Iron Jarvis isn't responding"))
       .mockResolvedValueOnce(RUNTIMES_INITIAL);
 
     const { rerender } = render(<PluginRuntimesCard />);
+    // While collapsed, an epoch bump must NOT issue a background fetch.
+    H.epoch = 1;
+    rerender(<PluginRuntimesCard />);
+    expect(H.get).not.toHaveBeenCalled();
+
+    // Expand -> first read fails -> next epoch bump recovers automatically.
+    fireEvent.click(screen.getByTestId("plugin-runtimes-toggle"));
     expect(await screen.findByText("Iron Jarvis isn't responding")).toBeTruthy();
 
-    H.epoch = 1;
+    H.epoch = 2;
     rerender(<PluginRuntimesCard />);
     expect(await screen.findByTestId("plugin-runtime-row-node")).toBeTruthy();
   });

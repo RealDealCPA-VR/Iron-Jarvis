@@ -286,6 +286,12 @@ _SCHEDULED_TRIAGE_ORIGINS: tuple[str, ...] = ("schedule:", "rule:", "reflex:", "
 _SCHEDULED_LOCAL_TRIAGE: ContextVar[bool] = ContextVar(
     "iron_jarvis_scheduled_local_triage", default=False
 )
+#: ContextVar scoping the app home folder during MCP transport construction so
+#: ``_build_transport`` / ``_connect_with_timeout`` keep their original call
+#: signatures while still locating managed portable runtimes (Track 3 M3.1).
+_CURRENT_MCP_HOME: ContextVar["str | Path | None"] = ContextVar(
+    "iron_jarvis_current_mcp_home", default=None
+)
 
 
 @contextlib.contextmanager
@@ -829,12 +835,7 @@ _SUPERSEDED_PACKAGES: dict[str, str] = {
 }
 
 
-def _build_transport(
-    cfg: dict[str, Any],
-    secret_resolver: SecretResolver | None,
-    *,
-    home: "str | Path | None" = None,
-) -> Any:
+def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None) -> Any:
     """Construct (or accept an injected) transport from a server config dict."""
     # Direct injection wins (tests / advanced use): a pre-built transport object.
     injected = cfg.get("transport_obj")
@@ -993,9 +994,10 @@ def _build_transport(
     # loading pages, a long repo search) and silently override the user's
     # setting. A caller that passes no deadline keeps its unbounded wait, off
     # the loop.
-    if home is not None:
+    eff_home = _CURRENT_MCP_HOME.get()
+    if eff_home is not None:
         try:
-            launcher = resolve_launcher(str(cfg["command"]), home=home)
+            launcher = resolve_launcher(str(cfg["command"]), home=eff_home)
         except TypeError:
             launcher = resolve_launcher(str(cfg["command"]))
     else:
@@ -1003,10 +1005,10 @@ def _build_transport(
     # Track 3 M3.1: If the resolved launcher lives inside Iron Jarvis's managed
     # portable runtimes folder, prepend its bin folder ONLY on the child's env
     # (never mutating os.environ["PATH"]) so wrappers like npx.cmd find node.exe.
-    if home:
+    if eff_home:
         from ..kits.runtimes import resolve_runtime_command as _rt_resolve
 
-        managed_bin = _rt_resolve(home, str(cfg["command"]))
+        managed_bin = _rt_resolve(eff_home, str(cfg["command"]))
         if managed_bin and managed_bin == launcher:
             bin_dir = str(Path(managed_bin).parent)
             for target_env in (merged_env, launcher_env):
@@ -1157,7 +1159,7 @@ class PackLoadFailed(Exception):
         super().__init__(f"{type(cause).__name__}: {cause}")
 
 
-def _connect_with_timeout(cfg, name, secret_resolver, timeout, *, home=None):
+def _connect_with_timeout(cfg, name, secret_resolver, timeout):
     """Connect + list_tools for one server on a daemon thread, bounded by
     ``timeout``. On timeout, close the transport (killing a hung stdio child to
     unblock its pipe read). Every failure is raised as :class:`PackLoadFailed`
@@ -1172,13 +1174,15 @@ def _connect_with_timeout(cfg, name, secret_resolver, timeout, *, home=None):
     # bound runs out while a direct start is still silent, the pack is held on
     # its launcher and the load is tried ONCE more through it, with a fresh
     # bound. ``given_up`` is that first start's note, carried to the record.
+    outer_home = _CURRENT_MCP_HOME.get()
     given_up: "dict[str, Any] | None" = None
     for attempt in range(2):
         box: dict[str, Any] = {}
 
         def work(box: dict[str, Any] = box) -> None:
+            tok = _CURRENT_MCP_HOME.set(outer_home)
             try:
-                transport = _build_transport(cfg, secret_resolver, home=home)
+                transport = _build_transport(cfg, secret_resolver)
                 if hasattr(transport, "start_budget"):
                     transport.start_budget = timeout
                 box["transport"] = transport
@@ -1187,6 +1191,8 @@ def _connect_with_timeout(cfg, name, secret_resolver, timeout, *, home=None):
                 box["client"] = client
             except Exception as exc:  # noqa: BLE001 — surfaced to the caller below
                 box["error"] = exc
+            finally:
+                _CURRENT_MCP_HOME.reset(tok)
 
         th = threading.Thread(target=work, daemon=True)
         th.start()
@@ -2494,8 +2500,12 @@ def _load_one_server(
     _kept = _resilience.load_specs(home, cfg) if (record and _resilience.is_lazy(cfg)) else None
     if _kept:
         return _register_kept(cfg, name, _kept, secret_resolver, home, error=None)
+    _home_tok = _CURRENT_MCP_HOME.set(home)
     try:
-        client, specs = _connect_with_timeout(cfg, name, secret_resolver, timeout, home=home)
+        try:
+            client, specs = _connect_with_timeout(cfg, name, secret_resolver, timeout)
+        finally:
+            _CURRENT_MCP_HOME.reset(_home_tok)
     except Exception as exc:  # skip the bad/hung server; keep booting
         launch = None
         if isinstance(exc, PackLoadFailed):
@@ -2626,12 +2636,15 @@ def _register_kept(
     cannot even be built registers nothing."""
     from . import resilience as _resilience
 
+    _home_tok = _CURRENT_MCP_HOME.set(home)
     try:
-        client = MCPClient(_build_transport(cfg, secret_resolver, home=home), name=name)
+        client = MCPClient(_build_transport(cfg, secret_resolver), name=name)
     except Exception as exc:  # noqa: BLE001 — nothing to start it with
         _record_load(name, error=error or f"{type(exc).__name__}: {exc}", tools_loaded=0, cfg=cfg)
         forget_live_client(name)
         return []
+    finally:
+        _CURRENT_MCP_HOME.reset(_home_tok)
     _set_live_client(name, client)
     _resilience.watch(client, name)
     return _wrap_specs(cfg, name, client, specs, True, home, error=error, stderr_tail=stderr_tail)

@@ -428,7 +428,27 @@ def check_cluster(env: str) -> str:
 # --------------------------------------------------------------------------- #
 # 3. Transactional Add -> Execute -> Remove -> Undo for standalone script
 # --------------------------------------------------------------------------- #
-def test_standalone_script_add_execute_remove_undo_lifecycle(tmp_path):
+def test_standalone_script_add_execute_remove_undo_lifecycle(tmp_path, monkeypatch):
+    from iron_jarvis.core import procs as core_procs
+    from iron_jarvis.kits import sealed_exec as kit_sealed
+
+    async def _fake_sealed_run(
+        _home, *, runtime, script_file, script_dir, allowed_folder, stdin_bytes=b"", timeout=30.0, func_name="", **_kw
+    ):
+        argv = script_tools._build_subprocess_argv(Path(script_file), runtime=runtime, func_name=func_name)
+        r = await core_procs.run_async(argv, timeout=timeout, input=stdin_bytes, cwd=Path(allowed_folder))
+        return kit_sealed.SealedExecResult(
+            ok=(not r.timed_out and r.returncode == 0),
+            refused=False,
+            stdout=core_procs.text(r.stdout),
+            stderr=core_procs.text(r.stderr),
+            returncode=int(r.returncode or 0),
+            timed_out=bool(r.timed_out),
+            backend="fake-sealed",
+        )
+
+    monkeypatch.setattr(kit_sealed, "run_sealed_script", _fake_sealed_run)
+
     app = create_app(str(tmp_path / "home"))
     platform = app.state.platform
     src_script = tmp_path / "adder_tool.py"

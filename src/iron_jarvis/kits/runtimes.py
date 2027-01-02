@@ -25,7 +25,6 @@ import secrets
 import shutil
 import sys
 import tarfile
-import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -552,32 +551,36 @@ def list_runtimes(
 
 
 def _default_download(url: str, dest: Path, max_bytes: int) -> str:
-    """Stream ``url`` to ``dest`` while computing SHA-256; enforces HTTPS and size cap."""
+    """Stream ``url`` to ``dest`` via ``core.http`` while computing SHA-256; enforces HTTPS and size cap."""
     if not str(url).lower().startswith("https://"):
         raise RuntimeInstallError(
             "invalid_url",
             "Managed runtime downloads require an HTTPS address.",
         )
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Iron-Jarvis-Runtime-Installer/1.0"},
-    )
+    from ..core import http as core_http
+
     hasher = hashlib.sha256()
     total = 0
     try:
-        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT_S) as resp, dest.open("wb") as fh:  # noqa: S310
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise RuntimeInstallError(
-                        "archive_too_large",
-                        "The downloaded runtime archive exceeded the maximum allowed size and was discarded.",
-                    )
-                hasher.update(chunk)
-                fh.write(chunk)
+        with core_http.client(timeout=DOWNLOAD_TIMEOUT_S, follow_redirects=True) as client:
+            with client.stream(
+                "GET",
+                url,
+                headers={"User-Agent": "Iron-Jarvis-Runtime-Installer/1.0"},
+            ) as resp:
+                resp.raise_for_status()
+                with dest.open("wb") as fh:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise RuntimeInstallError(
+                                "archive_too_large",
+                                "The downloaded runtime archive exceeded the maximum allowed size and was discarded.",
+                            )
+                        hasher.update(chunk)
+                        fh.write(chunk)
     except RuntimeInstallError:
         raise
     except Exception as exc:  # noqa: BLE001

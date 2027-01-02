@@ -1451,8 +1451,9 @@ class LiveSession:
     #: what ``__init__`` sets.
     KEPT_ON_RETOOL = frozenset({
         "sid", "log", "lock", "turn", "asks", "phones", "notes", "last_active", "last_heard", "claim",
-        "title", "folder", "looked_at", "unread", "queue", "starting", "starting_conv", "opening",
-        "id_save", "ref_save", "ckpt_save", "ckpt_abandon", "undo_close", "proc", "driver", "is_helper",
+        "title", "folder", "scope_folder", "project_id", "looked_at", "unread", "queue", "starting",
+        "starting_conv", "opening", "id_save", "ref_save", "ckpt_save", "ckpt_abandon", "undo_close",
+        "proc", "driver", "is_helper",
     })
     RESET_ON_RETOOL = frozenset({
         "harness", "restart", "_mode_restart", "limit", "limit_since", "limit_reset", "last_error", "account", "steers",
