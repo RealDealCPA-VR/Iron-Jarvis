@@ -64,6 +64,7 @@ function focusable(el: HTMLElement | null | undefined): el is HTMLElement {
 
 export function ProjectDrawer({
   width,
+  wide = false,
   takeFocus,
   returnFocusTo,
   onClose,
@@ -73,6 +74,8 @@ export function ProjectDrawer({
 }: {
   /** The md+ width in px (the page's remembered rail width). */
   width: number;
+  /** Studio wide mode on desktop (lg+) for wide interactive views. */
+  wide?: boolean;
   /** True when a press opened it: move focus in, and back out on close. */
   takeFocus: boolean;
   /** Where focus goes on close when the opener is gone (or the app opened
@@ -163,7 +166,9 @@ export function ProjectDrawer({
         aria-modal="false"
         aria-label="Project panel"
         tabIndex={-1}
-        className="fixed bottom-0 right-0 z-40 flex w-full flex-col border-l hairline bg-ink-900 shadow-lg outline-none md:w-[var(--rail-w)] md:max-w-[85vw]"
+        className={`fixed bottom-0 right-0 z-40 flex w-full flex-col border-l hairline bg-ink-900 shadow-lg outline-none md:w-[var(--rail-w)] md:max-w-[85vw] ${
+          wide ? "lg:min-w-[560px] lg:w-[58%] transition-[width] duration-200" : ""
+        }`}
         style={{ top, "--rail-w": `${width}px` } as CSSProperties}
       >
         {onResizeStart && (

@@ -31,6 +31,7 @@ vi.mock("@/components/chat/DocPreview", () => ({
 import { DocCanvas } from "@/components/canvas/DocCanvas";
 import { ScreenCanvas, isMicroappPath, microappIdFromPath } from "@/components/canvas/ScreenCanvas";
 import { extractMicroappPath, useThreadMicroApps } from "@/components/canvas/useThreadMicroApps";
+import { ProjectDrawer } from "@/components/chat/ProjectDrawer";
 
 const MA_ID = "ma_a1b2c3d4e5f6";
 const MA_PATH = `microapp://${MA_ID}`;
@@ -512,6 +513,53 @@ describe("ScreenCanvas version rollback, pinning with Undo, and lifecycle guards
     await screen.findByText("Q4 Tax Summary");
     fireEvent.click(screen.getByLabelText("Close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders Expand/Compact width toggle and invokes onToggleWide through DocCanvas", async () => {
+    const onToggleWide = vi.fn();
+    const { rerender } = render(
+      <DocCanvas path={MA_PATH} onClose={() => {}} wide={false} onToggleWide={onToggleWide} />,
+    );
+    const toggle = await screen.findByTestId("screen-canvas-wide-toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("Expand interactive view");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(onToggleWide).toHaveBeenCalledTimes(1);
+
+    rerender(<DocCanvas path={MA_PATH} onClose={() => {}} wide onToggleWide={onToggleWide} />);
+    const expanded = await screen.findByTestId("screen-canvas-wide-toggle");
+    expect(expanded.getAttribute("aria-label")).toBe("Compact interactive view");
+    expect(expanded.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("prefills the chat composer via 'Ask Chat to edit' using btn-ghost btn-sm", async () => {
+    const onSend = vi.fn();
+    render(<ScreenCanvas path={MA_PATH} onClose={() => {}} onSendToChat={onSend} />);
+    await screen.findByText("Q4 Tax Summary");
+    const btn = screen.getByTestId("screen-canvas-ask-edit");
+    expect(btn.textContent).toContain("Ask Chat to edit");
+    expect(btn.className).toBe("btn-ghost btn-sm");
+    fireEvent.click(btn);
+    expect(onSend).toHaveBeenCalledWith("Update this interactive view: ");
+  });
+
+  it("ProjectDrawer applies studio wide classes on desktop only when wide is true", async () => {
+    const { rerender } = render(
+      <ProjectDrawer width={420} wide={false} takeFocus={false} onClose={() => {}}>
+        <div>Narrow</div>
+      </ProjectDrawer>,
+    );
+    const narrow = await screen.findByTestId("chat-project-drawer");
+    expect(narrow.className).not.toContain("lg:w-[58%]");
+
+    rerender(
+      <ProjectDrawer width={420} wide takeFocus={false} onClose={() => {}}>
+        <div>Wide</div>
+      </ProjectDrawer>,
+    );
+    const wideEl = await screen.findByTestId("chat-project-drawer");
+    expect(wideEl.className).toContain("lg:min-w-[560px]");
+    expect(wideEl.className).toContain("lg:w-[58%]");
   });
 });
 

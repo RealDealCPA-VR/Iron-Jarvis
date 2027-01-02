@@ -5454,6 +5454,9 @@ def harness_asked_tools(body, *, plan_mode: bool = False) -> "list[str]":
             from ..settings.records_build import room_tools_for
 
             names += [n for n in room_tools_for(text) if n not in names]
+            from ..microapps.arming import harness_microapp_tools_for
+
+            names += [n for n in harness_microapp_tools_for(text) if n not in names]
         return names
     except Exception:  # noqa: BLE001 — a matcher fault arms nothing new
         return []

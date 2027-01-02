@@ -25,6 +25,9 @@ import {
   History,
   Loader2,
   Lock,
+  Maximize2,
+  MessageSquarePlus,
+  Minimize2,
   Pin,
   ShieldAlert,
   X,
@@ -126,9 +129,11 @@ export interface ScreenCanvasProps {
   path: string;
   onClose: () => void;
   onSendToChat?: (text: string) => void;
+  wide?: boolean;
+  onToggleWide?: () => void;
 }
 
-export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps) {
+export function ScreenCanvas({ path, onClose, onSendToChat, wide = false, onToggleWide }: ScreenCanvasProps) {
   const microappId = microappIdFromPath(path);
   const [meta, setMeta] = useState<MicroAppMeta | null>(null);
   const [srcdoc, setSrcdoc] = useState<string | null>(null);
@@ -776,6 +781,20 @@ export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps)
             </div>
           )}
 
+          {onToggleWide && (
+            <button
+              type="button"
+              data-testid="screen-canvas-wide-toggle"
+              onClick={onToggleWide}
+              aria-label={wide ? "Compact interactive view" : "Expand interactive view"}
+              aria-pressed={wide}
+              title={wide ? "Compact width" : "Expand width"}
+              className="grid h-6 w-6 place-items-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+            >
+              {wide ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onClose}
@@ -950,14 +969,31 @@ export function ScreenCanvas({ path, onClose, onSendToChat }: ScreenCanvasProps)
         </div>
       )}
 
-      {/* Calm receipt / status line */}
-      {statusNote && (
-        <div
-          role="status"
-          data-testid="screen-canvas-status"
-          className="shrink-0 px-1 text-[11px] text-zinc-400"
-        >
-          {statusNote}
+      {/* Calm receipt / status line and quick Chat edit handoff */}
+      {(statusNote || onSendToChat) && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-1">
+          {statusNote ? (
+            <div
+              role="status"
+              data-testid="screen-canvas-status"
+              className="text-[11px] text-zinc-400"
+            >
+              {statusNote}
+            </div>
+          ) : (
+            <span />
+          )}
+          {onSendToChat && (
+            <button
+              type="button"
+              data-testid="screen-canvas-ask-edit"
+              onClick={() => onSendToChat("Update this interactive view: ")}
+              className="btn-ghost btn-sm"
+            >
+              <MessageSquarePlus size={12} aria-hidden="true" />
+              Ask Chat to edit
+            </button>
+          )}
         </div>
       )}
     </div>

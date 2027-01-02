@@ -135,6 +135,16 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Studio-grade interactive views and always-warm chat tools (v1.835.0)
+
+Interactive views in Chat now feel like a dedicated studio beside your conversation, and common follow-up tools arm automatically on the first reply.
+
+**Studio-grade interactive views.** Wide tables inside sealed views now wrap automatically in a smooth horizontal scroll container so rightmost columns never clip off-screen. The view header adds an **Expand / Compact** width toggle (expanding to studio width on desktop), removes the unrelated file-drawer back bar while viewing an interactive view, and adds a quick **Ask Chat to edit** button to prefill the composer.
+
+**Always-warm tools on Round 1.** When you ask Chat (or **Chat › Code**) for an interactive view that draws on calculations, local files, or public web data (outside Local-only chats), Iron Jarvis arms those companion tools alongside the interactive view tools on the first reply so models can build your view in one clean pass without extra lookup steps.
+
+---
+
 ## Interactive views open directly in Chat's side panel (v1.834.1)
 
 Asking Chat for an interactive table, dashboard, slider, reconciler, or live visual view now arms the interactive view tools automatically on the first reply so views open directly inside Iron Jarvis's side panel instead of as a standalone HTML file. Saved views also stay reachable via the **Open interactive view** button when you reload or switch back to an earlier conversation, and open reliably even when live updates arrive out of order.

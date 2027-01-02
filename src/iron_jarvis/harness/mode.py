@@ -1573,9 +1573,14 @@ class HarnessTurn:
         team = ("\n\n" + self.team_section) if self.team_section else ""
         # v1.417.0: the skills the model may load, listed up front ("" = none).
         skills = ("\n\n" + self.skill_listing) if self.skill_listing else ""
+        microapp_note = ""
+        if "microapp_render" in self.plan.gate or "microapp_update" in self.plan.gate:
+            from ..microapps.arming import MICROAPP_TOOL_NOTE
+
+            microapp_note = "\n\n" + MICROAPP_TOOL_NOTE
         return (
             "\n\n" + self.rendered + skills + date + prompt_line(self.plan.gate) + prompt_section()
-            + summary_section() + branch_line() + team + project_map
+            + summary_section() + branch_line() + team + project_map + microapp_note
         )
 
     @staticmethod

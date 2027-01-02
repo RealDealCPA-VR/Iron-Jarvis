@@ -58,6 +58,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "MICROAPP_TOOLS": (".arming", "MICROAPP_TOOLS"),
     "MICROAPP_TOOL_NOTE": (".arming", "MICROAPP_TOOL_NOTE"),
     "arm_microapp_tools": (".arming", "arm_microapp_tools"),
+    "harness_microapp_tools_for": (".arming", "harness_microapp_tools_for"),
     "thread_has_microapps": (".arming", "thread_has_microapps"),
     "wants_microapp": (".arming", "wants_microapp"),
 }

@@ -110,6 +110,24 @@ small, .muted { color: var(--ij-muted); }
   border-radius: 10px;
   padding: 12px 14px;
 }
+.ij-table-scroll {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--ij-border);
+  border-radius: 8px;
+  background: var(--ij-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--ij-border) transparent;
+}
+.ij-table-scroll::-webkit-scrollbar { height: 7px; width: 7px; }
+.ij-table-scroll::-webkit-scrollbar-track { background: transparent; }
+.ij-table-scroll::-webkit-scrollbar-thumb {
+  background: var(--ij-border);
+  border-radius: 999px;
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -118,6 +136,13 @@ table {
   border: 1px solid var(--ij-border);
   border-radius: 8px;
   overflow: hidden;
+}
+.ij-table-scroll > table {
+  border: none;
+  border-radius: 0;
+  margin: 0;
+  width: max-content;
+  min-width: 100%;
 }
 th, td {
   text-align: left;
@@ -314,6 +339,54 @@ _SDK_JS = """
     writable: false,
     configurable: false
   });
+
+  function isScrollableAncestor(el) {
+    var cur = el && el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.classList && cur.classList.contains("ij-table-scroll")) return true;
+      try {
+        var cs = window.getComputedStyle(cur);
+        if (cs && (cs.overflowX === "auto" || cs.overflowX === "scroll")) return true;
+      } catch (_e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function wrapTables(root) {
+    if (!root || !root.querySelectorAll) return;
+    var tables = root.querySelectorAll("table");
+    for (var i = 0; i < tables.length; i += 1) {
+      var tbl = tables[i];
+      if (!tbl || !tbl.parentNode || tbl.getAttribute("data-ij-wrapped") === "1") continue;
+      if (isScrollableAncestor(tbl)) {
+        tbl.setAttribute("data-ij-wrapped", "1");
+        continue;
+      }
+      var wrap = document.createElement("div");
+      wrap.className = "ij-table-scroll";
+      wrap.setAttribute("data-ij-table-scroll", "1");
+      tbl.parentNode.insertBefore(wrap, tbl);
+      wrap.appendChild(tbl);
+      tbl.setAttribute("data-ij-wrapped", "1");
+    }
+  }
+
+  function initTableScroll() {
+    wrapTables(document);
+    if (typeof MutationObserver === "function" && document.body) {
+      var mo = new MutationObserver(function () {
+        wrapTables(document.body);
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initTableScroll);
+  } else {
+    initTableScroll();
+  }
 })();
 """.strip()
 

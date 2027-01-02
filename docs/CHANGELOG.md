@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.835.0
+
+**Studio-grade interactive views and always-warm chat tools.** Interactive views in Chat now feel like a dedicated studio beside your conversation, and common follow-up tools arm automatically on the first reply.
+
 ## v1.834.1
 
 **Interactive views open directly in Chat's side panel.** Asking Chat for an interactive table, dashboard, slider, reconciler, or live visual view now arms the interactive view tools automatically on the first reply so views open directly inside Iron Jarvis's side panel instead of as a standalone HTML file.
@@ -77,7 +81,3 @@
 ## v1.766.0
 
 **Projects is the icon at the foot of the sidebar.** **One way to Projects, not two.** The sidebar used to show **Projects** twice: as a row near the top, and as the folder icon at the bottom left.
-
-## v1.765.0
-
-**Remote is in Chat › Code, and no longer in the plain chat.** **Remote** (the switch that also sends an ask for your OK to your phone) now sits beside the model name in **Chat › Code**: in the new session box, in a session's message box, and on the row under a waiting card, where you can turn it on and answer from your phone.

@@ -357,12 +357,26 @@ export function DocCanvas({
   path,
   onClose,
   onSendToChat,
+  wide,
+  onToggleWide,
 }: {
   path: string;
   onClose: () => void;
   onSendToChat?: (text: string) => void;
+  wide?: boolean;
+  onToggleWide?: () => void;
 }) {
-  if (isMicroappPath(path)) return <ScreenCanvas path={path} onClose={onClose} onSendToChat={onSendToChat} />;
+  if (isMicroappPath(path)) {
+    return (
+      <ScreenCanvas
+        path={path}
+        onClose={onClose}
+        onSendToChat={onSendToChat}
+        wide={wide}
+        onToggleWide={onToggleWide}
+      />
+    );
+  }
   if (isSheetFile(path)) return <SheetCanvas path={path} onClose={onClose} />;
   if (isChartFile(path)) return <ChartCanvas path={path} onClose={onClose} />;
   return <BlockCanvas path={path} onClose={onClose} />;

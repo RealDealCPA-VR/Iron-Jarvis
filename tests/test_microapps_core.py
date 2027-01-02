@@ -539,6 +539,23 @@ def test_sdk_srcdoc_csp_escaping_theme_and_api() -> None:
     )
     assert tricky.index("Content-Security-Policy") < tricky.index("first()")
 
+    # Studio-grade wide-table auto-scroll wrapper CSS + zero-network DOM helper.
+    wide_doc = build_sealed_srcdoc(
+        "<table><thead><tr><th>Year</th><th>GDP</th><th>Deflator</th></tr></thead></table>",
+        title="US GDP",
+    )
+    assert ".ij-table-scroll" in wide_doc
+    assert "overflow-x: auto" in wide_doc
+    assert "max-width: 100%" in wide_doc
+    assert "data-ij-table-scroll" in wide_doc
+    assert "MutationObserver" in wide_doc
+    assert "connect-src &#39;none&#39;" in wide_doc
+    wide_sdk_start = wide_doc.index('data-ij-sdk="1">')
+    wide_sdk_end = wide_doc.index("</script>", wide_sdk_start)
+    wide_sdk_src = wide_doc[wide_sdk_start:wide_sdk_end]
+    assert "fetch(" not in wide_sdk_src
+    assert "XMLHttpRequest" not in wide_sdk_src
+
 
 # --------------------------------------------------------------------------- #
 # 4. Bridge: Client Wall isolation, Local-Only, allowlist, live:, redaction

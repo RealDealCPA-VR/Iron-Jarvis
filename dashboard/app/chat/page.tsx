@@ -7475,6 +7475,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     };
   }
 
+  const [microappWide, setMicroappWide] = useState(false);
   const { latest: lastMicroapp, inspectReply: inspectMicroappReply } = useThreadMicroApps({
     threadId,
     activeThreadId: saveTargetRef.current.id ?? threadId,
@@ -18924,6 +18925,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           {workspaceOpen && !compact && (
             <ProjectDrawer
               width={railW}
+              wide={microappWide && !!previewPath?.startsWith("microapp://")}
               takeFocus={drawerTakeFocus}
               returnFocusTo={drawerReturnTarget}
               onClose={hideProjectPanel}
@@ -18937,6 +18939,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   (ProjectViewTabs). Parts in components/chat/ProjectPanelParts. */}
               <div data-testid="project-panel-body" className="flex min-h-0 flex-1 flex-col">
                 {(working || previewPath) ? (
+                  !previewPath?.startsWith("microapp://") && (
                   <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b hairline pb-2">
                     <button
                       type="button"
@@ -18950,6 +18953,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       ← Back to {activeProject ? activeProject.name : "files"}
                     </button>
                   </div>
+                  )
                 ) : (
                   <>
                 <PanelSection
@@ -19023,7 +19027,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     <HowWorkedOut key={working.id} mark={working} onClose={() => setWorking(null)} />
                   </div>
                 ) : previewPath?.startsWith("microapp://") ? (
-                  <div className="min-h-0 flex-1"><DocCanvas key={`${previewNonce}:${previewPath}`} path={previewPath} onClose={() => setPreviewPath(null)} onSendToChat={prefill} /></div>
+                  <div className="min-h-0 flex-1"><DocCanvas key={`${previewNonce}:${previewPath}`} path={previewPath} onClose={() => setPreviewPath(null)} onSendToChat={prefill} wide={microappWide} onToggleWide={() => setMicroappWide((w) => !w)} /></div>
                 ) : previewPath && isCanvasFile(previewPath) && previewAt?.path !== previewPath ? (
                   // Next leaps 34-a: a Word document or a markdown file opens
                   // on the canvas, where a selected part can be changed; a
