@@ -955,7 +955,28 @@ def test_c2_39_artifact_resources_fail_closed_on_unrecorded_and_bare_chat(tmp_pa
 # =========================================================================== #
 # 14. C2-40 (P2): kits/versions.py resolves x-source and updates custom script tools
 # =========================================================================== #
-def test_c2_40_source_update_resolves_x_source_updates_custom_tool_and_blocks_traversal(tmp_path):
+def test_c2_40_source_update_resolves_x_source_updates_custom_tool_and_blocks_traversal(tmp_path, monkeypatch):
+    from iron_jarvis.core import procs as core_procs
+    from iron_jarvis.kits import script_tools as kit_scripts
+    from iron_jarvis.kits import sealed_exec as kit_sealed
+
+    async def _fake_sealed_run(
+        _home, *, runtime, script_file, script_dir, allowed_folder, stdin_bytes=b"", timeout=30.0, func_name="", **_kw
+    ):
+        argv = kit_scripts._build_subprocess_argv(Path(script_file), runtime=runtime, func_name=func_name)
+        r = await core_procs.run_async(argv, timeout=timeout, input=stdin_bytes, cwd=Path(allowed_folder))
+        return kit_sealed.SealedExecResult(
+            ok=(not r.timed_out and r.returncode == 0),
+            refused=False,
+            stdout=core_procs.text(r.stdout),
+            stderr=core_procs.text(r.stderr),
+            returncode=int(r.returncode or 0),
+            timed_out=bool(r.timed_out),
+            backend="fake-sealed",
+        )
+
+    monkeypatch.setattr(kit_sealed, "run_sealed_script", _fake_sealed_run)
+
     app = create_app(str(tmp_path / "home"))
     platform = app.state.platform
     home = Path(platform.config.home)
